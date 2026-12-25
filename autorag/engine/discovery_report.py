@@ -35,6 +35,7 @@ class ReportFiles:
     json_path: Path
     html_path: Path
     counts: dict[str, int]
+    outside_protected_folder: bool = False  # the files name every column, also hidden ones: the caller must say so
 
 
 def html_text(value: Any) -> str:
@@ -484,6 +485,12 @@ def write_versioned(
 # --------------------------------------------------------------------------------------------------
 # One run: scan, relationships, report, audit
 # --------------------------------------------------------------------------------------------------
+def protected_folder(svc: ConfigService) -> Path:
+    """The app's own data folder: under the user's application data (else the home folder)."""
+    base = os.environ.get(str(_setting(svc, "default_base_env")))
+    return (Path(base) if base else Path.home()).joinpath(*[str(p) for p in _setting(svc, "default_subfolder")])
+
+
 def _audit(
     store: AuditStore | None, svc: ConfigService, cfg: EngineConfig, dialect: str, kind: str, details: dict[str, Any]
 ) -> None:
@@ -553,4 +560,7 @@ def discover_and_report(
         "report_written",
         {"snapshot_file": json_path.name, "report_file": html_path.name, "version": version},
     )
-    return ReportFiles(version=version, json_path=json_path, html_path=html_path, counts=counts)
+    return ReportFiles(
+        version=version, json_path=json_path, html_path=html_path, counts=counts,
+        outside_protected_folder=not json_path.resolve().is_relative_to(protected_folder(svc).resolve()),
+    )

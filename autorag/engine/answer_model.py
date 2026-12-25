@@ -18,7 +18,8 @@ from autorag.engine import discovery
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
-from autorag.engine.join_evidence import REJECTED, JoinEdge, JoinEvidence
+from autorag.engine.join_evidence import DENSE_OVERLAP, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
+from autorag.engine.join_evidence import name_score as link_name_score
 
 if TYPE_CHECKING:
     from autorag.engine.binding_proof import ProofResult
@@ -37,6 +38,7 @@ _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # admin-queue kinds and reasons
 Q_LINK, Q_BINDING, Q_TIME, Q_NAME = "link", "binding", "time_column", "name"
 R_NOT_PROVEN, R_SHAPE, R_PARENT_KEY, R_COLUMN = "not_proven", "not_single_many_to_one", "parent_not_unique", "column_not_checked"
+R_FOUND = "found_automatically"  # live without a declaration: listed so the admin can switch it off (choice "reject")
 R_NO_PROOF, R_ADMIN_UNUSABLE, R_SEVERAL_DATES, R_NAME_CLASH = "binding_not_proven", "admin_choice_not_usable", "several_date_columns", "name_clash"
 _EDGE_EVIDENCE = ("trust_level", "inclusion", "orphan_rows", "checked_rows", "chance_p", "parent_key_origin")
 EXACT_NAME = 100  # name_score of a column spelled exactly like the field (above any count of shared words)
@@ -72,6 +74,7 @@ class ModelBuild:
     fingerprint: str  # sha256 of the model's canonical JSON: names and types only
     admin_queue: tuple[QueueEntry, ...]
     bound: tuple[QueueEntry, ...] = ()  # evidence of each binding the data proved (rule id, rows checked, share, rivals)
+    found: tuple[QueueEntry, ...] = ()  # links in use that the link search found by itself
 
 
 @dataclass(frozen=True)
@@ -165,7 +168,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     for item in items:
         if item.kind == _GRAIN and item.usable and not item.admin_conflict and item.subject in names:
             keys.setdefault(names[item.subject][0], []).append(tuple(item.content.get("keys") or ()))
-    links, joined = _links(items, names, usable, keys, chosen, evidence, queue)
+    found_links: list[QueueEntry] = []
+    links, joined = _links(items, names, usable, keys, chosen, evidence, queue, found_links,
+                           wait=found_needs_confirmation(config_service))
     proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in (proof.bound if proof is not None else ())}
     doubted = {f for d in (proof.doubts if proof is not None else ()) for f in d.subject.split(_FIELD_JOIN)}
     measures = _bindings(pack, usable, chosen, rule_shares or {}, settings, queue, proven=proven, doubted=doubted)
@@ -177,13 +182,14 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units)
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
     bound = tuple(p for p in (proof.bound if proof is not None else ()) if any(m.id == p.subject for m in measures))
-    return ModelBuild(model, fingerprint, tuple(sorted(queue, key=lambda e: (e.kind, e.subject, e.reason))), bound)
+    return ModelBuild(model, fingerprint, tuple(sorted(queue, key=lambda e: (e.kind, e.subject, e.reason))), bound,
+                      tuple(sorted(found_links, key=lambda e: e.subject)))
 
 
 def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], keys: Mapping[str, list[tuple[str, ...]]],
            chosen: Mapping[tuple[str, str], Confirmation], evidence: JoinEvidence | None,
-           queue: list[QueueEntry]) -> tuple[list[mg.Link], set[tuple[str, str]]]:
+           queue: list[QueueEntry], found_links: list[QueueEntry], *, wait: bool) -> tuple[list[mg.Link], set[tuple[str, str]]]:
     """Rules 2 and 3: automatic only for an eligible, usable, accepted, single-column link to one parent row over a proven parent key.
     An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link.
     A key that was only measured as unique counts as a key; every query over it checks again that it still is."""
@@ -222,16 +228,21 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             reason = R_PARENT_KEY
         elif ((child, child_cols[0]) not in usable or (parent, parent_cols[0]) not in usable) and not hidden_declared_proof:
             reason = R_COLUMN
-        elif (item.eligible and content.get("accepted") is True) or (
+        elif (not (wait and _found(content)) and ((item.eligible and content.get("accepted") is True) or (
             edge is not None and edge.accepted and edge.unique_parent_key
             and (edge.orphan_rows == 0 or "orphans_tolerated" in edge.corroboration_flags)
-        ) or (decision is not None and decision.choice == ACCEPT and not item.admin_conflict):
+        ))) or (decision is not None and decision.choice == ACCEPT and not item.admin_conflict):
             tolerated = edge is not None and "orphans_tolerated" in edge.corroboration_flags
+            found = _found(content) and not (decision is not None and decision.choice == ACCEPT)
+            if found and not hidden_declared_proof:
+                found_links.append(QueueEntry(Q_LINK, item.item_id, R_FOUND, _link_evidence(item, edge), (REJECT,)))
             out.append(mg.Link(
                 child, child_cols[0], parent, parent_cols[0], accepted=True,
                 orphans=tolerated,
                 noted=edge is not None and bool(edge.orphan_rows) and not tolerated,
                 coverage=True,
+                evidenced=_evidenced(content, edge),
+                found=found,
                 private=hidden_declared_proof and not ((child, child_cols[0]) in usable and (parent, parent_cols[0]) in usable),
                 parent_key_origin=edge.parent_key_origin if edge is not None else "declared",
                 rel_id=(
@@ -247,11 +258,26 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         # every open link reaches the planner, also as a step of a longer route: never joined over, never overlooked
         rejected = edge is not None and (edge.dropped or edge.trust_level == REJECTED)
         if content.get("cardinality") in _ONE_PARENT and child_cols and parent_cols and not rejected:
-            open_links.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=False))
+            open_links.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=False,
+                                      evidenced=_evidenced(content, edge),
+                                      chance=edge is not None and DENSE_OVERLAP in edge.corroboration_flags))
     live = {(link.child_table, link.child_column, link.parent_table, link.parent_column) for link in out}
     out.extend(link for link in open_links
                if (link.child_table, link.child_column, link.parent_table, link.parent_column) not in live)
     return out, joined
+
+
+def _found(content: Mapping[str, Any]) -> bool:
+    """A link the database does not declare: whatever made it live, the search found it."""
+    sources = content.get("sources") or ()
+    return bool(sources) and "declared_fk" not in sources
+
+
+def _evidenced(content: Mapping[str, Any], edge: JoinEdge | None) -> bool:
+    """Name, view or declared evidence points this way (equal numbers alone are none)."""
+    if {"declared_fk", "view_sql"} & set(content.get("sources") or ()):
+        return True
+    return edge is not None and len(edge.from_cols) == 1 and link_name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0]) is not None
 
 
 def group_confirmations(group: Mapping[str, Any], items: Sequence[km.KnowledgeItem], *, to_table: str | None = None,

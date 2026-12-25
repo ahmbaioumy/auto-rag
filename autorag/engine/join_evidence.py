@@ -9,6 +9,7 @@ under `auto_build.max_discovery_queries`. Output carries numbers and names only,
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import math
 import os
@@ -43,6 +44,9 @@ _NOT_NULL = " ".join(("IS", "NOT", "NULL"))
 _HIDDEN_BY_VALUES = ("digit_run", "too_few_values")  # hidden for how the values look, not for what the column is named
 _KEY_SUFFIXES = ("_id", "_key")
 _TOLERATED = "orphans_tolerated"
+DENSE_OVERLAP = "dense_key_overlap"  # unnamed, unconfirmed and explainable by running numbers in one range
+_NOT_ASKED = "not_asked_no_name_evidence"
+_AFTER_CONFIRMATION = "after_confirmation"
 _WHOLE_DECIMAL = re.compile(r"(decimal|numeric)\s*\(\s*\d+\s*(,\s*0+\s*)?\)")  # declared without decimal places
 
 
@@ -99,6 +103,7 @@ class JoinEvidence(BaseModel):
     blind_spots: list[JoinBlindSpot] = Field(default_factory=list)
     question_groups: list[dict[str, Any]] = Field(default_factory=list)
     question_group_limit: int = 100
+    offered: list[dict[str, Any]] = Field(default_factory=list)  # "Show more": never used, one entry per child column
     dropped_candidates: int = 0
     queries_used: int = 0
     candidates_total: int = 0
@@ -362,6 +367,11 @@ def table_name_score(child_column: str, parent_table: str) -> int | None:
     if weak or (child.startswith("link_to_") and child.removeprefix("link_to_") in forms):
         return 5
     return None
+
+
+def found_needs_confirmation(service: ConfigService) -> bool:
+    """The admin's choice "Use found connections": only after my confirmation."""
+    return str(service.engine_setting("join_evidence", "use_found_connections")["default"]) == _AFTER_CONFIRMATION
 
 
 def name_fits_parent(child_column: str, parent_table: str, parent_key: str) -> bool:
@@ -1283,7 +1293,7 @@ class _Joiner:
         for edge in edges:
             edge.accepted = False
             edge.dropped = True
-            edge.corroboration_flags.append("not_asked_no_name_evidence")
+            edge.corroboration_flags.append(_NOT_ASKED)
             edge.evidence.append(Evidence(kind="not_asked", ok=False, detail="no name/view evidence and generic key or failed domain/chance/inclusion"))
             kept.append(edge)
         return len(edges)
@@ -1385,6 +1395,7 @@ class _Joiner:
         chosen: list[_Pair] = []
         total = checked = 0
         unmeasured: list[_Pair] = []
+        cut: list[_Pair] = []
         if wanted:
             self.conn = self.factory([_allowed_name(self.dialect, s, t) for s, t in wanted])
             if not self.conn.test_connection().ok:
@@ -1397,8 +1408,12 @@ class _Joiner:
                 ordered = sorted(pairs.values(), key=self.pair_priority)
                 total = len(ordered)
                 chosen = ordered[: self.cap]
-                if total > len(chosen):
-                    self.spot("limit_reached", count=total - len(chosen))
+                cut = ordered[self.cap :]
+                if cut:  # never examined: said with their number and their tables, never as "no connection"
+                    self.spot("limit_reached", count=len(cut))
+                    left = Counter((pair.child_schema, pair.child_table) for pair in cut)
+                    for (schema, table), count in sorted(left.items()):
+                        self.spot("limit_reached", table=table, schema=schema, count=count, label="not examined")
                 found: dict[int, JoinEdge | None] = {}
                 reached: set[int] = set()
                 try:
@@ -1440,15 +1455,18 @@ class _Joiner:
             if hidden_unmeasured:
                 self.spot("join_column_hidden", count=hidden_unmeasured)
             edges, dropped = self.resolve_columns(edges)
-            self.open_unmeasured(edges, unmeasured)
+            self.open_unmeasured(edges, unmeasured, cut)
             self.identical_keys(edges)
             competing = self.competing(self.structural_fks())
             affected = sum(1 for e in edges if "declared_fk" in e.sources and self.group_of(e) in self.route_stopped)
             if affected:
                 self.spot("route_search_stopped", count=affected)
             self.finish_edges(edges, competing)
+            self.mark_chance(edges)
         hidden = {edge.rel_id for edge in edges if self.touches_hidden(edge)}
-        question_groups = self.question_groups([edge for edge in edges if edge.rel_id not in hidden])
+        shown = [edge for edge in edges if edge.rel_id not in hidden]
+        ranks = self.rank(shown)
+        question_groups = self.question_groups(shown, ranks)
         self.questions(edges)
         self.audit_done(len(edges), total, checked)
         evidence = JoinEvidence(
@@ -1456,6 +1474,7 @@ class _Joiner:
             blind_spots=self.spots,
             question_groups=question_groups,
             question_group_limit=self.question_limit(),
+            offered=self.offered(shown, ranks),
             dropped_candidates=dropped,
             queries_used=self.used,
             candidates_total=total,
@@ -1520,20 +1539,24 @@ class _Joiner:
             edge.status_text = self.msg(f"MSG-JOIN-STATUS-{INFERRED}")
         edge.corroboration_flags.append(flag)
 
-    def open_unmeasured(self, edges: list[JoinEdge], pairs: list[_Pair]) -> None:
+    def open_unmeasured(self, edges: list[JoinEdge], pairs: list[_Pair], cut: list[_Pair]) -> None:
         """A pair that was stopped, failed or never reached is an open alternative for its column, never "no counter-evidence":
-        it is asked, and nothing that only measuring made live for that column stays live. A declared key is authoritative."""
+        it is asked, and nothing that only measuring made live for that column stays live. A declared key is authoritative.
+        `cut`: pairs beyond the candidate limit, judged by their names only: one that a name or view points to, on a column with a
+        live link, is such an alternative too."""
         declared = {self.group_of(e) for e in edges if "declared_fk" in e.sources}
         live = {self.group_of(e) for e in edges if e.accepted}
         have = {(self.group_of(e), e.to_schema, e.to_table, e.to_cols) for e in edges}
         open_columns: set[tuple] = set()
-        for pair in pairs:
+        for pair, beyond in [*((p, False) for p in pairs), *((p, True) for p in cut)]:
             column = (pair.child_schema, pair.child_table, pair.child_cols)
             if pair.declared or column in declared or (column, pair.parent_schema, pair.parent_table, pair.parent_cols) in have:
                 continue
             named = pair.view_names or name_score(pair.child_cols[0], pair.parent_table, pair.parent_cols[0]) is not None
             if not named and column not in live:
                 continue  # nothing rests on it: no name or view points there and the column has no live link
+            if beyond and not (named and column in live):
+                continue
             open_columns.add(column)
             have.add((column, pair.parent_schema, pair.parent_table, pair.parent_cols))
             rel_id = "rel_" + hashlib.sha256(repr(pair.key).encode()).hexdigest()[: int(self.j("id_length"))]
@@ -1560,17 +1583,9 @@ class _Joiner:
         for edge in sorted(edges, key=lambda e: ("declared_fk" not in e.sources, closeness(e), e.from_table, e.to_table)):
             if edge.dropped or len(edge.from_cols) != 1:
                 continue
-            table = self.tables.get((edge.from_schema, edge.from_table))
-            parent = self.tables.get((edge.to_schema, edge.to_table))
             stat = self.stats.get((edge.from_schema, edge.from_table, edge.from_cols[0]))
-            # both columns are their table's key: both declared, or neither table declares one and the names are the same
-            keys = self.single_keys(table) if table is not None else set()
-            other = self.single_keys(parent) if parent is not None else set()
-            two_keys = edge.from_cols[0] in keys and edge.to_cols[0] in other or (
-                not keys and not other and _norm(edge.from_cols[0]) == _norm(edge.to_cols[0])
-            )
-            identical = (
-                two_keys and stat is not None and stat.nonnull == stat.rows == stat.distinct
+            identical = (  # the same set of values, unique on both sides, whether the keys are declared or only measured
+                stat is not None and stat.nonnull == stat.rows == stat.distinct
                 and edge.unique_parent_key and edge.orphan_rows == 0 and edge.child_distinct == edge.key_domain
             )
             if not identical:
@@ -1609,6 +1624,106 @@ class _Joiner:
                 e.trust_level, e.accepted = AMBIGUOUS, False
                 e.status_text = self.msg(f"MSG-JOIN-STATUS-{AMBIGUOUS}")
 
+    def mark_chance(self, edges: list[JoinEdge]) -> None:
+        """An open pair that only equal numbers point to, where chance explains them: the parent key is a dense running number
+        (more than `dense_key_min_share` of the numbers between its smallest and largest value are used) and the child values lie
+        inside that range. Sparse numbers that all fit are never chance."""
+        limit = float(self.j("dense_key_min_share")["default"])
+        for e in edges:
+            if e.accepted or len(e.from_cols) != 1 or {"declared_fk", "view_sql"} & set(e.sources):
+                continue
+            if name_score(e.from_cols[0], e.to_table, e.to_cols[0]) is not None:
+                continue
+            child = self.stats.get((e.from_schema, e.from_table, e.from_cols[0]))
+            key = self.stats.get((e.to_schema, e.to_table, e.to_cols[0]))
+            if child is None or key is None or None in (child.low, child.high, key.low, key.high):
+                continue
+            low, high = int(key.low), int(key.high)
+            if key.distinct / (high - low + 1) > limit and low <= int(child.low) and int(child.high) <= high:
+                e.corroboration_flags.append(DENSE_OVERLAP)
+
+    # ---- the order of what is offered (never a decision) -----------------------------------------
+    def rank(self, edges: list[JoinEdge]) -> dict[str, float]:
+        """One score per link for the ORDER of questions only, from published foreign key signals (Rostin et al. 2009; HoPF 2020):
+        coverage of the parent key, difference of value lengths, child values outside the parent's range, table sizes, name
+        similarity over table and column, one main key per table, no cycles. It changes no label, no live link, no number."""
+        weights = self.j("offer_rank_weights")["default"]
+        reaches: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        for e in edges:
+            if e.accepted:
+                reaches.setdefault((e.from_schema, e.from_table), set()).add((e.to_schema, e.to_table))
+
+        def closes_cycle(e: JoinEdge) -> bool:
+            child, pending, seen = (e.from_schema, e.from_table), [(e.to_schema, e.to_table)], set()
+            while pending:
+                here = pending.pop()
+                if here == child:
+                    return True
+                if here not in seen:
+                    seen.add(here)
+                    pending.extend(reaches.get(here, ()))
+            return False
+
+        return {e.rel_id: sum(float(weights[name]) * value for name, value in self.signals(e, closes_cycle(e)).items()) for e in edges}
+
+    def signals(self, e: JoinEdge, cycle: bool) -> dict[str, float]:
+        """Each between 0 (against) and 1 (for); a signal that cannot be read from what was measured counts as 0."""
+        child = self.stats.get((e.from_schema, e.from_table, e.from_cols[0]))
+        key = self.stats.get((e.to_schema, e.to_table, e.to_cols[0]))
+        parent = self.tables.get((e.to_schema, e.to_table))
+        coverage = (e.overlap or 0) / e.key_domain if e.key_domain else 0.0
+        length = outside = size = 0.0
+        if child is not None and key is not None:
+            size = min(child.rows, key.rows) / key.rows if key.rows else 0.0
+            if None not in (child.low, child.high, key.low, key.high):
+                own = (len(str(child.low)) + len(str(child.high)), len(str(key.low)) + len(str(key.high)))
+                length = min(own) / max(own)
+                span = int(child.high) - int(child.low) + 1
+                inside = min(int(child.high), int(key.high)) - max(int(child.low), int(key.low)) + 1
+                outside = max(inside, 0) / span
+        return {
+            "coverage": coverage, "length": length, "outside": outside, "size": size,
+            "name": difflib.SequenceMatcher(None, _norm(e.from_cols[0]), _norm(f"{e.to_table}_{e.to_cols[0]}")).ratio(),
+            "main_key": float(parent is not None and (
+                tuple(parent.primary_key) == e.to_cols or (not parent.primary_key and e.to_cols[0] in self.single_keys(parent))
+            )),
+            "cycle": float(not cycle),
+        }
+
+    def offered(self, edges: list[JoinEdge], ranks: dict[str, float]) -> list[dict[str, Any]]:
+        """The pairs that are not asked (no name or view evidence, and a failed test) but have the right type and a unique parent
+        key: never used, listed under "Show more" as ONE question per child column with its best parents as choices."""
+        columns: dict[tuple, list[JoinEdge]] = {}
+        for e in edges:
+            if _NOT_ASKED not in e.corroboration_flags or len(e.from_cols) != 1 or not e.unique_parent_key:
+                continue
+            if any(ev.kind == "type_match" and ev.ok for ev in e.evidence):
+                columns.setdefault(self.group_of(e), []).append(e)
+        items = []
+        for (schema, table, cols), members in columns.items():
+            members.sort(key=lambda e: (-ranks[e.rel_id], e.to_schema, e.to_table, e.to_cols))
+            items.append({
+                "child": {"schema": schema, "table": table, "columns": list(cols)},
+                "choices": [{**self.group_link(e), "reasons": self.why_not_asked(e)} for e in members],
+                "links": [self.group_link(e) for e in members],  # the same shape as a question, so it can be confirmed
+            })
+        items.sort(key=lambda x: (-ranks[x["choices"][0]["rel_id"]], repr(x["child"])))
+        first = int(self.j("offered_questions_first")["default"])
+        for i, item in enumerate(items):
+            item["displayed"] = i < first
+        return items
+
+    def why_not_asked(self, e: JoinEdge) -> list[str]:
+        """The tests the pair failed, as codes."""
+        failed = []
+        if (e.inclusion or 0) < self.min_share:
+            failed.append("inclusion")
+        if e.key_domain is None or e.key_domain < self.min_domain:
+            failed.append("domain")
+        if e.chance_p is None or e.chance_p > self.alpha:
+            failed.append("chance")
+        return failed or ["generic_key"]
+
     def questions(self, edges: list[JoinEdge]) -> None:
         """Summarize logical question groups by label, not by the number of candidate edges."""
         for label in _QUESTION_LABELS:
@@ -1619,7 +1734,8 @@ class _Joiner:
         if n_rejected:
             self.spot("relationship_label_items", count=n_rejected, label=REJECTED, status=self.msg(f"MSG-JOIN-STATUS-{REJECTED}"))
 
-    def question_groups(self, edges: list[JoinEdge]) -> list[dict[str, Any]]:
+    def question_groups(self, edges: list[JoinEdge], ranks: dict[str, float] | None = None) -> list[dict[str, Any]]:
+        ranks = self.rank(edges) if ranks is None else ranks
         ambiguous: dict[tuple[str, str, tuple[str, ...]], list[JoinEdge]] = {}
         grouped: dict[tuple[str, str, tuple[str, ...]], list[JoinEdge]] = {}
         ambiguous_children = {
@@ -1642,7 +1758,7 @@ class _Joiner:
             members.sort(key=lambda e: (
                 0 if "declared_fk" in e.sources else 1,
                 next((ev.count if isinstance(ev.count, int) else 9 for ev in reversed(e.evidence) if ev.kind == "name_match"), 9),
-                -(e.inclusion or 0), e.to_schema, e.to_table, e.to_cols,
+                -ranks[e.rel_id], e.to_schema, e.to_table, e.to_cols,
             ))
             child_columns = [{
                 "schema": schema,
@@ -1730,6 +1846,7 @@ class _Joiner:
         items.sort(key=lambda x: (
             x["benefit_order"],
             0 if any(child.get("name_evidence", False) for child in x.get("child_columns", [])) or x["kind"] == "multiple_parents" else 1,
+            -max(ranks[link["rel_id"]] for link in x["links"]),
             self.evidence_rank([by_id[link["rel_id"]] for link in x["links"]]),
             repr(x),
         ))

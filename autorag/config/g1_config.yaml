@@ -261,6 +261,35 @@ join_evidence:
     label: Minimum parent rows for measured keys
     help: A measured unique parent key needs this many whole-table rows before it can support an automatic link.
     default: 20
+  dense_key_min_share:
+    label: Numbers count as a running number from this share of used values
+    help: If a key uses more than this share of the numbers between its smallest and largest value, another column with numbers in the same range can fit it by chance. Such an unnamed, unconfirmed second way no longer blocks a way that has a name, view or declared proof.
+    default: 0.9
+    recommended: 0.9
+    range: "0 to 1 (1 = never)"
+    topic: Knowledge layer
+  use_found_connections:
+    label: Use found connections
+    help: automatically = a connection found by the app is used at once and named in the answer. after_confirmation = it is used only after you confirm it. Connections declared in the database are always used.
+    default: automatically
+    recommended: automatically
+    range: "automatically or after_confirmation"
+    topic: Knowledge layer
+  offered_questions_first:
+    label: Further possible connections shown first
+    help: Columns listed at first under "Show more" (connections that are not used and were not asked); all others stay in the list.
+    default: 10
+    recommended: 10
+    range: "1 or more"
+    topic: Knowledge layer
+  # Order of offered connections only (never decides use, blocking or a number): weight of each signal, 0 = off.
+  offer_rank_weights:
+    label: Weights for the order of offered connections
+    help: Signals used to sort the questions, most likely first. They change only the order, never what is used.
+    default: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}
+    recommended: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}
+    range: "0 or more per signal"
+    topic: Knowledge layer
   # Exact integer arithmetic for the chance-overlap p-value up to this population size; log-space series above it.
   exact_p_max_population: 5000
   # SEMANTIC_CONTRACT.md:176 fixed mathematical bounds of the estimator (not operational settings):
@@ -303,6 +332,8 @@ discovery_report:
   default_base_env: LOCALAPPDATA
   default_subfolder: [AutoRAG, discovery]
   default_audit_file: [AutoRAG, discovery_audit.sqlite]
+  # Texts the app adds itself (the kit's text file is not changed).
+  app_strings_file: autorag/ui/strings.proposal.yaml
   keyring_service: autorag-sql
   sections: [summary, tables, relationships, questions, blind_spots, glossary]
   label_order: [verified-proof, inferred, corroboration_needed, ambiguous, rejected]

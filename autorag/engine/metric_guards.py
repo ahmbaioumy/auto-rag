@@ -62,6 +62,9 @@ MEASURED_KEY_DUPLICATE_PREFIX = "__measured_key_duplicate_"
 WITHOUT_PARTNER_PREFIX = "__rows_without_partner_"
 UNMATCHED_PREFIX = "__unmatched_rows_"
 CHECK_DUPLICATE, CHECK_UNMATCHED = "duplicate_key", "unmatched_rows"
+EMPTY_PREFIX = "__empty_link_rows_"
+CHECK_EMPTY = "empty_link_value"
+REASON_WITHOUT_VALUE, REASON_LINK_FOUND = "rows_without_value", "link_found"
 REASON_WITHOUT_PARTNER = "rows_without_partner"
 REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
@@ -160,6 +163,9 @@ class Link:
     noted: bool = field(default=False, compare=False)
     coverage: bool = field(default=False, compare=False)  # count the rows without a partner again with every query over this link
     private: bool = field(default=False, compare=False)  # over a hidden column: no name and no count is ever shown
+    evidenced: bool = field(default=False, compare=False)  # a name, a view or a declaration of the database points here
+    chance: bool = field(default=False, compare=False)  # open, and dense running numbers explain the overlap by chance
+    found: bool = field(default=False, compare=False)  # live by the link search alone: the answer names it
 
 
 @dataclass(frozen=True)
@@ -200,7 +206,7 @@ class Request:
 class Check:
     """A column of the final result that must be there and be read before a number is released."""
     column: str
-    kind: str  # CHECK_DUPLICATE or CHECK_UNMATCHED
+    kind: str  # CHECK_DUPLICATE, CHECK_UNMATCHED or CHECK_EMPTY
     link: Link
     refuse: bool = True  # CHECK_UNMATCHED only: rows without a partner refuse; else they are noted with their number
 
@@ -227,7 +233,11 @@ class Decision:
 
 
 def _without_partner_note(link: Link) -> str:
-    return f"{REASON_WITHOUT_PARTNER}:{link.child_table}.{link.child_column}->{link.parent_table}"
+    return _link_note(REASON_WITHOUT_PARTNER, link)
+
+
+def _link_note(reason: str, link: Link) -> str:
+    return f"{reason}:{link.child_table}.{link.child_column}->{link.parent_table}"
 
 
 def check_result(decision: Decision, rows: Sequence[Any]) -> tuple[Check | None, tuple[str, ...]]:
@@ -239,6 +249,9 @@ def check_result(decision: Decision, rows: Sequence[Any]) -> tuple[Check | None,
             return check, tuple(notes)
         found = max((int(value) for value in values), default=0)
         if not found:
+            continue
+        if check.kind == CHECK_EMPTY:  # not a fault: rows that name no parent at all, said as a number of their own
+            notes.append(f"{_link_note(REASON_WITHOUT_VALUE, check.link)}:{found}")
             continue
         if check.kind == CHECK_DUPLICATE or check.refuse or check.link.private:
             return check, tuple(notes)
@@ -454,8 +467,9 @@ class _World:
         walk(start, [], frozenset({start}))
         return found, budget[0] > 0 or len(found) > 1
 
-    def _unconfirmed_up_paths(self, start: str, goal: str) -> tuple[list[list[Link]], bool]:
-        """Find bounded upward alternatives containing at least one link the admin has not confirmed."""
+    def _unconfirmed_up_paths(self, start: str, goal: str, *, chance_ignored: bool) -> tuple[list[list[Link]], bool]:
+        """Find bounded upward alternatives containing at least one link the admin has not confirmed. `chance_ignored`: every step
+        of the live way has name, view or declared evidence, so an open step that chance explains is not an alternative."""
         found: list[list[Link]] = []
         budget = [self.step_limit]
 
@@ -463,7 +477,7 @@ class _World:
             for link in self.up.get(here, ()):
                 if len(found) > 1 or budget[0] <= 0:
                     return
-                if link.parent_table in seen:
+                if link.parent_table in seen or (chance_ignored and link.chance and not link.accepted):
                     continue
                 budget[0] -= 1
                 candidate = [*path, link]
@@ -484,7 +498,9 @@ class _World:
         if start == goal:
             return "same", []
         paths, complete = self._up_paths(start, goal)
-        unconfirmed, unconfirmed_complete = self._unconfirmed_up_paths(start, goal)
+        unconfirmed, unconfirmed_complete = self._unconfirmed_up_paths(
+            start, goal, chance_ignored=bool(paths) and all(link.evidenced for path in paths for link in path)
+        )
         if len(paths) > 1:
             return "ambiguous", list(dict.fromkeys([*(path[0] for path in paths), *(path[0] for path in unconfirmed)]))
         if paths and unconfirmed:
@@ -959,12 +975,13 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
     _check_row_filter_reach(world, request, blocks, plan_blocks)
     notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
-    notes += tuple(_without_partner_note(k) for k in open_links)
+    notes += tuple(_without_partner_note(k) for k in open_links if not k.private)
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted)
     else:
         select = _combine(request, lifted, blocks, plan_blocks, world.names)
     select, checks = _result_checks(world, request, blocks, check.ast, select)
+    notes += tuple(_link_note(REASON_LINK_FOUND, k) for k in world.joined if k.found and not k.private)
     return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes, checks=checks)
 
 
@@ -994,11 +1011,15 @@ def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: A
         if link.coverage:
             checks.append(Check(f"{UNMATCHED_PREFIX}{index}", CHECK_UNMATCHED, link, refuse=whole))
             select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link)), checks[-1].column))
+            if not link.private:
+                checks.append(Check(f"{EMPTY_PREFIX}{index}", CHECK_EMPTY, link, refuse=False))
+                select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link, empty=True)), checks[-1].column))
     return select, tuple(checks)
 
 
-def _unmatched(world: _World, request: Request, link: Link) -> exp.Select:
-    """How many rows of the child table hold a value that has no parent row, within the asked period and the row rule."""
+def _unmatched(world: _World, request: Request, link: Link, *, empty: bool = False) -> exp.Select:
+    """How many rows of the child table hold a value that has no parent row (`empty`: hold no value at all), within the asked
+    period and the row rule."""
     child = world.alias_of(link.child_table)
     value = exp.column(link.child_column, table=child)
     parents = (
@@ -1006,7 +1027,8 @@ def _unmatched(world: _World, request: Request, link: Link) -> exp.Select:
         .from_(world.source(link.parent_table))
         .where(exp.Not(this=exp.Is(this=exp.column(link.parent_column, table=world.alias_of(link.parent_table)), expression=exp.Null())))
     )
-    conditions = [exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
+    conditions = [exp.Is(this=value.copy(), expression=exp.Null()) if empty
+                  else exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
     table = world.tables[link.child_table]
     if request.period is not None and table.time_column is not None:
         column = exp.column(table.time_column, table=child)
@@ -1018,7 +1040,8 @@ def _unmatched(world: _World, request: Request, link: Link) -> exp.Select:
             for found in own.find_all(exp.Column):
                 found.set("table", exp.to_identifier(child))
             conditions.append(exp.Paren(this=own))
-    conditions.insert(0, exp.Not(this=exp.Is(this=value, expression=exp.Null())))
+    if not empty:
+        conditions.insert(0, exp.Not(this=exp.Is(this=value, expression=exp.Null())))
     return exp.select(exp.Count(this=exp.Star())).from_(world.source(link.child_table)).where(*conditions)
 
 
