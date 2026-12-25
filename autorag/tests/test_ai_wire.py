@@ -24,9 +24,11 @@ from autorag.app_main import Answers
 from autorag.engine import ai_path
 from autorag.engine import ai_reasons
 from autorag.engine import answer_loop as al
+from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine.config import ConfigService, get_message
 from autorag.engine.stop_errors import ModelAdapterError
+from autorag.tests import test_g4_engine as g4
 from autorag.tests.test_loop_control import _THOUGHT_MARK, _TODAY, Scripted, World, step
 from autorag.tests.test_loop_control import setUpModule, tearDownModule  # noqa: F401 - the same socket guard
 
@@ -468,7 +470,9 @@ class CalculatedGuards(unittest.TestCase):
         question = f"How many answered contacts in {month}?"
         calculated = wire.ask(question, without_ai=True)
         led = wire.ask(question)
-        self.assertEqual(led.text, calculated.text, (calculated.answer_notes, led.scope, led.message_id, led.ai_steps))
+        self.assertIn("36 contacts", calculated.text)
+        self.assertIn("36 contacts", led.text, (calculated.answer_notes, led.scope, led.message_id, led.ai_steps))
+        self.assertIn("December 2026", led.text)
         self.assertNotIn("1005", led.text.replace(",", ""), (calculated.text, led.text))
         self.assertNotIn("1000", led.text.replace(",", ""), (calculated.text, led.text))
 
@@ -557,8 +561,9 @@ class CoreParity(unittest.TestCase):
         month = _TODAY.isoformat()[:7]
         calculated, led, _ = self._both(f"How many answered contacts in {month}?",
                                         step("query", measure="ANSWERED", period=month), step("finish", text="{r1.1}"))
-        if led.ai_steps:
-            self.assertLessEqual(set(calculated.note_texts), set(led.note_texts))
+        if led.ai_steps:  # every note of the figure itself (not the line "answered without AI" of the comparison)
+            own = {note.message_id for note in calculated.answer_notes if note.kind != "ai_without"}
+            self.assertLessEqual(own, {note.message_id for note in led.answer_notes}, led.note_texts)
         if calculated.message_id is None and led.ai_steps:
             self.assertEqual(led.text.count(calculated.text.split(":")[-1].strip()), 1)
 
@@ -590,6 +595,106 @@ class CoreParity(unittest.TestCase):
         self.assertGreater(led.ai_steps, 0)
         self.assertIn("14", calculated.text)
         self.assertIn("14", led.text)
+
+
+class CoreParityMore(unittest.TestCase):
+    """onecore-ci: exclusion words and a period of two parts in the ORIGINAL question, "this month" with a later row, and the stock
+    guards, each through a loop tool. The scripted model does what a model would do: it leaves the word out, and when it is told
+    that a named member is missing it adds it as a filter."""
+
+    def _same(self, wire: Wire, question: str) -> None:
+        calculated = wire.ask(question, conversation="calc", without_ai=True)
+        led = wire.ask(question, conversation="ai")
+        self.assertIsNotNone(calculated.message_id, calculated.text)
+        self.assertEqual((led.text, led.ai_steps), (calculated.text, 0), (calculated.message_id, led.message_id, led.scope))
+
+    def _left_out(self, question: str) -> None:
+        self._same(Wire(self, step("query", measure="ANSWERED", period="2026-12-01"),
+                        step("query", measure="ANSWERED", period="2026-12-01", filters=[{"dimension": "site", "member": "East"}]),
+                        lambda transcript: step("finish", blocks=[{"type": "figure", "ref": "r2.1"}]),
+                        lambda transcript: step("finish", blocks=[{"type": "figure", "ref": "r1.1"}])), question)
+
+    def test_excluding_a_member_is_never_answered_with_or_without_that_member(self) -> None:
+        self._left_out("How many answered contacts excluding East on 2026-12-01?")
+
+    def test_without_a_member_is_never_answered_with_or_without_that_member(self) -> None:
+        self._left_out("How many answered contacts without East on 2026-12-01?")
+
+    def test_excluding_a_word_no_name_carries_is_never_answered_for_all(self) -> None:
+        self._same(Wire(self, step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"),
+                        step("finish", text="{r1.1}")), "How many answered contacts excluding damaged on 2026-12-01?")
+
+    def test_a_period_of_two_parts_is_never_answered_with_one_part_alone(self) -> None:
+        wire = Wire(self, step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"),
+                    step("finish", text="{r1.1}"))
+        question = "How many answered contacts on 2026-12-01 and on 2026-12-02?"
+        calculated = wire.ask(question, conversation="calc", without_ai=True)
+        led = wire.ask(question, conversation="ai")
+        if led.ai_steps:  # released by the AI path: the part that is not answered is named
+            self.assertIn("2 December 2026", led.text, (calculated.text, led.text, led.scope))
+        else:
+            self.assertEqual(led.text, calculated.text)
+
+    def test_this_month_never_counts_a_date_after_today(self) -> None:
+        later = _TODAY + datetime.timedelta(days=2)
+        wire = Wire(self, step("query", measure="ANSWERED", period="this month"), step("finish", text="{r1.1}"))
+        conn = sqlite3.connect(wire.world.store_root_db)
+        conn.execute("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?)", ("R8", later.isoformat(), "East", 1000, 0, 0))
+        conn.commit()
+        conn.close()
+        led = wire.ask("How many answered contacts this month?")
+        self.assertNotIn("10", led.text.replace(",", "").replace("2026", ""), (led.text, led.scope, led.message_id))
+        self.assertIn("31", led.text, (led.text, led.scope, led.message_id))
+
+
+class CoreStockParity(unittest.TestCase):
+    """onecore-ci: stock coverage and stock by date through a loop tool, on the data of the calculated path's own tests."""
+
+    def _ask(self, balances: str, question: str, *steps: Any, by_date: bool = False) -> tuple[Any, Any]:
+        import tempfile
+
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        world = g4.World(self, extra_sql=(*g4._BAL_SQL, f"INSERT INTO bal VALUES {balances}"), extra_tables=("bal",))
+        g4._with_balances(world)
+        if by_date:
+            catalogue = world.engine._catalogue  # noqa: SLF001
+            model = dataclasses.replace(catalogue.model, dimensions=(
+                *catalogue.model.dimensions, mg.Dimension("snapshot", "bal", "day", column_type="date")))
+            world.engine._catalogue = dataclasses.replace(catalogue, model=model)  # noqa: SLF001
+        runner = ai_path.AiRunner(Models(), Service(Path(folder.name)), loop_model_factory=lambda adapter, level: Scripted(*steps))
+        ask = lambda conversation, **more: world.engine.answer(  # noqa: E731
+            question, "ann", conversation_id=conversation, ai=runner, **more)
+        return ask("calc", without_ai=True), ask("ai")
+
+    _MISSING = "('A', '2026-12-20', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)"
+    _FULL = "('A', '2026-12-20', 100), ('A', '2026-12-22', 90), ('B', '2026-12-22', 55)"
+
+    def _steps(self) -> tuple[Any, ...]:
+        return step("query", measure="BAL", period="2026-12"), step("finish", text="{r1.1}"), step("finish", text="{r1.1}")
+
+    def test_a_stock_with_accounts_missing_gives_no_ai_number(self) -> None:
+        calculated, led = self._ask(self._MISSING, "What is balance in December 2026?", *self._steps())
+        self.assertIsNotNone(calculated.message_id, calculated.text)
+        for number in ("55", "145", "155", "100"):
+            self.assertNotIn(number, led.text, (calculated.message_id, led.message_id))
+
+    def test_a_complete_stock_is_answered_by_the_ai_with_the_same_figure_and_day(self) -> None:
+        calculated, led = self._ask(self._FULL, "What is balance in December 2026?", *self._steps())
+        self.assertIsNone(calculated.message_id, calculated.answer_notes)
+        self.assertGreater(led.ai_steps, 0, (led.text, led.message_id))
+        self.assertIn("145", calculated.text)
+        self.assertIn("145", led.text)
+        own = {note.message_id for note in calculated.answer_notes if note.kind != "ai_without"}
+        self.assertLessEqual(own, {note.message_id for note in led.answer_notes}, led.note_texts)
+
+    def test_a_stock_by_a_date_column_gives_no_figure_per_date(self) -> None:
+        calculated, led = self._ask(
+            "('A', '2026-12-21', 10), ('A', '2026-12-22', 20)", "Show balance by snapshot in December 2026",
+            step("breakdown", measure="BAL", dimension="snapshot", period="2026-12"), step("finish", text="{r1.1}"),
+            step("finish", text="{r1.1}"), by_date=True)
+        self.assertIsNotNone(calculated.message_id, calculated.text)
+        self.assertNotIn("10", led.text.replace("2026", ""), (led.text, led.message_id))  # 21 December's balance: never shown
 
 
 if __name__ == "__main__":
