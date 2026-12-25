@@ -125,6 +125,19 @@ def dimension_aliases(pack: Mapping[str, Any]) -> Mapping[str, tuple[str, ...]]:
     return {key: tuple(dict.fromkeys(values)) for key, values in out.items()}
 
 
+def column_dimension_aliases(model: mg.Model, given: Mapping[str, tuple[str, ...]]) -> Mapping[str, tuple[str, ...]]:
+    """run-measures G6: without a pack glossary a breakdown or filter still finds a dimension by its column name, as written and
+    with its words spoken (snake and camel split: "RegionName" -> "Region Name"); a pack term stays first. A short name two
+    dimensions share is given to both, so "per status" over two tables is never silently one (the breakdown then names neither)."""
+    from autorag.engine import generated_measures as gm  # the one word splitter of column names
+
+    out = {key: list(values) for key, values in given.items()}
+    for dim in model.dimensions:
+        spoken = " ".join(gm.words_of(dim.column))
+        out.setdefault(dim.id, []).extend(w for w in (dim.column, spoken) if w and w.casefold() != dim.id.casefold())
+    return {key: tuple(dict.fromkeys(values)) for key, values in out.items()}
+
+
 def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.PolicyGate, principal_id: str, source_id: str,
                  hidden_names: Collection[str] = (),
                  release: Callable[[Sequence[Mapping[str, Any]]], list[dict[str, Any]]] | None = None,
@@ -244,7 +257,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         metrics=metrics, model=model, parameters=mb.load_parameters(pack), pack_id=str(head.get("id", "")),
         pack_version=str(head.get("version", "")), source_id=source_id,
         dimension_values=tuple(dict.fromkeys(value for _, value in known)),
-        glossary_terms=glossary_terms(pack, metric_ids), dimension_words=dimension_terms(pack), dimension_aliases=dimension_aliases(pack),
+        glossary_terms=glossary_terms(pack, metric_ids), dimension_words=dimension_terms(pack), dimension_aliases=column_dimension_aliases(model, dimension_aliases(pack)),
         hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
