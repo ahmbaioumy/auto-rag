@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-m1 (from result-target 02c156555b17088e8927640ed15b7b4da27cf85d)
+ALL
