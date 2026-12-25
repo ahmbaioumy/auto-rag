@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-understand-2 (from plan-target 0980d5f23a8a2db7f4acacf81f488439aff3df10)
+ALL
