@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import secrets
 import unittest
 
@@ -43,7 +44,7 @@ class ModelPageTests(unittest.TestCase):
         page = self.client.get("/admin/model", headers=_HOST)
         self.assertEqual(page.status_code, 200)
         self.assertIn("model.gguf", page.text)
-        self.assertIn("fits into this PC's available memory", page.text)
+        self.assertIn("fits into this pc's available memory", html.unescape(page.text).casefold())  # the page escapes the apostrophe
         self.assertIn('href="/admin/settings?q=thinking"', page.text)
         self.assertNotIn("C:\\Users", page.text)
 
