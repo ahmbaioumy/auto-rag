@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-words1 (from result-target 50cccedcc6273504a6926d72794d190581ad0148)
+ALL
