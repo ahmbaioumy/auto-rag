@@ -517,7 +517,9 @@ answer:
   ask_back_never_drop_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean", "median",
     "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast", "predict", "trend",
     "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more", "less", "over", "under",
-    "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+    "before", "after", "since", "until", "other", "first", "last", "next", "previous",
+    "paid", "unpaid", "late", "overdue", "open", "closed", "active", "inactive", "cancelled", "canceled", "returned", "pending",
+    "approved", "rejected", "failed", "completed", "new", "old", "available", "excluding", "each", "per", "by"]
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]

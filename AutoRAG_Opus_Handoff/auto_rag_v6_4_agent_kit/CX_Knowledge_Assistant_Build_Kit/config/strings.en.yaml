@@ -429,7 +429,7 @@ messages:
   MSG-GRD-02: "{metric} is a balance at one point in time, so it cannot be added up over time. Ask for its value at the end of a period instead."
   MSG-GRD-03: "{metric} has to be worked out as a total divided by a total, not as an average of row-by-row ratios, so I did not answer."
   MSG-GRD-04: "{metric} is recorded once per {source_grain}. Combining it with {other} would count it more than once, so I did not answer."
-  MSG-GRD-05: "I cannot combine {metric} with {other} because the link between {table_a} and {table_b} has not been confirmed."
+  MSG-GRD-05: "I cannot combine {metric} with {other} because the link between {table_a} and {table_b} has not been confirmed. Ask your admin to confirm it on the confirm page."
   MSG-GRD-06: "I do not know {name}, so I did not answer {metric}."
   MSG-GRD-07: "The saved definition of {metric} cannot be turned into a safe question, so I did not answer. {why}"
   MSG-GRD-08: "The date range for {metric} is empty or runs backwards, so I did not answer."

@@ -325,6 +325,9 @@ def _fieldless_text(message_id: str) -> str:
     return "" if "{" in text else text
 
 
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
 class _Stop(Exception):
     def __init__(self, answer: Answer) -> None:
         super().__init__(answer.message_id)
@@ -812,7 +815,7 @@ class AnswerEngine:
             self._measure_rights(first, question, principal_id, filters, call=call)  # n9 point 8: before the member read and any query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
-                    call.members = tuple(reader(principal_id))
+                    call.members = self._reachable(tuple(reader(principal_id)), first.metrics)
                 except mg.MemberListLimitExceeded:
                     raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
@@ -1133,7 +1136,7 @@ class AnswerEngine:
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
             period, default_period = found, False
         named, member_spans = self._members_in(question, kind, call, first)
-        call.group_by, group_spans = self._group_by_in(question)
+        call.group_by, group_spans = self._group_by_in(question, first.metrics)
         call.consumed = spans + member_spans + group_spans
         given = {f.dimension: f for f in filters}
         for dimension, value in named.items():
@@ -1156,7 +1159,37 @@ class AnswerEngine:
         return bool(re.search(rf"\b(?:{lang.alternatives(lang.months)})\b", phrase, re.IGNORECASE)
                     and re.search(r"(?<!\d)\d{1,2}(?!\d)", phrase))
 
-    def _group_by_in(self, question: str) -> tuple[tuple[str, ...], list[tuple[int, int]]]:
+    def _home(self, metric_ids: Sequence[str]) -> str | None:
+        """The one table whose columns the asked figures read, when the figures were made by the Build; None otherwise."""
+        cat = self._catalogue
+        measures = {m.id: m.table for m in cat.model.measures}
+        tables = {measures.get(name) for spec in cat.metrics if spec.metric_id in metric_ids
+                  for name in _IDENTIFIER.findall(spec.formula) if name in measures}
+        return next(iter(tables)) if len(tables) == 1 else None
+
+    def _hops(self, home: str) -> dict[str, int]:
+        """Tables reachable from `home` over accepted links (many to one), with the number of links."""
+        found, edge = {home: 0}, [home]
+        while edge:
+            table = edge.pop(0)
+            for link in self._catalogue.model.links:
+                if link.accepted and link.child_table == table and link.parent_table not in found:
+                    found[link.parent_table] = found[table] + 1
+                    edge.append(link.parent_table)
+        return found
+
+    def _reachable(self, members: Sequence[tuple[str, str]], metric_ids: Sequence[str]) -> tuple[tuple[str, str], ...]:
+        """A value held by several columns is read on the columns the figure can reach; the others are not a second reading.
+        A value only unreachable columns hold stays, so it is refused and never ignored."""
+        home = self._home(metric_ids)
+        if home is None:
+            return tuple(members)
+        hops = self._hops(home)
+        near = {d.id for d in self._catalogue.model.dimensions if d.table in hops}
+        reached = {value.strip().casefold() for dim, value in members if dim in near}
+        return tuple((dim, value) for dim, value in members if dim in near or value.strip().casefold() not in reached)
+
+    def _group_by_in(self, question: str, metric_ids: Sequence[str] = ()) -> tuple[tuple[str, ...], list[tuple[int, int]]]:
         """Recognise one listed dimension after a configured grouping word and return its consumed span."""
         lang = language.load()
         grouping_words = lang.alternatives(lang.grouping_words)
@@ -1172,6 +1205,13 @@ class AnswerEngine:
                         groups.append(dimension.id)
                         spans.append(match.span())
                     break
+        home = self._home(metric_ids) if len(groups) > 1 else None
+        if home is not None:  # one name, several columns: the one nearest to the figure's own table, when only one is nearest
+            hops = self._hops(home)
+            tables = {d.id: d.table for d in self._catalogue.model.dimensions}
+            ranked = sorted((hops[tables[g]], g, s) for g, s in zip(groups, spans) if tables[g] in hops)
+            if ranked and len({span for _, _, span in ranked}) == 1 and (len(ranked) == 1 or ranked[0][0] < ranked[1][0]):
+                return (ranked[0][1],), [ranked[0][2]]
         if len(groups) > 1:
             return (), []
         return tuple(groups), spans
@@ -2012,6 +2052,9 @@ class AnswerEngine:
                     record = {_ADMIN_KEY: _ADMIN_PATH, **dict(built.decision.details)}
                 message = self._incomplete_text(dict(built.decision.details)) if built.decision.message_id == mg.MSG_INCOMPLETE \
                     else built.decision.message
+                for other in cat.metrics:  # an internal figure id is never shown: its readable name stands for it
+                    message = message and message.replace(other.metric_id, other.name or other.metric_id) \
+                        if other.built_by_app else message
                 raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=message,
                                    admin_record=record))
             builds.append((spec, built))
