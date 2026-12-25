@@ -1,0 +1,347 @@
+"""ai-wire W6: the AI loop connected to the app, driven by the scripted model of test_loop_control (control flow only, S8).
+UNTESTED when written (25 Dec 2026): run on GitHub.
+
+Every point of W1-W4: no model, switch off, AI leads through the engine's own exits and one record, a right taken away during
+thinking, a hidden name in a thought, the model dies in the middle, an update during a question, two users at once, the thinking
+settings read fresh, "Answer without AI", leaving the page, the loop's own question back with the ask-back buttons.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from autorag.app_main import Answers
+from autorag.engine import ai_path
+from autorag.engine import ai_reasons
+from autorag.engine import answer_loop as al
+from autorag.engine import policy_gate as pg
+from autorag.engine.config import ConfigService, get_message
+from autorag.engine.stop_errors import ModelAdapterError
+from autorag.tests.test_loop_control import _THOUGHT_MARK, Scripted, World, step
+from autorag.tests.test_loop_control import setUpModule, tearDownModule  # noqa: F401 - the same socket guard
+
+_QUESTION = "How many answered contacts on 2026-12-01?"
+_WAIT = float(ai_path.setting(ConfigService(), "wait_seconds"))
+
+
+def _answering() -> list[Any]:
+    return [step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}")]
+
+
+class Models:
+    """The model service seen by the runner: a tested adapter or none."""
+
+    def __init__(self, ready: bool = True) -> None:
+        self.adapter: Any = object() if ready else None
+
+    def answering_adapter(self) -> Any:
+        return self.adapter
+
+    def get_adapter(self) -> Any:
+        return self.adapter
+
+
+class Service:
+    """The real settings, plus a settings file path so that the admin's options file is read (as on the settings page)."""
+
+    def __init__(self, folder: Path, **options: Any) -> None:
+        self._real = ConfigService()
+        self.user_config_path = folder / "settings.yaml"
+        self.write(**options)
+
+    def write(self, **options: Any) -> None:
+        side = self.user_config_path.with_name(self.user_config_path.name + str(ai_path.setting(self._real, "options_file_suffix")))
+        side.write_text(yaml.safe_dump({f"ai.{k}": v for k, v in options.items()}), encoding="utf-8")
+
+    def engine_setting(self, section: str, key: str) -> Any:
+        return self._real.engine_setting(section, key)
+
+
+class Wire:
+    def __init__(self, case: unittest.TestCase, *steps: Any, ready: bool = True, hidden: tuple[str, ...] = (),
+                 **options: Any) -> None:
+        import tempfile
+
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        case.addCleanup(folder.cleanup)
+        self.world = World(case, hidden=hidden)
+        self.models = Models(ready)
+        self.service = Service(Path(folder.name), **options)
+        self.scripts: list[Scripted] = []
+        self.reasonings: list[str | None] = []
+        self.engines: list[Any] = []
+        self.tokens: list[Any] = []
+        self.steps = list(steps)
+
+        def model(proxy: Any, reasoning: str | None) -> Scripted:
+            self.reasonings.append(reasoning)
+            self.tokens.append(proxy._token)  # noqa: SLF001
+            script = Scripted(*self.steps)
+            self.scripts.append(script)
+            return script
+
+        def loop(engine: Any, script: Any, **more: Any) -> al.AnswerLoop:
+            self.engines.append(engine)
+            return al.AnswerLoop(engine, script, **more)
+
+        self.runner = ai_path.AiRunner(self.models, self.service, loop_model_factory=model, loop_factory=loop)
+
+    def ask(self, question: str = _QUESTION, principal: str = "ann", conversation: str = "c1", **more: Any) -> Any:
+        return self.world.engine.answer(question, principal, conversation_id=conversation, ai=self.runner, **more)
+
+    def kinds(self) -> list[str]:
+        return [e["kind"] for e in self.world.events()]
+
+
+def _note(why: str) -> str:
+    return get_message(why)
+
+
+class Switch(unittest.TestCase):
+    """W1: the switch and the ready model decide; the calculated path never depends on the model."""
+
+    def test_no_model_the_calculated_path_answers_and_says_why(self) -> None:
+        wire = Wire(self, *_answering(), ready=False)
+        out = wire.ask()
+        self.assertEqual(wire.scripts, [])
+        self.assertEqual(out.ai_steps, 0)
+        self.assertIn(_note(ai_reasons.WHY_NO_MODEL), out.note_texts)
+
+    def test_switch_off_no_model_call_and_no_line(self) -> None:
+        wire = Wire(self, *_answering(), answers_questions=False)
+        out = wire.ask()
+        self.assertEqual(wire.scripts, [])
+        self.assertFalse(any("AI" in note for note in out.note_texts))
+
+    def test_ai_leads_through_the_engine_exits_with_one_record(self) -> None:
+        wire = Wire(self, *_answering())
+        out = wire.ask()
+        self.assertIsNone(out.message_id)
+        self.assertGreater(out.ai_steps, 0)
+        self.assertIn("Answered contacts", out.text)
+        self.assertIsNotNone(out.handoff)  # the release record of the app compares this identity
+        self.assertIn(_THOUGHT_MARK, out.thoughts)
+        self.assertEqual(wire.kinds().count("answer_released"), 1)
+        events = [e for e in wire.world.events() if e["kind"] == "answer_released"]
+        self.assertTrue(events[-1].get("ai_led"))
+        self.assertNotIn(_THOUGHT_MARK, wire.world.raw_audit())
+        self.assertEqual(wire.world.cache_puts, [])
+
+    def test_a_loop_without_a_safe_answer_falls_back(self) -> None:
+        wire = Wire(self, step("finish", text="The number is 999."), step("finish", text="Still 999."))
+        out = wire.ask()
+        self.assertEqual(out.ai_steps, 0)
+        self.assertNotIn("999", out.text)
+        self.assertIn(_note(ai_reasons.WHY_NO_SAFE), out.note_texts)
+
+
+class Safety(unittest.TestCase):
+    """W2/W3: rights, hidden names, model failure, update."""
+
+    def test_right_taken_away_during_thinking_releases_no_ai_answer(self) -> None:
+        wire = Wire(self)
+
+        def revoke(_transcript: Any) -> dict[str, str]:
+            wire.world.policy.change(rules=tuple(r for r in wire.world.policy.state.rules if r.role != "analyst"))
+            return step("query", measure="ANSWERED", period="2026-12-01")
+
+        wire.steps = [revoke, step("finish", text="{r1.1}")]
+        out = wire.ask()
+        self.assertEqual(out.ai_steps, 0)
+        self.assertEqual(out.thoughts, "")
+        self.assertNotIn("Answered contacts were", out.text)
+        self.assertIsNotNone(out.message_id)  # the calculated path refuses as well: the right is gone
+
+    def test_a_hidden_name_in_a_thought_drops_the_thoughts_with_one_sentence(self) -> None:
+        wire = Wire(self, step("query", measure="ANSWERED", period="2026-12-01", thought="look at Zebra"),
+                    step("finish", text="{r1.1}", thought="done"), hidden=("Zebra",))
+        out = wire.ask()
+        self.assertGreater(out.ai_steps, 0)
+        self.assertEqual(out.thoughts, "")
+        self.assertEqual(out.thoughts_note, _note(ai_reasons.THOUGHTS_LEFT_OUT))
+        self.assertNotIn("Zebra", wire.world.raw_audit())
+
+    def test_the_model_dies_in_the_middle(self) -> None:
+        wire = Wire(self)
+
+        def die(_transcript: Any) -> dict[str, str]:
+            wire.models.adapter = None
+            raise ModelAdapterError("crashed")
+
+        wire.steps = [step("query", measure="ANSWERED", period="2026-12-01"), die]
+        out = wire.ask()
+        self.assertEqual(out.ai_steps, 0)
+        self.assertIn(_note(ai_reasons.WHY_FAILED), out.note_texts)
+        self.assertEqual(wire.kinds().count("answer_released") + wire.kinds().count("answer_refused"), 1)
+
+    def test_an_update_during_a_question_never_runs_a_loop_on_the_old_engine_later(self) -> None:
+        wire = Wire(self, *_answering())
+        answers = Answers(wire.world.engine, None, wire.world.gate, entrypoint=wire.world.entry, max_records=5)
+        answers.attach_ai(wire.runner)
+        second = World(self)
+
+        def swap(_transcript: Any) -> dict[str, str]:
+            answers.replace_engine(second.engine, second.entry)
+            return step("query", measure="ANSWERED", period="2026-12-01")
+
+        wire.steps = [swap, step("finish", text="{r1.1}")]
+        answers.ask("ann", "c1", _QUESTION)
+        wire.steps = _answering()
+        answers.ask("ann", "c1", _QUESTION)
+        self.assertIs(wire.engines[0], wire.world.engine)
+        self.assertIs(wire.engines[-1], second.engine)
+
+    def test_a_stored_ai_answer_is_dropped_when_the_rights_change(self) -> None:
+        wire = Wire(self, *_answering())
+        answers = Answers(wire.world.engine, None, wire.world.gate, entrypoint=wire.world.entry, max_records=5)
+        answers.attach_ai(wire.runner)
+        out = answers.ask("ann", "c1", _QUESTION)
+        self.assertGreater(out.ai_steps, 0)
+        self.assertTrue(answers.can_release("ann", out))
+        denied = pg.Rule("analyst", "src/obs/answered", pg.Effect.DENY)
+        wire.world.policy.change(rules=(*wire.world.policy.state.rules, denied), acl_epoch=wire.world.policy.state.acl_epoch + 1)
+        self.assertFalse(answers.can_release("ann", out))
+        self.assertFalse(answers.can_release("eve", out))  # never another user's page
+
+
+class Thinking(unittest.TestCase):
+    """W3: read fresh at every question; a user's own level only when allowed, never above the highest."""
+
+    def test_settings_are_read_fresh_for_each_question(self) -> None:
+        wire = Wire(self, *_answering(), thinking="fast")
+        wire.ask()
+        wire.service.write(thinking="deep")
+        wire.steps = _answering()
+        wire.ask()
+        self.assertEqual(wire.reasonings, [al.REASONING_OFF, None])
+
+    def test_a_user_choice_counts_only_when_allowed_and_never_above_the_highest(self) -> None:
+        wire = Wire(self, *_answering(), thinking="automatic")
+        wire.ask(thinking="deep")
+        wire.service.write(thinking="automatic", users_may_change=True, highest_level="automatic")
+        wire.steps = _answering()
+        wire.ask(thinking="deep")
+        wire.service.write(thinking="automatic", users_may_change=True, highest_level="deep")
+        wire.steps = _answering()
+        wire.ask(thinking="fast")
+        self.assertEqual(wire.reasonings, [al.REASONING_LOW, al.REASONING_LOW, al.REASONING_OFF])
+
+    def test_thoughts_hidden_by_the_admin(self) -> None:
+        wire = Wire(self, *_answering(), show_thoughts=False)
+        out = wire.ask()
+        self.assertEqual(out.thoughts, "")
+        self.assertEqual(out.thoughts_note, "")
+
+
+class Waiting(unittest.TestCase):
+    """W4: one question at a time, in order, with a limit; stop by "Answer without AI", leaving the page, sign-out."""
+
+    def _blocking(self, wire: Wire, started: threading.Event, go: threading.Event) -> None:
+        def hold(_transcript: Any) -> dict[str, str]:
+            started.set()
+            go.wait(_WAIT)
+            return step("query", measure="ANSWERED", period="2026-12-01")
+
+        wire.steps = [hold, step("finish", text="{r1.1}")]
+
+    def test_two_users_at_once_the_second_waits_its_turn(self) -> None:
+        wire = Wire(self)
+        started, go = threading.Event(), threading.Event()
+        self._blocking(wire, started, go)
+        results: dict[str, Any] = {}
+        first = threading.Thread(target=lambda: results.__setitem__("ann", wire.ask()))
+        first.start()
+        self.assertTrue(started.wait(_WAIT))
+        wire.steps = _answering()
+        second = threading.Thread(target=lambda: results.__setitem__("eve", wire.ask(principal="eve", conversation="c2")))
+        second.start()
+        time.sleep(_WAIT / 100)
+        self.assertEqual(len(wire.scripts), 1)  # the second question has not reached the model yet
+        go.set()
+        first.join(_WAIT)
+        second.join(_WAIT)
+        self.assertGreater(results["ann"].ai_steps, 0)
+        self.assertEqual(len(wire.scripts), 2)
+        self.assertNotIn(_THOUGHT_MARK, results["eve"].thoughts if results["eve"].ai_steps == 0 else "")
+
+    def test_more_waiting_than_the_limit_is_answered_without_ai(self) -> None:
+        wire = Wire(self, queue_limit=0)
+        started, go = threading.Event(), threading.Event()
+        self._blocking(wire, started, go)
+        first = threading.Thread(target=wire.ask)
+        first.start()
+        self.assertTrue(started.wait(_WAIT))
+        out = wire.ask(principal="eve", conversation="c2")
+        go.set()
+        first.join(_WAIT)
+        self.assertEqual(out.ai_steps, 0)
+        self.assertIn(_note(ai_reasons.WHY_BUSY), out.note_texts)
+
+    def test_answer_without_ai_gives_the_calculated_answer_to_the_same_question(self) -> None:
+        wire = Wire(self)
+        started, go = threading.Event(), threading.Event()
+        self._blocking(wire, started, go)
+        results: list[Any] = []
+        worker = threading.Thread(target=lambda: results.append(wire.ask()))
+        worker.start()
+        self.assertTrue(started.wait(_WAIT))
+        self.assertEqual(wire.runner.cancel("ann", ai_reasons.WHY_WITHOUT), 1)
+        go.set()
+        worker.join(_WAIT)
+        self.assertEqual(results[0].ai_steps, 0)
+        self.assertIn(_note(ai_reasons.WHY_WITHOUT), results[0].note_texts)
+        self.assertTrue(wire.tokens[0].is_cancelled())
+
+    def test_leaving_the_page_shows_and_keeps_nothing(self) -> None:
+        wire = Wire(self)
+        started, go = threading.Event(), threading.Event()
+        self._blocking(wire, started, go)
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                wire.ask()
+            except BaseException as error:  # noqa: BLE001 - recorded for the assertion
+                errors.append(error)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.assertTrue(started.wait(_WAIT))
+        wire.runner.cancel("ann")
+        go.set()
+        worker.join(_WAIT)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], ai_path.AiStopped)
+        self.assertNotIn("answer_released", wire.kinds())
+
+    def test_another_users_cancel_does_not_stop_mine(self) -> None:
+        wire = Wire(self, *_answering())
+        self.assertEqual(wire.runner.cancel("eve"), 0)
+        self.assertGreater(wire.ask().ai_steps, 0)
+
+
+class AskBack(unittest.TestCase):
+    """W2: the loop's own question back uses the ask-back buttons; ask back never asks as well."""
+
+    def test_the_loop_asks_with_buttons_and_the_choice_continues_the_question(self) -> None:
+        wire = Wire(self, step("ask", about="measure"))
+        asked = wire.ask("How did we do?")
+        self.assertGreater(asked.ai_steps, 0)
+        values = [choice.value for choice in asked.choices]
+        self.assertIn("Answered contacts", values)
+        self.assertEqual(len(asked.choices), len(set(values)))
+        wire.steps = [step("query", measure="ANSWERED", period="yesterday"), step("finish", text="{r1.1}")]
+        answered = wire.ask("Answered contacts")
+        self.assertEqual(wire.scripts[-1].transcripts[0][0]["question"], "How did we do?")
+        self.assertTrue(any("clarification" in item for item in wire.scripts[-1].transcripts[0]))
+        self.assertGreater(answered.ai_steps, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
