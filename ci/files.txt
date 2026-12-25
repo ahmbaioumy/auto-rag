@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-understand1 (from result-target bb70b14cb4ab9fddc69ae6a158aab04d14b4e33e)
+ALL

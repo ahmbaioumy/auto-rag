@@ -1,0 +1,45 @@
+# Settings of the measurement program (scripts/understand). Not part of the app. Every operating value is here (OWN-27).
+settings:
+  data_folder: {name: Downloaded databases folder, default: understand-data, recommended: understand-data, range: writable folder, topic: locations}
+  output_folder: {name: Results folder, default: understand-output, recommended: understand-output, range: writable folder, topic: locations}
+  host: {name: Model server address, default: 127.0.0.1, recommended: 127.0.0.1, range: loopback only, topic: model_server}
+  port: {name: Model server port, default: 8177, recommended: 8177, range: 1024 to 65535, topic: model_server}
+  context_tokens: {name: Context size, default: 8192, recommended: 8192, range: 2048 to 32768, topic: model_server}
+  threads: {name: CPU threads of the model, default: 4, recommended: 4, range: 1 to 64, topic: model_server}
+  start_timeout_seconds: {name: Model start timeout, default: 600, recommended: 600, range: 60 to 1800, topic: model_server}
+  start_poll_seconds: {name: Model start poll interval, default: 2, recommended: 2, range: 1 to 30, topic: model_server}
+  call_timeout_seconds: {name: One question timeout, default: 600, recommended: 600, range: 30 to 1800, topic: model_server}
+  temperature: {name: Temperature, default: 0, recommended: 0, range: 0 to 1, topic: model_call}
+  seed: {name: Random seed, default: 1, recommended: 1, range: whole number, topic: model_call}
+  answer_tokens: {name: Longest form, default: 400, recommended: 400, range: 100 to 2000, topic: model_call}
+  think_tokens: {name: Short thinking budget, default: 256, recommended: 256, range: 64 to 2048, topic: model_call}
+  cold_calls: {name: Calls repeated without prompt cache, default: 3, recommended: 3, range: 1 to 20, topic: model_call}
+  year_first: {name: First year in the form, default: 1995, recommended: 1995, range: 1900 to 2100, topic: form}
+  year_last: {name: Last year in the form, default: 2030, recommended: 2030, range: 1900 to 2100, topic: form}
+  most_filters: {name: Most filters in one form, default: 3, recommended: 3, range: 1 to 10, topic: form}
+  most_splits: {name: Most splits in one form, default: 2, recommended: 2, range: 1 to 5, topic: form}
+  most_unknown: {name: Most unknown words in one form, default: 6, recommended: 6, range: 1 to 20, topic: form}
+  value_length: {name: Longest filter value, default: 60, recommended: 60, range: 10 to 200, topic: form}
+  top_most: {name: Largest top number, default: 100, recommended: 100, range: 1 to 1000, topic: form}
+  suggestions: {name: Suggestions of the meaning way, default: 3, recommended: 3, range: 1 to 10, topic: meaning}
+llama:
+  tag: b13269
+  zip_url: https://github.com/ggml-org/llama.cpp/releases/download/b13269/llama-b13269-bin-win-cpu-x64.zip
+  zip_sha256: a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a
+# Models. Licences read on the publisher's model page (cardData.license); every file is checked by SHA-256.
+models:
+  qwen25-05b: {size: about 0.5B, licence: Apache-2.0, repo: Qwen/Qwen2.5-0.5B-Instruct-GGUF, revision: 9217f5db79a29953eb74d5343926648285ec7e67, file: qwen2.5-0.5b-instruct-q4_k_m.gguf, sha256: 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db, thinking: false}
+  qwen25-15b: {size: 1.5B, licence: Apache-2.0, repo: Qwen/Qwen2.5-1.5B-Instruct-GGUF, revision: 91cad51170dc346986eccefdc2dd33a9da36ead9, file: qwen2.5-1.5b-instruct-q4_k_m.gguf, sha256: 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e, thinking: false}
+  qwen3-4b: {size: 4B, licence: Apache-2.0, repo: Qwen/Qwen3-4B-GGUF, revision: bc640142c66e1fdd12af0bd68f40445458f3869b, file: Qwen3-4B-Q4_K_M.gguf, sha256: 7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5, thinking: true}
+embeddings:
+  minilm: {licence: Apache-2.0, repo: sentence-transformers/all-MiniLM-L6-v2, revision: 1110a243fdf4706b3f48f1d95db1a4f5529b4d41, dimension: 384, files: {onnx/model.onnx: 6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452, tokenizer.json: be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037}}
+# Second question set: three databases of the public BIRD benchmark (same addresses and SHA-256 as the any-data tests).
+bird:
+  url: https://bird-bench.oss-cn-beijing.aliyuncs.com/dev.zip
+  licence: CC BY-SA 4.0
+  zip_sha256: cdd6d19faeb45a23970b98d3ef6c40a87987c95459c2cf12076897a60cf5a630
+  inner: dev_20240627/dev_databases.zip
+  databases:
+    california_schools: 986817d793479801ed55133e55aa27e335422c0cd3866b54a3d6317b7c5f09c1
+    debit_card_specializing: b3d149ad05746dbbe5116e229e17e18f09c39db43cf117d9ef3441753608b691
+    european_football_2: e4d361dbeec6591a4b315877c0c481da05c8ff5a3d389b34d6e17b6f15bee4e0
