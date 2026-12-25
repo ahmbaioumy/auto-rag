@@ -297,6 +297,14 @@ class TotalOverALink(unittest.TestCase):
             self.assertEqual(Decimal(found.group(1).replace(",", "")), Decimal(total))
 
 
+    def test_total_for_a_member_over_a_link(self) -> None:
+        world, auth = _ready(self)
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin")
+        out = world.engine(auth).answer("What is the total amount in orders for West?", "ann")
+        self.assertEqual(_number(self, out), world.sql(
+            "SELECT SUM(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.region = 'West'"))
+
+
 class Types(unittest.TestCase):
     """G8: timestamp, datetimeoffset and SQLite's usual date names are dates (answer_model.time_types)."""
 
