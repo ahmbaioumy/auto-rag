@@ -57,6 +57,20 @@ def _own(item: dict) -> str:
     return str([value for _, value, _ in item["expected"]]) if item["class"] != "refuse" else "no figure may be shown"
 
 
+def _model_records(ab: ModuleType, root: Path, svc: ConfigService, out: Path) -> None:
+    """What the app wrote about its model calls (ids, counts and reasons only) and the model server's own log."""
+    audit = root / str(svc.load().get("logging.folder")) / str(svc.engine_setting("app_main", "audit_file"))
+    with contextlib.closing(sqlite3.connect(audit)) as conn:
+        rows = conn.execute("SELECT event_type, rule_id, details_json FROM audit_events WHERE event_type LIKE 'model%' "
+                            "OR event_type LIKE 'result_discarded%' ORDER BY id").fetchall()
+    for kind, rule, details in rows:
+        ab.say(f"MODEL-RECORD {kind} {rule} {str(details)[:200]}")
+    log = root / str(svc.engine_setting("app_model", "log_file_name"))
+    if log.exists():
+        (out / "model-server.log").write_text(ab.rs.redact(log.read_text(encoding="utf-8", errors="replace")[-60000:]),
+                                              encoding="utf-8")
+
+
 def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dict], out: Path, work: Path, switch: Path) -> None:
     """`ab`: the running askback_real module (its checks and lines are the run's result)."""
     demo, rs = ab.demo, ab.rs
@@ -77,6 +91,7 @@ def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dic
     off: dict[str, tuple[dict, str]] = {}
     for item in items:
         got = ab.put(user, url, item["text"])
+        got.update(demo.saved_views(user, url))  # a date note is checked on every view
         verdict = _judged(item, got)
         off[item["label"]] = (got, verdict)
         ab.check(verdict != "WRONG", f"OFF {item['label']} {verdict} {got.get('seconds')} s | {got['shown'][:250]}")
@@ -96,8 +111,9 @@ def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dic
         card = user.locator("#answer article").last.text_content() or ""
         how = "with AI" if _WITH_AI in card else "without AI" if _WITHOUT_AI in card else "no line"
         led += how == "with AI"
-        verdict = _judged(item, got)
         demo.picture_of(user, out / f"ai-{label}.png")
+        got.update(demo.saved_views(user, url))
+        verdict = _judged(item, got)
         before, before_verdict = off[label]
         ab.check(verdict != "WRONG", f"ON  {label} {verdict} {got.get('seconds')} s answered {how} | {got['shown'][:250]}")
         same_numbers = numbers(before.get("text", "")) == numbers(got.get("text", ""))
@@ -108,3 +124,4 @@ def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dic
             ab.say(f"DIFF {label} on:  {got['shown'][:250]}")
     ab.say(f"AI asked {asked_on} of {len(items)} questions with the switch On; answered with AI: {led}")
     switch.unlink()
+    _model_records(ab, app_main.app_root(svc), svc, out)

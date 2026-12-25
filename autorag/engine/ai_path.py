@@ -16,6 +16,7 @@ No operating value stands in this file: settings are in ui/settings.proposal.yam
 from __future__ import annotations
 
 import collections
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -46,6 +47,8 @@ def _proposal() -> dict[str, Any]:
     loaded = yaml.safe_load(_SETTINGS_FILE.read_text(encoding="utf-8")) or {}
     return loaded if isinstance(loaded, dict) else {}
 
+
+_LOG = logging.getLogger(__name__)
 
 def setting(service: Any, key: str) -> Any:
     """`ai.<key>`: the engine settings first, else the default of ui/settings.proposal.yaml (read fresh every time). A value of
@@ -259,6 +262,8 @@ class AiRunner:
             if result.clarification_choices:
                 self._keep_pending(principal_id, conversation_id, original, result.clarification_choices)
             elif result.answer.message_id:
+                # ids and counts only: why the AI's own answer was not used
+                _LOG.info("%s=%s steps=%s", WHY_NO_SAFE, result.answer.message_id, result.steps)
                 return None, WHY_NO_SAFE
             return AiOutcome(result, result.thoughts, result.thoughts_left_out, level, self.model_state()[1]), ""
         finally:
