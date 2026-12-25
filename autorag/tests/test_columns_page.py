@@ -5,10 +5,13 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+from autorag import app_main
+from autorag.engine import app_sources
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
+from autorag.engine.egress_guard import EgressGuard
 from autorag.tests import test_app3_rights as tr
-from autorag.tests.test_app6_integrated import _AMOUNT_Q, _PACK, _numbers
+from autorag.tests.test_app6_integrated import _AMOUNT_Q, _PACK, _App, _numbers
 from autorag.tests.test_app8_admin_users import _HOST, _POST, AdminWorld
 from autorag.ui import server as web
 
@@ -59,6 +62,32 @@ class ConfirmDataPage(unittest.TestCase):
     def test_a_user_who_is_no_administrator_is_refused(self) -> None:
         result = self._post(self.world.signed_in("ann"), "/admin/data/recommended")
         self.assertEqual(result.status_code, 403)
+
+
+class AForeignDatabaseBesideAPack(unittest.TestCase):
+    """A pack is named in the settings but not assigned to this database: the app's own parts show nothing of it."""
+
+    def test_no_name_of_the_pack_appears(self) -> None:
+        app = _App(self)
+        app.svc.save({"knowledge": {"active_domain_pack": "app6_integrated"}})
+        app.cfg = app.svc.load()
+        app.pack = dict(app_sources.assigned_pack(app.cfg, app.svc, _PACK))
+        self.assertEqual(app.pack, {})
+        app.build()
+        gate = app.parts()[0]
+        egress = EgressGuard.from_config(app.cfg, config_service=app.svc, audit_db_path=app.root / "audit.sqlite",
+                                         last_block_path=app.root / "egress_block.json")
+        engine, _entry, admin = app_main.build_source_components(app.source, store=app.store, config=app.cfg,
+                                                                 config_service=app.svc, pack=_PACK, egress=egress,
+                                                                 audit=app.audit, gate=gate, auth=app.auth)
+        catalogue = engine._catalogue_for(app.store.active_generation())  # noqa: SLF001
+        pack_ids = {k["id"] for k in _PACK["kpis"]}
+        self.assertFalse(pack_ids & {m.metric_id for m in catalogue.metrics})
+        self.assertEqual(admin.columns("ada")["pack_dropped"], False)
+        for question in ("What can you tell me?", "What is cross sales?", "What is the zorbe?"):
+            out = engine.answer(question, "ann")
+            said = " ".join([out.text or "", out.message or "", *(c.label for c in out.choices), *out.note_texts])
+            self.assertNotIn("cross sales", said.replace(question, "").casefold(), (question, said))
 
 
 class BreakdownLooks(unittest.TestCase):
