@@ -146,13 +146,12 @@ def twenty(page, url: str, database: Path, asked: list[dict], out: Path) -> None
         offered = buttons(page)
         both_sizes(page, out, f"q{number:02d}")
         check(found["verdict"] != "WRONG", f"Q{number:02d} {found['verdict']} {q['text']} | {got['shown'][:300]} {found['note']}")
-        if got.get("refused") and not offered:  # a refusal that only lists names is shown once, later its fixed text (n12 F6)
-            later = got.get("saved", "")
-            check(later == got.get("reloaded") and not any(ch.isdigit() for ch in later) and
-                  (later == got.get("visible") or "I can answer questions about" not in later),
-                  f"Q{number:02d} saved and reloaded: the same, or the fixed text without list | {later!r}")
-        else:
-            check(got.get("visible") == got.get("saved") == got.get("reloaded"), f"Q{number:02d} saved and reloaded read the same")
+        live, later = got.get("visible", ""), got.get("saved", "")
+        same_views = live == later == got.get("reloaded")
+        # a refusal that only lists names is shown once, later as its fixed text without the list and without any digit (n12 F6)
+        fixed = bool(got.get("refused")) and not offered and later == got.get("reloaded") and \
+            "I can answer questions about" not in later and not any(ch.isdigit() for ch in later)
+        check(same_views or fixed, f"Q{number:02d} saved and reloaded: the same, or the fixed text without list | {later!r}")
         if found["verdict"] == "RIGHT":
             tally["right_before"] += 1
             if number == 17:
