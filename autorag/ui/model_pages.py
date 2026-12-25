@@ -51,8 +51,10 @@ async def model_body(ctx: AdminContext, request: Request) -> str:
             _t(ctx, fits_keys[item["fits"]])))
     if not entries:
         entries.append("<li>{}</li>".format(_t(ctx, "UI-ADMIN-MODEL-NO-FILES", folder=snapshot["model_folder_name"])))
-    options = "".join('<option value="{}">{}</option>'.format(_escape(item["name"]), _escape(item["name"]))
-                      for item in snapshot["files"])
+    in_use = Path(str(selected.get("model_file") or "")).name  # the list starts at the model in use, not at the first file
+    options = "".join('<option value="{}"{}>{}</option>'.format(
+        _escape(item["name"]), " selected" if item["name"] == in_use else "", _escape(item["name"]))
+        for item in snapshot["files"])
     csrf = _escape(request.cookies.get("csrf", ""))
     if company:
         source = ('<label>{}</label><select name="source"><option value="local">{}</option>'

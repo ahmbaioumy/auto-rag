@@ -213,6 +213,9 @@ class AppModelTests(unittest.TestCase):
             with unittest.mock.patch.object(Path, "stat", return_value=mock.Mock(st_size=100)):
                 self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
         server.assert_not_called()
+        seen = service.snapshot()
+        self.assertEqual(seen["reason_id"], "UI-ADMIN-MODEL-MEMORY-LOW")
+        self.assertEqual(seen["reason_values"], {"required": 164, "available": 100})
 
     def test_process_crash_restarts_only_within_configured_limit(self):
         import threading
@@ -257,6 +260,48 @@ class AppModelTests(unittest.TestCase):
         self.assertEqual(service.snapshot()["state"], "failed")
         self.assertIsNone(service.get_adapter())
         service.stop()
+
+
+class LoadingServerTests(unittest.TestCase):
+    def test_health_503_means_still_loading_and_is_not_an_error(self):
+        import hashlib
+        import tempfile
+
+        import httpx
+
+        from autorag.engine import model_adapter as ma
+
+        answers = [503, 503, 200]
+
+        class Client:
+            def __init__(self, **_kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def get(self, _url):
+                return httpx.Response(answers.pop(0))
+
+        with tempfile.TemporaryDirectory() as folder:
+            exe, model = Path(folder) / "server.exe", Path(folder) / "model.gguf"
+            exe.write_bytes(b"exe")
+            model.write_bytes(b"model")
+            child = mock.Mock(stdout=None, _handle=0, **{"poll.return_value": None})
+            server = ma.LlamaServerProcess(
+                llama_exe=exe, expected_llama_sha256=hashlib.sha256(b"exe").hexdigest(), gguf_path=model,
+                expected_gguf_sha256=hashlib.sha256(b"model").hexdigest(), host="127.0.0.1", ctx_size=64, threads=1,
+                cors_origins="localhost", health_timeout_sec=5, health_poll_sec=0.01, shutdown_timeout_sec=1,
+                kill_wait_sec=1, log_path=Path(folder) / "server.log")
+            with mock.patch.object(ma.subprocess, "Popen", return_value=child), \
+                    mock.patch.object(ma, "assign_job_object", return_value=0), \
+                    mock.patch.object(ma.httpx, "Client", Client):
+                self.assertTrue(server.start().startswith("http://127.0.0.1:"))
+                self.assertEqual(answers, [])
+                server.stop()
 
 
 class BoundedModelLogTests(unittest.TestCase):

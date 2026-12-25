@@ -45,6 +45,7 @@ class ModelPageTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn("model.gguf", page.text)
         self.assertIn(html.escape("Fits into this PC's available memory: yes"), page.text)
+        self.assertIn('value="model.gguf" selected', page.text)
         self.assertIn("Thinking before answering", page.text)
         self.assertNotIn('href="/admin/settings', page.text)  # no settings page in this app: named, not linked
         self.assertNotIn('name="api_key"', page.text)  # company server locked: no form for it
@@ -71,7 +72,7 @@ class _ModelService:
         self.calls = 0
 
     def snapshot(self):
-        return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local"},
+        return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local", "model_file": "model.gguf"},
                 "files": ({"name": "model.gguf", "size": 1024, "fits": "yes"},),
                 "free_memory": 4096, "model_folder_name": "models"}
 
