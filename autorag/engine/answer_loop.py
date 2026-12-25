@@ -433,6 +433,11 @@ class AnswerLoop:
         repair_available = bounce_available = reminder_available = True
         ask_available = clarification is None
         steps = 0
+        # a forecast: a time ahead, no past time named, and a measure of the app: the true reason at once, no choice of periods
+        if (clarification is None and box._future_expression(question.casefold(), self._visible_names(box))  # noqa: SLF001
+                and not av._days(question) and not self._asked_periods(question, box)  # noqa: SLF001
+                and not self._ask_choices(box, "measure", question, None)[1]):
+            return self._future_refusal(question, box), 0, [], None
         limits = StepLimits.from_config(self.e._config)  # noqa: SLF001
         names = [t for t in box.tools if t != _SEARCH or box.has_documents()] + [ASK, FINISH]
         schema = step_schema(names, limits.max_thought_chars)
@@ -510,20 +515,13 @@ class AnswerLoop:
                     continue
             if tool == ASK:
                 self._progress(_loop_text("LOOP-PROGRESS-CHOICE"))
-                visible_names = [self.e._clean(metric.name or metric.metric_id) for metric in box.cat.metrics
-                                 if box._visible(metric)]  # noqa: SLF001
-                visible_names.extend(self.e._clean(d.id) for d in box.cat.model.dimensions
-                                     if self.e._clean(d.id) == d.id)  # noqa: SLF001
-                visible_names.extend(alias for dimension in box.cat.model.dimensions
-                                     for alias in box.cat.dimension_aliases.get(dimension.id, ())
-                                     if self.e._clean(alias) == alias)  # noqa: SLF001
-                visible_names.extend(member for _, member in box.s.members)
-                if args["about"] == "period" and box._future_expression(question.casefold(), visible_names):  # noqa: SLF001
+                if args["about"] == "period" and box._future_expression(question.casefold(), self._visible_names(box)):  # noqa: SLF001
                     return self._future_refusal(question, box), steps, thoughts, None
                 if not ask_available:
                     return self._table(box), steps, thoughts, None
                 matched, fallback = self._ask_choices(box, args["about"], question, settings.clarification_choices_max)
-                resolved = self._ask_resolved(box, args["about"], question, matched, fallback)
+                resolved = self._ask_resolved(box, args["about"], question, matched, fallback,
+                                             bool(self._asked_periods(question, box)))
                 if resolved:
                     if not bounce_available:
                         return self._table(box), steps, thoughts, None
@@ -626,8 +624,9 @@ class AnswerLoop:
         return unique, fallback
 
     @staticmethod
-    def _ask_resolved(box: lt.Toolbox, about: str, question: str, choices: Sequence[str], fallback: bool) -> str:
-        if about == "period" and (language.phrase_spans(question, choices) or av._days(question)):  # noqa: SLF001
+    def _ask_resolved(box: lt.Toolbox, about: str, question: str, choices: Sequence[str], fallback: bool,
+                      written_period: bool = False) -> str:
+        if about == "period" and (written_period or language.phrase_spans(question, choices) or av._days(question)):  # noqa: SLF001
             return _loop_text("LOOP-ASK-RESOLVED-PERIOD")
         if about == "measure" and not fallback and len(choices) == 1:
             return choices[0]
@@ -645,6 +644,15 @@ class AnswerLoop:
             if language.phrase_spans(question, scope_words) and dimensions:
                 return _loop_text("LOOP-ASK-RESOLVED-ALL")
         return ""
+
+    def _visible_names(self, box: lt.Toolbox) -> list[str]:
+        """Names this user may see: a time word inside one of them is not a time."""
+        names = [self.e._clean(metric.name or metric.metric_id) for metric in box.cat.metrics if box._visible(metric)]  # noqa: SLF001
+        names.extend(d.id for d in box.cat.model.dimensions if self.e._clean(d.id) == d.id)  # noqa: SLF001
+        names.extend(alias for dimension in box.cat.model.dimensions for alias in box.cat.dimension_aliases.get(dimension.id, ())
+                     if self.e._clean(alias) == alias)  # noqa: SLF001
+        names.extend(member for _, member in box.s.members)
+        return names
 
     def _future_refusal(self, question: str, box: lt.Toolbox) -> ae.Answer:
         choices, fallback = self._ask_choices(box, "measure", question, None)
@@ -948,7 +956,9 @@ class AnswerLoop:
                                     and any(row.measure_id == cell.measure_id and row.period == cell.period for row in rows))
                     if not rows:
                         raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
-                    lines.append(_loop_text("LOOP-BLOCK-TABLE-HEADER").format(group=self._group_label(rows[0], box)))
+                    common = tuple(pair for pair in rows[0].filters if all(pair in row.filters for row in rows))
+                    lines.append(_loop_text("LOOP-BLOCK-TABLE-HEADER").format(
+                        group=self._group_label(replace(rows[0], filters=common), box)))
                     lines.extend(self._render_cell(cell, box) for cell in rows)
                     used.extend(rows)
                     table_results.add(group)

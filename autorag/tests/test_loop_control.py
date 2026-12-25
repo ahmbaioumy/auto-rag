@@ -1655,6 +1655,46 @@ class AskedPeriodTests(unittest.TestCase):
         self.assertIn("Only rows allowed by your access rules are included.", answer.text)
 
 
+class RightAnswerTests(unittest.TestCase):
+    """loopspeed T0: the items of the order, letter by letter."""
+
+    def test_a_forecast_gets_the_true_reason_without_a_call_of_the_model(self) -> None:
+        for question in ("How many answered contacts will there be next month?", "How many answered contacts next quarter?",
+                         "Answered contacts for the next 3 months?", "How many answered contacts will we get next year?",
+                         "How many answered contacts tomorrow?"):
+            with self.subTest(question=question):
+                model = Scripted(step("ask", about="period"))
+                result = World(self).run(model, question=question)
+                self.assertIn("cannot predict", result.answer.text)
+                self.assertEqual((model.transcripts, result.clarification_choices), ([], ()))
+
+    def test_a_question_with_a_past_date_still_goes_to_the_model(self) -> None:
+        model = Scripted(step("query", measure="ANSWERED", period="2026-12-01"),
+                         step("finish", blocks=[{"type": "figure", "ref": "r1.1"}]))
+        answer = World(self).run(model, question="How many answered contacts on 1 December 2026 and next month?").answer
+        self.assertIn("14 contacts", answer.text)
+
+    def test_a_date_written_in_words_is_not_asked_again(self) -> None:
+        model = Scripted(step("ask", about="period"), step("query", measure="ANSWERED", period="2026-12-01"),
+                         step("finish", blocks=[{"type": "figure", "ref": "r1.1"}]))
+        result = World(self).run(model, question="How many answered contacts on 1 December 2026?")
+        self.assertEqual(result.clarification_choices, ())
+        self.assertIn("14 contacts", result.answer.text)
+
+    def test_a_table_over_several_groups_is_not_headed_by_one_of_them(self) -> None:
+        answer = World(self).run(Scripted(step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-02"),
+                                          step("finish", blocks=[{"type": "table", "result": "r1"}])),
+                                 question="List the answered contacts per site for 2 December 2026.").answer
+        self.assertIn("Results for all data:", answer.text)
+        self.assertNotIn("Results for site", answer.text)
+        answer = World(self).run(Scripted(
+            step("trend", measure="ANSWERED", period="2026-12-01..2026-12-02", unit="day",
+                 filters=[{"dimension": "site", "member": "East"}]),
+            step("finish", blocks=[{"type": "table", "result": "r1"}])),
+            question="Show answered contacts for East per day from 1 to 2 December 2026.").answer
+        self.assertIn("Results for site East:", answer.text)
+
+
 class PeriodTests(unittest.TestCase):
     def p(self, raw: str) -> lt.Period:
         return lt.resolve_period(raw, _TODAY, 0)

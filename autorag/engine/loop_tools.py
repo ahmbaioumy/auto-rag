@@ -561,9 +561,11 @@ class Toolbox:
         strings = loop_string_values.load()
         words = language.load()
         text = language.mask_phrases(raw, known_names)
-        prefix = str(strings["LOOP-FUTURE-PREFIX"])
-        phrases = tuple(f"{prefix} {unit}" for units in words.time_units.values() for unit in units)
-        return bool(language.phrase_spans(text, phrases))
+        units = {unit for spellings in words.time_units.values() for unit in spellings}
+        units |= {form for unit in words.relative_units for form in (unit, f"{unit}s")}  # month, quarter, year
+        ahead = re.compile(rf"\b{re.escape(str(strings['LOOP-FUTURE-PREFIX']))}\s+(?:\d+\s+)?(?:{words.alternatives(units)})\b",
+                           re.IGNORECASE)
+        return bool(ahead.search(text) or language.phrase_spans(text, (str(strings["LOOP-FUTURE-DAY"]),)))
 
     def _latest_period(self, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...], unit: str) -> Period:
         """Small adapter for the num-build latest-period seam; reuse the certified metric plan's joins and predicates."""
