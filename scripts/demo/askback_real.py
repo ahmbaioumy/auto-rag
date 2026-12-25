@@ -106,7 +106,7 @@ def click(page, value: str) -> dict:
     turns = page.locator("#answer article").count()
     with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=120000):
         page.locator("#answer article").last.locator(f'.choices button[value="{value}"]').click()
-    page.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=turns, timeout=30000)
+    page.locator("#answer article").nth(turns).wait_for(timeout=30000)  # the page's policy forbids wait_for_function
     return demo.read_card(page, {"error": False, "seconds": "-"})
 
 
