@@ -81,14 +81,13 @@ class _Vocabulary:
     def __init__(self, ask: "AskBack", question: str, principal_id: str) -> None:
         e = ask.engine
         cat = e._catalogue  # noqa: SLF001
-        self.labels = e._visible_measure_names(principal_id, question)  # noqa: SLF001 - rights and visible rows checked
-        by_label = {e._clean(s.name or s.metric_id): s for s in cat.metrics}  # noqa: SLF001
-        self.specs = tuple(by_label[label] for label in self.labels if label in by_label)
-        self.hidden_aliases = {alias.casefold() for s in cat.metrics if s not in self.specs for alias in (*s.aliases, s.name or "")}
+        self.specs = e._visible_measures(principal_id, question)  # noqa: SLF001 - rights and visible rows checked
+        self.hidden_aliases = {alias.casefold() for s in cat.metrics if s not in self.specs
+                               for alias in (*s.aliases, *s.shared_aliases, s.name or "")}
         self.members = ask._members(principal_id) if self.specs else ()  # noqa: SLF001 - nothing to read without a measure
         self.entries: list[_Entry] = []
         for spec in self.specs:
-            for alias in spec.aliases:
+            for alias in (*spec.aliases, *spec.shared_aliases):
                 self._add(alias, "measure")
         dimensions = {dim for dim, _ in self.members}
         self.group_words: list[str] = []
@@ -199,14 +198,16 @@ class AskBack:
         if confirmed:
             out = self._day_warned(state.asked, question, principal_id, out)
             out = self._noted(out, "confirmed", (("question", e._clean(question)),), NOTE_CONFIRMED)  # noqa: SLF001
+        if out.message_id == ae_ids().MSG_SHARED_NAME:  # one name, several figures: the engine gave no number
+            shared = self._shared_reply(question, question, principal_id, state, out)
+            if shared is not None:
+                return shared, call, {**audit, "asked_back": True}
+            state.in_row = 0
+            return out, call, audit
         text_instead = None
         if out.message_id is None and self._maybe_mistyped(question, out):  # a document quote for a mistyped figure name
             text_instead, out = out, self._list_reply(principal_id, question)
         if out.message_id is None:
-            shared = None if confirmed else self._shared_alias(question, principal_id, state, out)
-            if shared is not None:
-                state.asked, state.in_row = question, state.in_row + 1
-                return shared, call, {**audit, "asked_back": True}
             state.in_row = 0
             return self._year_note(question, out), call, audit
         if state.in_row >= int(self._set("ask_back_max_in_row")):  # enough questions back: what can be asked
@@ -226,6 +227,15 @@ class AskBack:
         if corrected is not None:  # an obvious typing mistake: answered at once, and said
             second, second_call = run(corrected)
             fix = fixes[0]
+            if second.message_id == ae_ids().MSG_SHARED_NAME:  # the correction leads to a name of several figures: asked
+                typed, read = e._clean(fix.phrase), e._clean(fix.read)  # noqa: SLF001
+                second = self._noted(second, "read_as", (("typed", typed), ("read", read)), NOTE_READ_AS)
+                audit.update(original=e._clean(question), reading=e._clean(corrected))  # noqa: SLF001
+                shared = self._shared_reply(corrected, question, principal_id, state, second)
+                if shared is not None:
+                    return shared, second_call, {**audit, "asked_back": True}
+                state.in_row = 0
+                return second, second_call, audit
             if second.message_id not in (ae_ids().MSG_UNKNOWN_WORD, ae_ids().MSG_NOTHING_FOUND, av.MSG_REFUSED):
                 typed, read = e._clean(fix.phrase), e._clean(fix.read)  # noqa: SLF001
                 second = self._noted(second, "read_as", (("typed", typed), ("read", read)), NOTE_READ_AS)
@@ -350,6 +360,7 @@ class AskBack:
             route = e._route(question, ())  # noqa: SLF001
             if e._definition_request(question, route) or e._unassigned_second_measure(question, route) or not route.metrics:  # noqa: SLF001
                 return None
+            e._shared_name_check(route, question, principal_id)  # noqa: SLF001
             call.members = self._members(principal_id) if e._catalogue.member_reader else tuple(e._catalogue.members)  # noqa: SLF001
             e._measure_rights(route, question, principal_id)  # noqa: SLF001
             period, filters, _ = e._stated(question, route, None, (), False, call)  # noqa: SLF001
@@ -443,8 +454,10 @@ class AskBack:
 
     def _alias(self, spec: Any, vocabulary: _Vocabulary) -> str | None:
         """A name of this measure that no other visible measure carries (the measure's own name first)."""
-        others = {a.casefold() for s in vocabulary.specs if s is not spec for a in s.aliases}
-        names = [a for a in ((spec.name,) if spec.name in spec.aliases else ()) + tuple(spec.aliases) if a]
+        others = {a.casefold() for s in vocabulary.specs if s is not spec for a in (*s.aliases, *s.shared_aliases, s.name or "")}
+        ids = {spec.metric_id.casefold(), spec.metric_id.replace("_", " ").casefold()}  # the technical id is offered last
+        names = [a for a in ((spec.name,) if spec.name in spec.aliases else ())
+                 + tuple(sorted(spec.aliases, key=lambda a: a.casefold() in ids)) if a]
         return next((a for a in names if a.casefold() not in others), None)
 
     def _offer(self, principal_id: str, vocabulary: _Vocabulary, specs: Sequence[Any], period: Any,
@@ -599,6 +612,10 @@ class AskBack:
         fixes: list[_Fix] = []
 
         def offer(text: str, periods_apart: bool = False, why: bool = False) -> None:
+            shared = self._shared_offers(text, principal_id, vocabulary, why=why)
+            if shared is not None:
+                offers.extend(o for o in shared if o.question not in {x.question for x in offers})
+                return
             parts = self._understand(text, principal_id, vocabulary, several_periods=periods_apart, why=why)
             if parts is None:
                 return
@@ -634,6 +651,8 @@ class AskBack:
                 for text in variants:
                     offer(text)
                 if len(variants) == 1 and self._obvious(fixes, vocabulary):
+                    if self._shared_offers(variants[0], principal_id, vocabulary) is not None:
+                        return variants[0], vocabulary, fixes, offers
                     parts = self._understand(variants[0], principal_id, vocabulary)
                     if parts is not None and not parts[4]:  # nothing else unknown: answer at once
                         return variants[0], vocabulary, fixes, offers
@@ -668,34 +687,39 @@ class AskBack:
                     out.append(found)
         return tuple(out)
 
-    def _shared_alias(self, question: str, principal_id: str, state: _Dialog, out: Any) -> Any:
-        """Two measures this user may see carry the name the question uses: both as choices, never silently the first one."""
-        cat = self.engine._catalogue  # noqa: SLF001
-        counts: dict[str, int] = {}
-        for spec in cat.metrics:
-            for alias in {a.casefold() for a in spec.aliases}:
-                counts[alias] = counts.get(alias, 0) + 1
-        twice = [a for a, n in counts.items() if n > 1 and re.search(rf"(?<!\w){re.escape(a)}(?!\w)", question, re.IGNORECASE)]
-        if not twice or state.in_row >= int(self._set("ask_back_max_in_row")):
+    def _shared_offers(self, question: str, principal_id: str, vocabulary: _Vocabulary, *, why: bool = False) -> list[_Offer] | None:
+        """None: no shared name in the question. Otherwise one complete question per visible figure carrying it, each with that
+        figure's own name in its place; [] when that can not be done for all readings (two shared names, more figures than
+        buttons): the engine's refusal stands."""
+        found = self.engine._shared_spans(question)  # noqa: SLF001
+        if not found:
             return None
-        vocabulary = _Vocabulary(self, question, principal_id)
-        specs = [s for s in vocabulary.specs if twice[0] in {a.casefold() for a in s.aliases}]
-        if len(specs) < 2 or len(specs) > int(self._set("ask_back_max_choices")):
+        start, end, carriers = found[0]
+        specs = [s for s in vocabulary.specs if s in carriers]
+        if len(found) > 1 or len(specs) > int(self._set("ask_back_max_choices")):
+            return []
+        offers: list[_Offer] = []
+        for spec in specs:
+            alias = self._alias(spec, vocabulary)
+            parts = self._understand(question[:start] + alias + question[end:], principal_id, vocabulary, why=why) if alias else None
+            if parts is None or spec not in parts[0]:
+                continue
+            chosen, periods, filters, group_by, unknown = parts
+            offer = self._offer(principal_id, vocabulary, chosen, periods[0] if periods else None, filters, group_by, unknown)
+            if offer is not None:
+                offers.append(offer)
+        return offers
+
+    def _shared_reply(self, question: str, asked: str, principal_id: str, state: _Dialog, out: Any) -> Any:
+        """The engine's refusal with the figures as choices; None when it stays a plain refusal."""
+        if state.in_row >= int(self._set("ask_back_max_in_row")):
             return None
-        route_parts = self._understand(question, principal_id, vocabulary)
-        if route_parts is None:
-            return None
-        _, periods, filters, group_by, _ = route_parts
-        offers = [o for o in (self._offer(principal_id, vocabulary, [s], periods[0] if periods else None, filters, group_by)
-                              for s in specs) if o is not None]
-        offers = [o for o in offers if o.question not in state.declined.get(question.casefold(), set())]
+        offers = self._shared_offers(question, principal_id, _Vocabulary(self, question, principal_id)) or []
+        offers = [o for o in offers if o.question not in state.declined.get(asked.casefold(), set())]
         if len(offers) < 2:
             return None
-        ae = ae_ids()
-        state.shown_buttons = tuple(o.question for o in offers)
-        resources = tuple(dict.fromkeys(r for o in offers for r in o.resources))
-        return self.engine._hidden_now_pass(ae.Answer(  # noqa: SLF001
-            out.kind, message_id=_WHICH, message=self._sentence(offers), choices=self._buttons(offers), resources=resources))
+        state.asked, state.shown_buttons, state.in_row = asked, tuple(o.question for o in offers), state.in_row + 1
+        return self._asking(out, offers)
 
     # ---- month without a year ------------------------------------------------------------------------------------------------
 
