@@ -1221,7 +1221,9 @@ class _Joiner:
                     if not named:  # without name evidence it stays a question, never "not asked"
                         keep_as_question.append(edge)
                         continue
-                if not named and (generic_own_key or not domain_ok or not chance_ok or not passes):
+                # words that chance cannot explain are worth a question even at a small share (numbers overlap by their ranges)
+                words_shared = child_family == "text" and type_ok
+                if not named and (generic_own_key or not domain_ok or not chance_ok or not (passes or words_shared)):
                     not_asked_count += self.mark_not_asked([edge], kept)
                     continue
                 if type_ok and named and passes and edge.checked_rows > 0 and enough_child_values:
@@ -1232,7 +1234,7 @@ class _Joiner:
                         edge.trust_level = INFERRED
                         edge.accepted = False
                         edge.status_text = self.msg(f"MSG-JOIN-STATUS-{INFERRED}")
-                elif type_ok and passes and domain_ok and chance_ok:
+                elif type_ok and (passes or words_shared) and domain_ok and chance_ok:
                     keep_as_question.append(edge)
                 else:
                     to_drop.append(edge)

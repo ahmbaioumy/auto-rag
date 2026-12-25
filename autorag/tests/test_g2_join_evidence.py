@@ -946,7 +946,8 @@ class CandidateReachTests(unittest.TestCase):
             *_inserts("scan_line", [(i + 1, codes[i % 40], codes[i % 40], codes[(i + 1) % 40]) for i in range(80)]),
         ])
         edges = _by_key(ev)
-        self.assertTrue(edges[("scan_line", ("parcel",), "parcel", ("parcel",))].accepted)
+        # ruling F2 (PM, 25 Dec): a link over columns hidden for how their values look is counted and offered, never live by itself
+        self.assertFalse(edges[("scan_line", ("parcel",), "parcel", ("parcel",))].accepted)
         self.assertIn(("scan_line", ("parcel_ref",), "parcel", ("parcel",)), edges)
         self.assertNotIn(("scan_line", ("note",), "parcel", ("parcel",)), edges)  # no name evidence: not even counted
         self.assertNotIn(codes[0], ev.model_dump_json())
