@@ -124,6 +124,7 @@ class World:
         service = ConfigService()
         config = service.load()
         db = root / "facts.sqlite"
+        self.store_root_db = db
         conn = sqlite3.connect(db)
         conn.execute("CREATE TABLE obs (row_id TEXT, day TEXT, site TEXT, answered INTEGER, points INTEGER, possible INTEGER)")
         conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?)", [

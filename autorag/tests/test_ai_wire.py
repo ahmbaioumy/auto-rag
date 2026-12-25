@@ -8,6 +8,9 @@ settings read fresh, "Answer without AI", leaving the page, the loop's own quest
 
 from __future__ import annotations
 
+import dataclasses
+import datetime
+import sqlite3
 import threading
 import time
 import unittest
@@ -23,7 +26,7 @@ from autorag.engine import answer_loop as al
 from autorag.engine import policy_gate as pg
 from autorag.engine.config import ConfigService, get_message
 from autorag.engine.stop_errors import ModelAdapterError
-from autorag.tests.test_loop_control import _THOUGHT_MARK, Scripted, World, step
+from autorag.tests.test_loop_control import _THOUGHT_MARK, _TODAY, Scripted, World, step
 from autorag.tests.test_loop_control import setUpModule, tearDownModule  # noqa: F401 - the same socket guard
 
 _QUESTION = "How many answered contacts on 2026-12-01?"
@@ -375,6 +378,61 @@ class Page(unittest.TestCase):
         self.assertIn("left out", left)
         self.assertNotIn("<details", left)
         self.assertEqual(server._thoughts_html({"text": "calculated"}, svc), "")  # noqa: SLF001
+
+
+class CalculatedGuards(unittest.TestCase):
+    """A guard of the calculated path holds for the AI path too: where the calculated path keeps a number back or counts fewer
+    rows, the AI must not show what the calculated path would not."""
+
+    def _wire(self, *steps: Any, rows: tuple[tuple[Any, ...], ...] = (), formula: str = "") -> Wire:
+        wire = Wire(self, *steps)
+        if rows:
+            path = wire.world.store_root_db
+            conn = sqlite3.connect(path)
+            conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?)", rows)
+            conn.commit()
+            conn.close()
+        if formula:
+            catalogue = wire.world.engine._catalogue  # noqa: SLF001
+            first = dataclasses.replace(catalogue.metrics[0], formula=formula)
+            wire.world.engine._catalogue = dataclasses.replace(catalogue, metrics=(first, *catalogue.metrics[1:]))  # noqa: SLF001
+        return wire
+
+    def test_rows_after_today_are_never_counted_by_the_ai(self) -> None:
+        later = _TODAY + datetime.timedelta(days=2)
+        self.assertEqual(later.month, _TODAY.month, "the later row must lie in today's month")
+        month = _TODAY.isoformat()[:7]
+        wire = self._wire(step("query", measure="ANSWERED", period=month), step("finish", text="{r1.1}"),
+                          rows=(("R7", _TODAY.replace(day=1).isoformat(), "East", 5, 0, 0),
+                                ("R8", later.isoformat(), "East", 1000, 0, 0)))
+        question = f"How many answered contacts in {month}?"
+        calculated = wire.ask(question, without_ai=True)
+        led = wire.ask(question)
+        self.assertEqual(led.text, calculated.text, (calculated.answer_notes, led.scope, led.message_id, led.ai_steps))
+        self.assertNotIn("1005", led.text.replace(",", ""), (calculated.text, led.text))
+        self.assertNotIn("1000", led.text.replace(",", ""), (calculated.text, led.text))
+
+    def test_an_average_of_stored_averages_is_never_shown_by_the_ai(self) -> None:
+        wire = self._wire(step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"),
+                          formula="AVG(answered)")
+        catalogue = wire.world.engine._catalogue  # noqa: SLF001
+        model = dataclasses.replace(catalogue.model, measures=tuple(
+            dataclasses.replace(m, additivity="non_additive") if m.id == "answered" else m for m in catalogue.model.measures))
+        wire.world.engine._catalogue = dataclasses.replace(catalogue, model=model)  # noqa: SLF001
+        question = "How many answered contacts on 2026-12-01?"
+        calculated = wire.ask(question, without_ai=True)
+        led = wire.ask(question)
+        self.assertIsNotNone(calculated.message_id, calculated.text)
+        self.assertNotIn("7", led.text.replace("2026", ""), (calculated.message_id, led.text, led.message_id))
+
+    def test_a_filled_in_value_for_empty_data_is_never_shown_by_the_ai(self) -> None:
+        wire = self._wire(step("query", measure="ANSWERED", period="2026-11-01"), step("finish", text="{r1.1}"),
+                          formula="COALESCE(SUM(answered), 0)")
+        question = "How many answered contacts on 2026-11-01?"
+        calculated = wire.ask(question, without_ai=True)
+        led = wire.ask(question)
+        self.assertIsNotNone(calculated.message_id, calculated.text)
+        self.assertNotIn(": 0 ", led.text, (calculated.message_id, led.text))
 
 
 if __name__ == "__main__":
