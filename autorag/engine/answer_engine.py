@@ -89,6 +89,8 @@ MSG_AND_MORE = "MSG-SEM-57"  # {names} {count}: a list of names in a note, cut
 MSG_UNDATED_PART = "MSG-SEM-58"  # {part}: a part without a date column, read in full
 MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every shown group
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
+MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
+MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -100,6 +102,8 @@ _NOTE_IDS = {
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
+    mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
+    mg.REASON_LINK_FOUND: MSG_FOUND_LINK,
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
     "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
@@ -271,6 +275,25 @@ def note_sentences(notes: Sequence[AnswerNote]) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _link_answer_notes(builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> list[AnswerNote]:
+    """What the planner and the result checks noted about links, as notes of the answer. A link the user may not see is not
+    named; a note without a row number says nothing (no row of this answer lacks a partner)."""
+    out: list[AnswerNote] = []
+    for _, built in builds:
+        private = {f"{c.link.child_table}.{c.link.child_column}" for c in built.decision.checks if c.link.private}
+        for note in built.decision.notes:
+            kind, _, rest = note.partition(":")
+            child, arrow, parent = rest.partition("->")
+            parent, _, count = parent.partition(":")
+            if not arrow or child in private:
+                continue
+            if kind == mg.REASON_LINK_FOUND:
+                out.append(AnswerNote(kind, (("link", f"{child} -> {parent}"),), MSG_FOUND_LINK))
+            elif kind in (mg.REASON_WITHOUT_PARTNER, mg.REASON_WITHOUT_VALUE) and count:
+                out.append(AnswerNote(kind, (("n", int(count)), ("parent", parent)), MSG_ROWS_WITHOUT_PARENT))
+    return out
+
+
 def _source_text(lines: Sequence[SourceLine]) -> str:
     try:
         return "\n".join(get_message(MSG_SOURCE_LINE, measure=l.measure, source=l.source, tables=", ".join(l.tables), period=l.period,
@@ -419,6 +442,10 @@ def plan_origins(decision: mg.Decision, policy: SensitivePolicy) -> dict[str, di
     plan = decision.plan
     if plan is None:
         return {mg.VALUE_COLUMN: {}}
+    if decision.checks:  # what the check columns count and read is not in the value
+        plan = plan.copy()
+        hidden = {check.column for check in decision.checks}
+        plan.set("expressions", [item for item in plan.expressions if item.alias_or_name not in hidden])
     kinds = {node.sql_name().upper() for node in plan.find_all(exp.AggFunc)}
     if not kinds:
         return {mg.VALUE_COLUMN: {}}
@@ -874,6 +901,7 @@ class AnswerEngine:
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
         claims = self._claims(builds, span, applied, call)
+        answer_notes.extend(_link_answer_notes(builds))
         if builds and call.group_by and period is not None:
             answer_notes.extend(self._partial_groups(route, builds, principal_id, period, filters, call))
         answer_notes.extend(call.group_notes)
@@ -945,9 +973,10 @@ class AnswerEngine:
         call.resources = mb.table_paths(tables, cat.source_id)
         return (cat.source_id,), call.resources
 
-    def _dependencies(self, spec: mb.MetricSpec, filters: Sequence[mg.Filter], kind: str) -> tuple[str, ...]:
+    def _dependencies(self, spec: mb.MetricSpec, filters: Sequence[mg.Filter], kind: str,
+                      group_by: Sequence[str] = ()) -> tuple[str, ...]:
         """The model tables one measure depends on (THE function, mb.dependencies); unknown = refused, no name."""
-        found = mb.dependencies(spec, self._catalogue.model, parameters=self._catalogue.parameters, filters=filters)
+        found = mb.dependencies(spec, self._catalogue.model, parameters=self._catalogue.parameters, filters=filters, group_by=group_by)
         if found is None:
             raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
         return found.tables
@@ -1904,7 +1933,7 @@ class AnswerEngine:
         # tables this user may read. Without them: the reply to an unknown measure (T7), no table, column or measure name.
         referenced: set[str] = set()
         for spec in specs:
-            tables = set(self._dependencies(spec, filters, route.kind))
+            tables = set(self._dependencies(spec, filters, route.kind, group_by=call.group_by))
             if tables and not self._gate.check(principal_id, self._table_paths(tables)).allowed:
                 raise _Stop(self._nothing_found(route.kind, question, principal_id))
             referenced |= tables
@@ -2043,10 +2072,32 @@ class AnswerEngine:
         """Rows are released BEFORE they become claims (so before the model draft, the text, the cache and the audit). A value the
         release masked is no number: it is shown as released, next to its measure name, and never checked or computed with."""
         claims: list[av.ClaimRecord] = []
-        for spec, built in builds:
+        for place, (spec, built) in enumerate(builds):
             columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
             grouped = {shown: columns[dimension] for shown, dimension in zip(built.decision.columns, call.group_by)}
             raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
+            failed, notes = mg.check_result(built.decision, raw)
+            if failed is not None:
+                link = failed.link
+                child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
+                missing = "" if link.private else f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+                text = get_message(
+                    mg.MSG_LINK_UNCONFIRMED, metric=spec.name or spec.metric_id, other=parent_table,
+                    table_a=child_table, table_b=parent_table,
+                )
+                raise _Stop(Answer(
+                    ar.REFUSAL, message_id=mg.MSG_LINK_UNCONFIRMED, message=text,
+                    admin_record={
+                        _ADMIN_KEY: mg.MSG_LINK_UNCONFIRMED, "metric": spec.name or spec.metric_id,
+                        "other": parent_table, "table_a": child_table, "table_b": parent_table,
+                        "missing_link": missing,
+                    },
+                ))
+            if notes != built.decision.notes:  # the numbers of rows without a partner go out with the answer
+                builds[place] = (spec, replace(built, decision=replace(built.decision, notes=notes)))
+            if built.decision.checks:  # the check columns are read here only; they are no part of the answer
+                hidden = {check.column for check in built.decision.checks}
+                raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
             rows = self._release(raw, built.decision, grouped)
             label = spec.name or spec.metric_id
             if spec.definition:  # run-measures G2: the definition in words at the number

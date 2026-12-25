@@ -99,6 +99,7 @@ class World:
     def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None,
                  values: tuple[str, ...] = ("Tier1", "Tier2"), glossary: tuple[str, ...] = (), rows: tuple[tuple, ...] = (),
                  mask: object = None, hidden: tuple[str, ...] = (), extra_metrics: tuple = (), customer: bool = False,
+                 teams: bool = False,
                  dimension_aliases: dict[str, tuple[str, ...]] | None = None, extra_sql: tuple[str, ...] = (),
                  extra_tables: tuple[str, ...] = ()) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -115,6 +116,9 @@ class World:
         if customer:  # BL-G5-14 gate test: a customer column next to the normal ones, tagged customer data below
             conn.execute("ALTER TABLE obs ADD COLUMN customer_name TEXT")
             conn.execute("UPDATE obs SET customer_name = 'Cora Nilsen'")
+        if teams:  # a parent table for the team column, so a filter goes over a link whose rows are counted with each query
+            conn.execute("CREATE TABLE team_ref (team TEXT)")
+            conn.executemany("INSERT INTO team_ref VALUES (?)", [("Tier1",), ("Tier2",)])
         for statement in extra_sql:  # n9: a second fact table of a test (its name also goes in extra_tables)
             conn.execute(statement)
         conn.commit()
@@ -122,12 +126,14 @@ class World:
         self.policy = Policy()
         self.policy.change(rules=(*self.policy.state.rules,
                                   *(pg.Rule("analyst", f"src/{table}", pg.Effect.ALLOW) for table in extra_tables)))
+        if teams:
+            self.policy.change(rules=(*self.policy.state.rules, pg.Rule("analyst", "src/team_ref", pg.Effect.ALLOW)))
         if customer:
             self.policy.change(sensitivity={"src/obs/customer_name": "contact_data"})
         self.audit = AuditStore(root / "audit.sqlite")
         self.egress = EgressGuard.from_config(config, config_service=service, audit_db_path=root / "egress.sqlite",
                                               last_block_path=root / "block.json")
-        self.connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs", *extra_tables), config_service=service, audit_store=self.audit,
+        self.connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs", *(("team_ref",) if teams else ()), *extra_tables), config_service=service, audit_store=self.audit,
                                                          egress_guard=self.egress)
         case.addCleanup(self.connector.close)
         self.connector.test_connection()
@@ -146,6 +152,11 @@ class World:
             measures=tuple(mg.Measure(n, "obs", n, column_type=kind, additivity="additive") for n in columns),
             dimensions=(mg.Dimension("team", "obs", "team", column_type="nvarchar"),), links=(), time_units=("day",),
         )
+        if teams:
+            model = dataclasses.replace(
+                model, tables=(*model.tables, mg.Table("team_ref", ("team",))),
+                dimensions=(mg.Dimension("team", "team_ref", "team", column_type="nvarchar"),),
+                links=(mg.Link("obs", "team", "team_ref", "team", accepted=True, coverage=True),))
         metrics = (mb.MetricSpec("AHT", "v", "talk / answered", None, ("AHT",), "seconds", "Average handle time"),
                    mb.MetricSpec("QA", "v", "points / possible", None, ("QA score",), "percent", "QA score"),
                    mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts", "Answered contacts"),
@@ -627,6 +638,24 @@ class EndToEndTests(unittest.TestCase):
         world.ask("What is the current AHT?")
         world.ask("What is the current AHT?")
         self.assertEqual(sum(" AS VALUE" in sql.upper() for sql in world.sql), 2)
+
+    def test_a_checked_answer_is_never_stored_with_or_without_a_source_watermark(self) -> None:
+        for marks in (None, ()):
+            with self.subTest(marks=marks):
+                world = World(self, teams=True)
+                if marks is not None:
+                    real = world.entry.prepare
+
+                    def prepare(q: str, p: str, _real=real, _marks=marks) -> rc.AnswerHandoff:
+                        got = _real(q, p)
+                        identity = dataclasses.replace(got.cache_identity, source_watermarks=_marks)
+                        return dataclasses.replace(got, source_watermarks=_marks, cache_identity=identity)
+
+                    world.entry.prepare = prepare  # type: ignore[method-assign]
+                filters = (mg.Filter("team", "Tier1"),)
+                first, second = world.ask("What is AHT?", filters=filters), world.ask("What is AHT?", filters=filters)
+                self.assertEqual((first.text, second.text), ("Average handle time: 90.00 seconds",) * 2)
+                self.assertEqual((sum(" AS VALUE" in sql.upper() for sql in world.sql), len(world.cache)), (2, 0))
 
     def test_latest_measure_uses_the_newest_day_with_data(self) -> None:
         for word, question in (("latest", "What is latest AHT?"), ("current", "What is the current AHT?"),

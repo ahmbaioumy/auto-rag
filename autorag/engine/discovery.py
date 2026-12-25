@@ -72,6 +72,7 @@ class ColumnInfo(_SnapModel):
     not_comparable: bool = False
     fill_rate: float | None = None
     distinct_count: int | None = None
+    max_length: int | None = Field(default=None, exclude_if=lambda value: value is None)
     min_value: Any = None
     max_value: Any = None
     comment: str | None = None
@@ -152,7 +153,13 @@ class SnapshotHashMismatchError(ValueError):
 def snapshot_content_sha256(snap: Snapshot) -> str:
     """SHA-256 of the canonical snapshot JSON (sorted keys, compact separators, UTF-8) without the hash fields."""
     doc = snap.model_dump(mode="json", exclude=_HASH_FIELDS)
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    try:
+        payload = canonical.encode("utf-8")
+    except UnicodeEncodeError:
+        # Keep the historical byte representation for ordinary snapshots; JSON escaping makes lone surrogates valid.
+        payload = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
@@ -616,7 +623,7 @@ class _Scanner:
         declared = self._declared_key_columns(t, raw)
         readable = list(t.columns)
         for c in readable:
-            c.not_comparable = not self._comparable(c.type_name)
+            c.not_comparable = not self._comparable(c.type_name) or self._binary_type(c.type_name)
         aggregate: dict[str, Any] | None = None
         while readable:
             infer = [(i, c) for i, c in enumerate(readable) if self._needs_type_inference(c.type_name)]
@@ -652,6 +659,21 @@ class _Scanner:
                 readable = [c for c in readable if c.name not in bad]
         if aggregate is None:
             return
+        binary_columns = [c for c in readable if self._binary_type(c.type_name)]
+        if binary_columns:
+            length = "length" if self.dialect == "sqlite" else "DATALENGTH"
+            sql = "SELECT " + ", ".join(
+                f"MAX({length}({self._q(c.name)})) AS l{i}" for i, c in enumerate(binary_columns)
+            ) + f" FROM {ref}"
+            try:
+                length_row = self._run(conn, sql)[0]
+            except (_BudgetExhausted, EgressBlockedError):
+                raise
+            except Exception:
+                length_row = {}
+                self.spot("profile_failed", schema=t.schema_name, table=t.name)
+            for i, c in enumerate(binary_columns):
+                c.max_length = int(length_row[f"l{i}"]) if length_row.get(f"l{i}") is not None else None
         total = int(aggregate["n"])
         if total >= cap and (t.row_count is None or t.row_count > cap):
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
@@ -665,7 +687,10 @@ class _Scanner:
         for i, c in enumerate(readable):
             filled = int(aggregate[f"c{i}"])
             c.fill_rate = (filled / total) if total else 0.0
-            if 0 < filled < min_rows:
+            if self._binary_type(c.type_name):
+                c.sensitive, c.sensitive_reason, c.checked = True, "binary_value", True
+                self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+            elif 0 < filled < min_rows:
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                 c.key_few_values = (not by_name[c.name]) and c.name in declared
             elif by_name[c.name]:
@@ -758,6 +783,10 @@ class _Scanner:
         for pos, (i, c) in enumerate(candidates):
             sample = [r[c.name] for r in rows if r.get(c.name) is not None]
             filled = int(aggregate[f"c{i}"])
+            if any(isinstance(value, (bytes, bytearray, memoryview)) for value in sample):
+                c.sensitive, c.sensitive_reason, c.checked, c.distinct_count = True, "binary_value", True, None
+                self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+                continue
             if len(sample) < min(filled, value_rows):
                 try:
                     sample = self._follow_up(conn, ref, c, value_rows, tests[pos])
@@ -793,6 +822,10 @@ class _Scanner:
     def _comparable(self, type_name: str) -> bool:
         base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
         return base not in {str(x).lower() for x in self.cat("non_comparable_types").get(self.dialect, [])}
+
+    def _binary_type(self, type_name: str) -> bool:
+        base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
+        return base in {str(value).lower() for value in self.cat("binary_types").get(self.dialect, [])}
 
     @staticmethod
     def _declared_key_columns(t: TableInfo, raw: _RawCatalog) -> set[str]:
@@ -935,8 +968,7 @@ class _Scanner:
             self.spot("sample_failed", schema=t.schema_name, table=t.name, error_type=failed)
             return
         for r in rows:
-            t.samples.append(
-                {
+            sample = {
                     c.name: (
                         self.policy.mask_value(_finite(r.get(c.name)), whole=True)
                         if self.mask_on and (t.schema_name, t.name, c.name) in exempt
@@ -944,7 +976,15 @@ class _Scanner:
                     )
                     for c in shown
                 }
-            )
+            binary = {name for name, value in sample.items() if isinstance(value, (bytes, bytearray, memoryview))}
+            for name in binary:
+                col = next((candidate for candidate in t.columns if candidate.name == name), None)
+                if col is not None:
+                    col.sensitive, col.sensitive_reason, col.distinct_count = True, "binary_value", None
+                sample.pop(name, None)
+            t.samples.append(sample)
+        for name in sorted({c.name for c in t.columns if c.sensitive_reason == "binary_value"}):
+            self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=name)
 
     # ---- run ----------------------------------------------------------------------------------
     def run(self) -> Snapshot:

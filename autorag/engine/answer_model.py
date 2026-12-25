@@ -20,7 +20,8 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
-from autorag.engine.join_evidence import JoinEdge, JoinEvidence
+from autorag.engine.join_evidence import DENSE_OVERLAP, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
+from autorag.engine.join_evidence import name_score as link_name_score
 
 if TYPE_CHECKING:
     from autorag.engine.binding_proof import ProofResult
@@ -47,7 +48,7 @@ R_TYPE_MIXED = "mixed_values"
 # R4: a measured proof that no longer fits the data, structure or pack it was measured on; an admin choice the measured rule
 # now contradicts (asked again, refused until then); the proof's own reason when no assignment held
 R_PROOF_OUTDATED, R_ADMIN_CONTRADICTED, R_NO_HOLDING = "proof_outdated", "admin_choice_contradicted", "no_holding_assignment"
-_EDGE_EVIDENCE = ("trust_level", "inclusion", "orphan_rows", "checked_rows", "chance_p")
+_EDGE_EVIDENCE = ("trust_level", "inclusion", "orphan_rows", "checked_rows", "chance_p", "parent_key_origin")
 EXACT_NAME = 100  # name_score of a column spelled exactly like the field (above any count of shared words)
 _FIELD_JOIN = ","  # one doubt over several interchangeable fields names them in one subject
 
@@ -84,6 +85,14 @@ class AdminRecord:
 
 
 @dataclass(frozen=True)
+class FoundLink:
+    """A link in use without a declaration, for the admin's list: a "reject" confirmation on `subject` switches it off."""
+    subject: str
+    evidence: tuple[tuple[str, str], ...] = ()
+    choices: tuple[str, ...] = (REJECT,)
+
+
+@dataclass(frozen=True)
 class ModelBuild:
     model: mg.Model
     fingerprint: str  # sha256 of the model's canonical JSON: names and types only
@@ -91,6 +100,7 @@ class ModelBuild:
     bound: tuple[AdminRecord, ...] = ()  # evidence of each binding the data proved (rule id, rows checked, share, rivals)
     generated: tuple[gm.GeneratedSpec, ...] = ()  # run-measures: figures the Build made itself (READY answer, WAITING for the admin)
     proposals: tuple[gm.Proposal, ...] = ()  # run-measures: the admin page's list (generated_measures.list_proposals)
+    found: tuple[FoundLink, ...] = ()  # links in use that the link search found by itself
 
 
 @dataclass(frozen=True)
@@ -262,7 +272,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     for item in items:
         if item.kind == _GRAIN and item.usable and not item.admin_conflict and item.subject in names:
             keys.setdefault(names[item.subject][0], []).append(tuple(item.content.get("keys") or ()))
-    links, joined = _links(items, names, usable, keys, chosen, evidence, admin_items)
+    found_links: list[FoundLink] = []
+    links, joined = _links(items, names, usable, keys, chosen, evidence, admin_items, found_links,
+                           wait=found_needs_confirmation(config_service))
     current = proof_current_tables(proof, snapshot, pack) if proof is not None else frozenset()
     entries = proof.bound if proof is not None else ()
     proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in entries if dict(p.evidence).get("table") in current}
@@ -300,7 +312,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     kept = {m.id for m in measures}
     generated = tuple(s for s in made.specs if s.state == gm.WAITING or gm._formula_names(s.formula) <= kept)  # noqa: SLF001
     return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
-                      generated, made.proposals)
+                      generated, made.proposals, tuple(sorted(found_links, key=lambda e: e.subject)))
 
 
 def _pack_words(pack: Mapping[str, Any]) -> set[str]:
@@ -318,36 +330,119 @@ def _pack_words(pack: Mapping[str, Any]) -> set[str]:
 def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], keys: Mapping[str, list[tuple[str, ...]]],
            chosen: Mapping[tuple[str, str], Confirmation], evidence: JoinEvidence | None,
-           admin_items: list[AdminRecord]) -> tuple[list[mg.Link], set[tuple[str, str]]]:
+           admin_items: list[AdminRecord], found_links: list[FoundLink], *, wait: bool) -> tuple[list[mg.Link], set[tuple[str, str]]]:
     """Rules 2 and 3: automatic only for an eligible, usable, accepted, single-column link to one parent row over a proven parent key.
-    An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link."""
+    An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link.
+    A key that was only measured as unique counts as a key; every query over it checks again that it still is."""
     edges = {e.rel_id: e for e in (evidence.edges if evidence is not None else ())}
+    edges.update({km.sha256_hex(f"hidden-edge:{e.rel_id}"): e for e in list(edges.values())})
     out: list[mg.Link] = []
+    open_links: list[mg.Link] = []  # asked, not yet confirmed: never joined over
     joined: set[tuple[str, str]] = set()
     for item in items:
         content = item.content
-        if item.kind != _RELATION or content.get("hidden_refs") or content.get("from") not in names or content.get("to") not in names:
+        if item.kind != _RELATION or content.get("from") not in names or content.get("to") not in names:
             continue  # a link over a hidden object is never named nor used
         child, parent = names[content["from"]][0], names[content["to"]][0]
-        child_cols, parent_cols = tuple(content.get("from_cols") or ()), tuple(content.get("to_cols") or ())
+        edge = edges.get(str(content.get("rel_id") or content.get("hidden_edge"))) or _published_edge(content)
+        child_cols = tuple(content.get("from_cols") or (edge.from_cols if edge is not None else ()))
+        parent_cols = tuple(content.get("to_cols") or (edge.to_cols if edge is not None else ()))
+        hidden_declared_proof = bool(
+            edge is not None and edge.accepted and "declared_fk" in edge.sources and edge.orphan_rows == 0
+            and all((child, c) in usable or any(col.name == c and col.sensitive and not col.unreadable and not col.not_comparable
+                                                for col in names[content["from"]][1].columns) for c in child_cols)
+            and all((parent, c) in usable or any(col.name == c and col.sensitive and not col.unreadable and not col.not_comparable
+                                                 for col in names[content["to"]][1].columns) for c in parent_cols)
+        )
+        if content.get("hidden_refs") and not hidden_declared_proof:
+            continue  # hidden objects stay out (and are never asked); a measured declared key may still join internally
         decision = chosen.get((Q_LINK, item.item_id))
         if decision is not None and decision.choice == REJECT:
             continue
         if content.get("cardinality") not in _ONE_PARENT or len(child_cols) != 1 or len(parent_cols) != 1:
             reason = R_SHAPE
-        elif parent_cols not in keys.get(parent, ()):
+        elif parent_cols not in keys.get(parent, ()) and not (
+            edge is not None and (edge.accepted or (decision is not None and decision.choice == ACCEPT)) and edge.unique_parent_key
+            and edge.parent_key_origin in {"declared", "measured"}
+        ):
             reason = R_PARENT_KEY
-        elif (child, child_cols[0]) not in usable or (parent, parent_cols[0]) not in usable:
+        elif ((child, child_cols[0]) not in usable or (parent, parent_cols[0]) not in usable) and not hidden_declared_proof:
             reason = R_COLUMN
-        elif (item.eligible and content.get("accepted") is True) or (decision is not None and decision.choice == ACCEPT
-                                                                     and not item.admin_conflict):
-            out.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=True))
+        elif (not (wait and _found(content)) and ((item.eligible and content.get("accepted") is True) or (
+            edge is not None and edge.accepted and edge.unique_parent_key
+            and (edge.orphan_rows == 0 or "orphans_tolerated" in edge.corroboration_flags)
+        ))) or (decision is not None and decision.choice == ACCEPT and not item.admin_conflict):
+            tolerated = edge is not None and "orphans_tolerated" in edge.corroboration_flags
+            found = _found(content) and not (decision is not None and decision.choice == ACCEPT)
+            if found and not hidden_declared_proof:
+                found_links.append(FoundLink(item.item_id, _link_evidence(item, edge)))
+            out.append(mg.Link(
+                child, child_cols[0], parent, parent_cols[0], accepted=True,
+                orphans=tolerated,
+                noted=edge is not None and bool(edge.orphan_rows) and not tolerated,
+                coverage=True,
+                evidenced=_evidenced(content, edge),
+                found=found,
+                private=hidden_declared_proof and not ((child, child_cols[0]) in usable and (parent, parent_cols[0]) in usable),
+                parent_key_origin=edge.parent_key_origin if edge is not None else "declared",
+                rel_id=(
+                    edge.rel_id
+                    if edge is not None and (edge.parent_key_origin == "measured" or hidden_declared_proof)
+                    else None
+                ),
+            ))
             joined.update({(child, c) for c in child_cols} | {(parent, c) for c in parent_cols})
             continue
         else:
             reason = R_NOT_PROVEN
-        admin_items.append(AdminRecord(Q_LINK, item.item_id, reason, _link_evidence(item, edges.get(str(content.get("rel_id"))))))
+        admin_items.append(AdminRecord(Q_LINK, item.item_id, reason, _link_evidence(item, edge)))
+        # every open link reaches the planner, also as a step of a longer route: never joined over, never overlooked
+        rejected = bool(content.get("ruled_out")) or (edge is not None and (edge.dropped or edge.trust_level == REJECTED))
+        if content.get("cardinality") in _ONE_PARENT and child_cols and parent_cols and not rejected:
+            open_links.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=False,
+                                      evidenced=_evidenced(content, edge),
+                                      chance=edge is not None and DENSE_OVERLAP in edge.corroboration_flags))
+    live = {(link.child_table, link.child_column, link.parent_table, link.parent_column) for link in out}
+    out.extend(link for link in open_links
+               if (link.child_table, link.child_column, link.parent_table, link.parent_column) not in live)
     return out, joined
+
+
+def _published_edge(content: Mapping[str, Any]) -> JoinEdge | None:
+    """The link search's measurements as published with the item (None: published without them, or over a hidden column)."""
+    facts = content.get("edge")
+    return JoinEdge.model_validate({**facts, "status_text": ""}) if facts else None
+
+
+def _found(content: Mapping[str, Any]) -> bool:
+    """A link the database does not declare: whatever made it live, the search found it."""
+    sources = content.get("sources") or ()
+    return bool(sources) and "declared_fk" not in sources
+
+
+def _evidenced(content: Mapping[str, Any], edge: JoinEdge | None) -> bool:
+    """Name, view or declared evidence points this way (equal numbers alone are none)."""
+    if {"declared_fk", "view_sql"} & set(content.get("sources") or ()):
+        return True
+    return edge is not None and len(edge.from_cols) == 1 and link_name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0]) is not None
+
+
+def group_confirmations(group: Mapping[str, Any], items: Sequence[km.KnowledgeItem], *, to_table: str | None = None,
+                        removed: Collection[str] = ()) -> tuple[Confirmation, ...]:
+    """One admin answer for a whole question group of the link search. Every link of the group to the chosen table is accepted
+    (`to_table` must be named when the group offers several); each link in `removed` (rel ids), and every other suggestion for a
+    column answered this way, is rejected. A column with no link to the chosen table stays open."""
+    targets = {link["to_table"] for link in group["links"]}
+    if to_table is None and len(targets) == 1:
+        to_table = next(iter(targets))
+    ids = {str(i.content.get("rel_id")): i.item_id for i in items if i.kind == _RELATION}
+    covered = {(link["from_table"], tuple(link["from_columns"])) for link in group["links"] if link["to_table"] == to_table}
+    out = []
+    for link in group["links"]:
+        if (link["from_table"], tuple(link["from_columns"])) in covered and link["rel_id"] in ids:
+            keep = link["to_table"] == to_table and link["rel_id"] not in removed
+            out.append(Confirmation(Q_LINK, ids[link["rel_id"]], ACCEPT if keep else REJECT))
+    return tuple(out)
 
 
 def _link_evidence(item: km.KnowledgeItem, edge: JoinEdge | None) -> tuple[tuple[str, str], ...]:

@@ -92,6 +92,8 @@ auto_build:
   inclusion_min_share: 0.99
   chance_overlap_alpha: 0.001
   min_key_domain_size: 20
+  min_child_values_for_auto_link: 3
+  min_numeric_text_key_conversion_share: 0.99
   sample_coverage_max_share: 0.2
   query_history_enabled: true
   run_window_start: 01:00
@@ -111,6 +113,7 @@ auto_build:
   sensitive_name_patterns: []
   sensitive_value_patterns: []
   max_candidate_pairs: 2000
+  max_join_discovery_seconds: 1800
   max_route_search_steps: 10000
   max_discovery_queries: 5000
   reject_inclusion_max: 0.05
