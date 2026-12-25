@@ -126,8 +126,14 @@ def _figures(seen: list[tuple[str, str]]) -> list[str]:
     return [sql for caller, sql in seen if caller == "answer_engine._claims"]
 
 
+_MEMBER_READERS = ("answer_factory.list_members", "answer_factory.prepare_values")
+# With all rows a question searches the values prepared when the generation was made (value_store): these paths are then
+# reached by the preparation's statements, not by the question's. Under a row rule the question still reads them live.
+_PREPARED_PATHS = ("member read", "member count")
+
+
 def _members(part: str) -> Any:
-    return lambda seen: any(caller == "answer_factory.list_members" and part in sql for caller, sql in seen)
+    return lambda seen: any(caller in _MEMBER_READERS and part in sql for caller, sql in seen)
 
 
 # path -> (a demo question that takes it, what its OWN statements must contain). Each is checked alone, in both rights modes:
@@ -216,6 +222,7 @@ class ServerStatements(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         hidden, connector = company.build()
+        built = list(server.seen)
         asked = [q["text"] for q in company.questions.build(company.database)] + list(_EXTRA_QUESTIONS)
         data = company.data
         shops = f"{data.SOURCE_ID}/shops"
@@ -240,6 +247,8 @@ class ServerStatements(unittest.TestCase):
                         not_reached.add((mode, path))
                     else:
                         self.assertTrue(out.text, f"{question!r} got no number: {out.message_id}")
+                        if mode == "all rows" and path in _PREPARED_PATHS:
+                            seen = built + seen
                         self.assertTrue(reaches(seen), f"{path} not reached by {question!r}: {seen}")
         print(f"not reached: {sorted(not_reached) or 'none'}")
 

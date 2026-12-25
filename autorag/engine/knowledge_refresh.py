@@ -123,7 +123,7 @@ def _structure_columns(
     return out, incomplete
 
 
-ValuePreparer = Callable[[str, discovery.Snapshot, Mapping[tuple[str, str, str], str], Collection[str]], "dict[str, Any] | None"]
+ValuePreparer = Callable[[str, discovery.Snapshot, Mapping[tuple[str, str, str], str], Collection[str]], Any]
 _MSG_REF_04 = "MSG-REF-04"
 
 
@@ -1492,7 +1492,7 @@ class RefreshCoordinator:
                     _LOG.error("values_unreadable err=%s", type(exc).__name__)
             values_file.update(self._prepare_values(captures, classification_rows, merged_items, payload, read_active_file,
                                                     {*hide_now, *also_hidden}))
-            if values_file:
+            if values_file or raw_values is not None:  # once made, the file is part of every later generation
                 payload[vs.VALUES_FILE] = vs.encode(values_file)
             # Every other file of the active generation is carried (read here, under the commit lock): binding proof, source
             # reviews, hidden names, discovery snapshot and any later file survive a refresh. The two privacy files are checked.
@@ -1602,7 +1602,7 @@ class RefreshCoordinator:
             try:
                 document = self._value_preparer(cap.source_id, cap.structure, classes, names)
             except Exception as exc:
-                _LOG.error("values_not_prepared source=%s err=%s", cap.source_id, type(exc).__name__)
+                _LOG.error("values_not_prepared source=%s,err=%s", cap.source_id, type(exc).__name__)
                 raise ks.StoreRefusedError(_MSG_REF_04) from exc
             if document is not None:
                 out[cap.source_id] = document

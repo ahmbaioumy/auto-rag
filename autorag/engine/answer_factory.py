@@ -157,9 +157,8 @@ def _floor_release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 def _lookup(connector: ReadOnlySqlConnector, dim: mg.Dimension, phrases: Sequence[str],
             rows: exp.Expression | None) -> list[dict[str, Any]]:
     """S4: which of these exact words the column holds now. The words are bound parameters, never text of the query."""
-    member = exp.column(exp.to_identifier(dim.column))
-    if connector.dialect in {"tsql", "mssql"}:
-        member = exp.Collate(this=member, expression=exp.Var(this=SERVER_MEMBER_COLLATION))
+    member = exp.column(exp.to_identifier(dim.column))  # compared under the column's own collation: the guard
+    # allows COLLATE only on a selected item, where _member_query puts it, so the spellings returned stay raw
     names = [f"w{index}" for index in range(len(phrases))]
     query = _member_query(dim.table, dim.column, connector.dialect, rows).where(
         exp.In(this=member, expressions=[exp.Placeholder(this=name) for name in names]))

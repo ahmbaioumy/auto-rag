@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - label: before
-            ref: 59173a4
+            ref: 59173a4814daecf1becaa02bd85714ba1288c785
           - label: after
             ref: ${{ github.sha }}
     steps:
