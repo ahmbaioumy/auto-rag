@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 import unittest
 from contextlib import closing
@@ -105,6 +106,40 @@ class FinishedMeansFinished(unittest.TestCase):
         self.assertEqual(len(published), 2)
         self.assertIsNone(out.message_id, out.message)
         self.assertIn(expected, _numbers(out.text))
+
+
+class TimeOfReading(unittest.TestCase):
+    """U4: a number is read from the database at the question (no number is stored by an update or cached); the reading time
+    shown is that of this read, and an earlier answer keeps its own number and time."""
+
+    def test_a_number_is_read_at_the_question_before_and_after_an_update(self) -> None:
+        app = _App(self)
+        app.build()
+        app.confirm_review()
+        _gate, _entry, answers = app.parts()
+        service = _service(self, app)
+        engine = answers._engine
+        first_time = dt.datetime(2026, 6, 1, 10, 0).astimezone()
+        later = first_time + dt.timedelta(hours=1)
+
+        def ask_at(moment):
+            with mock.patch.object(engine, "_wall", lambda: moment):
+                out = answers.ask("ann", "u4", _AMOUNT_Q)
+            return out, {line.read_at for line in out.source_lines}
+
+        before = app.total("sale", "amount")
+        first, first_read = ask_at(first_time)
+        self.assertIn(before, _numbers(first.text))
+        _change(app, "UPDATE sale SET amount = amount + 5")
+        changed = app.total("sale", "amount")
+        unrefreshed, read = ask_at(later)  # the same question, no update in between
+        self.assertIn(changed, _numbers(unrefreshed.text))
+        self.assertEqual(read, {later.replace(microsecond=0).isoformat()})
+        self.assertEqual(first_read, {first_time.replace(microsecond=0).isoformat()})
+        self.assertIn(before, _numbers(first.text))  # the stored answer is what was read then, with its own time
+        self.assertTrue(service.supervisor.run_now("by_hand"))
+        updated, _read = ask_at(later)
+        self.assertIn(changed, _numbers(updated.text))
 
 
 if __name__ == "__main__":
