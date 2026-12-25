@@ -12,7 +12,7 @@ import re
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Literal, Optional, Union
+from typing import Callable, Any, Literal, Optional, Union
 
 import yaml
 from pydantic import (
@@ -936,6 +936,46 @@ class ConfigService:
         if self.user_config_path is None or dest.resolve() == self.user_config_path.resolve():
             self.legacy_connection_password_seen = False
         return validated
+
+    @classmethod
+    def for_settings_file(cls, path: Path) -> "ConfigService":
+        """The service over one admin settings file (read here, written only by `save` and `write_first_settings`)."""
+        return cls(user_config_path=path)
+
+    def write_first_settings(self, path: Path, text: Callable[..., str]) -> None:
+        """The settings file of a first start: every setting with its default, each with the explanation of the schema (label,
+        help, allowed values, locked) as comments. Secret settings are never written (they live in the OS vault). `text`: the
+        app's catalogue (header, "allowed" and "locked" lines)."""
+        def one_line(value: Any) -> str:
+            return " ".join(str(value or "").split())
+
+        schema = self._schema
+        values = self.load().to_dict()
+        lines = [f"# {text('UI-SETTINGS-FILE-HEADER')}", ""]
+        for group, entries in values.items():
+            if not isinstance(entries, dict):
+                continue
+            lines.append(f"{group}:")
+            for key, value in entries.items():
+                if f"{group}.{key}" in self._secret_keys:
+                    continue
+                meta = (schema.get(group) or {}).get(key) or {}
+                if isinstance(meta, dict):
+                    label, help_ = one_line(meta.get("admin_label")), one_line(meta.get("help") or meta.get("description"))
+                    if label or help_:
+                        lines.append(f"  # {label}: {help_}" if label and help_ else f"  # {label or help_}")
+                    if meta.get("allowed"):
+                        lines.append("  # " + text("UI-SETTINGS-FILE-ALLOWED", values=", ".join(str(v) for v in meta["allowed"])))
+                    if meta.get("locked"):
+                        lines.append("  # " + text("UI-SETTINGS-FILE-LOCKED"))
+                dumped = yaml.safe_dump({key: value}, sort_keys=False, allow_unicode=True, default_flow_style=False).rstrip("\n")
+                lines += ["  " + line for line in dumped.splitlines()]
+            lines.append("")
+        with SETTINGS_LOCK:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + ".new")
+            temporary.write_text("\n".join(lines), encoding="utf-8")
+            os.replace(temporary, path)
 
     def get_message(self, message_id: str, /, **kwargs: Any) -> str:
         """Load a user-facing string from strings.en.yaml by message ID or dotted path."""

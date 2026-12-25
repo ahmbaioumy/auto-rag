@@ -623,35 +623,8 @@ def _one_line(text: Any) -> str:
 
 
 def write_default_settings(svc: ConfigService, path: Path) -> None:
-    """The settings file of a first start: every setting with its default, each with the explanation of the schema (label, help,
-    allowed values, locked) as comments. Secret settings are never written (they live in the OS vault)."""
-    schema = svc._schema  # noqa: SLF001 - the one schema the service validates against
-    secrets_ = svc._secret_keys  # noqa: SLF001
-    values = svc.load().to_dict()
-    lines = [f"# {proposal_text(svc, 'UI-SETTINGS-FILE-HEADER')}", ""]
-    for group, entries in values.items():
-        if not isinstance(entries, dict):
-            continue
-        lines.append(f"{group}:")
-        for key, value in entries.items():
-            if f"{group}.{key}" in secrets_:
-                continue
-            meta = (schema.get(group) or {}).get(key) or {}
-            if isinstance(meta, dict):
-                label, help_ = _one_line(meta.get("admin_label")), _one_line(meta.get("help") or meta.get("description"))
-                if label or help_:
-                    lines.append(f"  # {label}: {help_}" if label and help_ else f"  # {label or help_}")
-                if meta.get("allowed"):
-                    lines.append("  # " + proposal_text(svc, "UI-SETTINGS-FILE-ALLOWED", values=", ".join(str(v) for v in meta["allowed"])))
-                if meta.get("locked"):
-                    lines.append("  # " + proposal_text(svc, "UI-SETTINGS-FILE-LOCKED"))
-            dumped = yaml.safe_dump({key: value}, sort_keys=False, allow_unicode=True, default_flow_style=False).rstrip("\n")
-            lines += ["  " + line for line in dumped.splitlines()]
-        lines.append("")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".new")
-    temporary.write_text("\n".join(lines), encoding="utf-8")
-    os.replace(temporary, path)
+    """The settings file of a first start (the config service writes it), with the app's own explanation texts."""
+    svc.write_first_settings(path, lambda key, **values: proposal_text(svc, key, **values))
 
 
 def settings_service(path: Path) -> ConfigService:
@@ -674,7 +647,7 @@ def settings_service(path: Path) -> ConfigService:
     if not isinstance(loaded, dict):
         raise SettingsFileError("UI-SETTINGS-FILE-BROKEN", proposal_text(
             base, "UI-SETTINGS-FILE-BROKEN", path=path, line=1, problem=type(loaded).__name__))
-    svc = ConfigService(user_config_path=path)
+    svc = ConfigService.for_settings_file(path)
     try:
         svc.load()
     except Exception as exc:  # ConfigError names the key; pydantic errors are cut to their first line (no value is echoed)
