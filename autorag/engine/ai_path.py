@@ -1,7 +1,7 @@
 """PM order ai-wire: the connection between the app and the AI loop (`answer_loop.AnswerLoop`).
 
 Only connection lives here; the loop rules, the prompts and the fixed (calculated) path are unchanged.
-- W1: one switch `ai.answers_questions` (topic AI model, default On). The loop leads only when the switch is On AND the model service
+- W1: one switch `ai.answers_questions` (topic AI model, default Off until the PM turns it on after the release tests, onecore O5). The loop leads only when the switch is On AND the model service
   has a tested adapter ready. Otherwise, and whenever the loop ends without a safe answer, `try_answer` returns None plus the reason
   and the engine's calculated path answers exactly as before (with one note saying the AI was not used and why).
 - W2: this module never releases anything itself: it hands the loop's answer back to `AnswerEngine.answer`, which runs it through the

@@ -59,6 +59,7 @@ class Service:
         self.write(**options)
 
     def write(self, **options: Any) -> None:
+        options = {"answers_questions": True, **options}
         side = self.user_config_path.with_name(self.user_config_path.name + str(ai_path.setting(self._real, "options_file_suffix")))
         side.write_text(yaml.safe_dump({f"ai.{k}": v for k, v in options.items()}), encoding="utf-8")
 
@@ -75,7 +76,7 @@ class Wire:
         case.addCleanup(folder.cleanup)
         self.world = World(case, hidden=hidden)
         self.models = Models(ready)
-        self.service = Service(Path(folder.name), **options)
+        self.service = Service(Path(folder.name), **{"answers_questions": True, **options})  # O5: Off by default
         self.scripts: list[Scripted] = []
         self.reasonings: list[str | None] = []
         self.engines: list[Any] = []
@@ -358,6 +359,43 @@ class AskBack(unittest.TestCase):
         self.assertEqual(wire.scripts[-1].transcripts[0][0]["question"], "How did we do?")
         self.assertTrue(any("clarification" in item for item in wire.scripts[-1].transcripts[0]))
         self.assertGreater(answered.ai_steps, 0)
+
+
+class WithoutModelNothingChanges(unittest.TestCase):
+    """onecore O4/O5: without a model (or with the switch Off, the default) every reply is the calculated path's own: same text,
+    same buttons of ask back, same corrections. The "AI not used" line comes only AFTER ask back has decided (red before: the note
+    was added inside the run, so ask back saw a note and gave no buttons and no typing correction)."""
+
+    _QUESTIONS = ("How many answerd contacts on 2026-12-01?", "How many answered contacts on 2026-12-01?", "How did we do?",
+                  "How many contacts?", "QA score for East on 2026-12-02")
+
+    def test_the_switch_is_off_by_default(self) -> None:
+        self.assertFalse(ai_path.AiRunner(Models(), ConfigService()).enabled())
+
+    def test_no_model_gives_the_same_replies_as_no_ai_at_all(self) -> None:
+        for number, question in enumerate(self._QUESTIONS):
+            with self.subTest(question=question):
+                plain = World(self)
+                wire = Wire(self, ready=False)
+                before = plain.engine.answer(question, "ann", conversation_id=f"p{number}")
+                after = wire.ask(question, conversation=f"w{number}")
+                ai_line = _note(ai_reasons.WHY_NO_MODEL)
+                self.assertEqual((after.message_id, after.text, after.message, after.choices),
+                                 (before.message_id, before.text, before.message, before.choices))
+                self.assertEqual(tuple(n for n in after.note_texts if n != ai_line), before.note_texts)
+                if after.choices:
+                    self.assertNotIn(ai_line, after.note_texts)  # a question back is not a calculated answer
+
+    def test_switch_off_gives_exactly_the_calculated_reply(self) -> None:
+        for number, question in enumerate(self._QUESTIONS):
+            with self.subTest(question=question):
+                plain = World(self)
+                wire = Wire(self, *_answering(), answers_questions=False)
+                before = plain.engine.answer(question, "ann", conversation_id=f"p{number}")
+                after = wire.ask(question, conversation=f"w{number}")
+                self.assertEqual((after.message_id, after.text, after.choices, after.note_texts),
+                                 (before.message_id, before.text, before.choices, before.note_texts))
+                self.assertEqual(wire.scripts, [])
 
 
 class Page(unittest.TestCase):

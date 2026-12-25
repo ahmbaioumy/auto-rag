@@ -555,8 +555,10 @@ class AnswerEngine:
         `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
+        not_used: list[str] = []  # onecore O4: why the AI did not lead; the note is added AFTER ask back (a note stops ask back)
 
         def run(asked: str) -> tuple[Answer, _Call]:
+            not_used.clear()
             if ai is None:
                 return self._once(asked, principal_id, period, filters, draft, default_period)
             why = ai_reasons.WHY_WITHOUT if without_ai else ""
@@ -568,8 +570,8 @@ class AnswerEngine:
                     if not shown.message_id or shown.choices:
                         return shown, call
                     why = ai_reasons.WHY_NO_SAFE
-            out, call = self._once(asked, principal_id, period, filters, draft, default_period)
-            return self._ai_not_used(out, why), call
+            not_used.append(why)
+            return self._once(asked, principal_id, period, filters, draft, default_period)
 
         try:
             try:
@@ -580,6 +582,8 @@ class AnswerEngine:
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
+            if not_used and not out.choices:  # the calculated path answered: one line why, once ask back has decided
+                out = self._ai_not_used(out, not_used[-1])
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             return out
