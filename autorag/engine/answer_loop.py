@@ -565,6 +565,8 @@ class AnswerLoop:
                 successful_results[key] = result
                 transcript.append({"result": result})
             except lt.ToolError as error:
+                if isinstance(error, lt.FinalRefusal):
+                    return error.answer, steps, thoughts, None
                 if error.why == lt.WHY_FUTURE_PERIOD:
                     try:
                         spec = box._spec(args)  # noqa: SLF001

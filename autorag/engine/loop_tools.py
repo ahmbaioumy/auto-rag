@@ -111,6 +111,14 @@ class ToolError(Exception):
         self.text = text or _message(MSG_TOOL, why=why)
 
 
+class FinalRefusal(ToolError):
+    """A refusal of the core that no correction of the plan can change: the loop ends with `answer`."""
+
+    def __init__(self, answer: Any) -> None:
+        super().__init__(str(answer.message_id), answer.message or "")
+        self.answer = answer
+
+
 class BudgetSpent(Exception):
     """The query limit of this question is reached (the loop ends with its honest limit answer)."""
 
@@ -620,6 +628,8 @@ class Toolbox:
                 raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED)) from None
             if refused.message_id == ae.MSG_NOTHING_FOUND:
                 raise ToolError(WHY_UNKNOWN_MEASURE) from None
+            if isinstance(stop, ae._LeftOut):  # noqa: SLF001
+                raise FinalRefusal(refused) from None
             why = str(refused.message_id or WHY_CANNOT_PLAN)
             raise ToolError(why, refused.message or _message(MSG_TOOL, why=why)) from None
         self.s.core_notes.extend(out.answer_notes)

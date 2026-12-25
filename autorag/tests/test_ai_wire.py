@@ -23,6 +23,7 @@ import yaml
 from autorag.app_main import Answers
 from autorag.engine import ai_path
 from autorag.engine import ai_reasons
+from autorag.engine import answer_engine as ae
 from autorag.engine import answer_loop as al
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -623,6 +624,32 @@ class CoreParityMore(unittest.TestCase):
     def test_excluding_a_word_no_name_carries_is_never_answered_for_all(self) -> None:
         self._same(Wire(self, step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"),
                         step("finish", text="{r1.1}")), "How many answered contacts excluding damaged on 2026-12-01?")
+
+    def test_every_other_wording_that_leaves_something_out_gives_no_ai_number(self) -> None:
+        wire = Wire(self, *(step("query", measure="ANSWERED", period="2026-12-01", filters=[{"dimension": "site", "member": "East"}]),
+                            step("finish", text="{r1.1}"), step("finish", text="{r1.1}")) * 20)
+        for number, wording in enumerate(("except East", "but not East", "other than East", "apart from East", "not in East",
+                                          "all but East", "but not in East", "for non-East", "Except East",
+                                          "exclude East", "outside East", "besides East", "rather than East", "instead of East",
+                                          "leaving out East", "ignoring East")):
+            with self.subTest(wording=wording):
+                led = wire.ask(f"How many answered contacts {wording} on 2026-12-01?", conversation=f"c{number}")
+                self.assertEqual(led.ai_steps, 0, (led.text, led.message_id, led.scope))
+                self.assertNotIn("10", led.text.replace("2026", ""), (led.text, led.message_id))
+
+    def test_a_name_that_carries_such_a_word_stays_allowed(self) -> None:
+        wire = Wire(self, step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"))
+        catalogue = wire.world.engine._catalogue  # noqa: SLF001
+        wire.world.engine._catalogue = dataclasses.replace(  # noqa: SLF001
+            catalogue, members=(*catalogue.members, ("site", "Not Assigned")),
+            metrics=tuple(dataclasses.replace(m, aliases=(*m.aliases, "contacts answered without callback"))
+                          if m.metric_id == "ANSWERED" else m for m in catalogue.metrics))
+        call = ae._Call(loop=True)  # noqa: SLF001
+        call.members = tuple(wire.world.engine._catalogue.members)  # noqa: SLF001
+        refuse = wire.world.engine._refuse_left_out_wording  # noqa: SLF001
+        refuse("metric", "contacts answered without callback for Not Assigned", call)
+        with self.assertRaises(ae._Stop):  # noqa: SLF001
+            refuse("metric", "contacts answered without callback excluding Not Assigned", call)
 
     def test_a_period_of_two_parts_is_never_answered_with_one_part_alone(self) -> None:
         wire = Wire(self, step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"),

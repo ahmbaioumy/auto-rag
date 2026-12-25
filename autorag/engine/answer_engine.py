@@ -311,6 +311,10 @@ class _Stop(Exception):
         self.answer = answer
 
 
+class _LeftOut(_Stop):
+    """The question leaves something out: no other plan of the AI loop can answer it, so the loop ends with this refusal."""
+
+
 class _Moved(Exception):
     """The generation pinned by the entrypoint is not the one the answer model was built for."""
 
@@ -1983,6 +1987,7 @@ class AnswerEngine:
         """onecore O1/O3 for a plan of the AI loop: "or" between names in the ORIGINAL question, and every member the original
         question names must be in the plan (a filter or the breakdown): else no number, the model gets the reason to correct."""
         self._refuse_unclear_combination(route, question, specs, filters, call)
+        self._refuse_left_out_wording(route.kind, question, call)  # before the correction: an excluded name is never "you named"
         planned = {str(f.value).casefold() for f in filters}
         grouped = set(call.group_by)
         named = language.phrase_spans(question, [member for _, member in call.members if member.strip()])
@@ -1992,6 +1997,18 @@ class AnswerEngine:
             if text not in planned and not owners & grouped:
                 raise _Stop(Answer(route.kind, message_id=MSG_MEMBER_NOT_PLANNED,
                                    message=get_message(MSG_MEMBER_NOT_PLANNED, member=self._clean(question[start:end]))))
+
+    def _refuse_left_out_wording(self, kind: str, question: str, call: _Call) -> None:
+        """A word that leaves something out ("excluding East", "without", "other than") anywhere in the ORIGINAL question outside
+        the names of figures and members: no plan of the loop can be trusted to mean it, so no number."""
+        names = [alias for metric in self._catalogue.metrics for alias in (metric.name, *metric.aliases) if alias]
+        names += [member for _, member in call.members]
+        rest = language.blank(question, language.phrase_spans(question, names))
+        words = language.load().alternatives(
+            (*self._router.exclusion_words, *self._service.engine_setting("answer", "exclusion_phrases")))
+        found = re.search(rf"(?<![\w-])(?:{words})(?!\w)", rest, re.IGNORECASE)  # "non-East": a hyphen may follow
+        if found:
+            raise _LeftOut(self._not_understood(kind, found.group(0)))
 
     def _parsed_plan_guards(self, route: ar.Route, question: str, span: tuple[str, str] | None, filters: tuple[mg.Filter, ...],
                             applied: Mapping[str, str], call: _Call, names: Sequence[str], values: Sequence[str],

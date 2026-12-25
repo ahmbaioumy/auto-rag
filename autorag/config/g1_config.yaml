@@ -602,6 +602,11 @@ answer:
   # Topic: answers. Plain name: "Words for a part of a month". Editable list. "<word> of <month>" is not read yet and says so.
   period_part_words: ["first", "second", "third", "fourth", "fifth", "last", "next", "previous", "beginning", "start", "end",
     "middle", "half"]
+  # Topic: answers. Plain name: "More words that leave something out (AI)". Editable list, added to answer.exclusion_words for
+  # the plan of the AI: a question with one of them outside a figure or member name gets no AI number. Default and recommended:
+  # this list; 0 to 40 entries. More words only mean more refusals.
+  exclusion_phrases: ["but not", "other than", "apart from", "not in", "all but", "non",
+    "exclude", "excludes", "excluded", "outside", "besides", "rather than", "instead of", "leaving out", "ignoring", "minus"]
   ask_back_vague_phrases: ["how is business", "how is the business", "how are we doing", "how are we", "how are things",
     "how is it going", "how did we do", "overview", "summary", "performance", "what is going on"]
 
