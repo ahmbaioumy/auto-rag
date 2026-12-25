@@ -149,6 +149,7 @@ def twenty(page, url: str, database: Path, asked: list[dict], out: Path) -> None
         found = judge(q, got)
         offered = buttons(page)
         say(f"NUMBERS Q{number:02d} {numbers(got.get('text', ''))} {[label for _, label in offered]}")
+        say(f"TIME Q{number:02d} {got.get('seconds')} s {'refused' if got.get('refused') else 'answered'}")
         if get_message("MSG-AI-02") in got.get("visible", ""):
             SAID_NO_MODEL.append(number)
         both_sizes(page, out, f"q{number:02d}")
