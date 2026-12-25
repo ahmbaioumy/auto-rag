@@ -2,14 +2,10 @@
 from __future__ import annotations
 
 import json
-import sys
 import time
 
 import common
 import run_meaning
-
-sys.path.insert(0, str(common.ROOT))
-from autorag.engine import question_plan as qp  # noqa: E402
 
 KEPT = 12
 
@@ -19,7 +15,8 @@ def main() -> None:
     out = common.folder("output_folder")
     for database in (*common.DATABASES, *common.SECOND):
         entries = json.loads((common.HERE / "lists3" / f"{database}.json").read_text(encoding="utf-8"))["entries"]
-        listed = qp.offered(entries)
+        # as `question_plan.offered`; not imported: this job runs without web clients, which the engine needs to import
+        listed = [e for e in entries if e["role"] != "personal" and (e["group"] or e["operations"] or e["waiting"])]
         tables = {e["id"]: e["name"] for e in entries if e["kind"] == "table"}
         vectors = model.embed([f"{e['name']} of {tables.get(e['table'], e['table'])}. {e['meaning']}" for e in listed])
         runs = []
