@@ -315,6 +315,10 @@ class _LeftOut(_Stop):
     """The question leaves something out: no other plan of the AI loop can answer it, so the loop ends with this refusal."""
 
 
+class _NotDefined(_Stop):
+    """AI loop only: rows are there but the division has nothing to divide by (not the same as no data)."""
+
+
 class _Moved(Exception):
     """The generation pinned by the entrypoint is not the one the answer model was built for."""
 
@@ -989,6 +993,14 @@ class AnswerEngine:
         if builds and (not (claims or call.masked) or any(c.raw_value is None for c in claims)):
             # rows are visible for the period but none is left after the question's filter (SUM/AVG give NULL), or a denominator is
             # zero (NULLIF gives NULL): say so, never a blank, a 0 or a guessed number. A COUNT over no row is 0, and that 0 is right.
+            kind = _Stop
+            if (call.loop and len(builds) == 1 and not call.group_by and "/" in builds[0][0].formula and period is not None
+                    and self._rows_state(self._probe_groups(route, builds, principal_id, period, filters)) == _ROWS):
+                kind = _NotDefined
+            raise kind(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
+        # AI loop: a filtered group without a single row is no data, also where a COUNT over it would say 0
+        if (call.loop and filters and not call.group_by and period is not None and any(c.raw_value == 0 for c in claims)
+                and self._rows_state(self._probe_groups(route, builds, principal_id, period, filters)) == _NO_ROWS):
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
         out = replace(self._verified(route, claims, builds, found, draft, call), **scope)
         out = replace(out, resources=resources)

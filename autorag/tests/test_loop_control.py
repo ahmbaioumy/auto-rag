@@ -532,8 +532,9 @@ class HappyPathTests(unittest.TestCase):
         dependencies = mb.PlanResources(("src/obs/answered",), ("obs",), ("obs",))
         with mock.patch.object(mb, "plan_resources", return_value=dependencies), mock.patch.object(mb, "build", return_value=built):
             with self.assertRaises(lt.ToolError) as error:
-                box._plan(world.engine._catalogue.metrics[0], lt.Period(_TODAY, _TODAY + dt.timedelta(days=1), "day"), ())  # noqa: SLF001
-        self.assertEqual(error.exception.why, lt.WHY_UNKNOWN_MEASURE)
+                box.query({"measure": "ANSWERED", "period": _TODAY.isoformat()}, "r1")
+        self.assertIn(error.exception.why, (lt.WHY_UNKNOWN_MEASURE, pg.MSG_DENIED))  # refused, nothing said about rows
+        self.assertEqual(box.s.cells, {})
 
     def test_latest_period_refuses_a_combined_fact_plan(self) -> None:
         world = World(self)
@@ -1202,7 +1203,8 @@ class JoinTests(unittest.TestCase):
         required = mb.PlanResources(("src/obs/answered",), ("obs",), ("obs",))
         with mock.patch.object(mb, "plan_resources", return_value=required), mock.patch.object(mb, "build", return_value=built):
             with self.assertRaises(lt.ToolError):
-                box._plan(box.cat.metrics[0], lt.Period(_TODAY, _TODAY + dt.timedelta(days=1), "day"), ())  # noqa: SLF001
+                box.query({"measure": "ANSWERED", "period": _TODAY.isoformat()}, "r1")
+        self.assertEqual(box.s.cells, {})
 
 
 class BesideTheValueTests(unittest.TestCase):
@@ -1503,14 +1505,13 @@ class Loopsafe6RegressionTests(unittest.TestCase):
 
     def test_connector_row_cap_marks_a_built_result_incomplete(self) -> None:
         _world, box = self._box()
-        spec = box._spec({"measure": "ANSWERED"})
-        period = lt.resolve_period("2026-12-01", _TODAY, 0)
-        config = box.e._config
+        box.s.members = tuple(box.e._catalogue.members)
+        config = box.e._service.load()
         capped = mock.Mock(wraps=config)  # the loaded settings are frozen: one value is changed on a stand-in
         capped.get.side_effect = lambda key, *args: 1 if key == "sources.max_rows_per_query" else config.get(key, *args)
-        with mock.patch.object(box.e, "_config", capped):
-            _rows, built = box._run(spec, period, ())
-        self.assertTrue(built.result_capped)
+        with mock.patch.object(box.e._service, "load", return_value=capped):
+            box.breakdown({"measure": "ANSWERED", "dimension": "site", "period": "2026-12-01"}, "r1")
+        self.assertFalse(box.s.result_complete["r1"])
 
     def test_breakdown_with_synthesized_missing_members_is_incomplete(self) -> None:
         world = World(self)

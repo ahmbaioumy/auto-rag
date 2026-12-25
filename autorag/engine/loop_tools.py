@@ -44,6 +44,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 # ---- protocol tokens (identifiers of the tool interface, not user text) -------------------------------------------------------
 VALUE, NO_DATA, NOT_DEFINED, MASKED = "value", "no_data", "not_defined", "masked"
+_MEMBER_NOT_PLANNED = "MSG-SEM-96"  # the core's refusal of a plan that leaves out a named member (answer_engine)
 KIND_VALUE, KIND_DIFFERENCE = "value", "difference"
 DAY, WEEK, MONTH, YEAR, RANGE, ALL = "day", "week", "month", "year", "range", "all"
 SAME_PERIOD_BEFORE = "same_period_before"
@@ -143,6 +144,7 @@ class Period:
     unit: str
     latest: bool = False
     latest_day: str = ""
+    searched: bool = False  # the newest DEFINED day was found by walking back: read that day, not "latest" again
 
     @property
     def span(self) -> tuple[str, str] | None:
@@ -579,10 +581,49 @@ class Toolbox:
         today); a latest month is not calculated (the model names the month instead)."""
         if unit != DAY:
             raise ToolError(WHY_BAD_PERIOD)
-        _out, _claims, period, _state = self._figures(spec, Period(None, None, DAY, latest=True), filters)
+        try:
+            _out, _claims, period, state = self._quietly(lambda: self._figures(spec, Period(None, None, DAY, latest=True), filters),
+                                                         keep=True)
+        except ToolError as error:
+            if error.why == WHY_CANNOT_PLAN:
+                raise ToolError(WHY_BAD_PERIOD) from None
+            raise
         if not period.latest_day:
             raise ToolError(WHY_BAD_PERIOD)
-        return period
+        return self._newest_defined(spec, filters, period.latest_day) if state == NOT_DEFINED else period
+
+    def _newest_defined(self, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...], undefined_day: str) -> Period:
+        """A day on which the ratio is not defined does not count as the newest: the days before it, one core read each."""
+        day = _dt.date.fromisoformat(undefined_day)
+        for _ in range(int(self.e._service.engine_setting("answer", "common_day_search_steps"))):  # noqa: SLF001
+            day -= _dt.timedelta(days=1)
+            period = Period(day, day + _dt.timedelta(days=1), DAY)
+            if self._quietly(lambda: self._figures(spec, period, filters))[3] == VALUE:
+                return replace(period, latest=True, latest_day=day.isoformat(), searched=True)
+        raise ToolError(WHY_BAD_PERIOD)
+
+    def _quietly(self, read: Any, *, keep: bool = False) -> Any:
+        """A core read that only looks for something: its notes and day notice are not those of a figure shown. `keep`: they
+        stay when it found a value (the newest day's own figure)."""
+        notes, notices, resources = len(self.s.core_notes), len(self.s.day_notices), set(self.s.resources)
+        found = None
+        try:
+            found = read()
+            return found
+        finally:
+            if not (keep and found is not None and found[3] == VALUE):
+                del self.s.core_notes[notes:], self.s.day_notices[notices:]
+                self.s.resources.intersection_update(resources)
+
+    def _newest(self, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...]) -> str:
+        """The newest day with a defined value under these filters and rights ("" when it cannot be told)."""
+        key = repr((spec.metric_id, [(item.dimension, item.value) for item in filters]))
+        if key not in self.s.newest:
+            try:
+                self.s.newest[key] = self._quietly(lambda: self._latest_period(spec, filters, DAY)).latest_day
+            except (BudgetSpent, DeadlineSpent, ToolError):
+                self.s.newest[key] = ""
+        return self.s.newest[key]
 
     # ---- reading ----------------------------------------------------------------------------------------------------------
 
@@ -616,27 +657,37 @@ class Toolbox:
         self._spend()
         try:
             out, claims = self.e.figures(self.s.question, self.s.principal_id, self.s.handoff, metric_ids=(spec.metric_id,),
-                                         period=None if period.latest else period.bounds, filters=filters, group_by=group_by,
-                                         latest=period.latest, members=self.s.members)
+                                         period=None if period.latest and not period.searched else period.bounds, filters=filters, group_by=group_by,
+                                         latest=period.latest and not period.searched, members=self.s.members)
         except ae._Stop as stop:  # noqa: SLF001 - the core's own refusal
             refused = self.e._hidden_now_pass(self.e._worded(stop.answer))  # noqa: SLF001
             self.s.core_notes.extend(refused.answer_notes)
             if refused.message_id == ae.MSG_NO_DATA:
                 self.s.resources.update(refused.resources)
-                return refused, [], period, NO_DATA
+                if period.latest and not period.searched and refused.period:
+                    period = replace(period, latest_day=str(refused.period[0]))
+                return refused, [], period, NOT_DEFINED if isinstance(stop, ae._NotDefined) else NO_DATA  # noqa: SLF001
             if refused.message_id == pg.MSG_DENIED:
                 raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED)) from None
             if refused.message_id == ae.MSG_NOTHING_FOUND:
                 raise ToolError(WHY_UNKNOWN_MEASURE) from None
             if isinstance(stop, ae._LeftOut):  # noqa: SLF001
                 raise FinalRefusal(refused) from None
+            if refused.message_id == mg.MSG_CANNOT_PLAN:  # the builder's own words may carry names: never to the model
+                raise ToolError(WHY_CANNOT_PLAN) from None
             why = str(refused.message_id or WHY_CANNOT_PLAN)
             raise ToolError(why, refused.message or _message(MSG_TOOL, why=why)) from None
+        except ValueError as error:  # the builder or the SQL guard: its words may carry names, none of them reach the model
+            logging.getLogger(__name__).warning("Loop plan failed for %s (%s)", spec.metric_id, type(error).__name__)
+            raise ToolError(WHY_CANNOT_PLAN) from None
         self.s.core_notes.extend(out.answer_notes)
         if out.day_notice:
             self.s.day_notices.append(out.day_notice)
         self.s.resources.update(out.resources)
-        if period.latest:
+        if period.searched:
+            if period.start < self.s.today:
+                self.s.day_notices.append(get_message(ae.MSG_OLD_DAY, day=period.latest_day))
+        elif period.latest:
             if not out.period:
                 raise ToolError(WHY_BAD_PERIOD)
             start = _dt.date.fromisoformat(out.period[0])
@@ -644,23 +695,55 @@ class Toolbox:
         return out, list(claims), period, VALUE
 
     def members_without_data(self, cell: Cell) -> list[tuple[str, list[str], list[str]]]:
-        """onecore O1: no own reading any more. Groups without data are told by the core's notes (partial groups, newest day),
-        which stand at every number of the answer."""
-        return []
+        """Per group dimension the cell is not filtered by: (dimension, members without data, members not defined) in the
+        cell's period, every state read by the core. Only member names this user may see; nothing when row rules limit the rows
+        (a hidden row is not "none")."""
+        spec = next((m for m in self.cat.metrics if m.metric_id == cell.measure_id), None)
+        if spec is None or cell.period.bounds is None or any(not pg.lets_every_row(self._row_filter(t)) for t in cell.tables):
+            return []
+        filters = tuple(mg.Filter(dimension, member) for dimension, member in cell.filters)
+        period = Period(cell.period.start, cell.period.end, cell.period.unit)
+        found: list[tuple[str, list[str], list[str]]] = []
+        for dimension in self.cat.model.dimensions:
+            members = [member for key, member in self.s.members
+                       if key == dimension.id and self.e._clean(member) == member]  # noqa: SLF001
+            if not members or dimension.id in {name for name, _ in cell.filters}:
+                continue
+            try:
+                self._dimension(dimension.id)
+            except ToolError:
+                continue
+            _out, claims, _used, state = self._quietly(lambda: self._figures(spec, period, filters, group_by=(dimension.id,)))
+            seen = {str(claim.label) for claim in claims}
+            empty: list[str] = []
+            undefined: list[str] = []
+            for member in members:
+                if member in seen:
+                    continue
+                if state == VALUE:  # the grouped read has no row for this member
+                    empty.append(member)
+                    continue
+                one = self._quietly(lambda: self._figures(spec, period, (*filters, mg.Filter(dimension.id, member))))[3]
+                if one != VALUE:
+                    (undefined if one == NOT_DEFINED else empty).append(member)
+            if empty or undefined:
+                found.append((dimension.id, empty, undefined))
+        return found
 
     def _cell(self, ref: str, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...], period: Period, state: str, raw: Any,
               certificate: str = "", shown: str = "", group: str = "") -> Cell:
         index = sum(1 for key in self.s.cells if key.startswith(f"{ref}.")) + 1
         cell = Cell(ref=f"{ref}.{index}", measure_id=spec.metric_id, label=self.e._clean(spec.name or spec.metric_id),  # noqa: SLF001
                     unit=spec.unit, filters=tuple((f.dimension, f.value) for f in filters), period=period, state=state, raw=raw,
-                    group=group, newest=period.latest_day, certificate=certificate, shown=shown, tables=self._tables(spec))
+                    group=group, newest=period.latest_day or
+                    (self._newest(spec, filters) if state in (NO_DATA, NOT_DEFINED) and not group else ""), certificate=certificate, shown=shown, tables=self._tables(spec))
         self.s.cells[cell.ref] = cell
         return cell
 
     def _value_cell(self, ref: str, spec: mb.MetricSpec, period: Period, filters: tuple[mg.Filter, ...], group: str = "") -> Cell:
         _out, claims, period, state = self._figures(spec, period, filters)
-        if state == NO_DATA:
-            return self._cell(ref, spec, filters, period, NO_DATA, None, group=group)
+        if state != VALUE:
+            return self._cell(ref, spec, filters, period, state, None, group=group)
         if len(claims) != 1:
             raise ToolError(WHY_CANNOT_PLAN)  # no single released number (masked or none): never a figure
         return self._cell(ref, spec, filters, period, VALUE, claims[0].raw_value, claims[0].plan_certificate_id, group=group)
@@ -772,12 +855,18 @@ class Toolbox:
         if any(f.dimension == dimension.id for f in filters):
             raise ToolError(WHY_BREAKDOWN_DIMENSION_IS_FILTERED)
         period = self._period(args.get("period"), spec, filters)
-        total = self._value_cell(ref, spec, period, filters)
+        try:
+            total = self._value_cell(ref, spec, period, filters)
+        except ToolError as error:  # the question names a member of this breakdown: the groups carry it, a total does not
+            if error.why != _MEMBER_NOT_PLANNED:
+                raise
+            total = None
         out, claims, period, state = self._figures(spec, period, filters, group_by=(dimension.id,))
-        again = self._value_cell(ref, spec, period, filters)  # condition i: the total read again after the parts
-        if (total.state, total.raw) != (again.state, again.raw):
-            raise ToolError(WHY_DATA_CHANGED_WHILE_READING)
-        self.s.cells.pop(again.ref, None)
+        if total is not None:
+            again = self._value_cell(ref, spec, period, filters)  # condition i: the total read again after the parts
+            if (total.state, total.raw) != (again.state, again.raw):
+                raise ToolError(WHY_DATA_CHANGED_WHILE_READING)
+            self.s.cells.pop(again.ref, None)
         cells: list[Cell] = []
         seen: set[str] = set()
         for claim in claims:  # one released figure per group, from the core (group labels as the core shows them)
@@ -789,7 +878,11 @@ class Toolbox:
         for dim_id, member in self.s.members:  # a visible member without a released figure is NO DATA, never 0 (condition a)
             if dim_id == dimension.id and member not in seen:
                 synthesized_members.append(member)
-                cells.append(self._cell(ref, spec, (*filters, mg.Filter(dimension.id, member)), period, NO_DATA, None, group=ref))
+                member_filters = (*filters, mg.Filter(dimension.id, member))
+                if state == VALUE:
+                    cells.append(self._cell(ref, spec, member_filters, period, NO_DATA, None, group=ref))
+                else:  # the core refused the whole grouped read (a group is not defined): each group says its own state
+                    cells.append(self._value_cell(ref, spec, period, member_filters, group=ref))
         limited = any(note.kind == "group_rows_limited" for note in out.answer_notes) or state != VALUE
         row_limited = any(not pg.lets_every_row(self._row_filter(t)) for t in self._tables(spec))
         self.s.result_complete[ref] = not (row_limited or limited or synthesized_members or
@@ -797,12 +890,14 @@ class Toolbox:
         self.s.result_groups[ref] = tuple(cell.ref for cell in cells)
         self.s.result_group_totals[ref] = None if limited else len(cells)
         notes = []
-        if spec_additive(spec, self.cat.model) and total.state == VALUE and all(c.state in (VALUE, NO_DATA) for c in cells):
+        if spec_additive(spec, self.cat.model) and total is not None and total.state == VALUE and all(c.state in (VALUE, NO_DATA) for c in cells):
             summed = sum((as_decimal(c.raw) for c in cells if c.state == VALUE), Decimal(0))
             if abs(summed - as_decimal(total.raw)) > self._settings.decimal_abs_tol:
                 notes.append(_message(MSG_GAP, measure=total.label))
         if notes:
             self.s.result_notes[ref] = ((*tuple(cell.ref for cell in cells), total.ref), notes[0])
+        if total is None:
+            return self._out(cells, notes=notes)
         return self._out([*cells, total], total=total.ref, notes=notes)
 
     def explain(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
