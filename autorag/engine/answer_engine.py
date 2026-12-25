@@ -42,6 +42,7 @@ from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
+from autorag.engine import value_store as vs
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
@@ -466,6 +467,7 @@ class AnswerEngine:
         """`catalogue_for` (M1 wiring): the catalogue of one published generation; `catalogue` is then the empty fallback.
         `hidden_names_reader`: the hidden names in force now, read for every answer (B3; added to the catalogue's)."""
         self._hidden_reader = hidden_names_reader
+        self._member_verdicts: tuple[tuple[str, ...], dict[str, bool]] = ((), {})
         self._gate, self._cache, self._entry = gate, cache, entrypoint
         self._store, self._connector, self._egress, self._audit = store, connector, egress, audit
         self._tls = threading.local()  # the catalogue of the generation THIS answer runs on (answers may run in parallel)
@@ -518,7 +520,7 @@ class AnswerEngine:
         return replace(out, message=km.redact_hidden(out.message, hidden) if out.message else out.message,
                        admin_message=km.redact_hidden(out.admin_message, hidden) if out.admin_message else out.admin_message,
                        note_texts=tuple(km.redact_hidden(n, hidden) for n in out.note_texts),
-                       refused_words=tuple(self._clean(w) for w in out.refused_words))
+                       refused_words=tuple(map(self._cleaner(), out.refused_words)) if out.refused_words else ())
 
     def _clean(self, text: str) -> str:
         return self._cleaner()(text)
@@ -528,14 +530,33 @@ class AnswerEngine:
         with thousands of members take minutes)."""
         hidden = self._hidden()
         words = {w.casefold() for name in hidden for w in re.split(r"[\W_]+", str(name)) if w}
-        return lambda text: self._clean_with(text, hidden, words)
+        redact = pg.PolicyGate.redactor(hidden)
+        return lambda text: self._clean_with(text, words, redact)
 
-    def _clean_with(self, text: str, hidden: tuple[str, ...], words: set[str]) -> str:
+    def _member_check(self) -> Callable[[str], bool]:
+        """Whether a member value passes `_clean` unchanged. Remembered per value while the hidden names stay the same (the
+        verdict depends on nothing about the user), so thousands of values are not judged again for every question."""
+        hidden = self._hidden()
+        if self._member_verdicts[0] != hidden:
+            self._member_verdicts = (hidden, {})
+        verdicts = self._member_verdicts[1]
+        clean: list[Callable[[str], str]] = []
+
+        def unchanged(value: str) -> bool:
+            found = verdicts.get(value)
+            if found is None:
+                if not clean:
+                    clean.append(self._cleaner())
+                found = verdicts[value] = clean[0](value) == value
+            return found
+
+        return unchanged
+
+    def _clean_with(self, text: str, words: set[str], redact: Callable[[str], str]) -> str:
         """A word or name typed by the user, for a refusal text or the audit log: contact values masked, and the whole text replaced
         by the hidden label when it holds a hidden name or any word of one (over-hiding is accepted)."""
         masked = self._sensitive.mask_text(text)
-        if any(part.casefold() in words for part in re.split(r"[\W_]+", masked) if part) or (
-                hidden and pg.PolicyGate.redact_names(masked, hidden) != masked):
+        if any(part.casefold() in words for part in re.split(r"[\W_]+", masked) if part) or redact(masked) != masked:
             return get_message(_HIDDEN_LABEL)
         return masked
 
@@ -548,6 +569,7 @@ class AnswerEngine:
         questions back of this user are remembered (OWN-28)."""
 
         self._tls.call = None
+        vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
 
         def run(asked: str) -> tuple[Answer, _Call]:
             return self._once(asked, principal_id, period, filters, draft, default_period)
@@ -646,7 +668,8 @@ class AnswerEngine:
         return Answer(kind, message_id=MSG_NOTHING_FOUND, message=get_message(MSG_NOTHING_FOUND, suggestions=suggestions))
 
     def _visible_measure_names(self, principal_id: str, question: str) -> tuple[str, ...]:
-        return tuple(self._clean(s.name or s.metric_id) for s in self._visible_measures(principal_id, question))
+        specs = self._visible_measures(principal_id, question)
+        return tuple(map(self._cleaner(), [s.name or s.metric_id for s in specs])) if specs else ()
 
     def _visible_measures(self, principal_id: str, question: str) -> tuple[mb.MetricSpec, ...]:
         """Names only measures whose planned columns and at least one visible table row pass this principal's current rights."""
@@ -654,6 +677,7 @@ class AnswerEngine:
         visible: list[tuple[int, int, float, int, mb.MetricSpec]] = []
         checked_tables: dict[str, bool] = {}
         question_words = {word.casefold() for word in re.findall(r"[^\W_]+", question)}
+        clean: Callable[[str], str] | None = None  # the hidden names are read once for this list
         for position, spec in enumerate(cat.metrics):
             built = mb.build(spec, cat.model, declared=cat.parameters, overrides=cat.parameters, source_id=cat.source_id,
                              row_filter=lambda table: self._gate.row_filter(principal_id, f"{cat.source_id}/{table.replace('.', '/')}"))
@@ -675,7 +699,8 @@ class AnswerEngine:
             if not all(checked_tables.get(table, False) for table in tables):
                 continue
             raw_label = spec.name or spec.metric_id
-            label = self._clean(raw_label)
+            clean = clean or self._cleaner()
+            label = clean(raw_label)
             if label != raw_label:
                 continue
             aliases = (spec.name or spec.metric_id, *spec.aliases)
@@ -1122,7 +1147,10 @@ class AnswerEngine:
         measure_spans = language.phrase_spans(question, measure_aliases)
         dimensions = lang.alternatives(self._dimension_words())
         candidates: dict[tuple[int, int], set[str]] = {}
+        lowered = question.lower()
         for dimension, value in call.members:
+            if not language.may_stand(value, question, lowered):
+                continue
             for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
                 start, end = match.span()
                 if any(start < b and a < end for a, b in measure_spans):
@@ -1144,6 +1172,8 @@ class AnswerEngine:
             if value:
                 canonical_members.setdefault((dimension, value.casefold()), (dimension, value))
         for dimension, value in sorted(canonical_members.values(), key=lambda pair: (-len(pair[1]), pair)):
+            if not language.may_stand(value, question, lowered):
+                continue
             for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
                 start, end = match.span()
                 if any(start < b and a < end for a, b in measure_spans):
