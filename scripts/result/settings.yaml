@@ -1,0 +1,109 @@
+settings:
+  dataset_root:
+    name: Dataset folder
+    default: scripts/result/tuning
+    recommended: scripts/result/tuning
+    range: Repository folder containing one directory per database
+    topic: dataset_location
+  output_root:
+    name: Results folder
+    default: result-output
+    recommended: result-output
+    range: Writable folder for private run files and sanitized reports
+    topic: result_location
+  policy:
+    name: Administrator policy
+    default: no_confirm
+    recommended: recommended
+    range: no_confirm, recommended, decisions
+    topic: onboarding_policy
+  admin_username:
+    name: First administrator username
+    default: result_admin
+    recommended: result_admin
+    range: Valid username accepted by the app
+    topic: test_identity
+  startup_timeout_seconds:
+    name: App startup timeout
+    default: 240
+    recommended: 240
+    range: 30 to 900 seconds
+    topic: app_runtime
+  build_timeout_seconds:
+    name: Database build timeout
+    default: 900
+    recommended: 900
+    range: 60 to 3600 seconds
+    topic: app_runtime
+  poll_interval_seconds:
+    name: Build progress poll interval
+    default: 1
+    recommended: 1
+    range: 1 to 15 seconds
+    topic: app_runtime
+  http_get_timeout_seconds:
+    name: HTTP page timeout
+    default: 30
+    recommended: 30
+    range: 5 to 300 seconds
+    topic: http_runtime
+  http_post_timeout_seconds:
+    name: HTTP form timeout
+    default: 120
+    recommended: 120
+    range: 10 to 900 seconds
+    topic: http_runtime
+  download_timeout_seconds:
+    name: Dataset download timeout
+    default: 120
+    recommended: 120
+    range: 10 to 1800 seconds
+    topic: data_transfer
+  download_chunk_bytes:
+    name: Dataset download chunk
+    default: 65536
+    recommended: 65536
+    range: 4096 to 1048576 bytes
+    topic: data_transfer
+  download_attempts:
+    name: Dataset download attempts
+    default: 4
+    recommended: 4
+    range: Whole number from one through ten
+    topic: data_transfer
+  download_retry_wait_seconds:
+    name: Dataset retry wait
+    default: 5
+    recommended: 5
+    range: Zero through thirty seconds
+    topic: data_transfer
+  seconds_precision_digits:
+    name: Seconds precision
+    default: 3
+    recommended: 3
+    range: Whole number from zero to six
+    topic: result_precision
+  expected_question_count:
+    name: Expected questions per database
+    default: 20
+    recommended: 20
+    range: Positive whole number
+    topic: question_coverage
+  expected_not_answerable_count:
+    name: Expected questions without an answer in the source data
+    default: 3
+    recommended: 3
+    range: Whole number from zero through expected question count
+    topic: question_coverage
+  job_timeout_minutes:
+    name: Result job time limit
+    default: 20
+    recommended: 20
+    range: Whole number from one through 360
+    topic: workflow_runtime
+  log_tail_chars:
+    name: App log characters shown after a failed tuning run
+    default: 6000
+    recommended: 6000
+    range: 1000 to 50000 characters
+    topic: diagnostics
