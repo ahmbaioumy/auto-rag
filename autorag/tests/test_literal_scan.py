@@ -35,6 +35,10 @@ _ALLOWED_SMALL_FLOATS: frozenset[float] = frozenset({0.0})
 _FILE_SCOPED_FLOAT_CONSTANTS: dict[tuple[str, str], tuple[float, str]] = {
     ("binding_proof.py", "_PERCENT"): (100.0, "pack percentages are converted to fractions"),
     ("binding_proof.py", "_EXACT_EQUATION_ALLOWANCE"): (1e-12, "floating point allowance for an exact equation"),
+    ("test_loop_control.py", "_CATALOGUE_FIND_LIMIT_SEC"): (1.0, "S0 find catalogue performance ceiling"),
+}
+_FILE_SCOPED_INT_CONSTANTS: dict[tuple[str, str], tuple[int, str]] = {
+    ("test_loop_control.py", "_CATALOGUE_PERF_COUNT"): (200, "S0 performance regression uses a two-hundred-entry catalogue"),
 }
 _ALLOWED_BYTE_BIT_CONSTANTS: frozenset[int] = frozenset(
     {
@@ -301,6 +305,21 @@ def _is_file_scoped_float(path: Path, node: ast.Constant, parents: dict[int, ast
                for target in targets)
 
 
+def _is_file_scoped_int(path: Path, node: ast.Constant, parents: dict[int, ast.AST]) -> bool:
+    if type(node.value) is not int:
+        return False
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        targets = parent.targets
+    elif isinstance(parent, ast.AnnAssign) and parent.value is node:
+        targets = [parent.target]
+    else:
+        return False
+    return any(isinstance(target, ast.Name)
+               and _FILE_SCOPED_INT_CONSTANTS.get((path.name, target.id), (None, ""))[0] == node.value
+               for target in targets)
+
+
 def _numeric_context_kind(node: ast.AST, parents: dict[int, ast.AST]) -> str:
     parent = parents.get(id(node))
     if isinstance(parent, ast.keyword) and parent.value is node:
@@ -414,7 +433,9 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
             and not isinstance(node.value, bool)
         ):
             val = node.value
-            if not _is_allowed_numeric_in_context(val, node, parents) and not _is_file_scoped_float(path, node, parents):
+            if (not _is_allowed_numeric_in_context(val, node, parents)
+                    and not _is_file_scoped_float(path, node, parents)
+                    and not _is_file_scoped_int(path, node, parents)):
                 violations.append(
                     LiteralViolation(
                         file=rel,
@@ -525,6 +546,12 @@ class TestLiteralScan(unittest.TestCase):
             denied.write_text(source, encoding="utf-8")
             self.assertFalse([v for v in scan_python_file(allowed) if v.kind.startswith("operational_")])
             self.assertEqual(len([v for v in scan_python_file(denied) if v.kind.startswith("operational_")]), 2)
+
+    def test_loop_retry_limit_literal_has_no_exception(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "answer_loop.py"
+            candidate.write_text("_LOOP_RETRY_LIMIT = 1\n", encoding="utf-8")
+            self.assertTrue([v for v in scan_python_file(candidate) if v.kind.startswith("operational_")])
 
     def test_negative_self_test_catches_planted_literals(self) -> None:
         planted_code = (

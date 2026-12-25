@@ -44,6 +44,14 @@ class Built:
     certificate: Mapping[str, Any]
     resources: tuple[str, ...] = ()  # every column the plan reads, as ACL paths
     row_limited: bool = False  # an ACL row predicate limits the rows this principal's number counts
+    result_capped: bool = False  # the connector may have omitted rows at its configured outer-query cap
+
+
+@dataclass(frozen=True)
+class PlanResources:
+    resources: tuple[str, ...]
+    tables: tuple[str, ...]
+    fact_tables: tuple[str, ...]
 
 
 def _refuse_config(detail: str) -> ValueError:
@@ -148,6 +156,93 @@ def _resources(plan: exp.Expression, model: mg.Model, source_id: str) -> tuple[s
         for c in plan.find_all(exp.Column) if c.table in aliases
     }
     return tuple(sorted(found))
+
+
+def plan_resources(spec: MetricSpec, model: mg.Model, *, source_id: str = "",
+                   declared: Mapping[str, object] | None = None) -> PlanResources:
+    """Model resources a measure can require, even when planning its requested period or route fails."""
+    parameters = dict(declared or {})
+    check = fa.check_formula(
+        spec.formula,
+        measures={measure.id for measure in model.measures},
+        dimensions={dimension.id for dimension in model.dimensions},
+        where=spec.where,
+        parameters=parameters,
+        parameter_values=parameters,
+    )
+    if not check.ok:
+        return PlanResources((), (), ())
+
+    measure_by_id = {measure.id: measure for measure in model.measures}
+    dimension_by_id = {dimension.id: dimension for dimension in model.dimensions}
+    referenced = set(check.referenced)
+    used_measures = [measure_by_id[name] for name in referenced if name in measure_by_id]
+    used_dimensions = [dimension_by_id[name] for name in referenced if name in dimension_by_id]
+    roots = {measure.table for measure in used_measures} | {dimension.table for dimension in used_dimensions}
+    used_tables = set(roots)
+    used_links: set[int] = set()
+
+    def distances(origin: str) -> dict[str, int]:
+        found = {origin: 0}
+        pending = [origin]
+        while pending:
+            table = pending.pop(0)
+            for link in model.links:
+                if table not in (link.child_table, link.parent_table):
+                    continue
+                other = link.parent_table if table == link.child_table else link.child_table
+                if other not in found:
+                    found[other] = found[table] + 1
+                    pending.append(other)
+        return found
+
+    root_distances = {root: distances(root) for root in roots}
+    root_list = sorted(roots)
+    for index, start in enumerate(root_list):
+        for target in root_list[index + 1:]:
+            from_start = root_distances[start]
+            from_target = root_distances[target]
+            if target not in from_start:
+                continue
+            length = from_start[target]
+            for link_index, link in enumerate(model.links):
+                child_distance = from_start.get(link.child_table)
+                parent_distance = from_start.get(link.parent_table)
+                child_target = from_target.get(link.child_table)
+                parent_target = from_target.get(link.parent_table)
+                on_shortest_path = (
+                    child_distance is not None and parent_target is not None and
+                    child_distance + 1 + parent_target == length
+                ) or (
+                    parent_distance is not None and child_target is not None and
+                    parent_distance + 1 + child_target == length
+                )
+                if on_shortest_path:
+                    used_links.add(link_index)
+                    used_tables.update((link.child_table, link.parent_table))
+
+    prefix = f"{source_id}/" if source_id else ""
+
+    def resource(table: str, column: str = "") -> str:
+        path = f"{prefix}{table.replace('.', '/')}"
+        return f"{path}/{column}" if column else path
+
+    resources = {resource(table) for table in used_tables}
+    resources.update(resource(measure.table, measure.column) for measure in used_measures)
+    resources.update(resource(dimension.table, dimension.column) for dimension in used_dimensions)
+    tables_by_name = {table.name: table for table in model.tables}
+    fact_tables = {measure.table for measure in used_measures}
+    for table_name in fact_tables:
+        table = tables_by_name.get(table_name)
+        if table is not None:
+            resources.update(resource(table_name, column) for column in table.grain)
+            if table.time_column:
+                resources.add(resource(table_name, table.time_column))
+    for link_index in used_links:
+        link = model.links[link_index]
+        resources.add(resource(link.child_table, link.child_column))
+        resources.add(resource(link.parent_table, link.parent_column))
+    return PlanResources(tuple(sorted(resources)), tuple(sorted(used_tables)), tuple(sorted(fact_tables)))
 
 
 def _widened(plan: exp.Expression) -> list[str]:

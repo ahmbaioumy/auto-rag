@@ -29,6 +29,7 @@ from autorag.engine.model_adapter import (
     validate_loopback_endpoint,
     verify_gguf_sha256,
 )
+from autorag.engine.stop_errors import ModelDeadlineError
 from autorag.proofs.prove_g1_model_swap import parse_args as parse_swap_args
 
 
@@ -53,6 +54,82 @@ def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, Au
 
 
 class TestModelAdapter(unittest.TestCase):
+    def test_deadline_closes_request_before_headers_and_releases_waiting_call(self) -> None:
+        import http.server
+
+        entered = threading.Event()
+        times: dict[str, float] = {}
+        response_body = json.dumps({"choices": [{"message": {"content": json.dumps(
+            {"intent": "metric_query", "confidence": "high"})}}]}).encode("utf-8")
+
+        class _HeaderStallHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                request = json.loads(self.rfile.read(length))
+                prompt = request["messages"][1]["content"]
+                if prompt == "first call held before headers":
+                    entered.set()
+                    try:
+                        self.connection.settimeout(10.0)
+                        self.connection.recv(1)
+                        times["client_closed"] = time.monotonic()
+                    except OSError:
+                        times["client_closed"] = time.monotonic()
+                    return
+                times["second_handler"] = time.monotonic()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response_body)))
+                self.end_headers()
+                self.wfile.write(response_body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _HeaderStallHandler)
+        port = server.server_address[1]
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                service, guard, audit = _make_guard_and_audit(Path(tmp))
+                slot = ModelSlotConfig(
+                    slot_name="slot_a", engine_type="bundled_llama_cpp", endpoint_url=f"http://127.0.0.1:{port}",
+                    model_id="qwen2.5-0.5b", ctx_size=1024, temperature=0.0, max_tokens=64,
+                    request_timeout_sec=10.0, malformed_output_retries=0, pending_limit=2, max_concurrent_requests=1,
+                )
+                adapter = LocalModelAdapter(slot, guard, audit_store=audit, config_service=service)
+                results: dict[str, Any] = {}
+                first_deadline = time.monotonic() + 3.0
+
+                def call(prompt: str, deadline: float, key: str) -> None:
+                    try:
+                        results[key] = adapter.complete_json(prompt, {"intent", "confidence"}, deadline=deadline)
+                    except Exception as exc:  # recorded for assertions in the parent thread
+                        results[key] = exc
+                    finally:
+                        times[key + "_finished"] = time.monotonic()
+
+                first = threading.Thread(target=call, args=("first call held before headers", first_deadline, "first"), daemon=True)
+                first.start()
+                self.assertTrue(entered.wait(1.0))
+                second = threading.Thread(target=call, args=("second waiting call", time.monotonic() + 10.0, "second"), daemon=True)
+                second.start()
+                first.join(5.0)
+                second.join(5.0)
+                self.assertFalse(first.is_alive())
+                self.assertFalse(second.is_alive())
+                self.assertIsInstance(results.get("first"), ModelDeadlineError)
+                second_result = results.get("second")
+                self.assertIsInstance(second_result, dict)
+                self.assertEqual(second_result["parsed"]["intent"], "metric_query")
+                self.assertLessEqual(times["first_finished"], first_deadline + 0.25)
+                self.assertLess(times["client_closed"], times["second_handler"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=2.0)
+
     def test_f4_halt_before_the_release_decision_discards_result_and_writes_no_ok_status(self) -> None:
         from autorag.engine.egress_guard import EgressBlockedError
 
@@ -500,6 +577,200 @@ class TestModelAdapter(unittest.TestCase):
                 self.assertTrue(halt_requested.is_set())  # the halt really was requested while in flight
         finally:
             allow_reply.set()
+            srv.shutdown()
+            srv.server_close()
+            srv_thread.join(timeout=2.0)
+
+    def test_deadline_interrupts_slow_response_body_and_releases_waiting_call(self) -> None:
+        import http.server
+
+        headers_sent = threading.Event()
+        times: dict[str, float] = {}
+        deadline_holder: dict[str, float] = {}
+        release_stall = threading.Event()
+        response_body = (
+            b'{"choices":[{"message":{"content":"{\\"intent\\":\\"metric_query\\",'
+            b'\\"confidence\\":\\"high\\"}"}}],"usage":{"completion_tokens":1}}'
+        )
+
+        class _SlowBodyHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                request = json.loads(self.rfile.read(length))
+                prompt = request["messages"][1]["content"]
+                if prompt == "first waiting call":
+                    time.sleep(max(0.0, deadline_holder["first"] - time.monotonic() - 2.0))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(response_body)))
+                    self.end_headers()
+                    self.wfile.write(response_body[:1])
+                    self.wfile.flush()
+                    times["headers_sent"] = time.monotonic()
+                    headers_sent.set()
+                    release_stall.wait(timeout=60.0)
+                    return
+                times["second_handler"] = time.monotonic()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response_body)))
+                self.end_headers()
+                self.wfile.write(response_body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowBodyHandler)
+        port = srv.server_address[1]
+        srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                svc, guard, audit = _make_guard_and_audit(Path(tmp))
+                slot = ModelSlotConfig(
+                    slot_name="slot_a", engine_type="bundled_llama_cpp", endpoint_url=f"http://127.0.0.1:{port}",
+                    model_id="qwen2.5-0.5b", ctx_size=1024, temperature=0.0, max_tokens=64,
+                    request_timeout_sec=60.0, malformed_output_retries=0, pending_limit=2, max_concurrent_requests=1,
+                )
+                adapter = LocalModelAdapter(slot, guard, audit_store=audit, config_service=svc)
+                results: dict[str, Any] = {}
+                second_started = threading.Event()
+                first_started = time.monotonic()
+                first_deadline = first_started + 30.0
+                deadline_holder["first"] = first_deadline
+
+                def first_call() -> None:
+                    try:
+                        results["first"] = adapter.complete_json(
+                            "first waiting call", {"intent", "confidence"},
+                            deadline=first_deadline, retry_note=lambda reason: reason,
+                        )
+                    except Exception as exc:  # recorded for assertions in the parent thread
+                        results["first_error"] = exc
+                    finally:
+                        times["first_finished"] = time.monotonic()
+
+                def second_call() -> None:
+                    times["second_started"] = time.monotonic()
+                    second_started.set()
+                    try:
+                        results["second"] = adapter.complete_json(
+                            "second waiting call", {"intent", "confidence"},
+                            deadline=time.monotonic() + 30.0,
+                        )
+                    except Exception as exc:  # recorded for assertions in the parent thread
+                        results["second_error"] = exc
+
+                first_thread = threading.Thread(target=first_call, daemon=True)
+                first_thread.start()
+                self.assertTrue(headers_sent.wait(timeout=29.0), repr((results, times)))
+                self.assertLessEqual(first_deadline - times["headers_sent"], 2.5)
+                second_thread = threading.Thread(target=second_call, daemon=True)
+                second_thread.start()
+                self.assertTrue(second_started.wait(timeout=1.0))
+                first_thread.join(timeout=32.0)
+                second_thread.join(timeout=32.0)
+                self.assertFalse(first_thread.is_alive())
+                self.assertFalse(second_thread.is_alive())
+                self.assertIsInstance(results.get("first_error"), ModelDeadlineError)
+                self.assertLessEqual(times["first_finished"], first_deadline + 0.25, repr(times))
+                self.assertEqual(results.get("second", {}).get("parsed", {}).get("intent"), "metric_query")
+                self.assertLess(times["second_started"], times["first_finished"])
+                self.assertLess(times["first_finished"], times["second_handler"])
+        finally:
+            release_stall.set()
+            srv.shutdown()
+            srv.server_close()
+            srv_thread.join(timeout=2.0)
+
+    def test_deadline_interrupts_one_byte_per_second_response(self) -> None:
+        import http.server
+
+        headers_sent = threading.Event()
+        times: dict[str, float] = {}
+        response_body = (
+            b'{"choices":[{"message":{"content":"{\\"intent\\":\\"metric_query\\",'
+            b'\\"confidence\\":\\"high\\"}"}}],"usage":{"completion_tokens":1}}'
+        )
+
+        class _BytewiseHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                request = json.loads(self.rfile.read(length))
+                prompt = request["messages"][1]["content"]
+                if prompt == "one byte per second":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(response_body)))
+                    self.end_headers()
+                    headers_sent.set()
+                    try:
+                        for value in response_body:
+                            self.wfile.write(bytes((value,)))
+                            self.wfile.flush()
+                            time.sleep(1.0)
+                    except OSError:
+                        return
+                    return
+                times["second_handler"] = time.monotonic()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response_body)))
+                self.end_headers()
+                self.wfile.write(response_body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BytewiseHandler)
+        port = srv.server_address[1]
+        srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                svc, guard, audit = _make_guard_and_audit(Path(tmp))
+                slot = ModelSlotConfig(
+                    slot_name="slot_a", engine_type="bundled_llama_cpp", endpoint_url=f"http://127.0.0.1:{port}",
+                    model_id="qwen2.5-0.5b", ctx_size=1024, temperature=0.0, max_tokens=64,
+                    request_timeout_sec=60.0, malformed_output_retries=0, pending_limit=2, max_concurrent_requests=1,
+                )
+                adapter = LocalModelAdapter(slot, guard, audit_store=audit, config_service=svc)
+                results: dict[str, Any] = {}
+                first_started = time.monotonic()
+                first_deadline = first_started + 20.0
+
+                def first_call() -> None:
+                    try:
+                        adapter.complete_json("one byte per second", {"intent", "confidence"}, deadline=first_deadline)
+                    except Exception as exc:  # recorded for assertions in the parent thread
+                        results["first_error"] = exc
+                    finally:
+                        times["first_finished"] = time.monotonic()
+
+                def second_call() -> None:
+                    times["second_started"] = time.monotonic()
+                    try:
+                        results["second"] = adapter.complete_json(
+                            "waiting question", {"intent", "confidence"}, deadline=time.monotonic() + 30.0,
+                        )
+                    except Exception as exc:  # recorded for assertions in the parent thread
+                        results["second_error"] = exc
+
+                first_thread = threading.Thread(target=first_call, daemon=True)
+                first_thread.start()
+                self.assertTrue(headers_sent.wait(timeout=18.0), repr(results))
+                second_thread = threading.Thread(target=second_call, daemon=True)
+                second_thread.start()
+                first_thread.join(timeout=22.0)
+                second_thread.join(timeout=22.0)
+                self.assertFalse(first_thread.is_alive())
+                self.assertFalse(second_thread.is_alive())
+                self.assertIsInstance(results.get("first_error"), ModelDeadlineError)
+                self.assertLessEqual(times["first_finished"], first_deadline + 0.25, repr(times))
+                self.assertEqual(results.get("second", {}).get("parsed", {}).get("intent"), "metric_query")
+                self.assertLess(times["second_started"], times["first_finished"])
+                self.assertLess(times["first_finished"], times["second_handler"])
+        finally:
             srv.shutdown()
             srv.server_close()
             srv_thread.join(timeout=2.0)

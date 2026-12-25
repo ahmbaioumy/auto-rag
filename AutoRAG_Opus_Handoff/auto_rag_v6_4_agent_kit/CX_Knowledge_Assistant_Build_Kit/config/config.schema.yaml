@@ -2596,6 +2596,71 @@ answer:
     recommended: 6
     group: answer
     tier: Advanced
+  max_queries_per_question:
+    type: int
+    default: 12
+    range:
+    - 1
+    - 60
+    screen: Settings > Answers > Advanced
+    help: Most database reads the AI may start for one question (each trend point and each breakdown counts as one read).
+    admin_label: Max database reads per question
+    description: Most database reads the AI may start for one question, to keep answers fast and the database calm.
+    recommended: 12
+    group: answer
+    tier: Advanced
+  max_thought_chars:
+    type: int
+    default: 300
+    range:
+    - 50
+    - 2000
+    screen: Settings > Answers > Advanced
+    help: Longest note the AI may write before it chooses a tool.
+    admin_label: Max length of the AI's step note (characters)
+    description: Longest note the AI may write before it chooses a tool, to keep each step short.
+    recommended: 300
+    group: answer
+    tier: Advanced
+  max_tokens_per_step:
+    type: int
+    default: 400
+    range:
+    - 64
+    - 4000
+    screen: Settings > Answers > Advanced
+    help: Longest reply of the AI for one step when its thinking is off.
+    admin_label: Max reply length per step (tokens)
+    description: Longest reply of the AI for one step when its thinking is off.
+    recommended: 400
+    group: answer
+    tier: Advanced
+  max_tokens_per_thinking_step:
+    type: int
+    default: 1500
+    range:
+    - 128
+    - 16000
+    screen: Settings > Answers > Advanced
+    help: Longest reply of the AI for one step including its thinking.
+    admin_label: Max reply length per thinking step (tokens)
+    description: Longest reply of the AI for one step including its thinking.
+    recommended: 1500
+    group: answer
+    tier: Advanced
+  max_tokens_final_text:
+    type: int
+    default: 800
+    range:
+    - 128
+    - 8000
+    screen: Settings > Answers > Advanced
+    help: Longest reply once the AI has figures or passages and may write the answer.
+    admin_label: Max reply length for the answer text (tokens)
+    description: Longest reply once the AI has figures or passages and may write the answer.
+    recommended: 800
+    group: answer
+    tier: Advanced
   max_alternative_values:
     type: int
     default: 2

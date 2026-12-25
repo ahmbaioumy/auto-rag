@@ -22,6 +22,9 @@ paths:
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
+  loop_system_prompt:
+    default: "autorag/config/prompts/loop_system.md"
+    description: "System prompt of the model-led answer loop (tools, periods, reference rules; LOOP-SPEC)."
 
 sql_connector:
   default_sqlserver_port: 1433
@@ -62,6 +65,17 @@ egress:
 
 model_adapter:
   startup_error_tail_chars: 400
+
+answer_loop:
+  pending_clarification_ttl_sec: 300
+  inline_catalogue_limit: 40
+  malformed_output_retries: 1
+  find_plan_limit: 8
+  clarification_choices_max: 4
+  source_quote_max_chars: 300
+  remarks_max: 2
+  course_min_days: 3
+  gap_names_max: 10
 
 audit:
   sentinel_no_port: 0
