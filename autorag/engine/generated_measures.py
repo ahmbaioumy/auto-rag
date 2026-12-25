@@ -428,11 +428,13 @@ def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], 
     named = str(getattr(decision, "name", "") or "") if decision is not None else ""
     said = _text(service, key, column=named or spoken(column))
     raw = [] if named else [_text(service, key, column=column)]
-    short = _once(said)  # "total total" of a column called Total is said "total"
-    shorts = list(dict.fromkeys((short, said, *raw)))
-    full = [_text(service, "MEA-IN-TABLE", name=s, table=form) for form in forms for s in shorts]
+    short = _once(said)  # a column called Total: never "total total", and the bare word "total" would swallow any "total ..."
+    bare = short != said
+    shorts = list(dict.fromkeys((said, *raw) if bare else (short, *raw)))
+    full = [_text(service, "MEA-IN-TABLE", name=s, table=form) for form in forms
+            for s in ((short, *shorts) if bare else shorts)]
     others = tuple(getattr(decision, "words", ()) or ()) if decision is not None else ()
-    ordered = (full[0], *shorts) if shared[spoken(column).casefold()] > 1 and not named else (short, *shorts, *full)
+    ordered = (full[0], *shorts) if bare or (shared[spoken(column).casefold()] > 1 and not named) else (*shorts, *full)
     return tuple(dict.fromkeys((*ordered, *full, *others)))
 
 

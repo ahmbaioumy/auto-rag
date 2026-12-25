@@ -540,9 +540,9 @@ class PlainNames(unittest.TestCase):
     """Found by the first proof on a public database: "total total", and a region column called State read as a status."""
 
     def test_a_column_called_total_and_an_address_state(self) -> None:
-        rows = [(i, ("A", "B")[i % 2], f"city{i % 7}", (i * 7) % 61 + 1) for i in range(1, 61)]
+        rows = [(i, ("A", "B")[i % 2], f"city{i % 7}", (i * 7) % 61 + 1, (i * 5) % 31 + 1) for i in range(1, 61)]
         world, auth = _shaped(self, [("CREATE TABLE invoice (id INTEGER PRIMARY KEY, state TEXT NOT NULL, city TEXT NOT NULL, "
-                                      "total INTEGER NOT NULL)", "invoice", rows)])
+                                      "total INTEGER NOT NULL, box_weight INTEGER NOT NULL)", "invoice", rows)])
         gm.confirm_one(world.store, world.model(), "invoice.total", gm.SUM, by="admin")
         engine = world.engine(auth)
         expected = world.sql("SELECT SUM(total) FROM invoice")
@@ -552,6 +552,9 @@ class PlainNames(unittest.TestCase):
             self.assertNotIn("whatever their", " ".join(out.note_texts))
         names = {s.name for s in world.model().generated}
         self.assertNotIn("total total", names)
+        self.assertNotIn("total", names)  # the bare word would swallow "total <another column>"
+        waiting = engine.answer("What is the total box weight in invoice?", "ann")
+        self.assertEqual(waiting.message_id, ae.MSG_UNCONFIRMED, waiting)
 
 
 class ForbiddenTablesStayUnnamed(unittest.TestCase):
