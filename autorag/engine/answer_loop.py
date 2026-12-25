@@ -46,6 +46,7 @@ _SCHEMA_NAME = "loop_step"
 MSG_NUMBER, MSG_LIMIT, MSG_STOPPED, MSG_UNKNOWN_REF = "MSG-LOOP-01", "MSG-LOOP-02", "MSG-LOOP-03", "MSG-LOOP-04"
 MSG_CLAIM, MSG_NO_DOCS, MSG_BAD_STEP, MSG_TABLE = "MSG-LOOP-05", "MSG-LOOP-06", "MSG-LOOP-07", "MSG-LOOP-08"
 MSG_PERIODS, MSG_NEWEST, MSG_ALL_ASSUMED = "MSG-LOOP-14", "MSG-LOOP-15", "MSG-LOOP-16"
+MSG_NO_CONVERSATION = "UI-CONVERSATION-NOT-FOUND"  # onecore O6: a loop answer needs a conversation
 MSG_LIMIT_NONE, MSG_STOPPED_NONE, MSG_TABLE_NONE = "MSG-LOOP-20", "MSG-LOOP-21", "MSG-LOOP-22"  # never a heading without figures
 WHY_FIELDS, WHY_UNKNOWN_TOOL = "fields", "unknown_tool"
 WHY_ARGS_NOT_JSON, WHY_ARGS_NOT_OBJECT = "args_not_json", "args_not_object"
@@ -333,7 +334,7 @@ class AnswerLoop:
         self._clarifications = clarifications or _DEFAULT_CLARIFICATION_STORE
         self._clarification_ttl = loop_setting_values.get(engine._service, "pending_clarification_ttl_sec")  # noqa: SLF001
         if isinstance(model, AdapterLoopModel):
-            model.retry_limit = 1
+            model.retry_limit = loop_setting_values.get(engine._service, "malformed_output_retries")  # noqa: SLF001
         self._system = system_prompt if system_prompt is not None else engine._service.load_prompt(_PROMPT_KEY)  # noqa: SLF001
         self.thinking = thinking
         self._settings = av.VerifierSettings.from_config(engine._config)  # noqa: SLF001
@@ -344,7 +345,7 @@ class AnswerLoop:
     def answer(self, question: str, principal_id: str, conversation_id: str, *, thinking: str | None = None,
                clarification_choice: str | None = None) -> LoopResult:
         if not conversation_id.strip():
-            raise ValueError("conversation_id")
+            raise ValueError(_message(MSG_NO_CONVERSATION))
         engine = self.e
         call = ae._Call()  # noqa: SLF001 - the engine's own per-answer record for its audit row
         try:
@@ -364,7 +365,7 @@ class AnswerLoop:
         """ai-wire W2: one loop answer WITHOUT the audit record: the caller (`AnswerEngine.answer`) records it with `call`, after
         the same exits as every other answer. `answer` above is this plus the record (measuring runs and the loop tests)."""
         if not conversation_id.strip():
-            raise ValueError("conversation_id")
+            raise ValueError(_message(MSG_NO_CONVERSATION))
         engine = self.e
         call = call if call is not None else ae._Call()  # noqa: SLF001
         clarification = None

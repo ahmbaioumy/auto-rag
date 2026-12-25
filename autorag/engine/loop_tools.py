@@ -480,7 +480,7 @@ class Toolbox:
         try:
             required = mb.plan_resources(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters)
         except Exception as error:
-            logging.getLogger(__name__).warning("Loop visibility dependency check failed for %s: %s", spec.metric_id, error)
+            logging.getLogger(__name__).warning("%s: %s", spec.metric_id, error)  # onecore O6: the measure and the reason, no text written in code
             return False
         if not required.resources or not self.e._gate.check(self.s.principal_id, required.resources).allowed:  # noqa: SLF001
             return False

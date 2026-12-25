@@ -182,7 +182,7 @@ ai:
     recommended: true
     range: [true, false]
     topic: "AI model"
-  queue_limit:
+  waiting_limit:
     name: "Questions that may wait for the AI"
     default: 3
     recommended: 3

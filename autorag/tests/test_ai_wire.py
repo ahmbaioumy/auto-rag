@@ -290,7 +290,7 @@ class Waiting(unittest.TestCase):
         self.assertNotIn(_THOUGHT_MARK, results["eve"].thoughts if results["eve"].ai_steps == 0 else "")
 
     def test_more_waiting_than_the_limit_is_answered_without_ai(self) -> None:
-        wire = Wire(self, queue_limit=0)
+        wire = Wire(self, waiting_limit=0)
         started, go = threading.Event(), threading.Event()
         self._blocking(wire, started, go)
         first = threading.Thread(target=wire.ask)

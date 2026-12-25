@@ -564,9 +564,9 @@ class AnswerEngine:
             why = ai_reasons.WHY_WITHOUT if without_ai else ""
             if not why:
                 call = self._tls.call = _Call()
-                outcome, why = ai.try_answer(self, asked, principal_id, conversation_id, call, user_level=thinking)
-                if outcome is not None:
-                    shown = self._ai_exits(asked, outcome)
+                led, why = ai.try_answer(self, asked, principal_id, conversation_id, call, user_level=thinking)
+                if led is not None:
+                    shown = self._ai_exits(asked, led)
                     if not shown.message_id or shown.choices:
                         return shown, call
                     why = ai_reasons.WHY_NO_SAFE
@@ -590,15 +590,15 @@ class AnswerEngine:
         finally:
             self._tls.catalogue = None
 
-    def _ai_exits(self, question: str, outcome: Any) -> Answer:
+    def _ai_exits(self, question: str, led: Any) -> Answer:
         """ai-wire W2: the loop's answer through the exits of `_once` (latest guard, wording, hidden names now), its own question
         back as ask-back buttons, and the thoughts checked once more against the hidden names in force now (W3)."""
-        result = outcome.result
+        result = led.result
         out = result.answer
         if result.clarification_choices:
             out = replace(out, choices=tuple(ask_back.Choice(c, c) for c in result.clarification_choices))
         out = self._hidden_now_pass(self._worded(self._latest_guard(question, out)))
-        thoughts, left_out = outcome.thoughts, outcome.thoughts_left_out
+        thoughts, left_out = led.thoughts, led.thoughts_left_out
         hidden = self._hidden()
         if thoughts and (km.find_restricted(thoughts, hidden) or self._gate.mask_output(thoughts, hidden_names=hidden) != thoughts):
             thoughts, left_out = "", True

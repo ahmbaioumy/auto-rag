@@ -8,7 +8,7 @@ Only connection lives here; the loop rules, the prompts and the fixed (calculate
   same exits as every other answer (hidden names, latest guard, ask back, audit record) and then `app_main.Answers` (release record).
 - W3: the thinking settings are read FRESH at the start of each question (`ThinkingSettings.read`), with the names of branch
   app-settings (`ai.thinking`, `ai.highest_level`, `ai.users_may_change`); the admin's choice is read from the same options file.
-- W4: one question at a time per model; the others wait in order up to `ai.queue_limit`, at most `ai.wait_seconds`; a cancel
+- W4: one question at a time per model; the others wait in order up to `ai.waiting_limit`, at most `ai.wait_seconds`; a cancel
   (leaving the page, signing out, "Answer without AI") stops the work of that user.
 No operating value stands in this file: settings are in ui/settings.proposal.yaml (section `ai`), texts in ui/strings.proposal.yaml.
 """
@@ -217,7 +217,7 @@ class AiRunner:
         token = CancelToken()
         ticket = object()
         with self._turn:
-            if len(self._line) > int(admin_choice(self._service, "queue_limit")):
+            if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
                 return None, WHY_BUSY
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
