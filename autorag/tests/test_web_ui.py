@@ -450,7 +450,7 @@ class WebUiTests(unittest.TestCase):
         expected_routes = {
             ("GET", "/first-run"), ("POST", "/first-run"), ("GET", "/login"), ("POST", "/login"),
             ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
-            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"),
+            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/update/run",
@@ -467,7 +467,7 @@ class WebUiTests(unittest.TestCase):
         routes = (
             ("GET", "/chat", None), ("GET", "/status", None),
             ("GET", "/password-change", None),
-            ("POST", "/ask", {"question": "x"}),
+            ("POST", "/ask", {"question": "x"}), ("POST", "/ai/without", {}),
             ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),
             ("POST", "/logout", {}),
             ("GET", "/", None), *(("GET", path, None) for path in admin_gets), *(("POST", path, {}) for path in admin_posts),

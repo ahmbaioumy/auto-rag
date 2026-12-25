@@ -343,5 +343,25 @@ class AskBack(unittest.TestCase):
         self.assertGreater(answered.ai_steps, 0)
 
 
+class Page(unittest.TestCase):
+    """W3 on the page: steps, then the raw thoughts in a CLOSED fold-out marked "not checked", or the one sentence."""
+
+    def test_thoughts_are_folded_closed_and_marked_not_checked(self) -> None:
+        from autorag.ui import server
+
+        svc = ConfigService()
+        kept = server._released_answer({"text": "x", "thoughts": "<b>raw</b>", "ai_steps": 2}, svc)  # noqa: SLF001
+        self.assertEqual(kept["thoughts"], "<b>raw</b>")
+        html = server._thoughts_html(kept, svc)  # noqa: SLF001
+        self.assertIn('<details class="ai-thoughts"><summary>', html)
+        self.assertNotIn("<details open", html)
+        self.assertIn(get_message(ai_reasons.THOUGHTS_NOT_CHECKED), html)
+        self.assertIn("&lt;b&gt;raw&lt;/b&gt;", html)
+        left = server._thoughts_html({"thoughts": "", "thoughts_note": "left out", "ai_steps": 1}, svc)  # noqa: SLF001
+        self.assertIn("left out", left)
+        self.assertNotIn("<details", left)
+        self.assertEqual(server._thoughts_html({"text": "calculated"}, svc), "")  # noqa: SLF001
+
+
 if __name__ == "__main__":
     unittest.main()
