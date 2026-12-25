@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import io
@@ -450,10 +451,12 @@ class ProtectedFolderTests(unittest.TestCase):
             self.assertEqual([f.outside_protected_folder for f in flags], [False, True])
             said = []
             for files in flags:
-                out = io.StringIO()
-                cli._done(out, _SVC, dataclasses.replace(files, counts=dict.fromkeys(
-                    ("tables", "views", "relationships", "blind_spots"), 0)))
-                said.append("also hidden ones" in out.getvalue())
+                out, warned = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stderr(warned):  # ruling R6: the warning goes to stderr, never into the result
+                    cli._done(out, _SVC, dataclasses.replace(files, counts=dict.fromkeys(
+                        ("tables", "views", "relationships", "blind_spots"), 0)))
+                self.assertNotIn("also hidden ones", out.getvalue())
+                said.append("also hidden ones" in warned.getvalue())
             self.assertEqual(said, [False, True])
 
 
