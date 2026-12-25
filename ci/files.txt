@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-core-21 (from app-core 7b56d753d3c2452b44861e81d75b1c91952ffd5d)
+ALL
