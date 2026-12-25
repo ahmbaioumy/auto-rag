@@ -315,6 +315,7 @@ def _snapshot_items(
         if table.primary_key:
             keysets.append(tuple(table.primary_key))
         keysets.extend(tuple(k) for k in table.unique_keys)
+        keysets = list(dict.fromkeys(keysets))  # a key declared twice (primary key and unique) is one grain item
         subject = f"{table.schema_name}.{table.name}"
         for keys in keysets:
             if any(hidden.is_hidden_column(table.name, k) for k in keys):

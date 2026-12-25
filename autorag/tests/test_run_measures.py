@@ -341,6 +341,16 @@ class AnotherTargetOfADecidedColumn(unittest.TestCase):
             self.assertEqual(am._still_open([sibling, other, link("track_id", "track_id", False)], live), expected)  # noqa: SLF001
 
 
+class AKeyDeclaredTwice(unittest.TestCase):
+    def test_primary_key_and_unique_on_the_same_column_do_not_stop_the_build(self) -> None:
+        world = _World(self)
+        with contextlib.closing(sqlite3.connect(world.db)) as conn:
+            conn.executescript("CREATE TABLE halls (hall_id INTEGER NOT NULL PRIMARY KEY, seats INTEGER, UNIQUE (hall_id));"
+                               "INSERT INTO halls VALUES (1, 10), (2, 20);")
+        world.build()
+        self.assertIsNotNone(world.model())
+
+
 class Types(unittest.TestCase):
     """G8: timestamp, datetimeoffset and SQLite's usual date names are dates (answer_model.time_types)."""
 
