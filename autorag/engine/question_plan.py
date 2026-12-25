@@ -125,7 +125,12 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
 
     if unused(question, form, entries, words):
         found.append("unused")
-    asked = [op for op, group in words["operations"].items() if said(group)]
+    known = _by_id(entries)
+    # a word that is part of the column's or table's name ("Total") names no operation
+    own = [f.casefold() for i in _named(form) if i in known for f in _forms(known[i]["name"])]
+    rest = language.blank(text, language.phrase_spans(text, own, []))
+    asked = [op for op, group in words["operations"].items()
+             if any(re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", rest) for w in group)]
     if asked and form["operation"] not in asked:
         found.append("operation")
     years = [int(y) for y in _YEAR.findall(question)]
