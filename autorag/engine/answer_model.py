@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
 
 from autorag.engine import discovery
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
@@ -64,6 +65,13 @@ class Confirmation:
     additivity: str | None = None
     aggregate: str | None = None
     exceptions: tuple[str, ...] = ()
+    # run-measures G7, kind "measure" (generated_measures): subject = "table.column", choice sum | avg | last | hidden | withdrawn
+    name: str = ""
+    words: tuple[str, ...] = ()
+    time_column: str = ""
+    column_kind: str = ""  # the column's base type when decided: another kind later = asked again, not used
+    by: str = ""
+    at: str = ""
 
 
 @dataclass(frozen=True)
@@ -81,6 +89,8 @@ class ModelBuild:
     fingerprint: str  # sha256 of the model's canonical JSON: names and types only
     admin_records: tuple[AdminRecord, ...]
     bound: tuple[AdminRecord, ...] = ()  # evidence of each binding the data proved (rule id, rows checked, share, rivals)
+    generated: tuple[gm.GeneratedSpec, ...] = ()  # run-measures: figures the Build made itself (READY answer, WAITING for the admin)
+    proposals: tuple[gm.Proposal, ...] = ()  # run-measures: the admin page's list (generated_measures.list_proposals)
 
 
 @dataclass(frozen=True)
@@ -261,6 +271,13 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
     dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
+    # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
+    picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
+    made = gm.generate(names, usable, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service)
+    clash = {m.id for m in measures} | {d.id for d in dimensions}
+    measures = [*measures, *(m for m in made.measures if m.id not in clash)]
+    for table, column in made.time_choices.items():  # G5: a date column the admin chose in a measure decision
+        chosen.setdefault((Q_TIME, table), Confirmation(Q_TIME, table, column=column))
     declared_completeness = pack.get("table_completeness") if isinstance(pack.get("table_completeness"), Mapping) else {}
     source_confirmation = chosen.get((Q_COMPLETENESS, "source"))
     stock_tables = frozenset(m.table for m in measures if (m.additivity or "").startswith(mg._SEMI_PREFIX))  # noqa: SLF001
@@ -275,7 +292,22 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units)
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
     bound = tuple(p for p in entries if p.subject in proven and any(m.id == p.subject for m in measures))
-    return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound)
+    kept = {m.id for m in measures}
+    generated = tuple(s for s in made.specs if s.state == gm.WAITING or gm._formula_names(s.formula) <= kept)  # noqa: SLF001
+    return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
+                      generated, made.proposals)
+
+
+def _pack_words(pack: Mapping[str, Any]) -> set[str]:
+    """Every name and word of the pack (KPI ids and names, glossary terms and synonyms): a generated figure never takes one."""
+    words = set()
+    for kpi in pack.get("kpis") or ():
+        if isinstance(kpi, Mapping):
+            words |= {_norm(str(kpi.get("id", ""))), _norm(re.sub(r"\s*\([^)]*\)", "", str(kpi.get("name", ""))))}
+    for entry in pack.get("glossary") or ():
+        if isinstance(entry, Mapping):
+            words |= {_norm(str(t)) for t in [entry.get("term", ""), *(entry.get("synonyms_en") or ())] if t}
+    return words - {""}
 
 
 def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],

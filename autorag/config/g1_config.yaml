@@ -481,7 +481,8 @@ answer_model:
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
   # Declared column types (lower case, size removed) that count as a date column.
-  time_types: [date, datetime, datetime2, smalldatetime]
+  # run-measures G8: timestamp (SQLite, PostgreSQL) and datetimeoffset (SQL Server; the date as written in the value) too.
+  time_types: [date, datetime, datetime2, smalldatetime, timestamp, datetimeoffset]
   # Declared column types that may become a dimension (text only: a number or date member would be read as a filter value).
   dimension_types: [char, nchar, varchar, nvarchar, text]
   # Ranked column proposals per unbound pack field in the admin queue.
@@ -886,3 +887,42 @@ app_main:
     recommended: 10
     range: [0, 60]
     topic: source_admin
+
+# run-measures (CARD 2): the Build makes measures itself from the discovered model. Topic: Measures.
+# Names and ranges: autorag/ui/settings.proposal.yaml. Word lists match whole words of a column name (snake and camel split).
+generated_measures:
+  enabled:
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: measures
+  rate_words:
+    default: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    recommended: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    range: "words"
+    topic: measures
+  stock_words:
+    default: [balance, stock, level, inventory, onhand, headcount]
+    recommended: [balance, stock, level, inventory, onhand, headcount]
+    range: "words"
+    topic: measures
+  amount_words:
+    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
+    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
+    range: "words"
+    topic: measures
+  no_measure_words:
+    default: [id, key, code, no, nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    recommended: [id, key, code, no, nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    range: "words"
+    topic: measures
+  status_words:
+    default: [status, state, stage]
+    recommended: [status, state, stage]
+    range: "words"
+    topic: measures
+  audit_rule_id:
+    default: CORE-MEA-01
+    recommended: CORE-MEA-01
+    range: "rule id"
+    topic: measures

@@ -342,8 +342,9 @@ def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Conf
         if item.kind != _ADMIN_KIND or item.owner != "admin":
             continue
         values = {key: item.content.get(key) for key in _CONFIRMATION_FIELDS if key in item.content}
-        if "exceptions" in values:
-            values["exceptions"] = tuple(values["exceptions"] or ())
+        for listed in ("exceptions", "words"):  # stored as JSON lists; the record holds tuples
+            if listed in values:
+                values[listed] = tuple(values[listed] or ())
         restored.append(am.Confirmation(**values))
     return tuple(restored)
 

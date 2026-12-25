@@ -101,6 +101,7 @@ _NOTE_IDS = {
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
+    "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -2038,6 +2039,8 @@ class AnswerEngine:
             raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
             rows = self._release(raw, built.decision, grouped)
             label = spec.name or spec.metric_id
+            if spec.definition:  # run-measures G2: the definition in words at the number
+                call.group_notes.append(AnswerNote("definition", (("measure", label), ("text", spec.definition)), "MEA-DEF-NOTE"))
             if call.group_by:
                 shown = [(before.get(built.decision.columns[0]), after) for before, after in zip(raw, rows)
                          if _is_number(after.get(mg.VALUE_COLUMN))]

@@ -20,6 +20,7 @@ import datetime as _dt
 import json
 import re
 import threading
+from collections import Counter
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from sqlglot import expressions as exp
@@ -188,7 +189,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
                     connector: ReadOnlySqlConnector, gate: pg.PolicyGate, hidden_names: Sequence[str] = (),
                     members: Sequence[tuple[str, str]] | None = None, audit: AuditStore | None = None,
                     fingerprint: str | None = None, pending_fields: Collection[str] | Mapping[str, str] = (),
-                    proof_checked_at: str = "") -> ae.Catalogue:
+                    proof_checked_at: str = "", generated: Sequence[Any] = ()) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
     proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
@@ -220,8 +221,12 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
             paths = mb.dependency_paths(found, model, source_id, places)  # n11 K1: tables AND columns
         pending_list += [(term, spec.name or spec.metric_id, paths)
                          for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in bound_words]
-    pending_terms = tuple(pending_list)
     metrics = mb.load_metrics(pack, metric_ids)
+    made, waiting = generated_metrics(generated, metrics, source_id)  # run-measures: the Build's own figures; a pack term wins
+    metrics = (*metrics, *made)
+    taken_words = {str(t).casefold() for spec in metrics for t in (spec.name, spec.metric_id, *spec.aliases, *spec.shared_aliases) if t}
+    pending_list += [entry for entry in waiting if entry[0].casefold() not in taken_words and entry[0].casefold() not in bound_words]
+    pending_terms = tuple(pending_list)
     known = tuple(members) if members is not None else ()
     hidden = tuple(hidden_names)
 
@@ -245,6 +250,28 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
         pending_terms=pending_terms, proof_checked_at=proof_checked_at,
     )
+
+
+def generated_metrics(generated: Sequence[Any], pack_metrics: Sequence[mb.MetricSpec], source_id: str,
+                      ) -> tuple[tuple[mb.MetricSpec, ...], list[tuple[str, str, tuple[str, ...]]]]:
+    """run-measures: READY generated figures as metric specs (same path as pack KPIs: same planner, guards, rights); WAITING ones
+    as waiting words (refused with the true reason only for a user with rights on the column, like a pending pack binding).
+    A pack name or word always wins; a word two generated figures share names neither (ask back, never silently one)."""
+    pack_words = {str(t).casefold() for s in pack_metrics for t in (s.name, s.metric_id, *s.aliases, *s.shared_aliases) if t}
+    ready = [g for g in generated if g.state == "ready" and g.name.casefold() not in pack_words]
+    owners = Counter(w.casefold() for g in ready for w in dict.fromkeys((g.name, *g.aliases)))
+    specs = []
+    for g in ready:
+        words = [w for w in dict.fromkeys((g.name, *g.aliases)) if w.casefold() not in pack_words]
+        specs.append(mb.MetricSpec(g.metric_id, "", g.formula, None, tuple(w for w in words if owners[w.casefold()] == 1), "",
+                                   g.name, tuple(w for w in words if owners[w.casefold()] > 1), definition=g.definition))
+    waiting = []
+    for g in generated:
+        if g.state != "waiting":
+            continue
+        path = _SEPARATOR.join((*((source_id,) if source_id else ()), *g.table.split("."), g.column))
+        waiting += [(w, g.name, (path,)) for w in dict.fromkeys((g.name, *g.aliases)) if w and w.casefold() not in pack_words]
+    return tuple(specs), waiting
 
 
 def _empty_model(config_service: ConfigService) -> mg.Model:
@@ -276,11 +303,11 @@ class GenerationModels:
         return self._catalogue(_empty_model(self._service), None, hidden=hidden)
 
     def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] | Mapping[str, str] = (),
-                   hidden: Sequence[str] | None = None, checked_at: str = "") -> ae.Catalogue:
+                   hidden: Sequence[str] | None = None, checked_at: str = "", generated: Sequence[Any] = ()) -> ae.Catalogue:
         return build_catalogue(config_service=self._service, pack=self._pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
                                members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
-                               proof_checked_at=checked_at)
+                               proof_checked_at=checked_at, generated=generated)
 
     def hidden_now(self, generation: int) -> tuple[str, ...] | None:
         """The hidden names in force for `generation` (sorted, with the start list); None when they can not be read."""
@@ -338,7 +365,7 @@ class GenerationModels:
                                           config_service=self._service, hidden_names=hidden, proof=proof)
             measured = proof.measured_on if proof is not None and isinstance(proof.measured_on, Mapping) else {}
             catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted), hidden=hidden,
-                                        checked_at=str(measured.get("at", "") or ""))
+                                        checked_at=str(measured.get("at", "") or ""), generated=build.generated)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue

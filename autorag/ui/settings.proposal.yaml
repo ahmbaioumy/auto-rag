@@ -124,3 +124,52 @@ answer:
     recommended: 5
     range: [4, 12]
     topic: "Answers"
+
+# run-measures: the measures the Build makes itself (engine section generated_measures in g1_config.yaml)
+generated_measures:
+  enabled:
+    name: "The app makes simple measures itself"
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: "Measures"
+  rate_words:
+    name: "Words of rates and prices (never added up)"
+    default: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    recommended: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    range: words
+    topic: "Measures"
+  stock_words:
+    name: "Words of balances and stock (last value)"
+    default: [balance, stock, level, inventory, onhand, headcount]
+    recommended: [balance, stock, level, inventory, onhand, headcount]
+    range: words
+    topic: "Measures"
+  amount_words:
+    name: "Words of amounts (added up after you confirm)"
+    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls,
+  minutes, hours, seconds]
+    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls,
+  minutes, hours, seconds]
+    range: words
+    topic: "Measures"
+  no_measure_words:
+    name: "Words of ids, codes, years and phone numbers (no measure)"
+    default: [id, key, code, false, nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal,
+  postcode]
+    recommended: [id, key, code, false, nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal,
+  postcode]
+    range: words
+    topic: "Measures"
+  status_words:
+    name: "Words of a status column"
+    default: [status, state, stage]
+    recommended: [status, state, stage]
+    range: words
+    topic: "Measures"
+  audit_rule_id:
+    name: "Audit rule of measure decisions"
+    default: CORE-MEA-01
+    recommended: CORE-MEA-01
+    range: rule id
+    topic: "Measures"
