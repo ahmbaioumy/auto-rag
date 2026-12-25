@@ -710,7 +710,7 @@ class LlamaServerProcess:
         written = 0
         with self.log_path.open("wb") as log_file:
             while True:
-                chunk = self.proc.stdout.read(chunk_size)
+                chunk = self.proc.stdout.read1(chunk_size)
                 if not chunk:
                     return
                 with self._log_lock:
@@ -728,20 +728,22 @@ class LlamaServerProcess:
             return ""
 
     def start(self) -> str:
-        attempts = self.port_attempts if self.port == 0 else 1
+        requested = self.port
+        attempts = self.port_attempts if not requested else 1
+        markers = [str(m).casefold() for m in self.config_service.engine_setting("app_model", "port_in_use_markers")]
         last_error: Exception | None = None
         for _attempt in range(attempts):
-            if self.port == 0:
+            if not self.port:
                 self.port = _pick_ephemeral_port(self.host)
             try:
                 return self._start_once()
             except (ModelAdapterError, OSError) as exc:
                 last_error = exc
-                log_text = self._start_error_text().casefold()
-                self.stop()
-                if "address already in use" not in (log_text + " " + str(exc).casefold()):
+                self.stop()  # ends the output reader too, so the log is complete
+                said = (self._start_error_text() + " " + str(exc)).casefold()
+                if not any(marker in said for marker in markers):
                     raise
-                self.port = 0
+                self.port = requested
         if last_error is not None:
             raise last_error
         raise ModelAdapterError(self.config_service.get_message("MSG-MOD-10", health_url=self.base_url))
@@ -765,6 +767,8 @@ class LlamaServerProcess:
 
         self.base_url = f"http://{self.host}:{self.port}"
         validate_loopback_endpoint(self.base_url)
+        if self.egress_guard is not None:  # the health check below is the app's own first connection to this port
+            self.egress_guard.allow_loopback_port(self.port)
 
         cmd = build_llama_command(
             self.llama_exe,

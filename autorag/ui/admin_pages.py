@@ -186,9 +186,10 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return checked
         _principal, token, _ = checked
         body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li>' \
-               '<li><a href="/admin/sources">{}</a></li><li><a href="/admin/update">{}</a></li></ul>'.format(
+               '<li><a href="/admin/sources">{}</a></li><li><a href="/admin/update">{}</a></li>' \
+               '<li><a href="/admin/model">{}</a></li></ul>'.format(
             _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES-PAGE"),
-            _t(ctx, "UI-ADMIN-UPDATE"))
+            _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-MODEL"))
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")

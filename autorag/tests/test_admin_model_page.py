@@ -43,7 +43,13 @@ class ModelPageTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn("model.gguf", page.text)
         self.assertIn("fits into this PC's available memory", page.text)
-        self.assertIn('href="/admin/settings?q=thinking"', page.text)
+        self.assertIn("Thinking before answering", page.text)
+        self.assertNotIn('href="/admin/settings', page.text)  # no settings page in this app: named, not linked
+        self.assertNotIn('name="api_key"', page.text)  # company server locked: no form for it
+        self.assertIn("switched off for security", page.text)
+        self.assertIn('href="/admin/model"', self.client.get("/admin", headers=_HOST).text)
+        self.client.app.add_api_route("/admin/settings/{topic}", lambda topic: None)
+        self.assertIn('href="/admin/settings/ai"', self.client.get("/admin/model", headers=_HOST).text)
         self.assertNotIn("C:\\Users", page.text)
 
     def test_model_test_is_audited_and_key_field_is_not_echoed(self):
@@ -65,6 +71,9 @@ class _ModelService:
         return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local"},
                 "files": ({"name": "model.gguf", "size": 1024, "fits": "yes"},),
                 "free_memory": 4096, "model_folder_name": "models"}
+
+    def company_allowed(self):
+        return False
 
     def test_choice(self, **_values):
         self.calls += 1
