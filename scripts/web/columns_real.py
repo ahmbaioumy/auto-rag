@@ -43,7 +43,7 @@ def make_database(path: Path) -> None:
         conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY, order_date DATE NOT NULL, zone TEXT NOT NULL, "
                      "net_amt INTEGER NOT NULL, gross_amt INTEGER NOT NULL)")
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?)",
-                         [(i, f"2025-{2 + i % 3:02d}-{1 + i % 27:02d}", ("Upland", "Lowland", "Coast")[i % 3],
+                         [(i, f"2025-{2 + i // 3 % 3:02d}-{1 + i % 27:02d}", ("Upland", "Lowland", "Coast")[i % 3],
                            (i * 13) % 89 + 7, (i * 17) % 97 + 101) for i in range(1, 241)])
 
 

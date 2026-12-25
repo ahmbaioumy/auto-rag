@@ -245,7 +245,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         pending_list += [(term, spec.name or spec.metric_id, paths)
                          for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in bound_words]
     metrics = mb.load_metrics(pack, metric_ids)
-    made, waiting = generated_metrics(generated, metrics, source_id)  # run-measures: the Build's own figures; a pack term wins
+    made, waiting = generated_metrics(generated, metrics, source_id, model)  # run-measures: the Build's own figures; a pack term wins
     metrics = (*metrics, *made)
     taken_words = {str(t).casefold() for spec in metrics for t in (spec.name, spec.metric_id, *spec.aliases, *spec.shared_aliases) if t}
     pending_list += [entry for entry in waiting if entry[0].casefold() not in taken_words and entry[0].casefold() not in bound_words]
@@ -285,11 +285,16 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
     )
 
 
-def generated_metrics(generated: Sequence[Any], pack_metrics: Sequence[mb.MetricSpec], source_id: str,
+def generated_metrics(generated: Sequence[Any], pack_metrics: Sequence[mb.MetricSpec], source_id: str, model: mg.Model | None = None,
                       ) -> tuple[tuple[mb.MetricSpec, ...], list[tuple[str, str, tuple[str, ...]]]]:
     """run-measures: READY generated figures as metric specs (same path as pack KPIs: same planner, guards, rights); WAITING ones
     as waiting words (refused with the true reason only for a user with rights on the column, like a pending pack binding).
-    A pack name or word always wins; a word two generated figures share names neither (ask back, never silently one)."""
+    A pack name or word always wins; a word two generated figures share names neither (ask back, never silently one).
+    A generated figure over a column that a pack figure already reads answers to its name but is listed after the pack's."""
+    from autorag.engine import generated_measures as gm  # the ranks of the generated figures
+
+    places = {m.id: (m.table, m.column) for m in (model.measures if model is not None else ())}
+    covered = {places[word] for s in pack_metrics for word in _TOKEN.findall(s.formula) if word in places}
     pack_words = {str(t).casefold() for s in pack_metrics for t in (s.name, s.metric_id, *s.aliases, *s.shared_aliases) if t}
     ready = [g for g in generated if g.state == "ready" and g.name.casefold() not in pack_words]
     owners = Counter(w for g in ready for w in {w.casefold() for w in (g.name, *g.aliases)})  # one figure counts a word once
@@ -299,7 +304,7 @@ def generated_metrics(generated: Sequence[Any], pack_metrics: Sequence[mb.Metric
         words = [w for w in reversed(spellings.values()) if w.casefold() not in pack_words]
         specs.append(mb.MetricSpec(g.metric_id, "", g.formula, None, tuple(w for w in words if owners[w.casefold()] == 1), "",
                                    g.name, tuple(w for w in words if owners[w.casefold()] > 1), definition=g.definition,
-                                   rank=g.rank))
+                                   rank=gm.RANK_COUNT if g.rank == gm.RANK_OWN and (g.table, g.column) in covered else g.rank))
     waiting = []
     for g in generated:
         if g.state != "waiting":

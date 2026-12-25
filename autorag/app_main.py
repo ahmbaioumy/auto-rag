@@ -98,6 +98,7 @@ class _Release:
     notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
     choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
     access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
+    kept: Any = frozenset()  # the columns kept hidden before the answer was made: it can not have read or named those
 
 
 class _Unknown:
@@ -224,6 +225,10 @@ class Answers:
                     entrypoint: Any, refusal: str | None) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
+        try:
+            kept = self._kept(entrypoint)
+        except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
+            kept = frozenset()
         if engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
         else:
@@ -253,7 +258,7 @@ class Answers:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
                                                                   once, notes,
                                                                   tuple(c.value for c in getattr(out, "choices", ())),
-                                                                  access)
+                                                                  access, kept)
             fixed = _fixed_form(out) if once else ""
             if fixed:
                 self._fixed[(principal_id, release_id)] = fixed
@@ -339,15 +344,20 @@ class Answers:
             return _Unknown()
 
     @staticmethod
-    def _uses_hidden(record: _Release, entrypoint: Any) -> bool:
-        """Whether a stored reply read a column the admin keeps hidden now. A reply with buttons or notes names members or days
-        and carries its tables only: a hidden column of such a table drops it too."""
-        generation = entrypoint.store.active_generation()
+    def _kept(entrypoint: Any) -> frozenset[tuple[str, ...]]:
+        """The columns the admin keeps hidden now, as (table parts..., column)."""
+        generation = entrypoint.store.active_generation() if entrypoint is not None else None
         if generation is None:
-            return False
+            return frozenset()
         with entrypoint.store.reader_for(generation) as reader:
             kept = gm.kept_hidden(kb.confirmations_from_items(reader.read_items()))
-        hidden = {(*table.split("."), column) for table, column in kept}
+        return frozenset((*table.split("."), column) for table, column in kept)
+
+    @classmethod
+    def _uses_hidden(cls, record: _Release, entrypoint: Any) -> bool:
+        """Whether a stored reply may hold a column the admin hid SINCE it was made. A reply with buttons or notes names members
+        or days and carries its tables only: a newly hidden column of such a table drops it too."""
+        hidden = cls._kept(entrypoint) - record.kept
         used = [tuple(str(r).split("/")[1:]) for r in record.resources]
         if any(path in hidden for path in used):
             return True
