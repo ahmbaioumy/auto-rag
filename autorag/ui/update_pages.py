@@ -36,9 +36,9 @@ def _duration(ctx: AdminContext, start: str, end: str) -> str:
     return _t(ctx, "UI-ADMIN-UPDATE-DURATION", minutes=minutes)
 
 
-def _folded_names(ctx: AdminContext, names: tuple[str, ...]) -> str:
+def _folded_names(ctx: AdminContext, names: tuple[str, ...], empty: str = "UI-ADMIN-UPDATE-NO-TABLES") -> str:
     if not names:
-        return _t(ctx, "UI-ADMIN-UPDATE-NO-TABLES")
+        return _t(ctx, empty)
     summary = _t(ctx, "UI-ADMIN-UPDATE-TABLES-SUMMARY", count=len(names))
     return '<details><summary>{}</summary>{}</details>'.format(summary, _escape(", ".join(names)))
 
@@ -61,11 +61,13 @@ def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
         rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
             _date_time(ctx, run.started_at), _duration(ctx, run.started_at, run.ended_at), _t(ctx, trigger_key),
             _source(ctx, run.source_id), _t(ctx, result_key), _escape(run.message_id or ""), _folded_names(ctx, run.tables_read),
-            _folded_names(ctx, run.tables_changed)))
+            _folded_names(ctx, run.tables_changed,
+                          "UI-ADMIN-UPDATE-NOTHING-CHANGED" if run.result == "ok" else "UI-ADMIN-UPDATE-NO-TABLES")))
     headers = ("UI-ADMIN-UPDATE-START", "UI-ADMIN-UPDATE-LENGTH", "UI-ADMIN-UPDATE-TRIGGER", "UI-ADMIN-UPDATE-SOURCE",
                "UI-ADMIN-UPDATE-RESULT", "UI-ADMIN-UPDATE-MESSAGE-ID", "UI-ADMIN-UPDATE-TABLES-READ", "UI-ADMIN-UPDATE-TABLES-CHANGED")
     head = "".join("<th>{}</th>".format(_t(ctx, key)) for key in headers)
-    return "<table><thead><tr>{}</tr></thead><tbody>{}</tbody></table>".format(head, "".join(rows))
+    return '<div class="table-scroll" tabindex="0"><table class="run-table"><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        head, "".join(rows))
 
 
 async def update_body(ctx: AdminContext, request: Request) -> str:

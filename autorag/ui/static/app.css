@@ -65,6 +65,7 @@ summary { min-height: 2.75rem; padding: .6rem 0; cursor: pointer; color: var(--a
 .error-card button { margin-top: .75rem; background: var(--surface); color: var(--accent); }
 
 .table-scroll { overflow-x: auto; max-width: 100%; }
+.run-table th, .run-table td { overflow-wrap: normal; } /* on a narrow screen the table scrolls; words stay whole */
 table { border-collapse: collapse; width: 100%; background: var(--surface); }
 th, td { text-align: left; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
 td { font-variant-numeric: tabular-nums; }
