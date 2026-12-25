@@ -414,6 +414,15 @@ def main(out_dir: str) -> int:
         asked_back = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "askback")],
                                     cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
         run.step("ask back in the started app (20 demo questions and the owner's cases)", asked_back.returncode == 0)
+        switched_on = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "askback-ai-on"),
+                                      "ai-on"], cwd=REPO, timeout=900,
+                                     env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
+        run.step("the same with the AI switch On and no model", switched_on.returncode == 0)
+        shown = [[line for line in (out / name / "askback.txt").read_text(encoding="utf-8").splitlines()
+                  if line.startswith(("NUMBERS", "DEMO"))] for name in ("askback", "askback-ai-on")]
+        differ = sorted(set(shown[0]) ^ set(shown[1]))
+        run.step("switch Off and On without a model: the same numbers and buttons", bool(shown[0]) and not differ,
+                 "; ".join(differ)[:600])
         try:
             measure(run, work, url, passwords["chosen"])
         except Exception as exc:  # noqa: BLE001
