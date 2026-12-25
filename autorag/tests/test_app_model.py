@@ -173,7 +173,12 @@ class AppModelTests(unittest.TestCase):
                                   vault=_Vault(), data_dir=Path("/app"), server_factory=server,
                                   adapter_factory=_Adapter, memory_probe=lambda: 100)
         with unittest.mock.patch.object(service, "_local_candidate", wraps=service._local_candidate):
-            with unittest.mock.patch.object(Path, "stat", return_value=mock.Mock(st_size=100)):
+            real_stat = Path.stat
+
+            def model_size(path, *args, **kwargs):  # only the model file is faked: the settings files stay readable
+                return mock.Mock(st_size=100) if path.name == "model.gguf" else real_stat(path, *args, **kwargs)
+
+            with unittest.mock.patch.object(Path, "stat", autospec=True, side_effect=model_size):
                 self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
         server.assert_not_called()
 

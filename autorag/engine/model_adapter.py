@@ -835,6 +835,7 @@ class LlamaServerProcess:
                                  self.config_service.engine_setting("app_model", "port_attempts"))
 
         self.port: int = int(port) if port is not None else 0
+        self._fixed_port = self.port  # 0: a free port is picked at every start attempt
         self.base_url: str = ""
         self.proc: subprocess.Popen[bytes] | None = None
         self.clean_shutdown: bool = False
@@ -869,10 +870,11 @@ class LlamaServerProcess:
             return ""
 
     def start(self) -> str:
-        attempts = self.port_attempts if self.port == 0 else 1
+        pick = self._fixed_port == 0
+        attempts = self.port_attempts if pick else 1
         last_error: Exception | None = None
         for _attempt in range(attempts):
-            if self.port == 0:
+            if pick:
                 self.port = _pick_ephemeral_port(self.host)
             try:
                 return self._start_once()
@@ -882,7 +884,6 @@ class LlamaServerProcess:
                 self.stop()
                 if "address already in use" not in (log_text + " " + str(exc).casefold()):
                     raise
-                self.port = 0
         if last_error is not None:
             raise last_error
         raise ModelAdapterError(self.config_service.get_message("MSG-MOD-10", health_url=self.base_url))
