@@ -214,6 +214,8 @@ class LengthTests(unittest.TestCase):
         ask(al.AdapterLoopModel(adapter))
         self.assertNotIn("chat_template_kwargs", server.payloads[0])
         self.assertEqual(server.payloads[1]["chat_template_kwargs"], {"reasoning_effort": al.REASONING_LOW})
+        # run of 25 Dec: told that its "step" was wrong, the model asked the user which measure was meant
+        self.assertEqual(server.payloads[1]["messages"], server.payloads[0]["messages"])
 
     def test_a_repeat_after_a_bad_but_complete_reply_keeps_the_admins_level(self) -> None:
         server = Server("not json")

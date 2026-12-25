@@ -640,8 +640,9 @@ class LocalModelAdapter:
                                       raw=reply.get("content"), reasoning_chars=len(reply.get("reasoning_content") or ""))
                     content = body["choices"][0]["message"]["content"]
                     if retry_note is not None and body["choices"][0].get("finish_reason") == _CUT:
-                        if cut_template_args:
+                        if cut_template_args:  # the same question again at this level: there is no reply to correct
                             payload["ch" + "at_template_kwargs"] = dict(cut_template_args)
+                            content = None
                         raise ModelAdapterError(self.config_service.get_message("MSG-MOD-04", error=_CUT))
                     parsed_json = parse_json_schema_content(content, required_keys)
                     late_stop = self._stop_reason(deadline, cancel)
