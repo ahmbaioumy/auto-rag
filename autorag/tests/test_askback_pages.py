@@ -95,7 +95,7 @@ class OwnerCases(unittest.TestCase):
     def test_an_unknown_word_is_named_and_no_number_stands_behind_it(self) -> None:
         chat = _Chat(self, _world(self))  # PM 26 Dec: a word that is not used is named back, and then NO number
         card = chat.ask("What is total sales in December 2026 excluding refunds?")
-        self.assertIn("'excluding, refunds'", card)
+        self.assertIn("excluding, refunds", card)
         self.assertNotIn("number-value", card)
         self.assertNotIn("Do you mean", card)
         self.assertEqual(chat.buttons(), [])

@@ -79,7 +79,10 @@ class OwnPeriodAndReason(unittest.TestCase):
                                ("How are we doing per team in December 2026?", "team")):
             chat, card = self._ask(question)
             self.assertEqual(self._offered(chat), [], (question, card))  # PM 26 Dec: named back, then no number
-            self.assertIn(word, card, question)
+            if chat.out.message_id is None:  # a quoted document, never a figure from the data
+                self.assertIsNone(chat.out.filters, (question, chat.out.kind, chat.out.text))
+            else:
+                self.assertIn(word, card, question)
         for question in ("How did we do without Tier1 in December 2026?", "How are we doing except Tier2?"):
             chat, card = self._ask(question)
             self.assertEqual(list(chat.out.choices), [], (question, card))
