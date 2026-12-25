@@ -11,6 +11,7 @@ expected number comes from handwritten SQL on the same file.
 from __future__ import annotations
 
 import dataclasses
+import datetime as _dt
 import re
 import sqlite3
 import tempfile
@@ -18,6 +19,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_factory as af
@@ -541,6 +543,47 @@ class ForbiddenTablesStayUnnamed(unittest.TestCase):
 
     def test_no_name_of_a_forbidden_table(self) -> None:
         self._check(("customers", "orders", "payments"), ("stock", "stock_level"), "What is the last stock_level?")
+
+
+class DemoUsersSeeOnlyTheirOwnNames(unittest.TestCase):
+    """B1 on the demo database of the real start, without a pack: the user of the demo (everything but staff_pay), and a user
+    who may see nothing of staff_hours either."""
+
+    def _check(self, hidden_tables: tuple[str, ...], words: tuple[str, ...]) -> None:
+        from scripts.demo import data
+
+        def make(path: Path) -> Path:
+            with patch.object(data, "LAST", data.FIRST + _dt.timedelta(days=75)):  # ten weeks are enough here
+                data.make_database(path)
+            return path
+
+        real, globals()["_db"] = _db, make
+        try:
+            world = _World(self)
+        finally:
+            globals()["_db"] = real
+        world.hidden = ()
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [f"{SRC}/{t}" for t in data.TABLES if t not in hidden_tables])
+        world.build()
+        gm.confirm_all_clear(world.store, world.model(), by="admin")
+        engine = world.engine(auth)
+        answered = 0
+        for question in ("What is number of rows in staff_pay?", "What is earliest pay_date?", "What is total staff pay?",
+                         "What can you tell me?", "What is the zorbe?", "How is business going?", "What is total hours worked?"):
+            out = engine.answer(question, "ann", conversation_id="demo")
+            shown = " ".join([out.message or "", out.text or "", *(f"{c.label} {c.value}" for c in out.choices), *out.note_texts])
+            answered += out.message_id is None or bool(out.choices) or "questions about:" in shown
+            for word in words:
+                self.assertNotIn(word, shown.replace(question, "").casefold(), (question, shown))
+        self.assertTrue(answered, "the check saw no list at all")
+
+    def test_demo_user(self) -> None:
+        self._check(("staff_pay",), ("staff_pay", "pay_id", "pay_date", "pay_amount", "pay amount", "pay date", "staff pay"))
+
+    def test_user_without_staff_hours(self) -> None:
+        self._check(("staff_pay", "staff_hours"), ("staff_pay", "pay_id", "pay_date", "pay_amount", "staff_hours", "staff hours",
+                                                   "hours_worked", "hours worked", "work_date", "work date"))
 
 
 if __name__ == "__main__":
