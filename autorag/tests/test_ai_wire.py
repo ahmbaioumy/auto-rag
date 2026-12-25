@@ -473,5 +473,92 @@ class CalculatedGuards(unittest.TestCase):
         self.assertNotIn(": 0 ", led.text, (calculated.message_id, led.text))
 
 
+class CoreParity(unittest.TestCase):
+    """onecore O1: for each guard of the calculated path, the same data through a loop tool gives the same result as the calculated
+    path (scripted model chooses the plan; the figures come from the one core). Red before: the loop read and calculated itself."""
+
+    def _both(self, question: str, *steps: Any, **world: Any) -> tuple[Any, Any, Wire]:
+        wire = Wire(self, *steps, **world)
+        calculated = wire.ask(question, conversation="calc", without_ai=True)
+        led = wire.ask(question, conversation="ai")
+        return calculated, led, wire
+
+    def test_empty_versus_zero_a_day_without_rows_is_no_data_never_zero(self) -> None:
+        calculated, led, _ = self._both("How many answered contacts on 2026-11-01?",
+                                        step("query", measure="ANSWERED", period="2026-11-01"), step("finish", text="{r1.1}"))
+        self.assertIsNotNone(calculated.message_id)
+        self.assertNotIn(" 0", " " + led.text.replace("2026", ""))
+
+    def test_the_latest_rule_reads_the_original_question_and_its_day_notice_stands_at_the_ai_number(self) -> None:
+        question = "What is the latest answered contacts?"
+        calculated, led, _ = self._both(question, step("query", measure="ANSWERED", period="2026-12-01"),
+                                        lambda transcript: step("finish", blocks=[{"type": "figure", "ref": "r1.1"}]))
+        if calculated.message_id is None:
+            self.assertEqual(led.day_notice, calculated.day_notice)  # MSG-SEM-62: the data end before today
+            self.assertTrue(led.day_notice)
+        else:
+            self.assertEqual(led.ai_steps, 0)  # the core refused the same way: no AI number
+
+    def test_or_in_the_original_question_is_refused_even_when_the_model_leaves_it_out(self) -> None:
+        question = "How many answered contacts for East or West on 2026-12-01?"
+        calculated, led, wire = self._both(question,
+                                           step("query", measure="ANSWERED", period="2026-12-01",
+                                                filters=[{"dimension": "site", "member": "East"}]),
+                                           step("finish", text="{r1.1}"))
+        self.assertIsNotNone(calculated.message_id)
+        self.assertEqual(led.ai_steps, 0)
+        self.assertNotIn("10", led.text.replace("2026", ""))
+
+    def test_a_named_member_left_out_of_the_plan_is_corrected_never_answered_for_all(self) -> None:
+        question = "How many answered contacts for East on 2026-12-01?"
+        wire = Wire(self, step("query", measure="ANSWERED", period="2026-12-01"),
+                    step("query", measure="ANSWERED", period="2026-12-01", filters=[{"dimension": "site", "member": "East"}]),
+                    lambda transcript: step("finish", blocks=[{"type": "figure", "ref": "r2.1"}]))
+        led = wire.ask(question)
+        errors = [item.get("error", "") for item in wire.scripts[0].transcripts[1]]
+        self.assertTrue(any(get_message("MSG-SEM-96", member="East") in error for error in errors), errors)
+        self.assertGreater(led.ai_steps, 0)
+        self.assertIn("10", led.text)
+        self.assertNotIn("14", led.text)  # East and West together
+
+    def test_partial_data_notes_of_the_core_stand_at_the_ai_answer(self) -> None:
+        month = _TODAY.isoformat()[:7]
+        calculated, led, _ = self._both(f"How many answered contacts in {month}?",
+                                        step("query", measure="ANSWERED", period=month), step("finish", text="{r1.1}"))
+        if led.ai_steps:
+            self.assertLessEqual(set(calculated.note_texts), set(led.note_texts))
+        if calculated.message_id is None and led.ai_steps:
+            self.assertEqual(led.text.count(calculated.text.split(":")[-1].strip()), 1)
+
+    def test_a_row_rule_that_lets_no_row_through_gives_no_ai_number(self) -> None:
+        wire = Wire(self, step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"))
+        wire.world.policy.change(row_rules=(pg.RowRule("analyst", "src/obs", pg.Effect.DENY),))
+        question = "How many answered contacts on 2026-12-01?"
+        calculated = wire.ask(question, conversation="calc", without_ai=True)
+        led = wire.ask(question, conversation="ai")
+        self.assertIsNotNone(calculated.message_id)
+        self.assertNotIn("14", led.text)
+
+    def test_a_stale_source_gives_no_ai_number(self) -> None:
+        from autorag.engine import refresh_contract as rc
+
+        wire = Wire(self, step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"))
+        wire.world.entry.decision = rc.FreshnessDecision.REFUSE
+        question = "How many answered contacts on 2026-12-01?"
+        calculated = wire.ask(question, conversation="calc", without_ai=True)
+        led = wire.ask(question, conversation="ai")
+        self.assertIsNotNone(calculated.message_id)
+        self.assertEqual(led.ai_steps, 0)
+        self.assertNotIn("14", led.text)
+
+    def test_the_same_figure_on_both_paths(self) -> None:
+        calculated, led, _ = self._both("How many answered contacts on 2026-12-01?",
+                                        step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}"))
+        self.assertIsNone(calculated.message_id)
+        self.assertGreater(led.ai_steps, 0)
+        self.assertIn("14", calculated.text)
+        self.assertIn("14", led.text)
+
+
 if __name__ == "__main__":
     unittest.main()
