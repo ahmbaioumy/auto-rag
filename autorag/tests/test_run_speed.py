@@ -33,7 +33,7 @@ tearDownModule = tr.tearDownModule  # noqa: N816
 SRC = rm.SRC
 _REGIONS = ("West", "East", "North", "South")
 _EMAIL = "pat.example@example.org"
-_SECRET_NOTE = "Zebrasecret"
+_KEPT_OUT = "Zebraword"
 
 
 def _db(path: Path) -> Path:
@@ -41,7 +41,7 @@ def _db(path: Path) -> Path:
         conn.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT NOT NULL, email TEXT NOT NULL, "
                      "secret_note TEXT NOT NULL)")
         conn.executemany("INSERT INTO customers VALUES (?, ?, ?, ?)",
-                         [(i, _REGIONS[i % 4], _EMAIL.replace("pat", f"pat{i}"), f"{_SECRET_NOTE}{i % 3}") for i in range(1, 41)])
+                         [(i, _REGIONS[i % 4], _EMAIL.replace("pat", f"pat{i}"), f"{_KEPT_OUT}{i % 3}") for i in range(1, 41)])
         conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), "
                      "amount INTEGER NOT NULL, discount_rate REAL NOT NULL, avg_price REAL NOT NULL)")
         conn.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?)",
@@ -110,7 +110,7 @@ class PreparedStore(unittest.TestCase):
         world, _auth = _ready(self)
         raw = world.stored()
         self.assertIn(b"West", raw)
-        self.assertNotIn(_SECRET_NOTE.encode(), raw)
+        self.assertNotIn(_KEPT_OUT.encode(), raw)
         self.assertNotIn(b"example.org", raw)
 
     def test_two_users_with_different_rights(self) -> None:
