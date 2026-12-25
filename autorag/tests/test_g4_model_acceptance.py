@@ -946,3 +946,90 @@ class FurtherLinkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _records(world: _ReviewWorld, chosen: tuple[am.Confirmation, ...] = (), *, published_only: bool = False) -> am.ModelBuild:
+    """The model of an invented world with `score` bound to roster.score; `published_only`: as the started app builds it."""
+    pack = {"standard_fields": {"score": {"type": "amount", "unit": "currency", "additivity": "additive"}}}
+    bound = am.Confirmation(am.Q_BINDING, "score", table="roster", column="score", additivity="additive")
+    return am.build_answer_model(list(world.imported.items), world.snapshot, am.classes_from_column_info(world.snapshot), pack,
+                                 (bound, *chosen), config_service=_SVC, hidden_names=world.imported.hidden_names,
+                                 evidence=None if published_only else world.evidence)
+
+
+def _asked(build: am.ModelBuild, child_column: str) -> list[am.AdminRecord]:
+    return [r for r in build.admin_records if r.kind == am.Q_LINK and dict(r.evidence).get("from", "").endswith(f"roster({child_column})")]
+
+
+class NoSilentOtherWayTests(unittest.TestCase):
+    """A column points at the asked table and nobody decided about that link: no other way round it, and the admin is asked."""
+
+    def _depots(self, second: list[Any]) -> _ReviewWorld:
+        rng = random.Random(11)
+        depots = [(i + 1, _IDS[i], second[i], f"d{i}") for i in range(30)]
+        rows = [(i + 1, _IDS[rng.randrange(30)], None, i % 7 + 1) for i in range(300)]
+        rows = [(n, api, second[rng.randrange(30)], score) for n, api, _, score in rows]
+        world = _ReviewWorld(self, [
+            "CREATE TABLE depot (row_id INTEGER PRIMARY KEY, depot_api_id INTEGER UNIQUE, depot_ext_id INTEGER, label TEXT)",
+            "CREATE TABLE roster (roster_id INTEGER PRIMARY KEY, depot_api_id INTEGER, depot_ext_id INTEGER, score INTEGER)",
+        ], {"depot": depots, "roster": rows})
+        world.link()
+        return world
+
+    def test_a_link_whose_key_is_not_unique_stops_the_other_way_and_is_asked(self) -> None:
+        second = [5000 + 53 * i for i in range(28)] + [5000, 5053]  # two of thirty repeat: no key
+        world = self._depots(second)
+        for published_only in (False, True):
+            with self.subTest(published_only=published_only):
+                build = _records(world, published_only=published_only)
+                for more in ({"group_by": ("label",)}, {"filters": (mg.Filter("label", "d3"),)}):
+                    decision = world.ask(build.model, "SUM(score)", **more)[0]
+                    self.assertEqual(decision.message_id, mg.MSG_LINK_UNCONFIRMED, (decision.reason, more))
+                    self.assertIn("roster.depot_ext_id -> depot.depot_ext_id", dict(decision.details)["candidate_links"])
+                self.assertTrue(_asked(build, "depot_ext_id"))
+        records = _asked(_records(world), "depot_ext_id")
+        freed = _records(world, tuple(am.Confirmation(am.Q_LINK, r.subject, am.REJECT) for r in records))
+        decision, released = world.ask(freed.model, "SUM(score)", group_by=("label",))[:2]
+        self.assertTrue(released, (decision.reason, decision.details))  # the admin said it is no connection
+
+    def test_an_empty_key_column_is_asked_without_a_measurement(self) -> None:
+        build = _records(self._depots([None] * 30))
+        self.assertEqual(world_flags := [e.corroboration_flags for e in self._depots([None] * 30).evidence.undecided()
+                                         if e.from_cols == ("depot_ext_id",)], [["undecided_pointer", "empty_column"]], world_flags)
+        self.assertTrue(_asked(build, "depot_ext_id"))
+
+
+class HiddenColumnLinkTests(unittest.TestCase):
+    """A column hidden only for how its values look: its link is offered to the admin alone and, after yes, only joins."""
+
+    def test_offered_never_live_and_never_named_and_after_yes_it_only_joins(self) -> None:
+        rng = random.Random(5)
+        codes = [712345678 + 977 * i for i in range(30)]  # long runs of digits: hidden for how they look
+        rows = [(i + 1, codes[rng.randrange(30)], i % 9 + 1) for i in range(300)]
+        world = _ReviewWorld(self, [
+            "CREATE TABLE band (band_code INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE roster (roster_id INTEGER PRIMARY KEY, band_id INTEGER, score INTEGER)",
+        ], {"band": [(code, f"b{i % 4}") for i, code in enumerate(codes)], "roster": rows})
+        world.link()
+        column = next(c for t in world.snapshot.tables if t.name == "band" for c in t.columns if c.name == "band_code")
+        self.assertEqual((column.sensitive, column.sensitive_reason), (True, "digit_run"))
+        self.assertFalse([e for e in world.evidence.edges if e.accepted and e.to_cols == ("band_code",)])
+        published = json.dumps([[i.item_id, i.content] for i in world.imported.items if i.kind == "relationship"], default=str)
+        self.assertNotIn("band_code", published)
+        waiting = _records(world, published_only=True)
+        refused = world.ask(waiting.model, "SUM(score)", group_by=("label",))[0]
+        self.assertEqual(refused.message_id, mg.MSG_LINK_UNCONFIRMED, refused.reason)
+        self.assertNotIn("band_code", f"{refused.message} {refused.details}")
+        record = _asked(waiting, "band_id")[0]
+        self.assertEqual(record.reason, am.R_HIDDEN_LINK)
+        self.assertIn("roster.band_id", dict(record.evidence)["question"])
+        self.assertEqual(dict(record.evidence)["to"], "band(band_code)")
+        yes = _records(world, (am.Confirmation(am.Q_LINK, record.subject, am.ACCEPT),), published_only=True)
+        self.assertNotIn("band_code", [d.column for d in yes.model.dimensions])
+        _, released, got, notes = world.ask(yes.model, "SUM(score)", group_by=("label",))
+        self.assertTrue(released)
+        self.assertNotIn("band_code", " ".join(notes))
+        conn = sqlite3.connect(world.g2.main_path)
+        own = conn.execute("SELECT b.label, SUM(r.score) FROM roster r JOIN band b ON b.band_code = r.band_id GROUP BY b.label").fetchall()
+        conn.close()
+        self.assertEqual(sorted((r["label"], r["value"]) for r in got), sorted(own))

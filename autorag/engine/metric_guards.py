@@ -261,6 +261,13 @@ class Decision:
         return self.plan.sql(dialect=dialect)
 
 
+def _link_text(link: Link) -> str:
+    """A link as written into refusal details (they reach the audit): a hidden column is never named."""
+    if link.private:
+        return f"{link.child_table} -> {link.parent_table}"
+    return f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+
+
 def _without_partner_note(link: Link) -> str:
     return _link_note(REASON_WITHOUT_PARTNER, link)
 
@@ -685,15 +692,12 @@ class _Scope:
                 self.joins.setdefault(link.parent_table, link)
             return exp.column(column, table=self.world.alias_of(table))
         if how == "ambiguous":  # admin record: table and column names only, never a value
-            ways = "; ".join(f"{k.child_table}.{k.child_column} -> {k.parent_table}.{k.parent_column}" for k in path)
+            ways = "; ".join(_link_text(k) for k in path)
             text = get_message(MSG_PATH_AMBIGUOUS, metric=self.metric, other=name, table_a=self.table, table_b=table)
             raise _Refusal(Decision(False, MSG_PATH_AMBIGUOUS, text, REASON_AMBIGUOUS,
                                     details=(("table_a", self.table), ("table_b", table), ("first_links", ways))))
         if how == "unconfirmed":
-            candidates = "; ".join(
-                f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
-                for link in path
-            )
+            candidates = "; ".join(_link_text(link) for link in path)
             text = get_message(MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
             raise _Refusal(Decision(
                 False, MSG_LINK_UNCONFIRMED, text, REASON_LINK,
@@ -711,9 +715,7 @@ class _Scope:
 
     def _without_partner(self, name: str, table: str, path: list[Link]) -> "_Refusal":
         """A filter or calculation over a link with tolerated orphan rows cannot keep those rows: refused."""
-        missing = "; ".join(
-            f"{k.child_table}.{k.child_column} -> {k.parent_table}.{k.parent_column}" for k in path if k.orphans
-        )
+        missing = "; ".join(_link_text(k) for k in path if k.orphans)
         text = get_message(MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
         return _Refusal(Decision(False, MSG_LINK_UNCONFIRMED, text, REASON_WITHOUT_PARTNER,
                                  details=(("table_a", self.table), ("table_b", table), ("links", missing))))

@@ -19,7 +19,7 @@ from autorag.engine import discovery
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
-from autorag.engine.join_evidence import DENSE_OVERLAP, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
+from autorag.engine.join_evidence import DENSE_OVERLAP, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
 from autorag.engine.join_evidence import name_score as link_name_score
 
 if TYPE_CHECKING:
@@ -41,6 +41,8 @@ Q_LINK, Q_BINDING, Q_TIME, Q_NAME, Q_TYPE = "link", "binding", "time_column", "n
 Q_COMPLETENESS = "completeness"
 Q_ENTITY = "stock_entity"  # n9 point 7: subject = table, choice = the entity columns joined by _FIELD_JOIN
 R_ENTITY_UNPROVEN = "entity_not_proven"
+R_HIDDEN_LINK = "hidden_column_link_only"
+MSG_HIDDEN_LINK = "MSG-JOIN-HIDDEN-ONLY"  # {column}: asked of the administrator only
 R_NOT_PROVEN, R_SHAPE, R_PARENT_KEY, R_COLUMN = "not_proven", "not_single_many_to_one", "parent_not_unique", "column_not_checked"
 R_NO_PROOF, R_ADMIN_UNUSABLE, R_SEVERAL_DATES, R_NAME_CLASH = "binding_not_proven", "admin_choice_not_usable", "several_date_columns", "name_clash"
 R_TYPE_MIXED = "mixed_values"
@@ -260,7 +262,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
             keys.setdefault(names[item.subject][0], []).append(tuple(item.content.get("keys") or ()))
     found_links: list[FoundLink] = []
     links, joined = _links(items, names, usable, keys, chosen, evidence, admin_items, found_links,
-                           wait=found_needs_confirmation(config_service))
+                           wait=found_needs_confirmation(config_service), service=config_service)
     current = proof_current_tables(proof, snapshot, pack) if proof is not None else frozenset()
     entries = proof.bound if proof is not None else ()
     proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in entries if dict(p.evidence).get("table") in current}
@@ -294,7 +296,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
 def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], keys: Mapping[str, list[tuple[str, ...]]],
            chosen: Mapping[tuple[str, str], Confirmation], evidence: JoinEvidence | None,
-           admin_items: list[AdminRecord], found_links: list[FoundLink], *, wait: bool) -> tuple[list[mg.Link], set[tuple[str, str]]]:
+           admin_items: list[AdminRecord], found_links: list[FoundLink], *, wait: bool, service: ConfigService
+           ) -> tuple[list[mg.Link], set[tuple[str, str]]]:
     """Rules 2 and 3: automatic only for an eligible, usable, accepted, single-column link to one parent row over a proven parent key.
     An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link.
     A key that was only measured as unique counts as a key; every query over it checks again that it still is."""
@@ -318,6 +321,11 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             and all((parent, c) in usable or any(col.name == c and col.sensitive and not col.unreadable and not col.not_comparable
                                                  for col in names[content["to"]][1].columns) for c in parent_cols)
         )
+        if content.get("hidden_refs") and content.get("link_only") and not hidden_declared_proof:
+            link = _hidden_link(item, names, keys, chosen.get((Q_LINK, item.item_id)), admin_items, service)
+            if link is not None:
+                (out if link.accepted else open_links).append(link)
+            continue
         if content.get("hidden_refs") and not hidden_declared_proof:
             continue  # hidden objects stay out (and are never asked); a measured declared key may still join internally
         decision = chosen.get((Q_LINK, item.item_id))
@@ -370,6 +378,34 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     out.extend(link for link in open_links
                if (link.child_table, link.child_column, link.parent_table, link.parent_column) not in live)
     return out, joined
+
+
+def _hidden_link(item: km.KnowledgeItem, names: Mapping[str, tuple[str, discovery.TableInfo]],
+                 keys: Mapping[str, list[tuple[str, ...]]], decision: Confirmation | None, admin_items: list[AdminRecord],
+                 service: ConfigService) -> mg.Link | None:
+    """A link over a column hidden for how its values look. No name is published with it: the columns are found again in the
+    structure by the link's own id. It waits for the administrator; after "yes" it serves the join only (`private`: the column
+    is never asked, listed or shown, and no refusal names it). Until then no other way round it is taken."""
+    content = item.content
+    if decision is not None and decision.choice == REJECT:
+        return None
+    (child, source), (parent, target) = names[content["from"]], names[content["to"]]
+    length = int(service.engine_setting("join_evidence", "id_length"))
+    for column in source.columns:
+        for key in target.columns:
+            ident = relation_id((source.schema_name, source.name, (column.name,), target.schema_name, target.name, (key.name,)), length)
+            if km.sha256_hex(f"hidden-edge:{ident}") != content.get("hidden_edge"):
+                continue
+            origin = "declared" if (key.name,) in keys.get(parent, ()) else content.get("parent_key_origin")
+            yes = decision is not None and decision.choice == ACCEPT and not item.admin_conflict and origin in {"declared", "measured"}
+            if not yes:
+                place = f"{child}.{column.name}"
+                admin_items.append(AdminRecord(Q_LINK, item.item_id, R_HIDDEN_LINK, (
+                    ("from", f"{child}({column.name})"), ("to", f"{parent}({key.name})"),
+                    ("question", service.get_message(MSG_HIDDEN_LINK, column=place)))))
+            return mg.Link(child, column.name, parent, key.name, accepted=yes, coverage=yes, evidenced=True, private=True,
+                           parent_key_origin=origin if yes else None, rel_id=ident if yes else None)
+    return None
 
 
 def _published_edge(content: Mapping[str, Any]) -> JoinEdge | None:

@@ -51,6 +51,9 @@ DENSE_OVERLAP = "dense_key_overlap"  # unnamed, unconfirmed and explainable by r
 _NOT_ASKED = "not_asked_no_name_evidence"
 _HOME_TABLE = "same_key_home_table"  # left out because the same key has a home table: not used, but still offered
 _AFTER_CONFIRMATION = "after_confirmation"
+# hidden for how its values look: the link may be counted and offered to the admin, the column stays hidden
+HIDDEN_LINK_ONLY = "hidden_link_only"
+UNDECIDED = "undecided_pointer"  # a column points at a table and no decision exists about that link
 _WHOLE_DECIMAL = re.compile(r"(decimal|numeric)\s*\(\s*\d+\s*(,\s*0+\s*)?\)")  # declared without decimal places
 
 
@@ -113,6 +116,14 @@ class JoinEvidence(BaseModel):
     candidates_total: int = 0
     candidates_checked: int = 0
     _hidden: set[str] = PrivateAttr(default_factory=set)  # rel ids of links with a hidden column: used, never written out
+    # columns that point at a table with no decided link (never measured or never a candidate); not part of the written report
+    _undecided: list[JoinEdge] = PrivateAttr(default_factory=list)
+
+    def undecided(self) -> list[JoinEdge]:
+        return list(self._undecided)
+
+    def keep_undecided(self, edges: list[JoinEdge]) -> None:
+        self._undecided = list(edges)
 
     def hide(self, rel_ids: Iterable[str]) -> None:
         self._hidden = set(rel_ids)
@@ -392,6 +403,22 @@ def table_name_score(child_column: str, parent_table: str) -> int | None:
     if weak or (child.startswith("link_to_") and child.removeprefix("link_to_") in forms):
         return _Naming.OTHER.value
     return None
+
+
+def relation_id(key: tuple, length: int) -> str:
+    """The id of one link, from its tables and columns."""
+    return "rel_" + hashlib.sha256(repr(key).encode()).hexdigest()[:length]
+
+
+def points_at(child_column: str, parent_table: str, parent_column: str, parent_keys: set[str]) -> bool:
+    """The column name itself says it points at this column of this table: the same name as a key-like column and the name of
+    the table inside it, or the name of the table with the key of that table."""
+    child, parent = _norm(child_column), _norm(parent_column)
+    forms = _table_forms(parent_table)
+    named = any(child == form or child.startswith(f"{form}_") or child.endswith(f"_{form}") or f"_{form}_" in child for form in forms)
+    if child == parent:
+        return child not in {"id", "code"} and (parent_column in parent_keys or (named and child.endswith(_KEY_SUFFIXES)))
+    return table_name_score(child_column, parent_table) in _TABLE_NAMED and (parent_column in parent_keys or parent == "id")
 
 
 def found_needs_confirmation(service: ConfigService) -> bool:
@@ -1488,7 +1515,13 @@ class _Joiner:
                 self.spot("route_search_stopped", count=affected)
             self.finish_edges(edges, competing)
             self.mark_chance(edges)
+        undecided = self.undecided_pointers(edges)
         hidden = {edge.rel_id for edge in edges if self.touches_hidden(edge)}
+        for edge in [*edges, *undecided]:
+            if self.link_only(edge):
+                edge.corroboration_flags.append(HIDDEN_LINK_ONLY)
+                if edge.accepted:  # never live by itself
+                    self.demote(edge, "open_alternative")
         shown = [edge for edge in edges if edge.rel_id not in hidden]
         ranks = self.rank(shown)
         question_groups = self.question_groups(shown, ranks)
@@ -1506,7 +1539,65 @@ class _Joiner:
             candidates_checked=checked,
         )
         evidence.hide(hidden)
+        evidence.keep_undecided(undecided)
         return evidence
+
+    def link_only(self, edge: JoinEdge) -> bool:
+        """A link the database does not declare over columns hidden only for how their values look."""
+        if "declared_fk" in edge.sources or edge.dropped or edge.trust_level == REJECTED or len(edge.from_cols) != 1:
+            return False
+        ends = [(edge.from_schema, edge.from_table, edge.from_cols[0]), (edge.to_schema, edge.to_table, edge.to_cols[0])]
+        hidden = [column for column in (self.col_info(*end) for end in ends) if column is not None and column.sensitive]
+        return bool(hidden) and all(column.sensitive_reason in _HIDDEN_BY_VALUES for column in hidden)
+
+    def undecided_pointers(self, edges: list[JoinEdge]) -> list[JoinEdge]:
+        """Every column that points at a table although no link between them was ever decided: the column or the key is empty,
+        of another type, not unique, or the pair was never reached. The planner must not take another way round such a link.
+        Columns hidden by their name or as personal stay out completely."""
+        have = {(e.from_schema, e.from_table, e.from_cols, e.to_schema, e.to_table) for e in edges
+                if e.accepted or "declared_fk" in e.sources}
+        known = {(e.from_schema, e.from_table, e.from_cols, e.to_schema, e.to_table, e.to_cols) for e in edges}
+
+        def open_column(column: ColumnInfo) -> bool:
+            return not column.unreadable and (not column.sensitive or column.sensitive_reason in _HIDDEN_BY_VALUES)
+
+        out: list[JoinEdge] = []
+        for (ps, pt), parent in sorted(self.tables.items()):
+            keys = self.single_keys(parent)
+            for target in parent.columns:
+                if not open_column(target):
+                    continue
+                for (cs, ct), child in sorted(self.tables.items()):
+                    if (cs, ct) == (ps, pt):
+                        continue
+                    for column in child.columns:
+                        key = (cs, ct, (column.name,), ps, pt, (target.name,))
+                        if (key in known or (cs, ct, (column.name,), ps, pt) in have or not open_column(column)
+                                or not points_at(column.name, pt, target.name, keys)):
+                            continue
+                        out.append(self.undecided_edge(key, column, target, keys))
+        return out
+
+    def undecided_edge(self, key: tuple, column: ColumnInfo, target: ColumnInfo, keys: set[str]) -> JoinEdge:
+        """Offered without any measurement, marked with the reason."""
+        cs, ct, (cc,), ps, pt, (pc,) = key
+        child, parent = self.stats.get((cs, ct, cc)), self.stats.get((ps, pt, pc))
+        unique = pc in keys or bool(parent and parent.rows and parent.nonnull == parent.rows == parent.distinct)
+        if self.family(column.type_name) is None or self.family(target.type_name) is None:
+            reason = "incompatible_type"
+        elif any(stat is not None and stat.nonnull == 0 for stat in (child, parent)):
+            reason = "empty_column"
+        elif not unique:
+            reason = "parent_not_unique"
+        else:
+            reason = "not_checked"
+        origin = ("declared" if pc in keys else "measured") if unique else None
+        return JoinEdge(
+            rel_id=relation_id(key, int(self.j("id_length"))), from_schema=cs, from_table=ct, from_cols=(cc,), to_schema=ps,
+            to_table=pt, to_cols=(pc,), cardinality="many_to_one", trust_level=INFERRED, accepted=False, unique_parent_key=unique,
+            parent_key_origin=origin, status_text=self.msg(f"MSG-JOIN-STATUS-{INFERRED}"), sources=["inference"],
+            corroboration_flags=[UNDECIDED, reason], evidence=[Evidence(kind=reason, ok=False)],
+        )
 
     def chunks(self, chosen: list[_Pair]) -> list[tuple[int, tuple[str, str], list[int]]]:
         """Group the chosen pairs by child table and cut each group into statements of the configured size, best-ranked first."""
