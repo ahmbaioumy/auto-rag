@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -197,6 +200,150 @@ class TestCIWorkflow(unittest.TestCase):
         self.assertIn("check_agent_skills.py", run_text)
         self.assertNotIn("autorag_staging", raw, "CI workflow must not depend on local autorag_staging/")
         self.assertNotIn(".gguf", raw.lower(), "CI workflow must not download or run GGUF models")
+
+
+_GATE_WORKFLOW_PATH = _REPO_ROOT / ".github" / "workflows" / "gate-branch-ci.yml"
+_EXPR_RE = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
+_PARSE_CHECKER_PS1 = r"""
+param([string]$Dir)
+$bad = 0
+foreach ($f in Get-ChildItem -LiteralPath $Dir -Filter *.ps1.txt | Sort-Object Name) {
+    $text = [System.IO.File]::ReadAllText($f.FullName)
+    $tokens = $null; $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+    foreach ($e in $errors) {
+        $bad++
+        Write-Output ("PARSE ERROR in {0} line {1}: {2}" -f $f.Name, $e.Extent.StartLineNumber, $e.Message)
+    }
+}
+Write-Output ("parse errors: {0}" -f $bad)
+exit ([int]($bad -gt 0))
+"""
+
+
+def _pwsh_run_blocks() -> list[tuple[str, str]]:
+    """Every run block that executes in PowerShell (shell pwsh/powershell, or default on windows)."""
+    blocks: list[tuple[str, str]] = []
+    for path in sorted((_REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+        wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job_id, job in (wf.get("jobs") or {}).items():
+            default_shell = ((job.get("defaults") or {}).get("run") or {}).get("shell")
+            for idx, step in enumerate(job.get("steps") or []):
+                run = step.get("run")
+                shell = step.get("shell", default_shell)
+                if run is None or shell not in (None, "pwsh", "powershell"):
+                    continue
+                blocks.append((f"{path.stem}.{job_id}.step{idx}", _EXPR_RE.sub("x", str(run))))
+    return blocks
+
+
+class TestGateWorkflowShellSyntax(unittest.TestCase):
+    def test_every_powershell_run_block_parses_without_errors(self) -> None:
+        exe = shutil.which("pwsh") or shutil.which("powershell")
+        self.assertIsNotNone(exe, "pwsh or powershell is required to parse-check the workflow")
+        blocks = _pwsh_run_blocks()
+        self.assertTrue(any(name.startswith("gate-branch-ci.") for name, _ in blocks))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for name, text in blocks:
+                (tmp_path / f"{name}.ps1.txt").write_text(text, encoding="utf-8")
+            checker = tmp_path / "checker.ps1"
+            checker.write_text(_PARSE_CHECKER_PS1, encoding="utf-8-sig")
+            proc = subprocess.run(
+                [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(checker), str(tmp_path)],
+                capture_output=True, text=True, timeout=120, check=False,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_gate_tests_uploads_junit_xml_only_even_on_failure(self) -> None:
+        wf = yaml.safe_load(_GATE_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(wf["permissions"], {"contents": "read"})
+        steps = wf["jobs"]["gate-tests"]["steps"]
+        uploads = [st for st in steps if str(st.get("uses", "")).startswith("actions/upload-artifact@")]
+        self.assertEqual(len(uploads), 1)
+        up = uploads[0]
+        self.assertRegex(up["uses"], _SHA40_RE)
+        self.assertEqual(str(up.get("if", "")).strip(), "always()")
+        self.assertEqual(up["with"].get("retention-days"), 7)
+        self.assertTrue(str(up["with"]["path"]).strip().endswith("*.xml"))
+        self.assertNotIn("\n", str(up["with"]["path"]).strip())
+
+
+_STUB_WRAPPER_PS1 = r"""
+param([string]$StepFile, [string]$Work, [string]$XmlFile)
+$ErrorActionPreference = 'Continue'
+$env:RUNNER_TEMP = Join-Path $Work 'rt'
+New-Item -ItemType Directory -Force -Path $env:RUNNER_TEMP | Out-Null
+$env:GITHUB_STEP_SUMMARY = Join-Path $Work 'summary.md'
+$env:JOB_ID = 'invented'; $env:JOB_KIND = 'portable'
+$env:JOB_TARGETS_JSON = '["autorag/tests/test_x.py"]'
+$global:xmlText = [System.IO.File]::ReadAllText($XmlFile)
+function python {
+  foreach ($a in $args) { if ("$a" -like '--junitxml=*') { $x = "$a".Substring(11) } }
+  [System.IO.File]::WriteAllText($x, $global:xmlText)
+  $global:LASTEXITCODE = 0
+}
+Set-Location $Work
+& $StepFile
+exit $LASTEXITCODE
+"""
+
+
+class TestGateSkipAllowance(unittest.TestCase):
+    """Run the real gate-tests step with a stub pytest that writes an invented JUnit file."""
+
+    _ALLOWED = "autorag/tests/test_x.py\tsuite.test_x.TestA.test_live\tNeeds a live server"
+
+    def _run_step(self, testcases: str) -> tuple[int, str]:
+        exe = shutil.which("pwsh") or shutil.which("powershell")
+        self.assertIsNotNone(exe)
+        wf = yaml.safe_load(_GATE_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        step = next(st for st in wf["jobs"]["gate-tests"]["steps"] if str(st.get("name", "")).startswith("Run ${{"))
+        n = testcases.count("<testcase")
+        skipped = testcases.count("<skipped")
+        xml = (
+            f'<testsuites><testsuite name="pytest" tests="{n}" skipped="{skipped}" failures="0" errors="0" time="0.01">'
+            f"{testcases}</testsuite></testsuites>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "ci").mkdir()
+            (work / "ci" / "allowed_skips.txt").write_text(self._ALLOWED + "\n", encoding="utf-8")
+            (work / "step.ps1").write_text(str(step["run"]), encoding="utf-8-sig")
+            (work / "wrap.ps1").write_text(_STUB_WRAPPER_PS1, encoding="utf-8-sig")
+            (work / "in.xml").write_text(xml, encoding="utf-8")
+            proc = subprocess.run(
+                [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(work / "wrap.ps1"),
+                 str(work / "step.ps1"), str(work), str(work / "in.xml")],
+                capture_output=True, text=True, timeout=120, check=False,
+            )
+        return proc.returncode, proc.stdout + proc.stderr
+
+    @staticmethod
+    def _case(cls: str, name: str, reason: str | None = None) -> str:
+        sk = f'<skipped message="{reason}"/>' if reason else ""
+        return f'<testcase classname="{cls}" name="{name}">{sk}</testcase>'
+
+    def test_listed_skip_with_a_passing_test_is_green_and_marked_pc_only(self) -> None:
+        rc, out = self._run_step(
+            self._case("suite.test_x.TestA", "test_ok")
+            + self._case("suite.test_x.TestA", "test_live", "Needs a live server")
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PC ONLY, not run here", out)
+
+    def test_same_reason_on_another_test_name_is_red(self) -> None:
+        rc, out = self._run_step(
+            self._case("suite.test_x.TestA", "test_ok")
+            + self._case("suite.test_x.TestA", "test_other_live", "Needs a live server")
+        )
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("without exact allowance", out)
+
+    def test_file_with_only_allowed_skips_is_red(self) -> None:
+        rc, out = self._run_step(self._case("suite.test_x.TestA", "test_live", "Needs a live server"))
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("pc_only.txt", out)
 
 
 if __name__ == "__main__":
