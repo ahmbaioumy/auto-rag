@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from autorag.engine.app_model import AppModelService
+from autorag.engine.config import ConfigService
 
 
 class _Config:
