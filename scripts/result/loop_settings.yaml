@@ -1,0 +1,76 @@
+# Settings of the loop proof (test tool only, never shipped). Each: name, default, recommended, range, topic.
+settings:
+  dataset:
+    {name: Public database folder, default: scripts/result/tuning/chinook, recommended: scripts/result/tuning/chinook, range: a folder with source.yaml, topic: dataset_location}
+  admin_username:
+    {name: First administrator, default: loop_admin, recommended: loop_admin, range: a user name the app accepts, topic: test_identity}
+  plain_username:
+    {name: User without the right, default: loop_clerk, recommended: loop_clerk, range: a user name the app accepts, topic: test_identity}
+  plain_role:
+    {name: Role without the right, default: loop_role, recommended: loop_role, range: a role name the app accepts, topic: test_identity}
+  forbidden_tables:
+    {name: Tables the role does not get, default: [Invoice, InvoiceLine], recommended: [Invoice, InvoiceLine], range: table names of the database, topic: rights}
+  forbidden_names:
+    {name: Names that must not appear in a refusal, default: [InvoiceLine, BillingCountry, BillingAddress], recommended: [InvoiceLine, BillingCountry, BillingAddress], range: column or table names, topic: rights}
+  questions:
+    name: Numbers of the five questions in questions.yaml
+    default: [1, 2, 3, 4, 16]
+    recommended: [1, 2, 3, 4, 16]
+    range: positions from 1; all must change with the data change below
+    topic: question_coverage
+  refused_question:
+    {name: Question the user without the right asks, default: 2, recommended: 2, range: a position in questions.yaml, topic: rights}
+  allowed_question:
+    {name: Question the same user may ask, default: 1, recommended: 1, range: a position in questions.yaml, topic: rights}
+  change_sql:
+    name: Data change (new rows)
+    default:
+      - INSERT INTO Customer (CustomerId, FirstName, LastName, Country, Email) VALUES (9001, 'Loop', 'Proof', 'USA', 'loop.proof@example.invalid')
+      - INSERT INTO Invoice (InvoiceId, CustomerId, InvoiceDate, BillingCountry, Total) VALUES (9001, 9001, '2013-12-28 00:00:00', 'USA', 1000.00)
+      - INSERT INTO Invoice (InvoiceId, CustomerId, InvoiceDate, BillingCountry, Total) VALUES (9002, 9001, '2013-12-29 00:00:00', 'USA', 2000.00)
+      - INSERT INTO InvoiceLine (InvoiceLineId, InvoiceId, TrackId, UnitPrice, Quantity) VALUES (9001, 9001, 1, 1000.00, 1)
+      - INSERT INTO InvoiceLine (InvoiceLineId, InvoiceId, TrackId, UnitPrice, Quantity) VALUES (9002, 9002, 2, 2000.00, 1)
+    recommended: new rows
+    range: INSERT statements that change the answer of every question above
+    topic: data_change
+  words_subject_pattern:
+    {name: Figure that gets another word, default: 'invoice.*total', recommended: 'invoice.*total', range: pattern over the figure id, topic: confirm}
+  other_word:
+    {name: Other word the admin adds, default: turnover, recommended: turnover, range: a plain word, topic: confirm}
+  hourly_control_pattern:
+    {name: How an every-hour control is recognised, default: 'hour|every|interval', recommended: 'hour|every|interval', range: pattern over control names and option texts, topic: schedule}
+  hourly_value:
+    {name: Hours between updates, default: 1, recommended: 1, range: 1 to 24, topic: schedule}
+  daily_lead_hours:
+    {name: Daily time set this far ahead, default: 2, recommended: 2, range: 1 to 12, topic: schedule}
+  clock_lead_seconds:
+    {name: Clock set this short before the planned run, default: 10, recommended: 10, range: 1 to 60, topic: schedule}
+  clock_jump_seconds:
+    {name: One jump of the test clock (every-hour schedule), default: 3600, recommended: 3600, range: 60 to 86400, topic: schedule}
+  clock_jumps:
+    {name: Most jumps of the test clock, default: 26, recommended: 26, range: 1 to 48, topic: schedule}
+  scheduled_run_wait_seconds:
+    {name: Wait for the scheduled run, default: 90, recommended: 90, range: 40 to 600, topic: schedule}
+  hourly_jump_wait_seconds:
+    {name: Wait after one jump, default: 40, recommended: 40, range: 31 to 300, topic: schedule}
+  click_bar:
+    {name: Most admin clicks for the whole setup, default: 25, recommended: 25, range: 1 to 200, topic: clicks}
+  model_wait_seconds:
+    {name: Wait for the model test, default: 300, recommended: 300, range: 30 to 900, topic: ai}
+  ai_budget_seconds:
+    {name: Time for the questions with AI, default: 1500, recommended: 1500, range: 60 to 3000, topic: ai}
+  build_wait_seconds:
+    {name: Wait for the Build, default: 600, recommended: 600, range: 30 to 1800, topic: app_runtime}
+  stop_wait_seconds:
+    {name: Wait for the app to stop, default: 60, recommended: 60, range: 5 to 300, topic: app_runtime}
+  page_wait_seconds:
+    {name: Wait for a page or control, default: 60, recommended: 60, range: 5 to 300, topic: app_runtime}
+# Where a missing step exists: searched by loop_where.py over the local branches before the push.
+features:
+  model_page: {path: autorag/ui, pattern: /admin/model/test}
+  ai_answers: {path: autorag/engine, pattern: answers_questions}
+  columns_page: {path: autorag/ui, pattern: /admin/data/column}
+  words_field: {path: autorag/ui, pattern: 'name="words"'}
+  links_page: {path: autorag/ui, pattern: /admin/data/link}
+  hourly_schedule: {path: autorag/ui/update_pages.py autorag/engine/app_update.py, pattern: 'every_hours|interval_hours|hourly|schedule_mode'}
+  settings_page: {path: autorag/ui, pattern: '/admin/settings'}
