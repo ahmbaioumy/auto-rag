@@ -357,7 +357,7 @@ class AnswerLoop:
                     result = self._on_generation(question, principal_id, thinking, clarification, call)
                 except ae._Stop as stop:  # noqa: SLF001
                     result = LoopResult(stop.answer)
-                result = replace(result, answer=engine._worded(result.answer))  # noqa: SLF001
+                result = replace(result, answer=engine._hidden_now_pass(engine._worded(result.answer)))  # noqa: SLF001
                 if result.clarification_about:
                     self._clarifications.put(principal_id, conversation_id, question, result.clarification_about,
                                              self._clarification_ttl)
@@ -383,7 +383,7 @@ class AnswerLoop:
         hidden_key = hashlib.sha256(json.dumps(sorted(cat.hidden_names), ensure_ascii=False).encode("utf-8")).hexdigest()
         keyed = json.dumps([KIND, question, session_today.isoformat(), engine._gate.masking(), hidden_key,  # noqa: SLF001
                             cat.model_fingerprint], ensure_ascii=False, sort_keys=True)
-        handoff = engine._prepare(keyed, principal_id, (cat.source_id,) if cat.source_id else ())  # noqa: SLF001
+        handoff = engine._prepare(keyed, principal_id, (cat.source_id,) if cat.source_id else (), (), KIND)  # noqa: SLF001
         if engine._catalogue_for is not None and handoff.pin.generation != generation:  # noqa: SLF001
             raise ae._Stop(ae.Answer(KIND, message_id=pg.MSG_CHANGED))  # noqa: SLF001 - never answer from another generation
         if not handoff.authorization.allowed:

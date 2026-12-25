@@ -28,7 +28,7 @@ from pydantic import (
     field_validator,
 )
 
-from autorag.tools.config_loader import load_proof_config
+from autorag.tools.config_loader import load_proof_config, own_copy, shared_proof_config, shared_yaml
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
 
@@ -116,6 +116,10 @@ def resolve_sql_connection_port(conn: dict[str, Any], cfg: EngineConfig) -> int:
 
 class ConfigError(ValueError):
     """Raised when configuration loading, validation, or saving fails."""
+
+
+# user texts of the app that the hashed kit catalogue does not carry (the kit always wins)
+_APP_STRINGS_PATH = Path(__file__).resolve().parents[1] / "ui" / "strings.proposal.yaml"
 
 
 def _message_template(strings: dict[str, Any], message_id: str, strings_path: Path) -> str:
@@ -357,6 +361,41 @@ def is_loopback_server(server: str) -> bool:
         return False
 
 
+# Windows GetDriveTypeW: 2 removable, 3 fixed, 5 CD-ROM, 6 RAM disk are local.
+# 0 unknown, 1 no root, 4 remote (mapped network drive) are refused.
+# a security limit, not a setting: every type from removable (2) to the last one (6) except the network drive
+_DRIVE_REMOTE = 4
+_DRIVE_LAST = 6
+_LOCAL_DRIVE_TYPES = frozenset(range(2, _DRIVE_LAST + 1)) - {_DRIVE_REMOTE}
+
+
+def _windows_drive_type(root: str) -> int:
+    """Return the Windows drive type of a root such as 'C:\\'; 0 (unknown) when it cannot be read."""
+    try:
+        import ctypes
+
+        return int(ctypes.windll.kernel32.GetDriveTypeW(root))  # type: ignore[attr-defined]
+    except Exception:
+        return 0
+
+
+def _is_local_sqlite_file(conn: SqlConnectionItem) -> bool:
+    """Accept only an explicit SQLite source backed by a local drive file."""
+    if conn.dialect != "sqlite" or conn.server.strip().casefold() != "local":
+        return False
+    if conn.port is not None or conn.username is not None or conn.password is not None:
+        return False
+    database = conn.database.strip()
+    if not database or any(marker in database for marker in (";", "://", "?", "=")):
+        return False
+    if database.startswith(("\\\\", "//")) or not Path(database).is_absolute():
+        return False
+    drive, _ = os.path.splitdrive(database)
+    if not re.fullmatch(r"[A-Za-z]:", drive):
+        return False
+    return _windows_drive_type(drive + "\\") in _LOCAL_DRIVE_TYPES
+
+
 def is_owner_sql_02_verified(config_service: ConfigService) -> bool:
     """Return True only when OWNER-SQL-02 proof is PASS and anchored in the trust-anchored manifest."""
     try:
@@ -452,13 +491,19 @@ class ConfigService:
             **section_fields,
         )
 
+    @classmethod
+    def _read_yaml_dict(cls, path: Path, label: str) -> dict[str, Any]:
+        """The file's mapping as it is now; the caller's own copy."""
+        return own_copy(cls._shared_yaml_dict(path, label))
+
     @staticmethod
-    def _read_yaml_dict(path: Path, label: str) -> dict[str, Any]:
+    def _shared_yaml_dict(path: Path, label: str) -> dict[str, Any]:
+        """The stored mapping of the file's present content: read only, never handed out."""
         if not path.is_file():
             if label == "strings":
                 raise ConfigError(f"missing:{label}:{path}")
             raise ConfigError(get_message("MSG-CFG-14", label=label, path=path))
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        loaded = shared_yaml(path)
         if not isinstance(loaded, dict):
             if label == "strings":
                 raise ConfigError(f"invalid_yaml_root:{label}:{path}")
@@ -508,11 +553,11 @@ class ConfigService:
 
     def engine_setting(self, section: str, key: str) -> Any:
         """Return an operational engine setting from autorag/config/g1_config.yaml."""
-        g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
+        g1_cfg = shared_proof_config(_G1_PATHS_CONFIG)
         sec = g1_cfg.get(section)
         if not isinstance(sec, dict) or key not in sec:
             raise ConfigError(self.get_message("MSG-CFG-21", section=section, key=key))
-        return sec[key]
+        return own_copy(sec[key])
 
     def load_prompt(self, prompt_key: str) -> str:
         """Load a prompt template from autorag/config/prompts/ via g1_config.yaml paths."""
@@ -577,7 +622,9 @@ class ConfigService:
                         max_port=max_port,
                     )
                 )
-            if not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
+            if item.dialect == "sqlite" and not _is_local_sqlite_file(item):
+                raise ConfigError(self.get_message("MSG-SQL-33", server=item.server))
+            if item.dialect != "sqlite" and not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
                 raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
 
     def _validate_per_source_overrides(self, overrides: list[dict[str, Any]]) -> None:
@@ -867,8 +914,14 @@ class ConfigService:
 
     def get_message(self, message_id: str, /, **kwargs: Any) -> str:
         """Load a user-facing string from strings.en.yaml by message ID or dotted path."""
-        strings = self._read_yaml_dict(self.strings_path, "strings")
-        template = _message_template(strings, message_id, self.strings_path)
+        strings = self._shared_yaml_dict(self.strings_path, "strings")
+        try:
+            template = _message_template(strings, message_id, self.strings_path)
+        except ConfigError:  # only a text the kit does not have: the app's own file; missing in both stays this error
+            app = self._shared_yaml_dict(_APP_STRINGS_PATH, "strings") if _APP_STRINGS_PATH.is_file() else {}
+            if not isinstance(app.get(message_id), str):
+                raise
+            template = app[message_id]
         return template.format(**kwargs) if kwargs else template
 
 

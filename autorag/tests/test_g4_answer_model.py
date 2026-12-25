@@ -4,6 +4,7 @@ CARD 1). Built in memory: discovery.Snapshot + JoinEvidence -> the production im
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import sqlite3
 import tempfile
 import unittest
@@ -132,6 +133,62 @@ class Rule4KeylessTableTests(unittest.TestCase):
         upward = _build([_table("p", [_col("p_id", _INT), _col("region")]), _CHILD], [_LINK])
         self.assertEqual(upward.model.links, ())
 
+    def test_stock_entities_come_from_the_proven_key_and_each_entity_contributes_once(self) -> None:
+        columns = [_col("account_id"), _col("day", _DATE), _col("balance", _NUM)]
+        build = _build([_table("balances", columns, pk=("account_id", "day"))])
+        table = build.model.tables[0]
+        self.assertEqual((table.grain, table.entity_columns), (("account_id", "day"), ("account_id",)))
+        measure = mg.Measure("balance", "balances", "balance", additivity="semi_additive:last")
+        model = dataclasses.replace(build.model, measures=(measure,))
+        request = mg.Request(metric="Balance", formula="SUM(balance)",
+                             period=(dt.date(2026, 2, 1), dt.date(2026, 2, 3)))
+        decision = mg.plan_metric(model, request, dialect="sqlite")
+        self.assertTrue(decision.allowed, decision.message)
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE balances (account_id TEXT, day TEXT, balance REAL, PRIMARY KEY (account_id, day))")
+            connection.executemany("INSERT INTO balances VALUES (?, ?, ?)",
+                                   [("A", "2026-02-01", 10.0), ("A", "2026-02-02", 12.0),
+                                    ("B", "2026-02-02", 20.0)])
+            self.assertEqual(connection.execute(decision.sql("sqlite")).fetchall(), [(32.0,)])
+        tsql = decision.sql("tsql")
+        self.assertIn("account_id", tsql)
+        self.assertIn("MAX(", tsql)
+
+        keyless = _build([_table("balances", columns)])
+        unsafe = dataclasses.replace(keyless.model, measures=(measure,))
+        refused = mg.plan_metric(unsafe, request, dialect="sqlite")
+        self.assertEqual((refused.allowed, refused.message_id), (False, mg.MSG_CANNOT_PLAN))
+
+
+    def test_n9_7_stock_entity_comes_from_the_smallest_key_that_holds_the_time_column(self) -> None:
+        # account A moves from branch N (100) to branch S (120): the primary key (account_id, day, branch_id) holds a column that
+        # changes over time. Before n9 the entity was (account_id, branch_id): both last rows counted, 220 instead of 120.
+        columns = [_col("account_id"), _col("day", _DATE), _col("branch_id"), _col("balance", _NUM)]
+        measure = mg.Measure("balance", "balances", "balance", additivity="semi_additive:last")
+        request = mg.Request(metric="Balance", formula="SUM(balance)", period=(dt.date(2026, 12, 1), dt.date(2026, 12, 3)))
+        rows = [("A", "2026-12-01", "N", 100.0), ("A", "2026-12-02", "S", 120.0)]
+
+        def total(model: mg.Model) -> mg.Decision:
+            return mg.plan_metric(dataclasses.replace(model, measures=(measure,)), request, dialect="sqlite")
+
+        wide = _table("balances", columns, pk=("account_id", "day", "branch_id"))
+        unproven = _build([wide]).model
+        self.assertEqual(unproven.tables[0].entity_columns, ())  # two entity columns, no other table's key, no admin choice
+        refused = total(unproven)
+        self.assertEqual((refused.allowed, refused.message_id), (False, mg.MSG_CANNOT_PLAN))
+        narrow = discovery.TableInfo(schema_name="main", name="balances", columns=list(columns),
+                                     primary_key=("account_id", "day", "branch_id"), unique_keys=[("account_id", "day")])
+        proven = _build([narrow]).model
+        self.assertEqual(proven.tables[0].entity_columns, ("account_id",))
+        decision = total(proven)
+        self.assertTrue(decision.allowed, decision.message)
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE balances (account_id TEXT, day TEXT, branch_id TEXT, balance REAL)")
+            connection.executemany("INSERT INTO balances VALUES (?, ?, ?, ?)", rows)
+            self.assertEqual(connection.execute(decision.sql("sqlite")).fetchall(), [(120.0,)])
+        confirmed = _build([wide], confirmations=[am.Confirmation(am.Q_ENTITY, "balances", choice="account_id,branch_id")]).model
+        self.assertEqual(confirmed.tables[0].entity_columns, ("account_id", "branch_id"))  # the admin's choice is used as given
+
 
 class Rule5TypesTests(unittest.TestCase):
     def test_column_types_come_from_the_snapshot_and_an_unknown_type_is_refused(self) -> None:
@@ -151,6 +208,18 @@ class Rule5TypesTests(unittest.TestCase):
         self.assertEqual(_queue(two, am.Q_TIME)["e"].choices, ("opened", "closed"))
         picked = _build([_table("e", two_cols, ["e_id"])], confirmations=[am.Confirmation(am.Q_TIME, "e", column="closed")])
         self.assertEqual(picked.model.tables[0].time_column, "closed")
+
+    def test_unknown_completeness_is_one_source_question_with_table_exceptions(self) -> None:
+        first = _table("first", [_col("id", _INT), _col("amount", _NUM)], ["id"])
+        second = _table("second", [_col("id", _INT), _col("amount", _NUM)], ["id"])
+        build = _build([first, second])
+        questions = [item for item in build.admin_records if item.kind == am.Q_COMPLETENESS]
+        self.assertEqual(len(questions), 1)
+        self.assertEqual((questions[0].subject, questions[0].choices, questions[0].evidence),
+                         ("source", ("complete_all", "first", "second"), (("table", "first"), ("table", "second"))))
+        confirmed = _build([first, second], confirmations=[am.Confirmation(am.Q_COMPLETENESS, "source", "complete_all",
+                                                                            exceptions=("second",))])
+        self.assertEqual(tuple(table.completeness for table in confirmed.model.tables), ("complete", "sample"))
 
 
 class Rule6AdditivityTests(unittest.TestCase):

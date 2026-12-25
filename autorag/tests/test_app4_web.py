@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from autorag import app_main
 from autorag.engine import answer_engine as ae
 from autorag.engine.auth_session import SessionTokenCodec
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigService, SETTINGS_LOCK
 from autorag.tests import test_web_ui as wt
 from autorag.ui.server import create_app
 
@@ -62,6 +62,10 @@ class RestartTests(unittest.TestCase):
 class _Gate:
     def __init__(self) -> None:
         self.allowed = True
+        self.version = 1
+
+    def epoch(self) -> str:
+        return str(self.version)
 
     def check(self, principal_id: str, resources: tuple[str, ...]) -> SimpleNamespace:
         return SimpleNamespace(allowed=self.allowed and principal_id == "ann")
@@ -73,21 +77,45 @@ class _Engine:
 
 
 class CanReleaseTests(unittest.TestCase):
+    def test_answers_exposes_the_live_rights_epoch_and_shared_coordination_lock(self) -> None:
+        gate = _Gate()
+        answers = app_main.Answers(_Engine(), None, gate)  # type: ignore[arg-type]
+        self.assertEqual(answers.rights_epoch(), "1")
+        self.assertIs(answers.coordination_lock(), SETTINGS_LOCK)
+        gate.version = 2
+        self.assertEqual(answers.rights_epoch(), "2")
+
     def test_stored_answer_needs_its_rights_now(self) -> None:
         gate = _Gate()
         answers = app_main.Answers(_Engine(), None, gate)  # type: ignore[arg-type]
-        answers.ask("ann", "c1", "total?")
-        self.assertTrue(answers.can_release("ann", {"text": "Total: 5"}))
+        out = answers.ask("ann", "c1", "total?")
+        shown = {"text": "Total: 5", "release_id": out.release_id}
+        self.assertTrue(answers.can_release("ann", shown))
         gate.allowed = False  # rights revoked after the answer
-        self.assertFalse(answers.can_release("ann", {"text": "Total: 5"}))
-        self.assertFalse(answers.can_release("bob", {"text": "Total: 5"}))  # never released to this user
-        self.assertFalse(answers.can_release("ann", {"text": "unknown"}))
+        self.assertFalse(answers.can_release("ann", shown))
+        self.assertFalse(answers.can_release("bob", shown))  # never released to this user
+        self.assertFalse(answers.can_release("ann", {"text": "unknown", "release_id": out.release_id}))
+        self.assertFalse(answers.can_release("ann", {"text": "Total: 5"}))  # no release id: unknown
+
+    def test_notes_are_part_of_the_released_answer(self) -> None:
+        class Noted:
+            def answer(self, question: str, principal_id: str) -> ae.Answer:
+                return ae.Answer("data", message_id="MSG-SEM-15", resources=("src/t/c",), note_texts=("No rows for Site B.",))
+
+        gate = _Gate()
+        answers = app_main.Answers(Noted(), None, gate)  # type: ignore[arg-type]
+        out = answers.ask("ann", "c1", "total?")
+        shown = {"text": "MSG-SEM-15", "release_id": out.release_id, "note_texts": ["No rows for Site B."]}
+        self.assertTrue(answers.can_release("ann", shown))
+        self.assertFalse(answers.can_release("ann", {**shown, "note_texts": ["another note"]}))  # not this answer's note
+        gate.allowed = False  # a refusal whose fixed text needs no right still names things in its notes
+        self.assertFalse(answers.can_release("ann", shown))
 
     def test_a_refusal_without_data_can_be_shown_again(self) -> None:
         answers = app_main.Answers(None, "MSG-REP-CLI-need-source", _Gate())
         out = answers.ask("ann", "c1", "total?")
         self.assertEqual(out.message_id, "MSG-REP-CLI-need-source")
-        self.assertTrue(answers.can_release("ann", {"text": "MSG-REP-CLI-need-source"}))
+        self.assertTrue(answers.can_release("ann", {"text": "MSG-REP-CLI-need-source", "release_id": out.release_id}))
 
 
 if __name__ == "__main__":

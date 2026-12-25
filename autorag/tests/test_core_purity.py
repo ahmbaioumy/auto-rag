@@ -161,6 +161,11 @@ _THIRD_PARTY_ATTRIBUTES = frozenset({("formula_ast.py", "Case"), ("binding_proof
 _CONTRACT_TERM_EXCEPTIONS = frozenset({"contact_data", "release_contact"})
 
 
+# The ONE exemption list above, as whole tokens (PM ruling 2026-12-23: kit privacy class names, not industry words):
+# "contact", "customer", "case", "outcome" and every other pack term stay forbidden.
+_ALLOWED_KIT_TOKEN_RE = re.compile(r"(?<![a-z0-9_])(?:" + "|".join(map(re.escape, sorted(_CONTRACT_TERM_EXCEPTIONS))) + r")(?![a-z0-9_])")
+
+
 def scan_python_file_for_purity(
     py_path: Path,
     forbidden_terms: set[str],
@@ -178,8 +183,7 @@ def scan_python_file_for_purity(
     )
 
     def _check_text(lineno: int, raw: str, kind: str) -> None:
-        if raw.lower() in _CONTRACT_TERM_EXCEPTIONS:
-            return
+        raw = _ALLOWED_KIT_TOKEN_RE.sub(" ", raw.lower())
         if compound_re is not None:
             m = compound_re.search(raw.lower())
             if m is not None:

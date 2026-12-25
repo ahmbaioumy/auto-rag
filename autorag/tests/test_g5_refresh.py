@@ -1292,9 +1292,11 @@ def test_sql_keyset_pagination_clamps_to_connector_cap_sqlexpress(tmp_path: Path
 
 
 def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> None:
-    """F12: the real run_startup_or_wake in a fresh process (runner supplied by testsupport via runner_factory): missing password -> blocked, then ok."""
+    """F12: the real run_startup_or_wake in a fresh process (runner supplied by testsupport via runner_factory): a SQL Server
+    source without a stored password -> blocked, nothing published; the same source set to a local SQLite file (server `local`,
+    no user name: today's rule) -> ok."""
+    import json
     import os
-    import keyring
     from autorag.engine import refresh_scheduler as rs
 
     repo_root = Path(__file__).parents[2]
@@ -1309,61 +1311,63 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
     coord = _kr().RefreshCoordinator(store)
     sched = rs.RefreshScheduler(store, coord)
     t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
-    sched.register_schedule("src_wake_sqlite", next_due_at=t0 - timedelta(hours=2))
-    sched.record_missed_run("src_wake_sqlite", missed_at=t0 - timedelta(hours=1))
-
-    svc_name = "AutoRAG:127.0.0.1:" + str(db_path)
-    user = "wake_dummy_user"
-    try:
-        keyring.delete_password(svc_name, user)
-    except Exception:
-        pass
+    sched.register_schedule("src_wake", next_due_at=t0 - timedelta(hours=2))
+    sched.record_missed_run("src_wake", missed_at=t0 - timedelta(hours=1))
 
     env = {**os.environ, "PYTHONPATH": str(repo_root)}
-    child_script = "\n".join([
-        "import json",
-        "from autorag.engine import config as cfg_mod, egress_guard as eg, refresh_scheduler as rs",
-        "from autorag.testsupport import g5_proof_sources as gps",
-        "base_svc = cfg_mod.ConfigService()",
-        "base_cfg = base_svc.load().to_dict()",
-        f"base_cfg['sources']['sql_connections'] = [{{'id': 'src_wake_sqlite', 'dialect': 'sqlite', 'server': '127.0.0.1', 'database': r'{db_path}', 'username': '{user}'}}]",
-        "built = base_svc._validate_and_build(base_cfg)",
-        "class Svc(cfg_mod.ConfigService):",
-        "    def load(self, overrides=None): return built",
-        "svc = Svc()",
-        "g = eg.EgressGuard.from_config(svc.load(), config_service=svc)",
-        "with g.socket_guard.intercept_sockets():",
-        f"    res = rs.run_startup_or_wake(r'{store_root}', runner_factory=gps.facts_runner_factory(sqlite_table='facts', sql_server_table='dbo.facts', key_column='id', text_column='label', watermark_column='watermark'), config_service=svc)",
-        f"    gen = rs.ks.KnowledgeStore(rs.ks.StoreSettings(r'{store_root}', 2, 2, 10, 5, 3, 1)).active_generation()",
-        "    print(json.dumps({'status': res.states['src_wake_sqlite'].status, 'err': res.states['src_wake_sqlite'].last_error_id, 'gen': gen}))",
-    ])
 
-    # 1. Missing keyring credential -> blocked with MSG-ACC-04
-    import json
-    p1 = subprocess.run([sys.executable, "-B", "-c", child_script], cwd=repo_root, env=env, capture_output=True, text=True)
-    assert p1.returncode == 0, p1.stderr
-    r1 = json.loads(p1.stdout.strip().splitlines()[-1])
-    assert r1["status"] == "blocked" and r1["err"] == "MSG-ACC-04" and r1["gen"] is None
+    def wake(connection: dict) -> dict:
+        child_script = "\n".join([
+            "import json",
+            "from autorag.engine import config as cfg_mod, egress_guard as eg, refresh_scheduler as rs",
+            "from autorag.testsupport import g5_proof_sources as gps",
+            "base_svc = cfg_mod.ConfigService()",
+            "base_cfg = base_svc.load().to_dict()",
+            f"base_cfg['sources']['sql_connections'] = [{connection!r}]",
+            "built = base_svc._validate_and_build(base_cfg)",
+            "class Svc(cfg_mod.ConfigService):",
+            "    def load(self, overrides=None): return built",
+            "svc = Svc()",
+            "g = eg.EgressGuard.from_config(svc.load(), config_service=svc)",
+            "with g.socket_guard.intercept_sockets():",
+            f"    res = rs.run_startup_or_wake(r'{store_root}', source=None, pack=None, runner_factory=gps.facts_runner_factory(sqlite_table='facts', sql_server_table='dbo.facts', key_column='id', text_column='label', watermark_column='watermark'), config_service=svc)",
+            f"    gen = rs.ks.KnowledgeStore(rs.ks.StoreSettings(r'{store_root}', 2, 2, 10, 5, 3, 1)).active_generation()",
+            "    print(json.dumps({'status': res.states['src_wake'].status, 'err': res.states['src_wake'].last_error_id, 'gen': gen}))",
+        ])
+        done = subprocess.run([sys.executable, "-B", "-c", child_script], cwd=repo_root, env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout.strip().splitlines()[-1])
 
-    # 2. Provide real credential -> recovery succeeds in fresh process
-    keyring.set_password(svc_name, user, "dummy-secret-pw")
-    try:
-        p2 = subprocess.run([sys.executable, "-B", "-c", child_script], cwd=repo_root, env=env, capture_output=True, text=True)
-        assert p2.returncode == 0, p2.stderr
-        r2 = json.loads(p2.stdout.strip().splitlines()[-1])
-        assert r2["status"] == "ok" and r2["err"] is None and r2["gen"] == 1
-    finally:
-        try:
-            keyring.delete_password(svc_name, user)
-        except Exception:
-            pass
+    # 1. SQL Server on this computer, no password in the OS vault -> blocked with MSG-ACC-04, nothing published
+    blocked = wake({"id": "src_wake", "dialect": "sql_server", "server": "127.0.0.1", "database": "no_such_wake_db",
+                    "username": "wake_user_without_password"})
+    assert blocked["status"] == "blocked" and blocked["err"] == "MSG-ACC-04" and blocked["gen"] is None
+
+    # 2. the source set to the local file -> the blocked run is caught up in a fresh process
+    done = wake({"id": "src_wake", "dialect": "sqlite", "server": "local", "database": str(db_path)})
+    assert done["status"] == "ok" and done["err"] is None and done["gen"] == 1
+
+
+@pytest.mark.parametrize("change", [{"server": "127.0.0.1"}, {"server": "db-server"}, {"username": "someone"},
+                                    {"database": "//server/share/facts.sqlite"}],
+                         ids=["loopback-address", "other-server", "user-name", "network-share"])
+def test_sqlite_source_other_than_the_local_file_is_refused(tmp_path: Path, change: dict) -> None:
+    svc = cfg_mod.ConfigService()
+    local = {"id": "src", "dialect": "sqlite", "server": "local", "database": str(tmp_path / "facts.sqlite")}
+    cfg = svc.load().to_dict()
+    cfg["sources"]["sql_connections"] = [local]
+    svc._validate_and_build(cfg)  # control: the local file is accepted
+    cfg["sources"]["sql_connections"] = [{**local, **change}]
+    with pytest.raises(cfg_mod.ConfigError) as refused:
+        svc._validate_and_build(cfg)
+    assert str(refused.value) == svc.get_message("MSG-SQL-33", server=change.get("server", "local"))  # the SQLite wording
 
 
 def test_run_startup_or_wake_rejects_runner_and_factory_together(tmp_path: Path) -> None:
     from autorag.engine import refresh_scheduler as rs
 
     with pytest.raises(ValueError):
-        rs.run_startup_or_wake(tmp_path / "s", source_runner=lambda s: None, runner_factory=lambda c, v: (lambda s: None))
+        rs.run_startup_or_wake(tmp_path / "s", source=None, pack=None, source_runner=lambda s: None, runner_factory=lambda c, v: (lambda s: None))
 
 
 def test_run_startup_or_wake_without_runner_fails_closed(tmp_path: Path) -> None:
@@ -1376,7 +1380,7 @@ def test_run_startup_or_wake_without_runner_fails_closed(tmp_path: Path) -> None
     sched = rs.RefreshScheduler(store, coord)
     t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
     sched.register_schedule("src_x", next_due_at=t0 - timedelta(hours=2))
-    res = rs.run_startup_or_wake(store_root, now=t0)
+    res = rs.run_startup_or_wake(store_root, source=None, pack=None, now=t0)
     st = res.states["src_x"]
     assert st.status == "stale" and st.last_error_id == "MSG-REF-04" and st.missed_count >= 1
     assert not res.publications["src_x"].published
@@ -1867,9 +1871,7 @@ def test_g5_real_discovery_clean_source_answers(tmp_path: Path, path: str) -> No
 def test_g5_production_sql_loader_refuses_when_catalog_scan_fails(tmp_path: Path, monkeypatch) -> None:
     """D2: no fallback - if the catalog scan fails, every SQL source is unknown and refuses (was: clean source answered)."""
     import json
-    import keyring
     from autorag.engine import discovery
-    from autorag.engine import refresh_scheduler as rs
 
     clean_db = tmp_path / "clean.sqlite"
     customer_db = tmp_path / "customer.sqlite"
@@ -1891,8 +1893,8 @@ def test_g5_production_sql_loader_refuses_when_catalog_scan_fails(tmp_path: Path
     base_svc = cfg_mod.ConfigService()
     base_cfg = base_svc.load().to_dict()
     base_cfg["sources"]["sql_connections"] = [
-        {"id": "src_sql_clean", "dialect": "sqlite", "server": "127.0.0.1", "database": str(clean_db), "username": "fixture"},
-        {"id": "src_sql_customer", "dialect": "sqlite", "server": "127.0.0.1", "database": str(customer_db), "username": "fixture"},
+        {"id": "src_sql_clean", "dialect": "sqlite", "server": "local", "database": str(clean_db)},
+        {"id": "src_sql_customer", "dialect": "sqlite", "server": "local", "database": str(customer_db)},
     ]
     built = base_svc._validate_and_build(base_cfg)
 
@@ -1904,7 +1906,6 @@ def test_g5_production_sql_loader_refuses_when_catalog_scan_fails(tmp_path: Path
     kr = _kr()
     store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
     coord = kr.RefreshCoordinator(store, config_service=svc)
-    monkeypatch.setattr(keyring, "get_password", lambda service, username: "fixture-password")
     def catalog_unavailable(*args, **kwargs):
         raise RuntimeError("catalog listing unavailable")
     monkeypatch.setattr(discovery, "scan", catalog_unavailable)

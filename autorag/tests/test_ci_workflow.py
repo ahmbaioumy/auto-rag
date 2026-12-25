@@ -52,6 +52,15 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_g3_report",
     "test_g3_resolve",
     "test_g3_store",
+    "test_app6_first_run",
+    "test_app6_integrated",
+    "test_app8_requirements",
+    "test_app8_settings_file",
+    "test_app8_web_root",
+    "test_app8_admin_users",
+    "test_app8_admin_data",
+    "test_app8_hidden_live",
+    "test_app8b_repairs",
 )
 
 

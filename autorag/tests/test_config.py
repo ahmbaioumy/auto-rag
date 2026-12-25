@@ -22,6 +22,9 @@ KIT_CONFIG_DIR = (
 
 
 class TestConfigService(unittest.TestCase):
+    def test_max_empty_value_share_defaults_to_five_percent(self) -> None:
+        self.assertEqual(ConfigService().engine_setting("answer", "max_empty_value_share"), 0.05)
+
     def setUp(self) -> None:
         self.service = ConfigService(
             schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
@@ -250,6 +253,35 @@ class TestS1ConfigValidationAndProofUnlock(unittest.TestCase):
             strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
             v6_defaults_path=KIT_CONFIG_DIR / "v6-defaults.json",
         )
+
+    def test_only_local_file_sqlite_avoids_sql_server_target_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local_file = str(Path(tmp) / "source.sqlite")
+            safe_sqlite = {"dialect": "sqlite", "server": "local", "database": local_file}
+            self.service._validate_sql_connections([safe_sqlite])
+
+            denied = (
+                {"dialect": "sqlite", "server": "local", "database": r"\\fileserver\share\source.sqlite"},
+                {"dialect": "sqlite", "server": "10.0.0.5", "database": local_file},
+                {"dialect": "other", "server": "10.0.0.5", "database": "source.sqlite"},
+                {"server": "10.0.0.5", "database": "source.sqlite"},
+                {"dialect": "sql_server", "server": "10.0.0.5", "database": "metrics"},
+            )
+            for connection in denied:
+                with self.subTest(connection=connection), self.assertRaises(ConfigError):
+                    self.service._validate_sql_connections([connection])
+
+    def test_sqlite_on_mapped_network_or_unknown_drive_is_refused(self) -> None:
+        from unittest import mock
+
+        conn = {"dialect": "sqlite", "server": "local", "database": r"Z:\\share\\source.sqlite"}
+        for drive_type in (4, 0, 1):
+            with self.subTest(drive_type=drive_type), mock.patch(
+                "autorag.engine.config._windows_drive_type", return_value=drive_type
+            ), self.assertRaises(ConfigError):
+                self.service._validate_sql_connections([conn])
+        with mock.patch("autorag.engine.config._windows_drive_type", return_value=3):
+            self.service._validate_sql_connections([conn])
 
     def test_sql_connection_typed_validator_and_port_fallback(self) -> None:
         from autorag.engine.config import resolve_sql_connection_port

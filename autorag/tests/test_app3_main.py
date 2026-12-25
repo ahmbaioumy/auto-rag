@@ -12,7 +12,7 @@ from typing import Any
 
 from autorag import app_main
 from autorag.engine.auth_store import InMemoryVault
-from autorag.engine.config import ConfigService
+from autorag.engine.config import SETTINGS_LOCK, ConfigService
 from autorag.testsupport import g3_netguard
 
 
@@ -30,6 +30,16 @@ class _Server:
 def _with(cfg: Any, **sections: dict[str, Any]) -> Any:
     update = {name: getattr(cfg, name).model_copy(update=values) for name, values in sections.items()}
     return cfg.model_copy(update=update)
+
+
+def _fixed(cfg: Any) -> ConfigService:
+    """A settings service whose saved settings are `cfg` (the build's G5 owner rule reads the configured source from load())."""
+
+    class _Svc(ConfigService):
+        def load(self, overrides: Any = None):  # type: ignore[override]
+            return cfg
+
+    return _Svc()
 
 
 class AppMainTests(unittest.TestCase):
@@ -50,11 +60,11 @@ class AppMainTests(unittest.TestCase):
         self.servers.append(server)
         return server
 
-    def _run(self, cfg: Any) -> tuple[int, list[str], list[str]]:
+    def _run(self, cfg: Any, svc: ConfigService | None = None) -> tuple[int, list[str], list[str]]:
         steps: list[str] = []
         with self.assertLogs("autorag.app", level="INFO") as logs:
             logging.getLogger("autorag.app").info("start")
-            code = app_main.run(self._factory, config_service=self.svc, config=cfg, data_dir=self.root, vault=self.vault,
+            code = app_main.run(self._factory, config_service=svc or self.svc, config=cfg, data_dir=self.root, vault=self.vault,
                                 pack_loader=lambda _cfg: ({}, None), watchdog=False, on_step=steps.append)
         return code, steps, logs.output
 
@@ -66,6 +76,9 @@ class AppMainTests(unittest.TestCase):
         self.assertTrue(server.parts.first_run)
         self.assertEqual(server.parts.host, "127.0.0.1")
         self.assertEqual(self.log, ["serve", "shutdown"])
+        # the chat page refuses a stored answer without these two (one rights state per page): the real start has both
+        self.assertIsNotNone(server.parts.answers.rights_epoch())
+        self.assertIs(server.parts.answers.coordination_lock(), SETTINGS_LOCK)
         token_file = self.root / str(self.svc.engine_setting("app_main", "first_admin_token_file"))
         self.assertTrue(token_file.exists())
         secret = token_file.read_text(encoding="utf-8")
@@ -82,13 +95,18 @@ class AppMainTests(unittest.TestCase):
         conn.executemany("INSERT INTO calls VALUES (?, ?)", [(i, i % 3) for i in range(1, 30)])
         conn.commit()
         conn.close()
-        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "localhost", "database": str(db)}
+        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
-        code, steps, _ = self._run(cfg)
+        svc = _fixed(cfg)
+        code, steps, _ = self._run(cfg, svc)
         self.assertEqual((code, steps), (0, list(app_main.STEPS)))
         parts = self.servers[0].parts
-        self.assertIsNotNone(parts.store.active_generation())
+        built = parts.store.active_generation()
+        self.assertIsNotNone(built)
         self.assertEqual(parts.source.source_id, "cc_poc")
+        # WO-APP5 point 2: the documented admin call accepts the build's review in the app's own store, without a new build
+        self.assertEqual(app_main.confirm_source_review(svc, data_dir=self.root), "confirmed")
+        self.assertGreater(parts.store.active_generation(), built)
 
     def test_a_failing_server_factory_stops_with_1_and_logs_only_the_step(self) -> None:
         def broken(_parts: app_main.AppParts) -> _Server:

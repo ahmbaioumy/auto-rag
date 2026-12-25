@@ -199,7 +199,7 @@ class TestG3Cases(_Base):
     def test_03_join_that_fans_out_is_correct_after_pre_aggregation_to_the_fact_grain(self) -> None:
         key = _key("CORE-METRIC-02-G3-03")
         decision = self.plan("Shipping total", _kpi_formula("SHIPPING_TOTAL"), join_tables=("order_lines",))
-        self.assertTrue(decision.allowed)
+        self.assertTrue(decision.allowed, decision.message)
         self.assertNotIn("order_lines", decision.sql(_SQLITE))
         self.assertSame(self.db.run(decision)[0][0], key["value"])
         self.assertNotEqual(key["value"], key["trap_value"])
@@ -279,7 +279,7 @@ class TestG3Cases(_Base):
         key = _key("CORE-METRIC-02-G3-06")
         period = (_day("2026-02-01"), _day("2026-03-01"))
         decision = self.plan("Total balance", _kpi_formula("TOTAL_BALANCE"), additivity="semi_additive:last", period=period)
-        self.assertTrue(decision.allowed)
+        self.assertTrue(decision.allowed, decision.message)
         self.assertSame(self.db.run(decision)[0][0], key)
         every_row = self.db.scalar("SELECT SUM(balance) FROM account_balances WHERE snapshot_date >= '2026-02-01' AND snapshot_date < '2026-03-01'")
         self.assertNotEqual(every_row, key)
@@ -438,7 +438,7 @@ class TestGuardRules(_Base):
         ):
             with self.subTest(formula=formula):
                 decision = self.plan("Metric", formula, **extra)
-                self.assertTrue(decision.allowed)
+                self.assertTrue(decision.allowed, decision.message)
                 tables = {t.name for t in self.model.tables}
                 guarded = sql_guard.validate_and_bound_sql(decision.sql(_SQLITE), allowed_tables=tables, dialect=_SQLITE)
                 self.assertTrue(guarded is not None)
@@ -470,7 +470,8 @@ class TestProperties(unittest.TestCase):
         conn.execute("CREATE TABLE o (oid INTEGER PRIMARY KEY, grp TEXT, buyer TEXT)")
         model = mg.Model(
             tables=(
-                mg.Table("f", ("rid",), time_column="d", time_unit="day"), mg.Table("b", ("acct", "snap"), time_column="snap", time_unit="day"),
+                mg.Table("f", ("rid",), time_column="d", time_unit="day"),
+                mg.Table("b", ("acct", "snap"), time_column="snap", time_unit="day", entity_columns=("acct",)),
                 mg.Table("o", ("oid",)),
             ),
             measures=(
@@ -762,7 +763,8 @@ class TestNullGroupsAndRowRatios(unittest.TestCase):
             seen["null_bucket"] += any(r[1] is None for r in rows)
             seen["null_balance"] += any(r[3] is None for r in rows)
             model = mg.Model(
-                tables=(mg.Table("balances", ("account_id", "bucket", "snapshot_date"), time_column="snapshot_date", time_unit="day"),),
+                tables=(mg.Table("balances", ("account_id", "bucket", "snapshot_date"), time_column="snapshot_date", time_unit="day",
+                                 entity_columns=("account_id", "bucket")),),
                 measures=(), dimensions=(), links=(), time_units=("day", "month"),
             )
             for mode, pick in (("first", min), ("last", max)):
@@ -800,7 +802,8 @@ class TestNullGroupsAndRowRatios(unittest.TestCase):
             )
             for mode, expected in (("first", 110), ("last", 140)):
                 model = mg.Model(
-                    tables=(mg.Table("balances", ("account_id", "bucket", "snapshot_date"), time_column="snapshot_date", time_unit="day"),),
+                    tables=(mg.Table("balances", ("account_id", "bucket", "snapshot_date"), time_column="snapshot_date", time_unit="day",
+                                     entity_columns=("account_id", "bucket")),),
                     measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + mode),), dimensions=(), links=(),
                     time_units=("day", "month"),
                 )
@@ -878,7 +881,8 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
 
     def test_the_rr3_plan_last_balance_by_region_has_unique_columns_and_is_accepted(self) -> None:
         model = mg.Model(
-            tables=(mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"), mg.Table("regions", ("id",))),
+            tables=(mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day",
+                             entity_columns=("account_id",)), mg.Table("regions", ("id",))),
             measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:last"),),
             dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("balances", "region_id", "regions", "id", accepted=True),),
             time_units=("day", "month"),
@@ -904,7 +908,8 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
                 "INSERT INTO balances VALUES ('A',1,'2026-02-01',100),('A',1,'2026-02-28',120),('B',2,'2026-02-01',10),('B',2,'2026-02-28',20);"
             )
             model = mg.Model(
-                tables=(mg.Table("balances", ("account_id", "d_region", "snapshot_date"), time_column="snapshot_date", time_unit="day"), mg.Table("regions", ("id",))),
+                tables=(mg.Table("balances", ("account_id", "d_region", "snapshot_date"), time_column="snapshot_date", time_unit="day",
+                                 entity_columns=("account_id",)), mg.Table("regions", ("id",))),
                 measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + mode),),
                 dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("balances", "d_region", "regions", "id", accepted=True),),
                 time_units=("day", "month"),
@@ -913,7 +918,8 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
             self._check(mg.plan_metric(model, mg.Request(metric="b", formula="SUM(bal)", group_by=("region",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_TSQL), {"balances", "regions"}, mode)
             self.assertEqual(conn.execute(decision.sql(_SQLITE)).fetchall(), [("North", expected)])
         average = mg.Model(
-            tables=(mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"),),
+            tables=(mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day",
+                             entity_columns=("account_id",)),),
             measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:avg"),),
             dimensions=(mg.Dimension("account", "balances", "account_id"),), links=(), time_units=("day", "month"),
         )
@@ -1309,7 +1315,8 @@ class TestColumnsOutsideAggregatesMustBeGroupColumns(unittest.TestCase):
             tables=(
                 mg.Table("facts", ("id",), time_column="day", time_unit="day"), mg.Table("regions", ("id",)),
                 mg.Table("refunds", ("id",), time_column="day", time_unit="day"),
-                mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"),
+                mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day",
+                         entity_columns=("account_id",)),
             ),
             measures=(
                 mg.Measure("amount", "facts", "amount", additivity="additive"), mg.Measure("back", "facts", "back", additivity="additive"), mg.Measure("refund", "refunds", "refund", additivity="additive"),
@@ -1552,6 +1559,33 @@ class TestProof(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- zero LLM, zero network
+
+class TestCanonicalMemberGrouping(unittest.TestCase):
+    def test_grouping_combines_raw_site_spellings_and_aggregates_ratio_parts(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("facts", ("row_id",)),),
+            measures=(mg.Measure("sales", "facts", "sales", additivity="additive", column_type="int"),
+                      mg.Measure("orders", "facts", "orders", additivity="additive", column_type="int")),
+            dimensions=(mg.Dimension("site", "facts", "site", column_type="nvarchar"),), links=(),
+        )
+        group_members = (("site", "North", ("North", "NORTH", "North ")), ("site", "South", ("South",)))
+        with sqlite3.connect(":memory:") as conn:
+            conn.execute("CREATE TABLE facts (row_id TEXT, site TEXT, sales INTEGER, orders INTEGER)")
+            conn.executemany("INSERT INTO facts VALUES (?, ?, ?, ?)", (
+                ("1", "North", 90, 10), ("2", "NORTH", 10, 10), ("3", "North ", 10, 20), ("4", "South", 15, 10),
+            ))
+            total = mg.plan_metric(model, mg.Request(metric="SALES", formula="SUM(sales)", group_by=("site",),
+                                                     group_members=group_members), dialect="sqlite")
+            ratio = mg.plan_metric(model, mg.Request(metric="RATE", formula="SUM(sales) / SUM(orders)", group_by=("site",),
+                                                     group_members=group_members), dialect="sqlite")
+            self.assertTrue(total.allowed, total.message)
+            self.assertTrue(ratio.allowed, ratio.message)
+            totals = dict(conn.execute(total.sql("sqlite")).fetchall())
+            rates = dict(conn.execute(ratio.sql("sqlite")).fetchall())
+        self.assertEqual(totals, {"North": 110, "South": 15})
+        self.assertEqual(rates, {"North": 2.75, "South": 1.5})
+        self.assertEqual(sum(totals.values()), 125)
+
 
 class TestNoModel(unittest.TestCase):
     def test_the_guards_never_import_the_model_adapter(self) -> None:

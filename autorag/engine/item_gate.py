@@ -319,11 +319,10 @@ def _refused_item(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner:
     invariant app fields authority/owner/traceable, and recomputed hashes). Every other field gets its empty form from
     ITEM_RULES, SOURCE_RULES, PROVENANCE_RULES and GRAIN_RULES (and INPUT_RULES via an empty inputs list)."""
     scope = {_JOIN_KEY: item.scope[_JOIN_KEY]} if _JOIN_KEY in item.scope else {}
-    source = (
-        _empty_model(km.ItemSource, SOURCE_RULES, {"kind": cleaner.text(item.source.kind, required=True)})
-        if item.source is not None
-        else None
-    )
+    keep_source: dict[str, Any] = {"kind": cleaner.text(item.source.kind, required=True)} if item.source is not None else {}
+    if item.source is not None and item.source.kind in km.STRUCTURE_SOURCE_KINDS and item.source.file == source_id:
+        keep_source["file"] = source_id  # the owning SQL source id (app-set), so the refused item is still replaced by its source
+    source = _empty_model(km.ItemSource, SOURCE_RULES, keep_source) if item.source is not None else None
     provenance = _empty_model(km.Provenance, PROVENANCE_RULES) if item.provenance is not None else None
     keep: dict[str, Any] = {
         "item_id": f"{source_id}-h{ordinal}",
@@ -342,9 +341,11 @@ def _refused_item(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner:
     return cleaned.model_copy(update={"provenance": _provenance(cleaned)})
 
 
-def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner) -> km.KnowledgeItem:
+def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner,
+              columns: Mapping[str, Sequence[str]]) -> km.KnowledgeItem:
     _check_app_formats(item, cleaner)
-    if sensitive.has_hidden_table_form(item.content, item.scope, cleaner.names, item.grain.keys):
+    field_names = [*item.grain.keys, *(name for names in columns.values() for name in names)]
+    if sensitive.has_hidden_table_form(item.content, item.scope, cleaner.names, field_names):
         raise GateRefused(MSG_REFUSED)
     about = sensitive.about_hidden_field(item.content, item.scope, cleaner.names)
     keep_text = sensitive.is_definition_source(item.source)
@@ -373,6 +374,7 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
     }
     cleaner.emptied = False
     update["content"] = cleaner.mapping(item.content, about=about, keep_about_text=keep_text)
+    update["content"].update({key: list(names) for key, names in columns.items()})  # checked column names, not data
     if cleaner.emptied and _has_text(item.content.get("text")) and not _has_text(update["content"].get("text")):
         # Nothing is left of the answer text after cleaning: the item is marked so that no answer is built from it (refused at release).
         update["usable"] = False
@@ -390,11 +392,15 @@ def gate_in(
     source_id: str,
     hidden_names: Collection[str],
     record: Mapping[str, Any] | None,
+    column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> list[km.KnowledgeItem]:
-    """The items as they may be stored: no hidden name or value at any level (see the module docstring)."""
+    """The items as they may be stored: no hidden name or value at any level (see the module docstring). `column_lists`: per
+    item id, content lists that the caller has proven to be columns of their own tables, none of them hidden there; they stay
+    (a name that is hidden only as a column of another table is a field name here)."""
     _require_rules()
     cleaner = _Cleaner(hidden_names, record)
-    return [_gate_one(item, source_id, n, cleaner) for n, item in enumerate(items, start=1)]
+    proven = column_lists or {}
+    return [_gate_one(item, source_id, n, cleaner, proven.get(item.item_id, {})) for n, item in enumerate(items, start=1)]
 
 
 def gate_in_mark(

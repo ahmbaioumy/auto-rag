@@ -479,7 +479,7 @@ class Toolbox:
         if any(self.e._clean(name) != name for name in (spec.metric_id, spec.name, *spec.aliases) if name):  # noqa: SLF001
             return False
         try:
-            required = mb.dependencies(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters)
+            required = mb.plan_resources(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters)
         except Exception as error:
             logging.getLogger(__name__).warning("Loop visibility dependency check failed for %s: %s", spec.metric_id, error)
             return False
@@ -569,7 +569,7 @@ class Toolbox:
         """Small adapter for the num-build latest-period seam; reuse the certified metric plan's joins and predicates."""
         if not self._visible(spec):
             raise ToolError(WHY_UNKNOWN_MEASURE)
-        required = mb.dependencies(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters)
+        required = mb.plan_resources(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters)
         if len(required.fact_tables) > 1:
             raise ToolError(WHY_BAD_PERIOD)
         try:

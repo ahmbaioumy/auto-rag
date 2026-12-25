@@ -1,9 +1,12 @@
-"""One knowledge build for one source (WO-APP3 D/E): discovery scan -> propose_joins -> import_knowledge -> prove_bindings -> publish.
+"""One knowledge build for one SQL source (WO-APP3 D/E, WO-APP5 2): scan -> propose_joins -> import_knowledge -> publish through the
+G5 structure capture (RefreshCoordinator: per-source classification, read times, structure snapshot) -> prove_bindings -> one
+guarded republish that adds the binding proof, the hidden names and the source review (`source_review`).
 
-Existing functions only; this module is glue. The generation holds the items, the discovery snapshot (`snapshot.json`, the name the
-answer factory reads), the hidden names and the binding proof (`binding_proof.json`, point E).
-Admin confirmations are stored as admin items (owner "admin") through the same store, so every rebuild carries them (C5). Publish is the only write and it is atomic: a build that fails at any step leaves the
-active generation untouched. `progress(step, done, total)` is called before each step and once with "done", for the Build button.
+Existing functions only; this module is glue. The source must be a configured SQL source (`sources.sql_connections` id): the G5
+owner rule only accepts its structure items. A build that fails before the structure publish leaves the active generation
+untouched; one that fails after it leaves the new structure generation without proof (fewer bindings, never more).
+Admin confirmations are admin items (owner "admin"), carried by every rebuild (C5). `progress(step, done, total)` is called before
+each step and once with "done", for the Build button.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from autorag.engine import join_evidence as je
 from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
+from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_store import KnowledgeStore, PublishResult
@@ -32,9 +36,12 @@ from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConn
 SNAPSHOT_FILE = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - one stored name for the whole app
 HIDDEN_NAMES_FILE = kref._HIDDEN_NAMES_NAME  # noqa: SLF001
 READ_TIMES_FILE = kref._SNAPSHOTS_FILE_NAME  # noqa: SLF001 - source id -> when it was read; the G5 freshness check reads it
-PROOF_FILE = "binding_proof.json"
-STEPS = ("scan", "joins", "import", "bindings", "publish")
+PROOF_FILE = kref._BINDING_PROOF_NAME  # noqa: SLF001 - the refresh re-measures or withdraws it (R4)
+STRUCTURE_FILE = kref._STRUCTURE_SNAPSHOTS_NAME  # noqa: SLF001 - per-source structure snapshot (no values) the answer model reads
+STEPS = ("scan", "joins", "import", "publish", "bindings")
 _ADMIN_KIND = "admin_confirmation"
+_CONFIRM_STEP = "confirm"  # step and error type of a refused republish: internal codes, never shown as text
+_NO_GENERATION = "NoGeneration"
 _CONFIRMATION_FIELDS = tuple(f.name for f in dataclasses.fields(am.Confirmation))
 
 Progress = Callable[[str, int, int], None]
@@ -81,14 +88,12 @@ def build_knowledge(
     config_service: ConfigService,
     config: EngineConfig | None = None,
     audit_store: AuditStore | None = None,
-    pack_dirs: Sequence[Path | str] = (),
     pack: Mapping[str, Any] | None = None,
     progress: Progress | None = None,
 ) -> BuildResult:
-    """`pack` given: its validation rules prove bindings on the data (M1b, rule 7c); no pack = no proof, no automatic binding."""
+    """`pack` given: its validation rules prove bindings on the data (M1b, rule 7c) and its unproven fields get a proposal."""
     tell = progress or _no_progress
     started = time.time()
-    read_at = datetime.now(timezone.utc).isoformat()
     cfg = config or config_service.load()
     total = len(STEPS)
     step = STEPS[0]
@@ -101,46 +106,119 @@ def build_knowledge(
                 if not status.ok:
                     raise ConnectorSecurityError(status.message)
                 snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=cfg,
-                                          audit_store=audit_store)
+                                          audit_store=audit_store, selected_tables=cfg.get("sources.selected_tables") or None,
+                                          write_output=False)
             finally:
                 _close(catalog)
             step = STEPS[1]
-            tell(step, 1, total)
+            tell(step, STEPS.index(step), total)
             evidence = je.propose_joins(snapshot, data_connector_factory=source.connect, config_service=config_service, config=cfg,
                                         audit_store=audit_store)
             step = STEPS[2]
-            tell(step, 2, total)
-            imported = ki.import_knowledge(config=cfg, config_service=config_service, snapshot=snapshot, pack_dirs=pack_dirs,
-                                           relationships=evidence)
+            tell(step, STEPS.index(step), total)
+            imported = ki.import_knowledge(config=cfg, config_service=config_service, snapshot=snapshot,
+                                           snapshot_label=source.source_id, relationships=evidence)
             step = STEPS[3]
-            tell(step, 3, total)
-            proof = None
+            tell(step, STEPS.index(step), total)
+            # B4: the production refresh measures every validation rule again on its own scan before it publishes, so a valid
+            # binding survives an ordinary refresh; measuring not possible = the bindings are withdrawn and wait for the admin
+            coordinator = production_coordinator(store, config_service, source=source, pack=pack)
+            capture = coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
+                                                          str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
+            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000.0)}")
+            if not published.published or published.generation is None:
+                raise BuildFailed(step, published.message_id or "refused")
+            generation = published.generation
+            step = STEPS[4]
+            tell(step, STEPS.index(step), total)
+            rows = sr.column_rows(store, generation, source.source_id)
+            proposed = sr.proposed_columns(rows, snapshot, config_service)
+            classes = sr.classes(store, generation, source.source_id, snapshot, proposed)  # proof and proposals see proposed tags
+            proof, records = None, ()
             if pack is not None:
-                reader = source.connect(list(allowed_tables(snapshot, imported.hidden_names)))
+                reader = source.connect(list(_plan_tables(snapshot, classes, imported.hidden_names)))
                 try:
-                    proof = bp.prove_bindings(reader, snapshot, am.classes_from_column_info(snapshot), pack, config_service=config_service,
-                                              hidden_names=imported.hidden_names)
+                    proof = bp.prove_bindings(reader, snapshot, classes, pack, config_service=config_service,
+                                              hidden_names=imported.hidden_names, source_id=source.source_id)
                 finally:
                     _close(reader)
-        step = STEPS[4]
-        tell(step, 4, total)
-        files = {
-            SNAPSHOT_FILE: snapshot.model_dump_json(indent=2).encode("utf-8"),
-            HIDDEN_NAMES_FILE: json.dumps(sorted(imported.hidden_names), ensure_ascii=False).encode("utf-8"),
-            READ_TIMES_FILE: json.dumps({source.source_id: read_at}, sort_keys=True).encode("utf-8"),
-        }
+                with store.reader_for(generation) as stored:
+                    items = stored.read_items()
+                records = am.build_answer_model(items, snapshot, classes, pack, confirmations_from_items(items), config_service=config_service,
+                                                hidden_names=imported.hidden_names, proof=proof).admin_records
+        review = sr.build_review(source.source_id, proposed, records)
+        files = {HIDDEN_NAMES_FILE: json.dumps(sorted(imported.hidden_names), ensure_ascii=False).encode("utf-8"),
+                 sr.REVIEW_FILE: json.dumps({source.source_id: review}, sort_keys=True, ensure_ascii=False).encode("utf-8")}
         if proof is not None:
             files[PROOF_FILE] = proof_bytes(proof)
-        published = store.publish_items(list(imported.items), hidden_names=imported.hidden_names, files=files, build_started_at=started)
-    except Exception as exc:  # the store only switches generations on a complete publish
+        final = republish(store, generation, add_files=files, build_started_at=started)
+    except BuildFailed:
+        raise
+    except Exception as exc:
         raise BuildFailed(step, type(exc).__name__) from exc
     tell("done", total, total)
-    return BuildResult(published.gen_id, snapshot, evidence, len(imported.items), len(imported.rejected), imported.hidden_names, proof)
+    return BuildResult(final.gen_id, snapshot, evidence, len(imported.items), len(imported.rejected), imported.hidden_names, proof)
+
+
+def _plan_tables(snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str], hidden: Sequence[str] | frozenset[str]) -> tuple[str, ...]:
+    names, _ = am.usable_columns(snapshot, classes, tuple(hidden))
+    return tuple(sorted({plan for plan, _table in names.values()}))
+
+
+def republish(store: KnowledgeStore, generation: int | None, *, add_items: Sequence[km.KnowledgeItem] = (),
+              add_files: Mapping[str, bytes] | None = None, build_started_at: float | None = None) -> PublishResult:
+    """Publish `generation` again with every file it holds and its watermarks, plus `add_files` (same name = replaced) and
+    `add_items` (same id = replaced). The files and watermarks are carried by the store UNDER its commit lock, after it checked
+    that `generation` is still the active one; otherwise MSG-SEC-13 and nothing changes (seam 7)."""
+    if generation is None:
+        raise BuildFailed(_CONFIRM_STEP, _NO_GENERATION)
+    with store.reader_for(generation) as reader:
+        items = reader.read_items()
+    new = {i.item_id: i for i in add_items}
+    kept = [i for i in items if i.item_id not in new]
+    return store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=dict(add_files or {}),
+                               expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
+
+
+def production_coordinator(store: KnowledgeStore, config_service: ConfigService, *, source: KnowledgeSource | None,
+                           pack: Mapping[str, Any] | None) -> kref.RefreshCoordinator:
+    """THE one place that builds the app's refresh coordinator (build and start/wake): the app's settings and, with a source and a
+    pack, the prover that measures the binding proof again. Both arguments have no default, so no caller can forget them; None
+    means "there is none", and a refresh then withdraws the bindings."""
+    prover = refresh_prover(source, pack, store, config_service) if source is not None and pack is not None else None
+    return kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover)
+
+
+def refresh_prover(source: KnowledgeSource, pack: Mapping[str, Any], store: KnowledgeStore,
+                   config_service: ConfigService) -> Callable[[str, discovery.Snapshot], bytes | None]:
+    """R4: the binding proof measured again inside a refresh, BEFORE it publishes (the coordinator's `binding_prover`): the
+    same measuring as a build, on the refresh's own scan, with the classification of the active generation and the proposed tags
+    (as the build). None for another source. A failure raises: the refresh then withdraws the affected bindings."""
+    def prove(source_id: str, snapshot: discovery.Snapshot) -> bytes | None:
+        if source_id != source.source_id:
+            return None
+        generation = store.active_generation()
+        if generation is None:
+            return None
+        hidden = read_hidden_names(store, generation)
+        proposed = sr.proposed_columns(sr.column_rows(store, generation, source_id), snapshot, config_service)
+        classes = sr.classes(store, generation, source_id, snapshot, proposed)
+        reader = source.connect(list(_plan_tables(snapshot, classes, hidden)))
+        try:
+            proof = bp.prove_bindings(reader, snapshot, classes, pack, config_service=config_service, hidden_names=hidden,
+                                      source_id=source_id)
+        finally:
+            _close(reader)
+        return proof_bytes(proof)
+
+    return prove
 
 
 def allowed_tables(snapshot: discovery.Snapshot, hidden_names: Sequence[str] | frozenset[str] = ()) -> tuple[str, ...]:
-    """Point F: the tables the answer connector may read = the snapshot's tables as plans spell them, minus hidden ones."""
-    names, _ = am.usable_columns(snapshot, am.classes_from_column_info(snapshot), tuple(hidden_names))
+    """Point F: the tables the answer connector may read = every table of the snapshot as plans spell them, minus hidden ones.
+    Column use is decided by the classification per answer; the connector only bounds the tables."""
+    names, _ = am.usable_columns(snapshot, {(t.schema_name, t.name, c.name): kref.TAG_PUBLIC for t in snapshot.tables for c in t.columns},
+                                 tuple(hidden_names))
     return tuple(sorted({plan for plan, _table in names.values()}))
 
 
@@ -160,8 +238,10 @@ def read_proof(store: KnowledgeStore, generation: int) -> bp.ProofResult | None:
     try:
         with store.reader_for(generation) as reader:
             doc = json.loads(reader.read_file(PROOF_FILE).decode("utf-8"))
+        measured = doc.get("measured_on")
         return bp.ProofResult(tuple(_entry(e) for e in doc["bound"]), tuple(_entry(e) for e in doc["doubts"]),
-                              tuple(doc["readable"]), tuple(doc["inequalities"]), tuple(doc["unreadable"]))
+                              tuple(doc["readable"]), tuple(doc["inequalities"]), tuple(doc["unreadable"]),
+                              dict(measured) if isinstance(measured, Mapping) else None)
     except Exception:
         return None
 
@@ -177,21 +257,38 @@ def confirmation_item(confirmation: am.Confirmation) -> km.KnowledgeItem:
 
 
 def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Confirmation, ...]:
-    return tuple(am.Confirmation(**{k: i.content.get(k) for k in _CONFIRMATION_FIELDS if k in i.content})
-                 for i in items if i.kind == _ADMIN_KIND and i.owner == "admin")
+    restored: list[am.Confirmation] = []
+    for item in items:
+        if item.kind != _ADMIN_KIND or item.owner != "admin":
+            continue
+        values = {key: item.content.get(key) for key in _CONFIRMATION_FIELDS if key in item.content}
+        if "exceptions" in values:
+            values["exceptions"] = tuple(values["exceptions"] or ())
+        restored.append(am.Confirmation(**values))
+    return tuple(restored)
 
 
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:
-    """Publish the active generation again with these admin decisions added (same id = replaced); its files are kept."""
-    generation = store.active_generation()
+    """Publish the active generation again with these admin decisions added (same id = replaced); its files are kept. Refused with
+    MSG-SEC-13 if the generation changed between this read and the publish (seam 7): the caller reads again and repeats."""
+    return republish(store, store.active_generation(), add_items=[confirmation_item(c) for c in confirmations])
+
+
+def read_structure(store: KnowledgeStore, generation: int | None, source_id: str) -> discovery.Snapshot | None:
+    """The structure snapshot (no values) one generation holds for `source_id`; else the older single snapshot file; missing or
+    damaged = None (no table, every number refused)."""
     if generation is None:
-        raise BuildFailed("confirm", "NoGeneration")
-    with store.reader_for(generation) as reader:
-        items = reader.read_items()
-        files = {n: reader.read_file(n) for n in (SNAPSHOT_FILE, HIDDEN_NAMES_FILE, PROOF_FILE, READ_TIMES_FILE) if (store.gen_dir(generation) / n).exists()}
-    new = {i.item_id: i for i in map(confirmation_item, confirmations)}
-    kept = [i for i in items if i.item_id not in new]
-    return store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=files)
+        return None
+    folder = store.gen_dir(generation)
+    try:
+        with store.reader_for(generation) as reader:
+            if (folder / STRUCTURE_FILE).exists():
+                return kref._structure_snapshots(reader.read_file(STRUCTURE_FILE)).get(source_id)  # noqa: SLF001
+            if (folder / SNAPSHOT_FILE).exists():
+                return discovery.read_snapshot(reader.read_file(SNAPSHOT_FILE))
+    except Exception:
+        return None
+    return None
 
 
 def read_hidden_names(store: KnowledgeStore, generation: int) -> tuple[str, ...]:

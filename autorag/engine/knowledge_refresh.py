@@ -32,6 +32,7 @@ _SNAPSHOTS_FILE_NAME = "source_snapshots.json"
 _DISCOVERY_SNAPSHOT_NAME = "snapshot.json"
 _SOURCE_CLASSIFICATIONS_NAME = "source_classifications.json"
 _HIDDEN_NAMES_NAME = "hidden_names.json"
+_BINDING_PROOF_NAME = "binding_proof.json"  # knowledge_build.PROOF_FILE: the measured binding proof (R4: re-measured or withdrawn)
 _HASHED_MARK = "wm-h-"
 _HASHED_CURSOR = "cur-h-"
 _MARK_NO_KEY = "nokey"
@@ -49,6 +50,93 @@ _REASON_NOT_CLASSIFIED = "not_classified"
 _SAMPLING_METHOD_ITEMS = "sensitive.classify_column:published_item_fields"
 _ERR_CATALOG_UNVERIFIED = "catalog_verification_failed"
 _ERR_POLICY_UNAVAILABLE = "classification_policy_unavailable"
+_STRUCTURE_SNAPSHOTS_NAME = "structure_snapshots.json"  # {source_id: scan snapshot without values}
+_BASIS_STRUCTURE = "structure"
+TAG_PUBLIC, TAG_PERSONAL, TAG_SECRET, TAG_UNCHECKED = "public", "contact_data", "secret", "unchecked"
+COLUMN_TAGS = frozenset({TAG_PUBLIC, "restricted", TAG_PERSONAL, TAG_SECRET, TAG_UNCHECKED})  # G4 policy_gate tags + unchecked
+COLUMN_PATH_SEPARATOR = "/"
+
+
+def sql_source_ids(cfg: EngineConfig) -> frozenset[str]:
+    """Ids of the configured SQL sources: `id`, else `name`, of each sources.sql_connections entry."""
+    conns = cfg.get("sources.sql_connections") or []
+    return frozenset(str(c.get("id") or c.get("name")) for c in conns if isinstance(c, Mapping) and (c.get("id") or c.get("name")))
+
+
+def item_owner(item: km.KnowledgeItem, sql_sources: Collection[str]) -> str:
+    """The ONE rule for which source owns an item (PM ruling 1): scope.source_id; else, for a structure item only (scan grain,
+    relationship), its source.file when that names a configured SQL source. Pack, admin and document items never fall back."""
+    owner = str(item.scope.get("source_id") or "")
+    if owner:
+        return owner
+    src = item.source
+    if src is not None and src.kind in km.STRUCTURE_SOURCE_KINDS and src.file and src.file in sql_sources:
+        return str(src.file)
+    return ""
+
+
+def _structure_snapshots(raw: bytes | None) -> dict[str, discovery.Snapshot]:
+    """The stored structure snapshots of a generation (a damaged file raises: the callers fail closed)."""
+    if raw is None:
+        return {}
+    loaded = json.loads(raw.decode("utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(_MSG_PRIVACY)
+    return {str(k): discovery.read_snapshot(v) for k, v in loaded.items()}
+
+
+def _structure_columns(
+    snap: discovery.Snapshot, hidden_names: Collection[str], svc: ConfigService
+) -> tuple[dict[str, dict[str, str]], bool]:
+    """Exactly one result per column of the structure (PM ruling 4): {"<schema>.<table>/<column>": {"tag", "why"}}.
+
+    `why` tells empty, hidden, unreadable and unchecked apart. Returns (columns, scan_incomplete)."""
+    personal = {str(r) for r in svc.engine_setting("column_tags", "contact_data")}
+    secret = {str(r) for r in svc.engine_setting("column_tags", "secret")}
+    blocking = {str(r) for r in svc.engine_setting("column_tags", "incomplete_blind_spots")}
+    incomplete = any(b.reason_id in blocking for b in snap.blind_spots)
+    hidden = {km.normalize_hidden_name(str(n)) for n in hidden_names}
+    out: dict[str, dict[str, str]] = {}
+    for t in snap.tables:
+        for c in t.columns:
+            reason = re.sub(r"_\d+$", "", c.sensitive_reason or "")  # admin_value_<n> -> admin_value
+            if incomplete:
+                tag, why = TAG_UNCHECKED, "scan_incomplete"
+            elif c.sensitive and reason in personal:
+                tag, why = TAG_PERSONAL, reason
+            elif c.sensitive and reason in secret:
+                tag, why = TAG_SECRET, reason
+            elif c.unreadable:
+                tag, why = TAG_UNCHECKED, "not_readable"
+            elif c.sensitive:
+                tag, why = TAG_UNCHECKED, reason or "not_checked"
+            elif km.normalize_hidden_name(c.name) in hidden:
+                tag, why = TAG_UNCHECKED, "hidden"
+            elif not c.checked:
+                tag, why = TAG_UNCHECKED, "not_checked"
+            elif not c.fill_rate:
+                tag, why = TAG_UNCHECKED, "empty"
+            else:
+                tag, why = TAG_PUBLIC, "checked"
+            out[f"{t.schema_name}.{t.name}{COLUMN_PATH_SEPARATOR}{c.name}"] = {"tag": tag, "why": why}
+    return out, incomplete
+
+
+def read_column_tags(store: ks.KnowledgeStore, generation: int, source_id: str) -> dict[str, str]:
+    """G4 seam: the complete column -> tag map of one SQL source in the pinned generation. A column missing from it is
+    `unchecked`; a source whose classification is not usable gives `unchecked` for every column."""
+    with store.reader_for(generation) as reader:
+        if not (store.gen_dir(generation) / _SOURCE_CLASSIFICATIONS_NAME).exists():
+            return {}
+        rows = json.loads(reader.read_file(_SOURCE_CLASSIFICATIONS_NAME).decode("utf-8"))
+    row = rows.get(source_id) if isinstance(rows, dict) else None
+    if not isinstance(row, Mapping) or not isinstance(row.get("columns"), Mapping):
+        return {}
+    usable = row.get("state") in ("clean", "has")
+    return {
+        str(path): str(entry["tag"]) if usable and isinstance(entry, Mapping) and entry.get("tag") in COLUMN_TAGS else TAG_UNCHECKED
+        for path, entry in row["columns"].items()
+    }
 
 
 def _new_salt() -> str:
@@ -210,6 +298,31 @@ class _Release:
     reader: ks.Reader | None
 
 
+def used_column_key(store: ks.KnowledgeStore, generation: int, resources: Collection[str],
+                    accepted: Mapping[str, Mapping[str, str]] | None = None) -> str:
+    """One key for the classification of the columns an answer read, in `generation`. `resources` are ACL paths
+    (source/table parts/column); a column found in no classification counts as `unchecked`. `accepted`: per source the column
+    tags of the admin's accepted review (they decide where the G5 tag is `unchecked`). Equal keys = the same tags."""
+    chosen = accepted or {}
+    tags_of: dict[str, dict[str, str]] = {}
+    rows: list[list[Any]] = []
+    for path in sorted({str(r) for r in resources}):
+        parts = path.split(COLUMN_PATH_SEPARATOR)
+        if len(parts) < 3:  # a source or table path names no column
+            rows.append([path, []])
+            continue
+        source, table, column = parts[0], ".".join(parts[1:-1]), parts[-1]
+        if source not in tags_of:
+            tags_of[source] = read_column_tags(store, generation, source)
+        found = []
+        for key, tag in tags_of[source].items():
+            home, _, name = key.rpartition(COLUMN_PATH_SEPARATOR)
+            if name == column and (home == table or home.endswith("." + table)):
+                found.append(f"{tag}|{(chosen.get(source) or {}).get(key, '')}")
+        rows.append([path, sorted(found) or [TAG_UNCHECKED]])
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 def redact_answer_text(text: str, hidden_names: Collection[str]) -> str:
     """Redact hidden names from rendered answer text using km.redact_hidden plus substring fallback."""
     redacted = km.redact_hidden(text, hidden_names)
@@ -226,6 +339,17 @@ def _hidden_names_digest(hidden_names: Collection[str]) -> str:
     # Canonical JSON of the sorted list: a name that contains any separator cannot look like two names.
     canonical = json.dumps(sorted(str(n) for n in hidden_names), ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _acl_targets(source_ids: Sequence[str], resource_ids: Sequence[str]) -> tuple[str, ...]:
+    """What the ACL decides on: the given resources when there are any (each must lie inside one of `source_ids`, else nothing is
+    authorized), otherwise the source ids. Empty = refused (deny by default)."""
+    sources = tuple(str(s) for s in source_ids if str(s))
+    if not resource_ids:
+        return sources
+    paths = tuple(str(r) for r in resource_ids)
+    inside = all(any(p == s or p.startswith(s + "/") for s in sources) for p in paths)
+    return paths if sources and inside and all(paths) else ()
 
 
 def is_english_question(question: str) -> bool:
@@ -399,10 +523,42 @@ class DefaultFreshnessPolicy:
 
 _SCOPE_NAME_KEYS = ("field", "column", "measure", "dimension")
 _SCOPE_JOIN_KEY = "source_id"
+_LINK_SOURCES = frozenset({"declared_fk", "inference", "view_sql"})  # join_evidence's own labels
+
+
+def _relation_column_lists(
+    items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str]
+) -> dict[str, dict[str, list[str]]]:
+    """The column lists of each relationship item whose names are all columns of their own table in `structure`. A name on the
+    hide list is accepted there only when its hiding comes from a sensitive column of ANOTHER table; a column that is
+    sensitive in its own table, or hidden by name alone, is refused (MSG-PRV-01)."""
+    if structure is None:
+        return {}
+    tables = {f"{t.schema_name}.{t.name}": {c.name: c.sensitive for c in t.columns} for t in structure.tables}
+    hidden = {km.normalize_hidden_name(n) for n in hidden_names}
+    sensitive_names = {km.normalize_hidden_name(c.name) for t in structure.tables for c in t.columns if c.sensitive}
+    out: dict[str, dict[str, list[str]]] = {}
+    for item in items:
+        if item.kind != km.SOURCE_KIND_RELATION:
+            continue
+        for side, key in (("from", "from_cols"), ("to", "to_cols")):
+            columns = tables.get(str(item.content.get(side)), {})
+            names = item.content.get(key)
+            if not isinstance(names, (list, tuple)) or not all(isinstance(n, str) and n in columns for n in names):
+                continue  # not proven column names: the usual rules judge the item
+            for name in names:
+                low = km.normalize_hidden_name(name)
+                if columns[name] or (low in hidden and low not in sensitive_names):
+                    raise item_gate.GateRefused(item_gate.MSG_REFUSED)
+            out.setdefault(item.item_id, {})[key] = list(names)
+        sources = item.content.get("sources")  # how the link was found: the app's own words, a flat list beside the column lists
+        if item.item_id in out and isinstance(sources, list) and all(s in _LINK_SOURCES for s in sources):
+            out[item.item_id]["sources"] = list(sources)
+    return out
 
 
 def _split_ready_items(
-    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str]
+    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None
 ) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
     """Take the values of hidden fields out of ready-made items, wherever they sit (content, nested, scope).
 
@@ -419,7 +575,8 @@ def _split_ready_items(
     withheld: list[tuple[str, Any]] = []
     out: list[km.KnowledgeItem] = []
     for item in items:
-        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, known | frozenset(item.grain.keys)):
+        proven = frozenset(km.normalize_hidden_name(n) for names in (column_lists or {}).get(item.item_id, {}).values() for n in names)
+        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, known | frozenset(item.grain.keys) | proven):
             raise item_gate.GateRefused(item_gate.MSG_REFUSED)
         about = sensitive.about_hidden_field(item.content, item.scope, hidden_names)
         keep_text = sensitive.is_definition_source(item.source)
@@ -450,17 +607,16 @@ class RefreshCoordinator:
         config_service: ConfigService | None = None,
         hidden_names_loader: Callable[[EngineConfig, ks.Reader | None], Collection[str]] | None = None,
         mark_secrets: MarkSecrets | None = None,
+        binding_prover: Callable[[str, discovery.Snapshot], bytes | None] | None = None,
     ) -> None:
+        """`binding_prover(source_id, scan)`: measures the binding proof again on a structure capture's scan (knowledge_build.
+        refresh_prover), when the capture is built, so the proof travels inside the capture (B6). B4: no reasoning by digest;
+        without a measured proof every bound entry of the refreshed source is withdrawn (the measure then waits for the admin)."""
         self.store = store
+        self._binding_prover = binding_prover
         self._config_service = config_service or ConfigService()
         self._hidden_names_loader = hidden_names_loader
         self._mark_secrets = mark_secrets or MarkSecrets(store.root)
-        self._capture_discovery: dict[str, tuple[discovery.Snapshot | None, str, bool]] = {}
-        self._capture_errors: dict[str, str] = {}
-        # per source: (hide list used to build the items, captured columns, withheld values - memory only)
-        self._capture_hidden: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
-        # per source: the fields the watermark was declared to come from (publish re-checks them against the hide list)
-        self._capture_wm_fields: dict[str, frozenset[str]] = {}
         # sources whose last publish was refused because a captured column was hidden after capture
         self._late_hidden: set[str] = set()
 
@@ -517,7 +673,7 @@ class RefreshCoordinator:
 
     def _scrub_capture_marks(self, cap: rc.SourceCapture, hide: frozenset[str]) -> rc.SourceCapture:
         """Hash the watermark and cursor when a field they were built from is hidden at publish time."""
-        fields = self._capture_wm_fields.get(cap.source_id)
+        fields = cap.watermark_fields
         if fields is None or not (fields & hide):
             return cap
         # Each mark is judged on its own: an already hashed watermark must not keep a raw cursor (no early return).
@@ -582,11 +738,6 @@ class RefreshCoordinator:
         """
         ts: datetime | None = datetime.now(timezone.utc) if snapshot_at is _UNSET else snapshot_at  # type: ignore[assignment]
         watermark = self._scrub_watermark(watermark, watermark_fields)
-        self._capture_wm_fields.pop(source_id, None)
-        if watermark_fields is not None:
-            self._capture_wm_fields[source_id] = frozenset(km.normalize_hidden_name(str(f)) for f in watermark_fields)
-        self._capture_discovery.pop(source_id, None)
-        self._capture_hidden.pop(source_id, None)
         page = rc.CapturedPage(
             source_id=source_id,
             records=tuple(items),
@@ -599,7 +750,92 @@ class RefreshCoordinator:
             cursor=rc.SourceCursor(source_id=source_id, cursor=cursor, watermark=watermark),
             completeness=rc.Completeness.COMPLETE if complete else rc.Completeness.INCOMPLETE,
             snapshot_at=ts,
+            watermark_fields=None if watermark_fields is None
+            else frozenset(km.normalize_hidden_name(str(f)) for f in watermark_fields),
         )
+
+    def build_structure_capture(
+        self,
+        source_id: str,
+        snapshot: discovery.Snapshot,
+        items: Sequence[km.KnowledgeItem],
+        watermark: str,
+        *,
+        snapshot_at: datetime | None | object = _UNSET,
+    ) -> rc.SourceCapture:
+        """Capture of a SQL source's STRUCTURE: the items `import_knowledge` built from `snapshot` (owner: source.file) plus the
+        snapshot, which the generation stores without samples or min/max. The watermark is stored hashed."""
+        cap = self.build_capture(source_id, items, watermark, None, complete=True, snapshot_at=snapshot_at)
+        proof: bytes | None = None
+        if self._binding_prover is not None:  # B4/B6: every validation rule measured again on THIS scan, carried in the capture
+            try:
+                proof = self._binding_prover(source_id, snapshot)
+            except Exception as exc:  # never a number on an old proof: the entries are withdrawn at publish instead
+                _LOG.error("binding_proof_not_measured source=%s,err=%s", source_id, type(exc).__name__)
+                proof = None
+        return dataclasses.replace(cap, structure=discovery.without_values(snapshot), proof=proof)
+
+    @staticmethod
+    def _fresh_proofs(captures: Sequence[rc.SourceCapture]) -> dict[str, bytes]:
+        """The binding proofs the captures being published carry (measured on their own scans); a capture without one is left
+        out (the entries of its source are then withdrawn)."""
+        return {cap.source_id: cap.proof for cap in captures if cap.proof is not None}
+
+    def _carried_proof(self, raw: bytes, updated_ids: Collection[str], fresh: Mapping[str, bytes]) -> tuple[bytes, str, dict[str, str]]:
+        """R4/B4: the binding proof a publish carries. Measured on a source this publish does not touch: kept. On a source it
+        updates: the proof freshly measured on the capture's scan when there is one; else EVERY bound entry of that source is
+        withdrawn (a doubt `proof_outdated` remains for the admin, who sees the measure as waiting) and `measured_on` keeps no
+        table. No reasoning by digest: a digest of sampled statistics does not prove that the rows still hold the rule.
+        B5 (PM ruling): a proof shows WHICH column is meant, measured at its time ("at"); it does not prove that every row added
+        later is right. It is renewed at every refresh, and an answer states the time of the last check.
+        Returns (proof bytes, source id, {field: "table.column"} of the withdrawn bindings, for the admin's review)."""
+        from autorag.engine import answer_model as am  # late import: the answer model is not needed by other captures
+
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+            measured = doc.get("measured_on") if isinstance(doc, dict) else None
+            bound = list(doc.get("bound") or ())
+        except (ValueError, AttributeError):
+            doc, measured, bound = None, None, []
+        source = str(measured.get("source", "")) if isinstance(measured, Mapping) else ""
+        if source and source not in updated_ids:
+            return raw, source, {}  # measured on a source this publish does not touch
+        if source in fresh:
+            return fresh[source], source, {}
+        if len(fresh) == 1 and not source:
+            return next(iter(fresh.values())), source, {}
+        kept: list[Any] = []
+        withdrawn = list(bound)  # B4: not measured again = nothing of this source is carried
+        if doc is None or not isinstance(doc, dict):
+            doc = {"bound": [], "doubts": [], "readable": [], "inequalities": [], "unreadable": []}
+        doc["bound"] = kept
+        doc["doubts"] = list(doc.get("doubts") or ()) + [
+            {"kind": am.Q_BINDING, "subject": str(e.get("subject", "")), "reason": am.R_PROOF_OUTDATED, "evidence": [], "choices": []}
+            for e in withdrawn if isinstance(e, Mapping)]
+        if isinstance(measured, Mapping):
+            doc["measured_on"] = {**measured, "tables": {}}
+        waiting: dict[str, str] = {}
+        for entry in withdrawn:
+            evidence = dict((str(k), str(v)) for k, v in (entry.get("evidence") or ())) if isinstance(entry, Mapping) else {}
+            if evidence.get("table") and evidence.get("column"):
+                waiting[str(entry.get("subject", ""))] = f"{evidence['table']}.{evidence['column']}"
+        return json.dumps(doc, sort_keys=True, ensure_ascii=False).encode("utf-8"), source, waiting
+
+    @staticmethod
+    def _review_with_waiting(raw: bytes | None, source: str, waiting: Mapping[str, str]) -> bytes:
+        """B4: the bindings a refresh withdrew go into the source review as proposed bindings, so the admin sees them as waiting
+        (Confirm data) and the measures wait until the admin confirms them; the review fingerprint is computed anew."""
+        reviews: dict[str, Any] = {}
+        if raw is not None:
+            loaded = json.loads(raw.decode("utf-8"))
+            if isinstance(loaded, dict):
+                reviews = dict(loaded)
+        review = dict(reviews.get(source) or {"source_id": source, "columns": {}, "bindings": {}})
+        review.pop("fingerprint", None)
+        review["bindings"] = dict(sorted({**dict(review.get("bindings") or {}), **waiting}.items()))
+        review["fingerprint"] = km.sha256_hex(km.canonical_json(review))
+        reviews[source] = review
+        return json.dumps(reviews, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
     def _record_capture_error(self, source_id: str, exc: Exception) -> None:
         """Keep the error type (never the message: it can carry values) in the admin record."""
@@ -620,8 +856,6 @@ class RefreshCoordinator:
         max_records: int | None = None,
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
-        self._capture_discovery.pop(source_id, None)
-        self._capture_hidden.pop(source_id, None)
         cfg = self._config_service.load()
         page_limit = int(max_pages) if max_pages is not None else int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(max_records) if max_records is not None else int(cfg.get("refresh_capture.default_max_records"))
@@ -698,7 +932,6 @@ class RefreshCoordinator:
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
         """Capture a SQL table using keyset pagination with limit+1 truncation detection."""
-        self._capture_errors.pop(source_id, None)
         cfg = self._config_service.load()
         eff_page_size = int(page_size) if page_size is not None else int(cfg.get("refresh_capture.default_sql_page_size"))
         lookahead = int(cfg.get("refresh_capture.lookahead_rows"))
@@ -777,15 +1010,12 @@ class RefreshCoordinator:
             snapshot_at=snapshot_at,
         )
         if cap.completeness != rc.Completeness.COMPLETE:
-            self._capture_discovery[source_id] = (None, table, False)
             return cap
         wm = watermark_fn(all_rows)
         captured = frozenset(km.normalize_hidden_name(str(c).strip().strip("[]`\"")) for c in columns)
         if captured & hide:
             # The watermark may be built from a hidden column: keep change detection, drop the value.
             wm = "wm-h-" + hashlib.sha256(wm.encode("utf-8")).hexdigest()
-        self._capture_hidden[source_id] = (hide, captured, withheld_values)
-        self._capture_wm_fields[source_id] = captured
         cur_val = f"cur-{len(all_rows)}-{wm}"
         result = rc.SourceCapture(
             source_id=cap.source_id,
@@ -793,6 +1023,8 @@ class RefreshCoordinator:
             cursor=rc.SourceCursor(source_id=source_id, cursor=cur_val, watermark=wm),
             completeness=rc.Completeness.COMPLETE,
             snapshot_at=cap.snapshot_at,
+            hidden=(hide, captured, tuple(withheld_values)),
+            watermark_fields=captured,
         )
         try:
             catalog_tables: Collection[str] = ()
@@ -827,7 +1059,6 @@ class RefreshCoordinator:
                 config=cfg,
                 catalog_page_rows=catalog_page_rows,
             )
-            self._capture_discovery[source_id] = (snap, table, True)
             # The items must list every column of the source table, not only the captured ones: the
             # schema hash written at publish is rebuilt from this list when an answer is checked.
             leaf = table.split(".")[-1].strip("[]`\"").casefold()
@@ -850,14 +1081,10 @@ class RefreshCoordinator:
                 updated_pages.append(rc.CapturedPage(
                     source_id=page.source_id, records=tuple(enriched), next_cursor=page.next_cursor, complete=page.complete
                 ))
-            result = rc.SourceCapture(
-                source_id=result.source_id, pages=tuple(updated_pages), cursor=result.cursor,
-                completeness=result.completeness, snapshot_at=result.snapshot_at,
-            )
+            result = dataclasses.replace(result, pages=tuple(updated_pages), discovery=(snap, table, True, None))
         except Exception as exc:
             # Fail closed: no columns means "unknown"; the error type reaches the admin record at publish.
-            self._capture_discovery[source_id] = (None, table, False)
-            self._capture_errors[source_id] = type(exc).__name__
+            result = dataclasses.replace(result, discovery=(None, table, False, type(exc).__name__))
         return result
 
     @staticmethod
@@ -866,6 +1093,7 @@ class RefreshCoordinator:
         *,
         max_pages: int,
         max_records: int,
+        sql_sources: Collection[str] = (),
     ) -> bool:
         if cap.completeness != rc.Completeness.COMPLETE:
             return False
@@ -883,7 +1111,7 @@ class RefreshCoordinator:
             for rec in page.records:
                 if not isinstance(rec, km.KnowledgeItem):
                     return False
-                if rec.scope.get("source_id") != cap.source_id:
+                if item_owner(rec, sql_sources) != cap.source_id:
                     return False
             is_last = idx == len(cap.pages) - 1
             if not is_last:
@@ -904,20 +1132,23 @@ class RefreshCoordinator:
         hidden_names: Collection[str] = (),
         stored_items: Sequence[km.KnowledgeItem] | None = None,
         hidden_field_names: Mapping[str, Collection[str]] | None = None,
+        structures: Mapping[str, discovery.Snapshot] | None = None,
+        discoveries: Mapping[str, tuple[Any, str, bool, str | None]] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Classify the item set that will be installed in a generation.
 
         `items` is judged (fields and values, hidden names still present); the hashes that bind the judgement to the
         stored text are taken from `stored_items` (hidden names removed), because that is what an answer re-reads.
         """
+        sql_ids = sql_source_ids(cfg)
         grouped: dict[str, list[km.KnowledgeItem]] = {str(src): [] for src in source_ids}
         for item in items:
-            src = str(item.scope.get("source_id") or "")
+            src = item_owner(item, sql_ids)
             if src in grouped:
                 grouped[src].append(item)
         stored_grouped: dict[str, list[km.KnowledgeItem]] = {src: [] for src in grouped}
         for item in (items if stored_items is None else stored_items):
-            src = str(item.scope.get("source_id") or "")
+            src = item_owner(item, sql_ids)
             if src in stored_grouped:
                 stored_grouped[src].append(item)
         results: dict[str, dict[str, Any]] = {}
@@ -934,16 +1165,26 @@ class RefreshCoordinator:
             sampling: dict[str, Any] | None = None
             reason = None
             state = "unknown"
+            structure = (structures or {}).get(source_id) if source_id in refreshed_ids else None
+            structure_columns: dict[str, dict[str, str]] | None = None
             try:
                 if policy_error:
                     raise RuntimeError(_ERR_POLICY_UNAVAILABLE)
-                discovery_entry = self._capture_discovery.get(source_id) if source_id in refreshed_ids else None
-                if discovery_entry is not None:
-                    snap, target_table, scan_ok = discovery_entry
+                discovery_entry = (discoveries or {}).get(source_id) if source_id in refreshed_ids else None
+                if structure is not None:
+                    # Structure items carry names and keys only, never a value (ruling 2): the item side is clean; the
+                    # per-column result is what G4 reads (read_column_tags). An incomplete scan publishes nothing as checked.
+                    structure_columns, incomplete = _structure_columns(structure, hidden_names, self._config_service)
+                    sampling = {"method": _BASIS_STRUCTURE}
+                    if incomplete:
+                        reason = "incomplete"
+                    else:
+                        state = "clean"
+                elif discovery_entry is not None:
+                    snap, target_table, scan_ok, error_type = discovery_entry
                     matches = [] if snap is None else [t for t in snap.tables if t.name.casefold() == target_table.split(".")[-1].strip("[]`\"").casefold()]
                     blocked = {"not_checked", "limit_reached", "scan_possibly_incomplete", "catalog_query_denied"}
                     if not scan_ok:
-                        error_type = self._capture_errors.get(source_id)
                         reason = f"scan_failed:{error_type}" if error_type else "incomplete"
                     elif len(matches) != 1 or any(b.reason_id in blocked for b in (snap.blind_spots if snap else [])):
                         reason = "incomplete"
@@ -1013,6 +1254,7 @@ class RefreshCoordinator:
                 fields = []
                 state = "unknown"
                 reason = f"classification_failed:{type(exc).__name__}"
+                structure_columns = None if structure is None else {}
             results[source_id] = {
                 "source_id": source_id,
                 "state": state,
@@ -1022,6 +1264,8 @@ class RefreshCoordinator:
                 "content_sha256": content_hash,
                 "schema_sha256": schema_hash,
             }
+            if structure_columns is not None:
+                results[source_id]["columns"] = structure_columns
         return results
 
     @staticmethod
@@ -1050,7 +1294,10 @@ class RefreshCoordinator:
         page_limit = int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(cfg.get("refresh_capture.default_max_records"))
         min_length = int(cfg.get("privacy.release_check_min_length"))
-        if not captures or not all(self._validate_capture(c, max_pages=page_limit, max_records=rec_limit) for c in captures):
+        sql_ids = sql_source_ids(cfg)
+        if not captures or not all(
+            self._validate_capture(c, max_pages=page_limit, max_records=rec_limit, sql_sources=sql_ids) for c in captures
+        ):
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id)
 
@@ -1083,7 +1330,8 @@ class RefreshCoordinator:
             except Exception as exc:
                 _LOG.error("settings_unreadable_at_commit err=%s", type(exc).__name__)
                 raise ks.StoreRefusedError(_MSG_PRIVACY) from exc
-            preserved = [i for i in existing_items if i.scope.get("source_id") not in updated_ids]
+            sql_now = sql_source_ids(cfg_now)
+            preserved = [i for i in existing_items if item_owner(i, sql_now) not in updated_ids]
             new_marks = dict(existing_marks)
             existing_snaps: dict[str, str] = {}
             raw_snap = read_active_file(_SNAPSHOTS_FILE_NAME)
@@ -1104,34 +1352,51 @@ class RefreshCoordinator:
                 else:
                     new_snaps.pop(cap.source_id, None)
             hide_now = self._hide_list(cfg_now, read_active_file)
+            structures = {k: v.model_dump(mode="json") for k, v in _structure_snapshots(read_active_file(_STRUCTURE_SNAPSHOTS_NAME)).items()}
             for cap in captures:
-                fields = self._capture_wm_fields.get(cap.source_id)
+                snap = cap.structure  # B6: the structure of THIS capture, never one kept per source
+                if snap is None:
+                    structures.pop(cap.source_id, None)
+                else:
+                    # Not added to the global hide list: a scan-sensitive column is table-qualified, import_knowledge already left
+                    # it out of the items, and G4 reads its tag (a bare name such as "id" would block every other table).
+                    structures[cap.source_id] = snap.model_dump(mode="json")
+            for cap in captures:
+                fields = cap.watermark_fields
                 raw_mark = cap.cursor.watermark
                 if fields is not None and fields & hide_now and not sensitive.is_hashed_mark(raw_mark or "", _HASHED_MARK, _MARK_NO_KEY):
                     raise ks.StoreRefusedError(_MSG_PRIVACY)  # hide list grew again during the commit wait
-                if cap.source_id in self._capture_hidden:
-                    used_then, cols, _ = self._capture_hidden[cap.source_id]
+                if cap.hidden is not None:
+                    used_then, cols, _ = cap.hidden
                     if (cols & hide_now) - used_then:
                         self._late_hidden.add(cap.source_id)
                         # Items were built with a field that is hidden now; they cannot be re-split: capture again.
                         raise ks.StoreRefusedError(_MSG_PRIVACY)
             # SQL captures were split row by row already; ready-made items are split here, before storage.
             captured: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
+            column_lists: dict[str, dict[str, dict[str, list[str]]]] = {}  # per source: proven relationship columns
             records: dict[str, dict[str, Any]] = {}  # per source: salted digests of the withheld values (memory only)
             safe_items: list[km.KnowledgeItem] = []
             judged_items: list[km.KnowledgeItem] = []  # same items before the hidden names are removed
             hidden_field_names: dict[str, list[str]] = {}  # field NAMES only (from unstripped items, never values)
             for source_id in sorted(updated_ids):
-                own = [i for i in new_items if i.scope.get("source_id") == source_id]
-                if source_id in self._capture_hidden:
-                    captured[source_id] = self._capture_hidden[source_id]
-                else:
+                own = [i for i in new_items if item_owner(i, sql_now) == source_id]
+                mine = [c for c in captures if c.source_id == source_id]
+                notes = [c.hidden for c in mine if c.hidden is not None]
+                # what the publication's OWN captures say; two captures of one source: everything either one withheld counts
+                used = frozenset.intersection(*(n[0] for n in notes)) if notes else hide_now
+                selected = frozenset().union(*(n[1] for n in notes))
+                withheld = [pair for n in notes for pair in n[2]]
+                if len(notes) < len(mine):  # ready-made items are split here, before storage
                     raw_fields, _ = _source_fields(own)
                     hidden_field_names[source_id] = [
                         name for name in raw_fields if km.normalize_hidden_name(name) in hide_now
                     ]
-                    own, selected, withheld = _split_ready_items(own, hide_now)
-                    captured[source_id] = (hide_now, selected, withheld)
+                    scanned = next((cap.structure for cap in mine), None)
+                    column_lists[source_id] = _relation_column_lists(own, scanned, hide_now)
+                    own, ready_selected, ready_withheld = _split_ready_items(own, hide_now, column_lists[source_id])
+                    used, selected, withheld = used & hide_now, selected | ready_selected, withheld + list(ready_withheld)
+                captured[source_id] = (used, selected, withheld)
                 # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
                 # item, at any level; hashes are recomputed after cleaning.
                 record = sensitive.hidden_value_record(
@@ -1139,8 +1404,9 @@ class RefreshCoordinator:
                 )
                 records[source_id] = record
                 judged_items.extend(own)
-                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=hide_now, record=record))
-            other_new = [i for i in new_items if i.scope.get("source_id") not in updated_ids]
+                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=hide_now, record=record,
+                                                    column_lists=column_lists.get(source_id)))
+            other_new = [i for i in new_items if item_owner(i, sql_now) not in updated_ids]
             safe_items.extend(item_gate.gate_in(other_new, source_id="", hidden_names=hide_now, record=None))
             judged_items.extend(other_new)
             # Cursor and watermark pass the same gate: a hidden value in them is replaced by a hash.
@@ -1159,9 +1425,7 @@ class RefreshCoordinator:
             cursors[:] = gated_cursors
             self._check_mark_secret(existing_marks, captures, invalid_marks)
             merged_items = preserved + safe_items
-            source_ids = set(new_marks) | updated_ids | {
-                str(item.scope["source_id"]) for item in merged_items if item.scope.get("source_id")
-            }
+            source_ids = set(new_marks) | updated_ids | ({item_owner(item, sql_now) for item in merged_items} - {""})
             prior_classifications: dict[str, Any] = {}
             raw_classifications = read_active_file(_SOURCE_CLASSIFICATIONS_NAME)
             if raw_classifications is not None:
@@ -1182,6 +1446,8 @@ class RefreshCoordinator:
                 self._classify_published_sources(
                     preserved + judged_items, updated_ids, cfg_now, refreshed_ids=updated_ids, hidden_names=hide_now,
                     stored_items=merged_items, hidden_field_names=hidden_field_names,
+                    structures={cap.source_id: cap.structure for cap in captures if cap.structure is not None},
+                    discoveries={cap.source_id: cap.discovery for cap in captures if cap.discovery is not None},
                 )
             )
             for source_id in updated_ids:
@@ -1191,20 +1457,41 @@ class RefreshCoordinator:
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
                 _SOURCE_CLASSIFICATIONS_NAME: json.dumps(classification_rows, sort_keys=True, ensure_ascii=False).encode("utf-8"),
             }
-            for carried in (_DISCOVERY_SNAPSHOT_NAME, _HIDDEN_NAMES_NAME):
+            if structures:
+                payload[_STRUCTURE_SNAPSHOTS_NAME] = json.dumps(structures, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            # Every other file of the active generation is carried (read here, under the commit lock): binding proof, source
+            # reviews, hidden names, discovery snapshot and any later file survive a refresh. The two privacy files are checked.
+            owned = {_SNAPSHOTS_FILE_NAME, _SOURCE_CLASSIFICATIONS_NAME, _STRUCTURE_SNAPSHOTS_NAME}  # written (or emptied) above
+            proof_source = ""
+            waiting: dict[str, str] = {}
+            for carried in self.store.active_file_names():
+                if carried in payload or carried in owned:
+                    continue
                 carried_bytes = read_active_file(carried)
-                if carried_bytes is not None:
-                    if carried == _HIDDEN_NAMES_NAME:
-                        loaded_names = json.loads(carried_bytes.decode("utf-8"))
-                        if not isinstance(loaded_names, list):
-                            raise ks.StoreRefusedError(_MSG_PRIVACY)
-                    else:
-                        discovery.read_snapshot(carried_bytes)
-                    payload[carried] = carried_bytes
+                if carried_bytes is None:
+                    continue
+                if carried == _HIDDEN_NAMES_NAME:
+                    loaded_names = json.loads(carried_bytes.decode("utf-8"))
+                    if not isinstance(loaded_names, list):
+                        raise ks.StoreRefusedError(_MSG_PRIVACY)
+                elif carried == _DISCOVERY_SNAPSHOT_NAME:
+                    discovery.read_snapshot(carried_bytes)
+                elif carried == _BINDING_PROOF_NAME:
+                    carried_bytes, proof_source, waiting = self._carried_proof(carried_bytes, updated_ids, fresh_proofs)
+                payload[carried] = carried_bytes
+            if _BINDING_PROOF_NAME not in payload and len(fresh_proofs) == 1:  # the first proof of a source, measured by the capture
+                payload[_BINDING_PROOF_NAME] = next(iter(fresh_proofs.values()))
+            if proof_source and waiting:
+                from autorag.engine import source_review as sr  # late import: the review module imports this one
+
+                current = payload.get(sr.REVIEW_FILE)
+                payload[sr.REVIEW_FILE] = self._review_with_waiting(current if isinstance(current, bytes) else None, proof_source,
+                                                                    waiting)
             return payload, new_marks
 
 
         cursors = [c.cursor for c in captures]
+        fresh_proofs = self._fresh_proofs(captures)  # B6: measured on each capture's own scan, before the publish
         try:
             pub = self.store.publish(
                 {},
@@ -1302,6 +1589,7 @@ class AnswerOrchestrator:
         source_ids: Collection[str],
         effective_hidden: Collection[str],
         published: Collection[str] = (),
+        sql_sources: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """One fail-closed judgement for file, loader, and cache-hit paths."""
         targets = {str(src) for src in source_ids if str(src).strip()}
@@ -1311,7 +1599,7 @@ class AnswerOrchestrator:
             return [{"source_id": "", "reason": _REASON_NOT_CLASSIFIED, "field_names": []}]
         by_source: dict[str, list[km.KnowledgeItem]] = {src: [] for src in targets}
         for item in items:
-            src = str(item.scope.get("source_id") or "")
+            src = item_owner(item, sql_sources)
             if src in by_source:
                 by_source[src].append(item)
         rendered = "; ".join(str(i.content.get("text", "")) for found in by_source.values() for i in found)
@@ -1324,7 +1612,9 @@ class AnswerOrchestrator:
                 continue
             try:
                 content_hash, schema_hash, _, complete = _classification_hashes(source_id, by_source[source_id])
-                if not complete or not by_source[source_id] or row.get("state") == "unknown":
+                # A published structure may have no items (only keyless, unrelated tables): its row, not an item, is the proof.
+                structure = isinstance(row.get("sampling"), Mapping) and row["sampling"].get("method") == _BASIS_STRUCTURE
+                if not complete or (not by_source[source_id] and not structure) or row.get("state") == "unknown":
                     refusals.append({
                         "source_id": source_id,
                         "reason": str(row.get("reason") or "incomplete"),
@@ -1410,7 +1700,9 @@ class AnswerOrchestrator:
     ) -> frozenset[str]:
         inputs = self._privacy_inputs(reader)
         effective = self._effective_hidden(cfg, reader, inputs, caller_hidden_names)
-        refusals = self._privacy_judgement(inputs.classifications, items, source_ids, effective, inputs.published)
+        refusals = self._privacy_judgement(
+            inputs.classifications, items, source_ids, effective, inputs.published, sql_source_ids(cfg)
+        )
         if refusals:
             self._record_privacy_refusals(reader, refusals)
             raise ValueError(get_message("MSG-PRV-01"))
@@ -1489,10 +1781,13 @@ class AnswerOrchestrator:
         max_age_hours: float | None = None,
         hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
+        resource_ids: Sequence[str] = (),
     ) -> tuple[rc.AnswerHandoff | None, list[km.KnowledgeItem], set[str], str | None, str | None, bool, frozenset[str]]:
         if trace is not None:
             trace.append("acl_check")
-        auth = self.acl.check(principal_id, source_ids)
+        targets = _acl_targets(source_ids, resource_ids)
+        auth = self.acl.check(principal_id, targets) if targets else rc.AuthorizationSnapshot(
+            principal_id, (), self.acl.current_version(), False)
         if not auth.allowed:
             # GATE OUT (a): the ACL decision comes first and reads no item. The reply is the same for every data state.
             self._audit_privacy_for_denial(reader, source_ids, hidden_names)
@@ -1503,14 +1798,10 @@ class AnswerOrchestrator:
         relevant_marks = tuple(sorted((k, v) for k, v in marks.items() if k in source_ids)) if source_ids else ()
         snaps = self._read_snapshots_from_reader(reader)
         items = reader.read_items() if reader is not None else []
-        source_kinds = {
-            str(i.scope.get("source_id")): i.source.kind
-            for i in items
-            if i.scope.get("source_id") and i.source is not None  # an item without a source (traceable=False) has no kind
-        }
 
         try:
             cfg = self._config_service.load()
+            sql_ids = sql_source_ids(cfg)
             mask_enabled = bool(cfg.get(str(self._config_service.engine_setting("discovery_catalog", "mask_config_key"))))
             # Privacy stays fail-closed for authorized callers (an unauthorized caller was refused above).
             effective_hidden = self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
@@ -1519,6 +1810,11 @@ class AnswerOrchestrator:
             _LOG.error("privacy_check_refused err=%s", type(exc).__name__)
             return None, items, set(), None, "MSG-PRV-01", True, frozenset()
 
+        source_kinds = {
+            item_owner(i, sql_ids): i.source.kind
+            for i in items
+            if item_owner(i, sql_ids) and i.source is not None  # an item without a source (traceable=False) has no kind
+        }
         eval_now = now or datetime.now(timezone.utc)
 
         freshness_pairs: list[tuple[str, rc.FreshnessResult]] = []
@@ -1569,6 +1865,7 @@ class AnswerOrchestrator:
             source_watermarks=relevant_marks,
             cache_identity=cache_id,
             freshness=tuple(freshness_pairs),
+            resource_ids=tuple(resource_ids),
         )
         blocked_msg = req_refuse_msg or (any_refuse_msg if not allowed_sources else None)
         return handoff, items, allowed_sources, hist_label, blocked_msg, mask_enabled, effective_hidden
@@ -1585,7 +1882,11 @@ class AnswerOrchestrator:
         max_age_hours: float | None = None,
         hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
+        resource_ids: Sequence[str] = (),
     ) -> rc.AnswerHandoff:
+        """`resource_ids`: the ACL paths (tables or columns inside `source_ids`) the answer will read; given, the ACL decides on
+        exactly these, so table-only rights work and nothing else of the source is authorized. A refusal raises
+        `rc.PrepareRefused` (a RuntimeError whose text is the catalogue text) with the message id."""
         active = self.store.active_generation()
         ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
         with ctx as reader:
@@ -1600,10 +1901,52 @@ class AnswerOrchestrator:
                 max_age_hours=max_age_hours,
                 hidden_names=hidden_names,
                 trace=trace,
+                resource_ids=resource_ids,
             )
             if handoff is None:  # a denied caller (MSG-ACL-01) gets no handoff either
-                raise RuntimeError(get_message(blocked_msg or _MSG_PRIVACY))
+                message_id = blocked_msg or _MSG_PRIVACY
+                raise rc.PrepareRefused(message_id, get_message(message_id))
             return handoff
+
+    def release_identity(self, handoff: rc.AnswerHandoff) -> rc.CacheIdentity | str:
+        """The cache identity computed FRESH at release time, for the release check to compare field by field with the one of
+        `prepare`: rights and ACL version, the ACTIVE generation, its watermarks, the mask setting and the hide list in force now,
+        and the sources whose freshness passes NOW in the handoff's mode. Nothing is copied from the handoff except what names the
+        request (question, principal, sources, resources, mode). Returns a message id when prepare would refuse now.
+        Caller-supplied hidden names or age limits of the original prepare are not repeated, so such a handoff never matches
+        (refused, never released on a weaker check)."""
+        try:
+            mode = rc.FreshnessMode(handoff.cache_identity.mode)
+        except ValueError:
+            return _MSG_ACL_DENIED
+        active = self.store.active_generation()
+        ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
+        with ctx as reader:
+            fresh, _, _, _, blocked_msg, _, _ = self._prepare_with_reader(
+                reader,
+                handoff.question,
+                handoff.principal_id,
+                source_ids=tuple(src for src, _ in handoff.freshness),
+                mode=mode,
+                resource_ids=handoff.resource_ids,
+            )
+        if fresh is None:
+            return blocked_msg or _MSG_PRIVACY
+        return fresh.cache_identity
+
+    def current_hidden_names(self) -> frozenset[str]:
+        """The hide list in force now, exactly as `prepare` builds it (settings, the active generation, the loader). An unreadable
+        list raises: the caller fails closed."""
+        cfg = self._config_service.load()
+        active = self.store.active_generation()
+        ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
+        with ctx as reader:
+            return self._effective_hidden(cfg, reader, self._privacy_inputs(reader), ())
+
+    @staticmethod
+    def hidden_names_key(hidden_names: Collection[str]) -> str:
+        """The cache identity's key of a hide list (the same digest as `CacheIdentity.hidden_names_key`)."""
+        return _hidden_names_digest(hidden_names)
 
     def _denied(self, message_id: str, source_ids: Sequence[str]) -> AnswerResponse:
         """The one denial response: no handoff, no data-state. The admin record keeps the message id and the sources asked for."""
@@ -1618,7 +1961,7 @@ class AnswerOrchestrator:
         handoff: rc.AnswerHandoff,
         resource_ids: Sequence[str] = (),
     ) -> rc.AuthorizationSnapshot:
-        targets = tuple(resource_ids) if resource_ids else tuple(src for src, _ in handoff.freshness)
+        targets = tuple(resource_ids) or handoff.resource_ids or tuple(src for src, _ in handoff.freshness)
         current = self.acl.check(handoff.principal_id, targets)
         unchanged = current.allowed and current.acl_version == handoff.authorization.acl_version
         return rc.AuthorizationSnapshot(
@@ -1712,7 +2055,12 @@ class AnswerOrchestrator:
 
             if trace is not None:
                 trace.append("retrieval")
-            items = [i for i in pinned_items if i.scope.get("source_id") in allowed_sources]
+            try:
+                sql_ids = sql_source_ids(self._config_service.load())
+            except Exception as exc:
+                _LOG.error("settings_unreadable_at_retrieval err=%s", type(exc).__name__)
+                return AnswerResponse(False, "", (), _MSG_PRIVACY, False, None, None)
+            items = [i for i in pinned_items if item_owner(i, sql_ids) in allowed_sources]
 
         if on_before_release is not None:
             on_before_release()

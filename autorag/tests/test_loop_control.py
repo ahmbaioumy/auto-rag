@@ -515,7 +515,7 @@ class HappyPathTests(unittest.TestCase):
                 mock.patch.object(mb, "_certificate", return_value={}), \
                 mock.patch.object(mb, "certificate_matches", return_value=True):
             built = mb.build(metric, model, declared={}, source_id="src")
-        possible = mb.dependencies(metric, model, source_id="src")
+        possible = mb.plan_resources(metric, model, source_id="src")
         self.assertIn("src/obs/site", possible.resources)
         self.assertIn("src/other/other_site", possible.resources)
         self.assertNotIn("src/obs/site", built.resources)
@@ -528,8 +528,8 @@ class HappyPathTests(unittest.TestCase):
         box = lt.Toolbox(lt.ToolSession(world.engine, "ann", handoff, _TODAY, 0, 20, members=world.engine._catalogue.members))  # noqa: SLF001
         joined = parse_one("SELECT SUM(o.answered) AS value FROM obs AS o JOIN link AS l ON o.row_id = l.row_id")
         built = mb.Built(mg.Decision(True, plan=joined), {}, ())
-        dependencies = mb.Dependencies(("src/obs/answered",), ("obs",), ("obs",))
-        with mock.patch.object(mb, "dependencies", return_value=dependencies), mock.patch.object(mb, "build", return_value=built):
+        dependencies = mb.PlanResources(("src/obs/answered",), ("obs",), ("obs",))
+        with mock.patch.object(mb, "plan_resources", return_value=dependencies), mock.patch.object(mb, "build", return_value=built):
             with self.assertRaises(lt.ToolError) as error:
                 box._plan(world.engine._catalogue.metrics[0], lt.Period(_TODAY, _TODAY + dt.timedelta(days=1), "day"), ())  # noqa: SLF001
         self.assertEqual(error.exception.why, lt.WHY_UNKNOWN_MEASURE)

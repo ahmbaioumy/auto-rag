@@ -43,6 +43,7 @@ _LOCK_BYTE_OFFSET = 1 << 24
 _MSG_NONE_USABLE = "MSG-KNW-46"
 _MSG_LOCK_LOST = "MSG-KNW-47"
 _MSG_BAD_NAME = "MSG-KNW-48"
+_MSG_CHANGED_MEANWHILE = "MSG-SEC-13"  # nearest kit text: "could not confirm that your change was saved ... try again"
 _MSG_BACK_REFUSED = "MSG-KNW-06"
 _MSG_STORE_VERSION = "MSG-KNW-07"
 _MSG_LOCK_BUSY = "MSG-KNW-39"
@@ -751,12 +752,21 @@ class KnowledgeStore:
         build_started_at: float | None = None,
         hidden_names: Collection[str] | None = None,
         files: Mapping[str, bytes] | None = None,
+        expected_generation: int | None = None,
+        keep_active_files: bool = False,
     ) -> PublishResult:
-        """`hidden_names` redacts the item id in a refusal message; left out (None), the id is hidden altogether (fail closed).
-        `files`: extra named files of the same generation (e.g. the discovery snapshot); names are checked like every payload name."""
+        """`keep_active_files`: every file of the active generation that `files` does not replace is carried into the new one, read
+        under the commit lock (with `expected_generation`, checked under the same lock first); the watermarks are the active ones,
+        updated by `watermarks`.
+        `hidden_names` redacts the item id in a refusal message; left out (None), the id is hidden altogether (fail closed).
+        `files`: extra named files of the same generation (e.g. the discovery snapshot); names are checked like every payload name.
+        `expected_generation`: the generation the caller read; another one active at commit time (checked under the commit lock)
+        refuses with MSG-SEC-13 and changes nothing, so a concurrent build or confirmation is never overwritten."""
         from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
 
         def carry(previous: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
+            if expected_generation is not None and self.active_generation() != expected_generation:
+                raise StoreRefusedError(_MSG_CHANGED_MEANWHILE)
             try:
                 carried = ki.carry_admin_items(previous, items)
             except ki.AdminIdClash as clash:
@@ -771,7 +781,32 @@ class KnowledgeStore:
         extra = dict(files or {})
         if any(name.lower() == ITEMS_FILE_NAME.lower() or not isinstance(data, bytes) for name, data in extra.items()):
             raise StoreRefusedError(_MSG_BAD_NAME)
-        return self.publish({ITEMS_FILE_NAME: items, **extra}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
+        merge = None
+        if keep_active_files:
+            def merge(
+                _existing: list[km.KnowledgeItem], existing_marks: dict[str, str], read_active_file: Callable[[str], bytes | None],
+            ) -> tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]]:
+                if expected_generation is not None and self.active_generation() != expected_generation:
+                    raise StoreRefusedError(_MSG_CHANGED_MEANWHILE)
+                kept: dict[str, list[km.KnowledgeItem] | bytes] = {}
+                for name in self.active_file_names():
+                    if name in extra:
+                        continue
+                    data = read_active_file(name)
+                    if data is not None:
+                        kept[name] = data
+                return {**kept, **extra, ITEMS_FILE_NAME: items}, {**existing_marks, **(watermarks or {})}
+        return self.publish({ITEMS_FILE_NAME: items, **extra}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry,
+                            _merge=merge)
+
+    def active_file_names(self) -> tuple[str, ...]:
+        """The files the active generation lists, without the manifest and the items file (empty when nothing is published).
+        Read under the commit lock by every publisher that carries files, so a newer generation can not slip in between."""
+        active = self.active_generation()
+        if active is None:
+            return ()
+        listed = json.loads((self.gen_dir(active) / MANIFEST_NAME).read_text(encoding="utf-8")).get("files", {})
+        return tuple(sorted(str(n) for n in listed if str(n) not in (MANIFEST_NAME, ITEMS_FILE_NAME)))
 
     def _active_items(self) -> list[km.KnowledgeItem]:
         if self.active_generation() is None:

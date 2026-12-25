@@ -18,7 +18,7 @@ from sqlglot import exp
 
 from autorag.engine import formula_ast as fa
 from autorag.engine import metric_guards as mg
-from autorag.engine.config import get_message
+from autorag.engine.config import get_engine_setting, get_message
 
 _SEPARATOR = "/"
 _AGGREGATES = frozenset({"SUM", "AVG", "COUNT", "MIN", "MAX"})
@@ -48,7 +48,7 @@ class Built:
 
 
 @dataclass(frozen=True)
-class Dependencies:
+class PlanResources:
     resources: tuple[str, ...]
     tables: tuple[str, ...]
     fact_tables: tuple[str, ...]
@@ -158,8 +158,8 @@ def _resources(plan: exp.Expression, model: mg.Model, source_id: str) -> tuple[s
     return tuple(sorted(found))
 
 
-def dependencies(spec: MetricSpec, model: mg.Model, *, source_id: str = "",
-                 declared: Mapping[str, object] | None = None) -> Dependencies:
+def plan_resources(spec: MetricSpec, model: mg.Model, *, source_id: str = "",
+                   declared: Mapping[str, object] | None = None) -> PlanResources:
     """Model resources a measure can require, even when planning its requested period or route fails."""
     parameters = dict(declared or {})
     check = fa.check_formula(
@@ -171,7 +171,7 @@ def dependencies(spec: MetricSpec, model: mg.Model, *, source_id: str = "",
         parameter_values=parameters,
     )
     if not check.ok:
-        return Dependencies((), (), ())
+        return PlanResources((), (), ())
 
     measure_by_id = {measure.id: measure for measure in model.measures}
     dimension_by_id = {dimension.id: dimension for dimension in model.dimensions}
@@ -242,7 +242,7 @@ def dependencies(spec: MetricSpec, model: mg.Model, *, source_id: str = "",
         link = model.links[link_index]
         resources.add(resource(link.child_table, link.child_column))
         resources.add(resource(link.parent_table, link.parent_column))
-    return Dependencies(tuple(sorted(resources)), tuple(sorted(used_tables)), tuple(sorted(fact_tables)))
+    return PlanResources(tuple(sorted(resources)), tuple(sorted(used_tables)), tuple(sorted(fact_tables)))
 
 
 def _widened(plan: exp.Expression) -> list[str]:
@@ -364,7 +364,7 @@ def _expectations(spec: MetricSpec, model: mg.Model, request: mg.Request) -> dic
     for item in request.filters:
         dimension = dimensions.get(item.dimension)
         if dimension is not None:
-            predicates.append(_plain(exp.EQ(this=exp.column(dimension.column), expression=exp.Literal.string(item.value))))
+            predicates.append(_plain(mg.member_filter_predicate(exp.column(dimension.column), item)))
     return {
         "expected_aggregations": aggregations,
         "measure_columns": sorted({m.column for m in measures.values()}),
@@ -441,7 +441,8 @@ def _refused(spec: MetricSpec, reason: str) -> Built:
 
 def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] | None = None,
           overrides: Mapping[str, object] | None = None, period: tuple[_dt.date, _dt.date] | None = None,
-          group_by: tuple[str, ...] = (), filters: tuple[mg.Filter, ...] = (), source_id: str = "",
+          group_by: tuple[str, ...] = (), filters: tuple[mg.Filter, ...] = (),
+          group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = (), source_id: str = "",
           row_filter: Callable[[str], exp.Expression | None] | None = None) -> Built:
     """`declared` are the pack's parameters; `overrides` may change only those, with a number of the declared type."""
     declared = declared or {}
@@ -450,6 +451,7 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
     rows = tuple((t.name, found) for t in model.tables for found in [row_filter(t.name) if row_filter else None] if found is not None)
     request = mg.Request(
         metric=spec.metric_id, formula=spec.formula, where=spec.where, period=period, group_by=group_by, filters=filters,
+        group_members=group_members,
         parameters=tuple(sorted({**declared, **(overrides or {})}.items())), row_filters=rows, require_column_types=True,
     )
     decision = mg.plan_metric(model, request)
@@ -459,6 +461,103 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
     if not certificate_matches(certificate, decision.plan):
         return _refused(spec, mg.REASON_CANNOT)
     return Built(decision, certificate, _resources(decision.plan, model, source_id), row_limited=bool(rows))
+
+
+@dataclass(frozen=True)
+class Dependencies:
+    """Everything one metric depends on (B2): the measure and dimension ids its checked formula and saved filter refer to, plus
+    the question's filter and group-by dimensions (`names`), and every model table it may read (`tables`): the homes of those
+    names (a table's time column belongs to it) and every table on any connection path between them (links in both directions,
+    an ambiguous or unconfirmed way included)."""
+    names: frozenset[str]
+    tables: tuple[str, ...]
+
+
+def dependencies(spec: MetricSpec, model: mg.Model, *, parameters: Mapping[str, object] | None = None,
+                 filters: Sequence[mg.Filter] = (), group_by: Sequence[str] = (),
+                 places: Mapping[str, str] | None = None, step_limit: int | None = None) -> Dependencies | None:
+    """THE one function for "all dependencies of a metric" (B2), read from the CHECKED formula and filter tree (`formula_ast`), never
+    from the text, so a string literal is never a reference. `places`: fields that are not in the model yet (a proposed binding that
+    waits for the admin) with their proposed place "table.column"; they count as measures of that table. None when the formula or
+    the filter does not pass the check, a name has no known home, or the path search reaches its limit (the planner's own
+    `answer_model.route_step_limit`): the caller then refuses (fail closed)."""
+    extra = {str(f): str(place).rpartition(".")[0] for f, place in (places or {}).items()}
+    homes = {**{f: t for f, t in extra.items()}, **{m.id: m.table for m in model.measures}}
+    dimension_homes = {d.id: d.table for d in model.dimensions}
+    values = {name: value for name, value in (parameters or {}).items() if isinstance(value, (int, float)) and not isinstance(value, bool)}
+    check = fa.check_formula(spec.formula, measures=homes, dimensions=dimension_homes, where=spec.where,
+                             parameters=tuple(parameters or ()), parameter_values=values)
+    if not check.ok:
+        return None
+    names = {*check.referenced, *(str(f.dimension) for f in filters), *(str(g) for g in group_by)}
+    every = {**dimension_homes, **homes}
+    if any(not every.get(name) for name in names):
+        return None
+    tables = {every[name] for name in names}
+    if len(tables) < 2:
+        return Dependencies(frozenset(names), tuple(sorted(tables)))
+    neighbours: dict[str, set[str]] = {}
+    for link in model.links:
+        neighbours.setdefault(link.child_table, set()).add(link.parent_table)
+        neighbours.setdefault(link.parent_table, set()).add(link.child_table)
+    budget = int(step_limit if step_limit is not None else get_engine_setting("answer_model", "route_step_limit"))
+    on_paths: set[str] = set()
+    for start in sorted(tables):
+        stack: list[tuple[str, tuple[str, ...]]] = [(start, (start,))]
+        while stack:  # every simple path from `start` to another table it depends on, within the planner's step limit
+            here, path = stack.pop()
+            if here != start and here in tables:
+                on_paths.update(path)
+                continue
+            for nxt in sorted(neighbours.get(here, ())):
+                if nxt in path:
+                    continue
+                budget -= 1
+                if budget < 0:
+                    return None  # limit reached: the dependencies are not known, so nothing may rely on them
+                stack.append((nxt, (*path, nxt)))
+    return Dependencies(frozenset(names), tuple(sorted(tables | on_paths)))
+
+
+def table_paths(tables: Iterable[str], source_id: str) -> tuple[str, ...]:
+    """ACL paths (source/schema/table) of model tables."""
+    return tuple(sorted(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."))) for table in tables if table))
+
+
+def dependency_paths(found: Dependencies, model: mg.Model, source_id: str, places: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """n11 K1: the ACL paths of every table AND column a metric depends on: the homes of its names (a waiting field at its proposed
+    place "table.column"), the time column of every table, and the tables themselves."""
+    homes = {**{d.id: (d.table, d.column) for d in model.dimensions}, **{m.id: (m.table, m.column) for m in model.measures}}
+    homes.update({str(f): (str(p).rpartition(".")[0], str(p).rpartition(".")[2]) for f, p in (places or {}).items() if p})
+    times = {t.name: t.time_column for t in model.tables if t.time_column}
+    columns = [homes[name] for name in found.names if name in homes] + [(t, times[t]) for t in found.tables if t in times]
+    paths = set(table_paths(found.tables, source_id))
+    paths.update(f"{path}/{column}" for table, column in columns for path in table_paths((table,), source_id))
+    return tuple(sorted(paths))
+
+
+def probes(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] | None = None,
+           overrides: Mapping[str, object] | None = None, period: tuple[_dt.date, _dt.date] | None = None,
+           filters: tuple[mg.Filter, ...] = (), group_by: tuple[str, ...] = (),
+           group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = (),
+           row_filter: Callable[[str], exp.Expression | None] | None = None) -> tuple[mg.ProbeSource, ...] | None:
+    """n9 point 6: the rows the CERTIFIED plan of the same request reads, one source per fact block (two fact tables and filters on
+    a dimension table included). None = no certified plan for it: the caller can not check and must say so, never "no data"."""
+    declared = declared or {}
+    if any(name not in declared or not _valid(value, declared[name]) for name, value in (overrides or {}).items()):
+        return None
+    rows = tuple((t.name, found) for t in model.tables for found in [row_filter(t.name) if row_filter else None] if found is not None)
+    request = mg.Request(
+        metric=spec.metric_id, formula=spec.formula, where=spec.where, period=period, filters=filters, group_by=group_by,
+        group_members=group_members,
+        parameters=tuple(sorted({**declared, **(overrides or {})}.items())), row_filters=rows, require_column_types=True,
+    )
+    decision, sources = mg.plan_probes(model, request)
+    if not decision.allowed or decision.plan is None or not sources:
+        return None
+    if not certificate_matches(_certificate(spec, model, request, decision.plan), decision.plan):
+        return None
+    return sources
 
 
 def visible_rows(model: mg.Model, table: str, *, period: tuple[_dt.date, _dt.date] | None = None,

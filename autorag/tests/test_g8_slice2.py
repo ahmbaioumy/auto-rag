@@ -17,8 +17,9 @@ from autorag.ui.render import render_settings_page
 ROOT = Path(__file__).resolve().parents[2]
 KIT = ROOT / "AutoRAG_Opus_Handoff" / "auto_rag_v6_4_agent_kit" / "CX_Knowledge_Assistant_Build_Kit" / "config"
 CATALOG = {
+    "UI-CURRENT-PASSWORD": "Current password",
     "UI-USERNAME": "Username", "UI-PASSWORD": "Password", "UI-SIGN-IN": "Sign in",
-    "UI-NEW-PASSWORD": "New password", "UI-CONFIRM-PASSWORD": "Confirm password",
+    "UI-CURRENT-PASSWORD": "Current password", "UI-NEW-PASSWORD": "New password", "UI-CONFIRM-PASSWORD": "Confirm password",
     "UI-CHANGE-PASSWORD": "Change password", "UI-QUESTION": "Question", "UI-ASK": "Ask",
     "UI-ANSWER": "Answer", "UI-SOURCES": "Sources", "UI-WHY": "Why this answer",
     "UI-CANCEL": "Cancel", "UI-THUMB-UP": "Helpful", "UI-THUMB-DOWN": "Not helpful",
@@ -42,7 +43,7 @@ CATALOG = {
 }
 SHELL = {"app_title": "Assistant", "navigation": [{"label": "Main", "href": "/"}]}
 FORM = {"action": "/submit", "csrf_token": "token"}
-AUTOCOMPLETE = {"username": "username", "password": "new-password", "confirm": "new-password"}
+AUTOCOMPLETE = {"username": "username", "current_password": "current-password", "password": "new-password", "confirm": "new-password"}
 
 
 class Dom(HTMLParser):
@@ -284,7 +285,7 @@ def test_answer_page_has_four_states_and_state_scoped_actions():
 def test_other_pages_escape_hostile_text_and_have_accessible_fields():
     hostile = '<script>alert("x")</script>'
     login = page(render_login, {**FORM, "title": hostile, "autocomplete": {"username": "username", "password": "current-password"}})
-    change = page(render_password_change, {**FORM, "title": hostile, "autocomplete": {"password": "new-password", "confirm": "new-password"}})
+    change = page(render_password_change, {**FORM, "title": hostile, "autocomplete": {"current_password": "current-password", "password": "new-password", "confirm": "new-password"}})
     others = [
         page(render_first_run, {"title": hostile, "steps": [hostile]}),
         page(render_status, {"title": hostile, "sources": [{"source": hostile, "refresh_health": hostile}], "engine_state": hostile, "model_state": hostile}),

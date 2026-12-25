@@ -17,8 +17,8 @@ def _t(catalog: dict[str, str], key: str) -> str:
     return catalog[key]
 
 
-def _page(data: dict[str, Any], shell: dict[str, Any], body: str) -> str:
-    return render_app_shell(shell, "<h1>{}</h1>{}".format(_e(data["title"]), body))
+def _page(data: dict[str, Any], shell: dict[str, Any], body: str, layout: str = "narrow") -> str:
+    return render_app_shell(shell, '<div class="page {}"><h1>{}</h1>{}</div>'.format(layout, _e(data["title"]), body))
 
 
 def _field(name: str, label: str, input_type: str, data: dict[str, Any]) -> str:
@@ -39,10 +39,11 @@ def _form(data: dict[str, Any], inner: str) -> str:
 
 
 def render_login(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
-    body = _form(data, _field("username", _t(catalog, "UI-USERNAME"), "text", data) +
+    body = '<p class="notice" role="status">{}</p>'.format(_e(data["notice"])) if data.get("notice") else ""
+    body += _form(data, _field("username", _t(catalog, "UI-USERNAME"), "text", data) +
                  _field("password", _t(catalog, "UI-PASSWORD"), "password", data) +
                  '<button type="submit">{}</button>'.format(_e(_t(catalog, "UI-SIGN-IN"))))
-    body += str(data.get("error_card", ""))
+    body = str(data.get("error_card", "")) + body  # the reason first, where it is seen on a small screen too
     return _page(data, shell, body)
 
 
@@ -57,6 +58,18 @@ def render_password_change(data: dict[str, Any], catalog: dict[str, str], shell:
 def render_first_run(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
     steps = "".join("<li>{}</li>".format(_e(step)) for step in data["steps"])
     return _page(data, shell, "<ol>{}</ol>".format(steps))
+
+
+def render_first_admin(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
+    """The first-run form: where the one-time setup code is, then code, user name, password and confirmation (POST body only)."""
+    body = "<p>{}</p>".format(_e(data["where"]))
+    body += _form(data, _field("setup_code", _t(catalog, "UI-SETUP-CODE"), "password", data) +
+                  _field("username", _t(catalog, "UI-USERNAME"), "text", data) +
+                  _field("password", _t(catalog, "UI-NEW-PASSWORD"), "password", data) +
+                  _field("confirm", _t(catalog, "UI-CONFIRM-PASSWORD"), "password", data) +
+                  '<button type="submit">{}</button>'.format(_e(_t(catalog, "UI-CREATE-ADMIN"))))
+    body += str(data.get("error_card", ""))
+    return _page(data, shell, body)
 
 
 def render_ask_answer(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
@@ -92,14 +105,16 @@ def render_ask_answer(data: dict[str, Any], catalog: dict[str, str], shell: dict
 
 def render_status(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
     rows = "".join("<li>{}: {}</li>".format(_e(item["source"]), _e(item["refresh_health"])) for item in data["sources"])
-    body = "<h2>{}</h2><ul>{}</ul><h2>{}</h2><p>{}</p><h2>{}</h2><p>{}</p>".format(
-        _e(_t(catalog, "UI-REFRESH-HEALTH")), rows, _e(_t(catalog, "UI-ENGINE-STATE")), _e(data["engine_state"]),
-        _e(_t(catalog, "UI-MODEL-STATE")), _e(data["model_state"]))
-    return _page(data, shell, body)
+    body = '<section class="card"><h2>{}</h2><p>{}</p><h2>{}</h2><p>{}</p></section>'.format(
+        _e(_t(catalog, "UI-ENGINE-STATE")), _e(data["engine_state"]), _e(_t(catalog, "UI-MODEL-STATE")), _e(data["model_state"]))
+    if rows:
+        body += '<section class="card"><h2>{}</h2><ul>{}</ul></section>'.format(_e(_t(catalog, "UI-REFRESH-HEALTH")), rows)
+    return _page(data, shell, body, "wide")
 
 
 def render_users(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
     headers = "".join('<th scope="col">{}</th>'.format(_e(_t(catalog, key))) for key in ("UI-USERNAME", "UI-ROLE", "UI-STATUS"))
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(
         _e(user["username"]), _e(user["role"]), _e(user["status"])) for user in data["users"])
-    return _page(data, shell, "<table><thead><tr>{}</tr></thead><tbody>{}</tbody></table>".format(headers, rows))
+    return _page(data, shell, '<div class="table-scroll" tabindex="0"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        headers, rows), "wide")
