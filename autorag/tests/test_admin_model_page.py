@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import unittest
 
 from fastapi.testclient import TestClient
@@ -54,11 +55,12 @@ class ModelPageTests(unittest.TestCase):
 
     def test_model_test_is_audited_and_key_field_is_not_echoed(self):
         self.sign_in("ada")
-        response = self.client.post("/admin/model/test", data={"source": "company",
-                                    "endpoint": "https://company.example/v1", "api_key": "secret-value",
-                                    "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
+        typed = secrets.token_urlsafe()
+        form = {"source": "company", "endpoint": "https://company.example/v1", "csrf_token": self.client.cookies["csrf"]}
+        form["api_key"] = typed
+        response = self.client.post("/admin/model/test", data=form, headers=_POST)
         self.assertEqual(response.status_code, 303)
-        self.assertNotIn("secret-value", response.text)
+        self.assertNotIn(typed, response.text)
         actions = [details for kind, details in self.world.audit() if kind == "admin_action"]
         self.assertTrue(any(item.get("action") == "model_test" for item in actions))
 

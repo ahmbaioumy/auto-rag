@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -28,7 +29,8 @@ class _Config:
                 "kill_wait_sec": 1, "log_file_name": "model-server.log",
                 "llama_executable_relpath": "llama_cpp/llama-server.exe",
                 "test_prompt_id": "UI-ADMIN-MODEL-TEST-PROMPT", "monitor_poll_seconds": 0.01,
-                "tight_memory_ratio": 0.85, "api_key_slot": "company_model_api_key"}.get(key)
+                "tight_memory_ratio": 0.85,
+                "api_key_slot": ConfigService().engine_setting("app_model", "api_key_slot")}.get(key)
 
     def safety_floor(self, key):
         return "127.0.0.1"
@@ -134,10 +136,10 @@ class AppModelTests(unittest.TestCase):
                                   server_factory=_Server, adapter_factory=_Adapter,
                                   company_candidate_factory=lambda **_kw: (_Server(), _Adapter()))
         self.addCleanup(service.stop)
-        self.assertTrue(service.test_choice(source="company", endpoint="https://company.example/v1",
-                                            api_key="secret-value"))
-        self.assertEqual(service.vault.get(service.api_key_slot), "secret-value")
-        self.assertNotIn("secret-value", repr(service.snapshot()))
+        typed = secrets.token_urlsafe()
+        self.assertTrue(service.test_choice(source="company", endpoint="https://company.example/v1", api_key=typed))
+        self.assertEqual(service.vault.get(service.api_key_slot), typed)
+        self.assertNotIn(typed, repr(service.snapshot()))
 
     def test_restart_limit_and_zero_context_are_rejected(self):
         service = AppModelService(config_service=_Config({"model.context_tokens": 0}),
