@@ -484,7 +484,7 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
         run.timing["model_test"] = choose(name)
         body = page_text()
         pictures(run, admin, "M2-model-ready")
-        run.step("choose and Test: the model is ready", "Status: Ready" in body and name in body, body[:600])
+        run.step("choose and Test: the model is ready", "Status: Ready" in body and name in body, body[body.find("Status:"):][:600])
         running = servers()
         addresses = sorted({c.laddr.ip for s in running for c in s.net_connections(kind="inet")})
         run.step("one model server, its address is only 127.0.0.1", len(running) == 1 and addresses == ["127.0.0.1"],

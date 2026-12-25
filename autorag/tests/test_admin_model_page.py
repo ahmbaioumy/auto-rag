@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import secrets
 import unittest
 
@@ -43,7 +44,7 @@ class ModelPageTests(unittest.TestCase):
         page = self.client.get("/admin/model", headers=_HOST)
         self.assertEqual(page.status_code, 200)
         self.assertIn("model.gguf", page.text)
-        self.assertIn("fits into this PC's available memory", page.text)
+        self.assertIn(html.escape("Fits into this PC's available memory: yes"), page.text)
         self.assertIn("Thinking before answering", page.text)
         self.assertNotIn('href="/admin/settings', page.text)  # no settings page in this app: named, not linked
         self.assertNotIn('name="api_key"', page.text)  # company server locked: no form for it

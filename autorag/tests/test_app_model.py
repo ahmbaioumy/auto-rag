@@ -11,6 +11,9 @@ from autorag.engine.app_model import AppModelService
 from autorag.engine.config import ConfigService
 
 
+_KEY_SLOT = ConfigService().engine_setting("app_model", "api_key_slot")
+
+
 class _Config:
     def __init__(self, values=None):
         self.values = values or {}
@@ -30,7 +33,7 @@ class _Config:
                 "llama_executable_relpath": "llama_cpp/llama-server.exe",
                 "test_prompt_id": "UI-ADMIN-MODEL-TEST-PROMPT", "monitor_poll_seconds": 0.01,
                 "tight_memory_ratio": 0.85,
-                "api_key_slot": ConfigService().engine_setting("app_model", "api_key_slot")}.get(key)
+                "api_key_slot": _KEY_SLOT}.get(key)
 
     def safety_floor(self, key):
         return "127.0.0.1"

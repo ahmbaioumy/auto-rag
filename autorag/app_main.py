@@ -772,7 +772,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             update_service = create_update_service(store=store, source=source, pack=pack or None,
                                                    config_service=svc, audit=audit)
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
-                                            vault=vault, data_dir=root)
+                                            vault=keys, data_dir=root)
             stack.callback(answers.close_engines)
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
                              pack, gate, entrypoint, root, update_service, model_service)

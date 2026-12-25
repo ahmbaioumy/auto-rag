@@ -190,7 +190,7 @@ class AppModelService:
         with self._lock:
             self._state, self._reason_id = "starting", None
             self._reason_values = {}
-        old_key = self.vault.get(self.api_key_slot)
+        old_key = None
         candidate_process = None
         try:
             if source == "local":
@@ -201,6 +201,7 @@ class AppModelService:
             elif source == "company":
                 if not endpoint:
                     raise ValueError(_COMPANY_ENDPOINT)
+                old_key = self.vault.get(self.api_key_slot)
                 secret = api_key if api_key is not None else old_key
                 if not secret:
                     raise ValueError(_COMPANY_KEY)
