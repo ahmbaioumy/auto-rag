@@ -826,6 +826,21 @@ class AnswerEngine:
         return self._core(route, question, principal_id, handoff, builds, period, span, filters, applied, default_period, call,
                           passages, items, draft)
 
+    def plannable(self, metric_id: str, principal_id: str) -> bool:
+        """onecore O1: whether the core can plan this measure at all (no data read): for the loop's list of measures."""
+        cat = self._catalogue
+        spec = next((m for m in cat.metrics if m.metric_id == metric_id), None)
+        if spec is None:
+            return False
+        source = cat.source_id
+        try:
+            self._refuse_unsafe_formula(ar.METRIC, spec)
+            built = mb.build(spec, cat.model, declared=cat.parameters, overrides={}, period=None, filters=(),
+                             source_id=source, row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
+        except Exception:  # noqa: BLE001 - a refusal or an unplannable measure: not calculable
+            return False
+        return bool(built.decision.allowed)
+
     def figures(self, question: str, principal_id: str, handoff: rc.AnswerHandoff, *, metric_ids: Sequence[str],
                 period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter] = (), group_by: Sequence[str] = (),
                 latest: bool = False, members: Sequence[tuple[str, str]] | None = None) -> tuple[Answer, list[av.ClaimRecord]]:

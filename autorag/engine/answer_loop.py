@@ -418,7 +418,7 @@ class AnswerLoop:
         level = self.thinking.effective(thinking) if self.thinking is not None else ""
         with fa.one_context():
             out, steps, thoughts, pending = self._loop(question, box, clarification)
-        out = self._release(out, handoff, session)
+        out = self._release(self._with_core_notes(out, session), handoff, session)
         shown = self._thoughts(thoughts, box)
         left_out = not shown and self.thinking is not None and self.thinking.show_thoughts and any(t.strip() for t in thoughts)
         return LoopResult(out, thoughts=shown, thinking_level=level, steps=steps, thoughts_left_out=left_out,
@@ -1319,6 +1319,16 @@ class AnswerLoop:
         tables = {table for cell in used for table in cell.tables}
         return any(not pg.lets_every_row(box._row_filter(t)) for t in tables)  # noqa: SLF001
 
+    @staticmethod
+    def _with_core_notes(out: ae.Answer, session: lt.ToolSession) -> ae.Answer:
+        """onecore O1: the notes and "not today's figure" sentences of THE calculation core stand at the answer, whatever the model
+        wrote; an answer that carries figures never leaves without them."""
+        if out.message_id is not None or not (session.core_notes or session.day_notices):
+            return out
+        notes = tuple(dict.fromkeys((*out.answer_notes, *session.core_notes)))
+        return replace(out, answer_notes=notes, note_texts=ae.note_sentences(notes),
+                       day_notice=out.day_notice or (session.day_notices[0] if session.day_notices else ""))
+
     def _release(self, out: ae.Answer, handoff: Any, session: lt.ToolSession) -> ae.Answer:
         """The same release as the fixed path: recheck (rights and generation unchanged), rights on every resource read, the
         policy-gate release (never cached), masking and hidden names on the text."""
@@ -1341,6 +1351,7 @@ class AnswerLoop:
         hidden = session.restricted_names
         mask = lambda value: engine._gate.mask_output(value, hidden_names=hidden)  # noqa: SLF001
         return replace(out, text=mask(out.text), message=mask(out.message), scope=mask(out.scope),
+                       note_texts=tuple(mask(note) for note in out.note_texts), day_notice=mask(out.day_notice),
                        labels=tuple(mask(label) for label in out.labels),
                        evidence=tuple(mask(item) for item in out.evidence),
                        refused_words=tuple(word for word in out.refused_words if not km.find_restricted(word, hidden)),

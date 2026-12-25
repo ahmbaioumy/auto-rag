@@ -22,6 +22,7 @@ from decimal import Decimal
 from numbers import Number
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
+import sqlglot
 from sqlglot import expressions as exp
 
 from autorag.engine import answer_verifier as av
@@ -98,11 +99,6 @@ def _named_periods() -> dict[str, tuple[str, int]]:
         str(strings["LOOP-PERIOD-THIS-YEAR"]).casefold(): (YEAR, 0),
         str(strings["LOOP-PERIOD-LAST-YEAR"]).casefold(): (YEAR, 1),
     }
-
-
-def _planned_tables(plan: exp.Expression) -> dict[str, exp.Table]:
-    """Every table of a plan under its model name (with its schema, when it has one)."""
-    return {".".join(part for part in (t.catalog, t.db, t.name) if part): t for t in plan.find_all(exp.Table)}
 
 
 class ToolError(Exception):
@@ -376,6 +372,8 @@ class ToolSession:
     restricted_names: tuple[str, ...] = ()
     deadline: float | None = None
     question: str = ""
+    core_notes: list[Any] = field(default_factory=list)  # onecore O1: the core's notes of every figure read (stand at the answer)
+    day_notices: list[str] = field(default_factory=list)  # onecore O1: the core's "not today's figure" sentences
 
 
 def session_today(engine: "AnswerEngine") -> _dt.date:
@@ -568,57 +566,14 @@ class Toolbox:
         return bool(ahead.search(text) or language.phrase_spans(text, (str(strings["LOOP-FUTURE-DAY"]),)))
 
     def _latest_period(self, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...], unit: str) -> Period:
-        """Small adapter for the num-build latest-period seam; reuse the certified metric plan's joins and predicates."""
-        if not self._visible(spec):
-            raise ToolError(WHY_UNKNOWN_MEASURE)
-        required = mb.plan_resources(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters)
-        if len(required.fact_tables) > 1:
+        """The newest day with data, found by THE calculation core (onecore O1: its latest rule, rights, row rules and rows up to
+        today); a latest month is not calculated (the model names the month instead)."""
+        if unit != DAY:
             raise ToolError(WHY_BAD_PERIOD)
-        try:
-            built = mb.build(spec, self.cat.model, declared=self.cat.parameters, overrides={}, period=None,
-                             filters=filters, source_id=self.cat.source_id, row_filter=self._row_filter)
-        except Exception as error:
-            if not self._visible(spec):
-                raise ToolError(WHY_UNKNOWN_MEASURE) from error
-            logging.getLogger(__name__).warning("Loop latest-period plan failed for %s: %s", spec.metric_id, error)
-            raise ToolError(WHY_CANNOT_PLAN) from error
-        if not built.decision.allowed or built.decision.plan is None:
-            if not self._visible(spec):
-                raise ToolError(WHY_UNKNOWN_MEASURE)
-            logging.getLogger(__name__).warning("Loop latest-period refused for %s: %s", spec.metric_id,
-                                                built.decision.reason or built.decision.message_id)
-            raise ToolError(WHY_CANNOT_PLAN)
-        if (not self._visible(spec) or
-                not self.e._gate.check(self.s.principal_id, built.resources).allowed):  # noqa: SLF001
-            raise ToolError(WHY_UNKNOWN_MEASURE)
-        plan = built.decision.plan
-        tables = {table.name: table for table in self.cat.model.tables}
-        plan_tables = _planned_tables(plan)
-        for table_name in required.fact_tables:
-            table = tables.get(table_name)
-            source = plan_tables.get(table_name)
-            if table is None or source is None or table.time_column is None:
-                continue
-            if source.find_ancestor(exp.Select) is not plan:
-                continue
-            select = plan.copy()
-            column = exp.column(table.time_column, table=source.alias_or_name)
-            select.set("expressions", [exp.alias_(column.copy(), "loop_day"), *select.expressions])
-            select = select.where(exp.LT(this=column.copy(), expression=mg._day(self.s.today + _dt.timedelta(days=1))))  # noqa: SLF001
-            select.set("having", None)
-            select.set("group", exp.Group(expressions=[column.copy()]))
-            select.set("order", exp.Order(expressions=[exp.Ordered(this=column.copy(), desc=True)]))
-            select.set("limit", None)
-            self._spend()
-            found = self._read(mg.Decision(True, plan=mg._quote_reserved(select),
-                                           columns=("loop_day", mg.VALUE_COLUMN)), built.resources)  # noqa: SLF001
-            raw = next((row.get("loop_day") for row in found if row.get(mg.VALUE_COLUMN) is not None), None)
-            text = str(raw)[:len(_dt.date.min.isoformat())] if raw is not None else ""
-            if _ISO_DAY.fullmatch(text):
-                latest_day = _dt.date.fromisoformat(text)
-                period = _unit_period(unit, latest_day, 0, self.s.week_start)
-                return Period(period.start, period.end, period.unit, latest=True, latest_day=latest_day.isoformat())
-        raise ToolError(WHY_BAD_PERIOD)
+        _out, _claims, period, _state = self._figures(spec, Period(None, None, DAY, latest=True), filters)
+        if not period.latest_day:
+            raise ToolError(WHY_BAD_PERIOD)
+        return period
 
     # ---- reading ----------------------------------------------------------------------------------------------------------
 
@@ -630,169 +585,74 @@ class Toolbox:
             raise BudgetSpent()
         self.s.queries += 1
 
-    def _read(self, decision: mg.Decision, resources: Sequence[str] = ()) -> list[dict[str, Any]]:
-        connector = self.e._connector  # noqa: SLF001
+    def _tables(self, spec: mb.MetricSpec) -> tuple[str, ...]:
+        """The tables the measure reads (plan metadata only, no SQL): for the row-rule line of the answer."""
+        try:
+            return tuple(mb.plan_resources(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters).tables)
+        except Exception:  # noqa: BLE001 - no table known: no row-rule line can be claimed either
+            return ()
+
+    def _figures(self, spec: mb.MetricSpec, period: Period, filters: tuple[mg.Filter, ...],
+                 group_by: tuple[str, ...] = ()) -> tuple[Any, list[av.ClaimRecord], Period, str]:
+        """onecore O1: every figure of every tool comes from THE calculation core (`AnswerEngine.figures`) with the user's
+        ORIGINAL question; this module neither reads data nor builds a query. Returns (released answer, claims, the period the core
+        used, VALUE or NO_DATA). The core's notes and day notice are kept for the final answer (they stand at every number).
+        Any other refusal of the core is a ToolError with its true reason, never a figure."""
+        from autorag.engine import answer_engine as ae  # late: answer_engine is the core, this module only calls it
+
         if self.e._gate.epoch() != self.s.handoff.authorization.acl_version:  # noqa: SLF001
             raise ToolError(pg.MSG_CHANGED, _message(pg.MSG_CHANGED))
-        stale = self.e._stale(self.s.handoff)  # noqa: SLF001
-        if stale is not None:
-            raise ToolError(stale, _message(stale))
-        checked_resources = tuple(resources) or tuple(
-            f"{self.cat.source_id}/{table.replace('.', '/')}" for table in _planned_tables(decision.plan))
-        if checked_resources and not self.e._gate.check(self.s.principal_id, checked_resources).allowed:  # noqa: SLF001
-            raise ToolError(WHY_UNKNOWN_MEASURE)
         if self.s.deadline is not None and time.monotonic() >= self.s.deadline:
             raise DeadlineSpent()
-        self.e._egress.ensure_healthy()  # noqa: SLF001
-        try:
-            rows = connector.execute_query(decision.sql(connector.dialect), deadline=self.s.deadline)
-        except Exception as error:
-            if self.s.deadline is not None and time.monotonic() >= self.s.deadline:
-                raise DeadlineSpent() from error
-            raise
-        return self.e._release(rows, decision)  # noqa: SLF001
-
-    def _plan(self, spec: mb.MetricSpec, period: Period, filters: tuple[mg.Filter, ...],
-              group_by: tuple[str, ...] = (), *, check_freshness: bool = True) -> mb.Built:
-        if not self._visible(spec):
-            raise ToolError(WHY_UNKNOWN_MEASURE)
-        try:
-            built = mb.build(spec, self.cat.model, declared=self.cat.parameters, overrides={}, period=period.bounds,
-                             group_by=group_by, filters=filters, source_id=self.cat.source_id, row_filter=self._row_filter)
-        except Exception as error:
-            if not self._visible(spec):
-                raise ToolError(WHY_UNKNOWN_MEASURE) from error
-            logging.getLogger(__name__).warning("Loop metric plan failed for %s: %s", spec.metric_id, error)
-            raise ToolError(WHY_CANNOT_PLAN) from error
-        if not built.decision.allowed:
-            if not self._visible(spec):
-                raise ToolError(WHY_UNKNOWN_MEASURE)
-            logging.getLogger(__name__).warning("Loop metric refused for %s: %s", spec.metric_id,
-                                                built.decision.reason or built.decision.message_id)
-            raise ToolError(WHY_CANNOT_PLAN)
-        if not self._visible(spec) or (built.resources and not self.e._gate.check(self.s.principal_id, built.resources).allowed):  # noqa: SLF001
-            raise ToolError(WHY_UNKNOWN_MEASURE)
-        plan_tables = _planned_tables(built.decision.plan) if built.decision.plan else {}
-        if any(pg.lets_no_row(self._row_filter(table)) for table in plan_tables):
-            raise ToolError(WHY_UNKNOWN_MEASURE)
-        if check_freshness:
-            stale = self.e._stale(self.s.handoff)  # noqa: SLF001
-            if stale is not None:
-                raise ToolError(stale, _message(stale))
-        return built
-
-    def _run(self, spec: mb.MetricSpec, period: Period, filters: tuple[mg.Filter, ...],
-             group_by: tuple[str, ...] = ()) -> tuple[list[dict[str, Any]], mb.Built]:
-        built = self._plan(spec, period, filters, group_by)
         self._spend()
-        rows = self._read(built.decision, built.resources)
-        row_cap = int(self.e._config.get("sources.max_rows_per_query"))  # noqa: SLF001
-        built = replace(built, result_capped=len(rows) >= row_cap)
-        self.s.resources.update(built.resources)
-        return rows, built
-
-    def _count(self, table: str, period: Period, filters: tuple[mg.Filter, ...]) -> int:
-        """Rows this principal may see in `table` for the period (and the filters on that table's columns): a guard read of code."""
-        decision = mb.visible_rows(self.cat.model, table, period=period.bounds, row_filter=self._row_filter(table))
-        plan = decision.plan
-        dims = {d.id: d for d in self.cat.model.dimensions}
-        resources = [f"{self.cat.source_id}/{table.replace('.', '/')}"]
-        table_spec = next(item for item in self.cat.model.tables if item.name == table)
-        if table_spec.time_column:
-            resources.append(f"{self.cat.source_id}/{table.replace('.', '/')}/{table_spec.time_column}")
-        for item in filters:
-            dim = dims.get(item.dimension)
-            if dim is not None and dim.table == table:
-                plan = plan.where(exp.EQ(this=exp.column(exp.to_identifier(dim.column)), expression=exp.Literal.string(item.value)))
-                resources.append(f"{self.cat.source_id}/{table.replace('.', '/')}/{dim.column}")
-        self._spend()
-        found = self._read(mg.Decision(True, plan=mg._quote_reserved(plan), columns=(mg.VALUE_COLUMN,)), resources)  # noqa: SLF001
-        value = found[0].get(mg.VALUE_COLUMN) if found else None
-        return int(value) if is_number(value) else 0
-
-    def _state(self, spec: mb.MetricSpec, built: mb.Built, value: Any, period: Period,
-               filters: tuple[mg.Filter, ...]) -> tuple[str, Any, str]:
-        """(state, raw, shown). Missing data is never 0 (condition a)."""
-        if value is not None and not is_number(value):
-            return MASKED, None, str(value)
-        if value is not None and value != 0:
-            return VALUE, value, ""
-        for table in built.certificate.get("home_facts", ()):
-            if self._count(table, period, ()) == 0:
-                if not pg.lets_every_row(self._row_filter(table)):
-                    raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED))  # never tell whether hidden rows exist
-                return NO_DATA, None, ""
-        if value == 0:
-            facts = built.certificate.get("home_facts", ())
-            if filters and facts and not sum(self._count(table, period, filters) for table in facts):
-                return NO_DATA, None, ""  # a group without a row is no data, also when other groups have rows
-            return VALUE, value, ""  # rows cover the period and the group: a count or sum of 0 is right
-        in_scope = sum(self._count(table, period, filters) for table in built.certificate.get("home_facts", ()))
-        return (NOT_DEFINED if in_scope else NO_DATA), None, ""
+        try:
+            out, claims = self.e.figures(self.s.question, self.s.principal_id, self.s.handoff, metric_ids=(spec.metric_id,),
+                                         period=None if period.latest else period.bounds, filters=filters, group_by=group_by,
+                                         latest=period.latest, members=self.s.members)
+        except ae._Stop as stop:  # noqa: SLF001 - the core's own refusal
+            refused = self.e._hidden_now_pass(self.e._worded(stop.answer))  # noqa: SLF001
+            self.s.core_notes.extend(refused.answer_notes)
+            if refused.message_id == ae.MSG_NO_DATA:
+                self.s.resources.update(refused.resources)
+                return refused, [], period, NO_DATA
+            if refused.message_id == pg.MSG_DENIED:
+                raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED)) from None
+            if refused.message_id == ae.MSG_NOTHING_FOUND:
+                raise ToolError(WHY_UNKNOWN_MEASURE) from None
+            why = str(refused.message_id or WHY_CANNOT_PLAN)
+            raise ToolError(why, refused.message or _message(MSG_TOOL, why=why)) from None
+        self.s.core_notes.extend(out.answer_notes)
+        if out.day_notice:
+            self.s.day_notices.append(out.day_notice)
+        self.s.resources.update(out.resources)
+        if period.latest:
+            if not out.period:
+                raise ToolError(WHY_BAD_PERIOD)
+            start = _dt.date.fromisoformat(out.period[0])
+            period = Period(start, _dt.date.fromisoformat(out.period[1]), DAY, latest=True, latest_day=start.isoformat())
+        return out, list(claims), period, VALUE
 
     def members_without_data(self, cell: Cell) -> list[tuple[str, list[str], list[str]]]:
-        """Per group dimension the cell is not filtered by: (dimension, members without data, members not defined) in the
-        cell's period. Only member names this user may see; nothing when row rules limit the rows (a hidden row is not "none")."""
-        spec = next((m for m in self.cat.metrics if m.metric_id == cell.measure_id), None)
-        if spec is None or any(not pg.lets_every_row(self._row_filter(table)) for table in cell.tables):
-            return []
-        filters = tuple(mg.Filter(dimension, member) for dimension, member in cell.filters)
-        filtered = {dimension for dimension, _ in cell.filters}
-        found: list[tuple[str, list[str], list[str]]] = []
-        for dimension in self.cat.model.dimensions:
-            members = [member for key, member in self.s.members
-                       if key == dimension.id and self.e._clean(member) == member]  # noqa: SLF001
-            if not members or dimension.id in filtered:
-                continue
-            try:
-                self._dimension(dimension.id)
-            except ToolError:
-                continue
-            parts, built = self._run(spec, cell.period, filters, group_by=(dimension.id,))
-            if built.result_capped or built.row_limited:
-                continue
-            values = {str(row[dimension.id]): row.get(mg.VALUE_COLUMN) for row in parts if row.get(dimension.id) is not None}
-            empty: list[str] = []
-            undefined: list[str] = []
-            for member in members:
-                if values.get(member) is not None:
-                    continue  # a value, also 0, is not missing
-                state = self._state(spec, built, None, cell.period, (*filters, mg.Filter(dimension.id, member)))[0]
-                (undefined if state == NOT_DEFINED else empty).append(member)
-            if empty or undefined:
-                found.append((dimension.id, empty, undefined))
-        return found
-
-    def _newest(self, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...]) -> str:
-        """The newest day whose measure value is defined under these filters and rights."""
-        key = json.dumps([spec.metric_id, [(item.dimension, item.value) for item in filters]], ensure_ascii=False)
-        if key not in self.s.newest:
-            try:
-                self.s.newest[key] = self._latest_period(spec, filters, DAY).latest_day
-            except (BudgetSpent, DeadlineSpent):
-                self.s.newest[key] = ""
-            except ToolError as error:
-                if error.why != WHY_BAD_PERIOD:
-                    raise
-                self.s.newest[key] = ""
-        return self.s.newest[key]
+        """onecore O1: no own reading any more. Groups without data are told by the core's notes (partial groups, newest day),
+        which stand at every number of the answer."""
+        return []
 
     def _cell(self, ref: str, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...], period: Period, state: str, raw: Any,
-              built: mb.Built, shown: str = "", group: str = "") -> Cell:
+              certificate: str = "", shown: str = "", group: str = "") -> Cell:
         index = sum(1 for key in self.s.cells if key.startswith(f"{ref}.")) + 1
         cell = Cell(ref=f"{ref}.{index}", measure_id=spec.metric_id, label=self.e._clean(spec.name or spec.metric_id),  # noqa: SLF001
                     unit=spec.unit, filters=tuple((f.dimension, f.value) for f in filters), period=period, state=state, raw=raw,
-                    group=group, newest=period.latest_day or (self._newest(spec, filters) if not group else ""),
-                    certificate=str(built.certificate.get("certificate_id", "")), shown=shown,
-                    tables=tuple(_planned_tables(built.decision.plan)) if built.decision.plan else ())
+                    group=group, newest=period.latest_day, certificate=certificate, shown=shown, tables=self._tables(spec))
         self.s.cells[cell.ref] = cell
         return cell
 
     def _value_cell(self, ref: str, spec: mb.MetricSpec, period: Period, filters: tuple[mg.Filter, ...], group: str = "") -> Cell:
-        rows, built = self._run(spec, period, filters)
-        value = rows[0].get(mg.VALUE_COLUMN) if rows else None
-        state, raw, shown = self._state(spec, built, value, period, filters)
-        return self._cell(ref, spec, filters, period, state, raw, built, shown, group)
+        _out, claims, period, state = self._figures(spec, period, filters)
+        if state == NO_DATA:
+            return self._cell(ref, spec, filters, period, NO_DATA, None, group=group)
+        if len(claims) != 1:
+            raise ToolError(WHY_CANNOT_PLAN)  # no single released number (masked or none): never a figure
+        return self._cell(ref, spec, filters, period, VALUE, claims[0].raw_value, claims[0].plan_certificate_id, group=group)
 
     def _out(self, cells: Sequence[Cell], **extra: Any) -> dict[str, Any]:
         return {"cells": [c.for_model(self._settings) for c in cells], **extra}
@@ -826,17 +686,8 @@ class Toolbox:
         for metric in matching_metrics:
             if not self._visible(metric):
                 continue
-            try:
-                self._plan(metric, Period(self.s.today, self.s.today + _dt.timedelta(days=1), "day"), (),
-                           check_freshness=False)
-            except ToolError as error:
-                if error.why == WHY_UNKNOWN_MEASURE:
-                    continue
-                measures.append({"id": self.public_id("measure", metric.metric_id), "name": self.e._clean(metric.name), "unit": metric.unit,
-                                 "can_calculate": False})  # noqa: SLF001
-            else:
-                measures.append({"id": self.public_id("measure", metric.metric_id), "name": self.e._clean(metric.name), "unit": metric.unit,
-                                 "can_calculate": True})  # noqa: SLF001
+            measures.append({"id": self.public_id("measure", metric.metric_id), "name": self.e._clean(metric.name), "unit": metric.unit,
+                             "can_calculate": self.e.plannable(metric.metric_id, self.s.principal_id)})  # noqa: SLF001
         dimensions = [{"id": self.public_id("dimension", d.id), "words": [self.e._clean(w) for w in self.cat.dimension_aliases.get(d.id, ())
                                                 if self.e._clean(w) == w]}  # noqa: SLF001
                       for d in visible_dimensions if hit(d.id, *self.cat.dimension_aliases.get(d.id, ()))]
@@ -910,45 +761,34 @@ class Toolbox:
         if any(f.dimension == dimension.id for f in filters):
             raise ToolError(WHY_BREAKDOWN_DIMENSION_IS_FILTERED)
         period = self._period(args.get("period"), spec, filters)
-        total_rows, total_built = self._run(spec, period, filters)
-        parts, built = self._run(spec, period, filters, group_by=(dimension.id,))
-        again, _ = self._run(spec, period, filters)  # condition i: the total read again after the parts
-        if _value(total_rows) != _value(again):
-            total_rows = again
-            parts, built = self._run(spec, period, filters, group_by=(dimension.id,))
-            again, _ = self._run(spec, period, filters)
-            if _value(total_rows) != _value(again):
-                raise ToolError(WHY_DATA_CHANGED_WHILE_READING)
+        total = self._value_cell(ref, spec, period, filters)
+        out, claims, period, state = self._figures(spec, period, filters, group_by=(dimension.id,))
+        again = self._value_cell(ref, spec, period, filters)  # condition i: the total read again after the parts
+        if (total.state, total.raw) != (again.state, again.raw):
+            raise ToolError(WHY_DATA_CHANGED_WHILE_READING)
+        self.s.cells.pop(again.ref, None)
         cells: list[Cell] = []
         seen: set[str] = set()
-        for row in parts:
-            member = row.get(dimension.id)
-            if member is None:
-                continue  # an unassigned group is a gap: named by the total check below, never a member
-            member_filters = (*filters, mg.Filter(dimension.id, str(member)))
-            value = row.get(mg.VALUE_COLUMN)
-            state, raw, shown = self._state(spec, built, value, period, member_filters)
-            cells.append(self._cell(ref, spec, member_filters, period, state, raw, built, shown, group=ref))
-            seen.add(str(member))
+        for claim in claims:  # one released figure per group, from the core (group labels as the core shows them)
+            member = str(claim.label)
+            member_filters = (*filters, mg.Filter(dimension.id, member))
+            cells.append(self._cell(ref, spec, member_filters, period, VALUE, claim.raw_value, claim.plan_certificate_id, group=ref))
+            seen.add(member)
         synthesized_members = []
-        for dim_id, member in self.s.members:  # a visible member without rows is NO DATA, never 0 (condition a)
+        for dim_id, member in self.s.members:  # a visible member without a released figure is NO DATA, never 0 (condition a)
             if dim_id == dimension.id and member not in seen:
                 synthesized_members.append(member)
-                member_filters = (*filters, mg.Filter(dimension.id, member))
-                state, raw, shown = self._state(spec, built, None, period, member_filters)
-                cells.append(self._cell(ref, spec, member_filters, period, state, raw, built, shown, group=ref))
-        total_value = _value(total_rows)
-        state, raw, shown = self._state(spec, total_built, total_value, period, filters)
-        total = self._cell(ref, spec, filters, period, state, raw, total_built, shown)
-        self.s.result_complete[ref] = not (built.row_limited or total_built.row_limited or built.result_capped or
-                                           total_built.result_capped or synthesized_members or
+                cells.append(self._cell(ref, spec, (*filters, mg.Filter(dimension.id, member)), period, NO_DATA, None, group=ref))
+        limited = any(note.kind == "group_rows_limited" for note in out.answer_notes) or state != VALUE
+        row_limited = any(not pg.lets_every_row(self._row_filter(t)) for t in self._tables(spec))
+        self.s.result_complete[ref] = not (row_limited or limited or synthesized_members or
                                            any(cell.state != VALUE for cell in cells))
         self.s.result_groups[ref] = tuple(cell.ref for cell in cells)
-        self.s.result_group_totals[ref] = None if built.result_capped or total_built.result_capped else len(cells)
+        self.s.result_group_totals[ref] = None if limited else len(cells)
         notes = []
-        if _additive(total_built) and state == VALUE and all(c.state in (VALUE, NO_DATA) for c in cells):
+        if spec_additive(spec, self.cat.model) and total.state == VALUE and all(c.state in (VALUE, NO_DATA) for c in cells):
             summed = sum((as_decimal(c.raw) for c in cells if c.state == VALUE), Decimal(0))
-            if abs(summed - as_decimal(raw)) > self._settings.decimal_abs_tol:
+            if abs(summed - as_decimal(total.raw)) > self._settings.decimal_abs_tol:
                 notes.append(_message(MSG_GAP, measure=total.label))
         if notes:
             self.s.result_notes[ref] = ((*tuple(cell.ref for cell in cells), total.ref), notes[0])
@@ -1013,15 +853,18 @@ class Toolbox:
         return {"passages": [{"id": p.passage_id, "text": p.text} for p in found]}
 
 
-def _value(rows: Sequence[Mapping[str, Any]]) -> Any:
-    return rows[0].get(mg.VALUE_COLUMN) if rows else None
-
-
-def _additive(built: mb.Built) -> bool:
-    """Parts add up to the total only for plain sums and counts without a division (condition a)."""
-    aggregations = list(built.certificate.get("expected_aggregations", ()))
-    return bool(aggregations) and not built.certificate.get("divisions") and all(
-        a.split(":", 1)[0] in ("SUM", "COUNT") for a in aggregations)
+def spec_additive(spec: mb.MetricSpec, model: mg.Model) -> bool:
+    """Parts add up to the total only for plain sums and counts without a division (condition a); read from the measure's
+    formula (no plan, no query)."""
+    tree = sqlglot.parse_one(spec.formula)
+    if tree.find(exp.Div) is not None:
+        return False
+    aggregations = list(tree.find_all(exp.AggFunc))
+    if aggregations:
+        return all(isinstance(item, (exp.Sum, exp.Count)) for item in aggregations)
+    named = {column.name.casefold() for column in tree.find_all(exp.Column)}
+    measures = [m for m in model.measures if m.id.casefold() in named or m.column.casefold() in named]
+    return bool(measures) and all(m.additivity == "additive" for m in measures)
 
 
 class _Calls:
