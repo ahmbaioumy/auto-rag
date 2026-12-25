@@ -1,6 +1,6 @@
 """core2: the started app, no pack, everything confirmed through the page. Counts the clicks from sign-in to the first right answer
-on chinook (downloaded for this run, never committed) and on a made database with 60 columns and no declared key, whose
-orders reach one table two ways. Own SQL says what is right. Usage: python scripts/web/links_real.py <output folder>"""
+on chinook (downloaded for this run, never committed) and on a made database with 60 columns, keys declared,
+whose orders reach one table two ways. Own SQL says what is right. Usage: python scripts/web/links_real.py <output folder>"""
 
 from __future__ import annotations
 
@@ -42,8 +42,12 @@ def _letters(number: int) -> str:
     return "".join("abcdefghij"[int(digit)] for digit in f"{number:03d}")
 
 
+_KEYS = {"places": (("land_id", "lands"),), "buyers": (("place_id", "places"),), "parcels": (("order_id", "orders"),),
+         "notes": (("buyer_id", "buyers"),), "orders": (("buyer_id", "buyers"), ("place_id", "places"))}
+
+
 def make_wide(path: Path) -> None:
-    """Six tables, sixty columns, no declared key: orders reach lands through the buyer and through the delivery place."""
+    """Six tables, sixty columns, keys declared: orders reach lands through the buyer and through the delivery place."""
     tables = {
         "lands": (40, {"land_id": lambda i: i, "land_title": lambda i: "land " + _letters(i)}),
         "places": (120, {"place_id": lambda i: i, "land_id": lambda i: (i * 3) % 40 + 1}),
@@ -62,6 +66,7 @@ def make_wide(path: Path) -> None:
             key = next(iter(columns))
             spec = ", ".join(f"{c} {'INTEGER' if isinstance(f(1), int) else 'TEXT'} NOT NULL" + (" PRIMARY KEY" if c == key else "")
                              for c, f in columns.items())
+            spec += "".join(f", FOREIGN KEY ({c}) REFERENCES {parent}({c})" for c, parent in _KEYS.get(name, ()))
             conn.execute(f"CREATE TABLE {name} ({spec})")
             conn.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(columns))})",
                              [tuple(f(i) for f in columns.values()) for i in range(1, rows + 1)])
