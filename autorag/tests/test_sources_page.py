@@ -388,7 +388,7 @@ class SourcesControllerTests(unittest.TestCase):
             controller._configured_connections = lambda: [{"id": "sales", "dialect": "sqlite"}]
             controller._state = {"state": "running", "step": "publish", "previous_generation": 5, "started_by": "admin"}
             controller.list_tables = lambda _ident: []
-            result = SimpleNamespace(snapshot=SimpleNamespace(tables=[]), proof=SimpleNamespace(readable=[]))
+            result = SimpleNamespace(snapshot=SimpleNamespace(tables=[]), proof=SimpleNamespace(readable=[], bound=[]))
             with patch("autorag.ui.sources_pages.app_sources.knowledge_source", return_value=Mock()), \
                     patch("autorag.ui.sources_pages.kb.build_knowledge", return_value=result):
                 controller._run_build_locked()

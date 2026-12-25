@@ -511,6 +511,8 @@ def sign_in_on(page, url: str, user: str, password: str) -> None:
 
 def fill_connection(page, url: str, name: str, database: Path) -> None:
     page.goto(url + "/admin/sources")
+    if page.locator("a[href*='add=1']").count():  # a connection exists: the empty forms are behind "Add"
+        press(page, "a[href*='add=1']")
     press(page, "a[href*='kind=sqlite']")  # the type first, then only its form
     page.fill("#sqlite-name", name)
     page.fill("#sqlite-database", str(database))
