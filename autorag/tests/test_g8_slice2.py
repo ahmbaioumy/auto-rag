@@ -179,9 +179,9 @@ def test_all_real_schema_settings_render_with_readable_values_and_group_forms():
     parser = Dom()
     parser.feed(html)
     count = sum(1 for tag, attrs in parser.tags if tag == "section" and "data-setting-key" in attrs)
-    # 266 = the 248 of G8, minus knowledge.embedding_model_path (moved to retrieval.), plus the 19 settings that G4, G5, G6 and G9
-    # added (_ADDED_AFTER_G8). Each of them must render with its label, help text and default, checked below.
-    assert count == sum(len(entries) for entries in schema.values()) == 266
+    # 269 = the 248 of G8, minus knowledge.embedding_model_path (moved to retrieval.), plus the 19 settings that G4, G5, G6 and G9 and the 3 join safety settings of the links part
+    # added (_ADDED_AFTER_G8 lists the first 19). Each of them must render with its label, help text and default, checked below.
+    assert count == sum(len(entries) for entries in schema.values()) == 269
     for key in _ADDED_AFTER_G8:
         group, name = key.split(".")
         meta = schema[group][name]
