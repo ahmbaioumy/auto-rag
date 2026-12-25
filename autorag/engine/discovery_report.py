@@ -35,6 +35,7 @@ class ReportFiles:
     json_path: Path
     html_path: Path
     counts: dict[str, int]
+    outside_protected_folder: bool = False  # the files name every column, also hidden ones: the caller must say so
 
 
 def html_text(value: Any) -> str:
@@ -62,7 +63,11 @@ def _unfinished_route_search(e: JoinEdge) -> bool:
 def question_edges(edges: Sequence[JoinEdge], svc: ConfigService) -> list[JoinEdge]:
     """The relationships that need an answer from the owner (config `question_labels`, first label first)."""
     labels = [str(x) for x in _setting(svc, "question_labels")]
-    asked = [e for e in edges if e.trust_level in labels or _unfinished_route_search(e)]
+    asked = [
+        e for e in edges
+        if not (e.dropped and "not_asked_no_name_evidence" in e.corroboration_flags)
+        and (e.trust_level in labels or _unfinished_route_search(e))
+    ]
     return sorted(asked, key=lambda e: (labels.index(e.trust_level) if e.trust_level in labels else len(labels), e.from_table, e.to_table, e.rel_id))
 
 
@@ -93,7 +98,7 @@ class _Renderer:
         self.edges = sorted(
             (
                 e
-                for e in ev.edges
+                for e in ev.shown_edges()
                 if (e.from_schema, e.from_table) in self.visible and (e.to_schema, e.to_table) in self.visible
             ),
             key=lambda e: (order.index(e.trust_level) if e.trust_level in order else len(order), e.from_table, e.to_table, e.rel_id),
@@ -193,6 +198,8 @@ class _Renderer:
     def hidden_reason(self, c: ColumnInfo) -> str | None:
         if c.unreadable:
             return "unreadable"
+        if c.sensitive and c.sensitive_reason == "binary_value":
+            return "file"
         if c.sensitive:
             return "unchecked" if c.sensitive_reason in self.r("unchecked_reasons") else "sensitive"
         return None
@@ -322,11 +329,18 @@ class _Renderer:
             return _el("p", self.t("MSG-REP-REL-nothing"))
         return self.listed([(e.trust_level, self.relationship_item(e)) for e in self.edges])
 
+    def question_reasons(self, e: JoinEdge) -> list[str]:
+        """What the owner is asked for: the label's own action, and (R24) that the search stopped early, both when both are true."""
+        reasons = [e.trust_level] if e.trust_level in {str(x) for x in self.r("question_labels")} else []
+        if _unfinished_route_search(e):
+            reasons.append("route_search_stopped")
+        return reasons or [e.trust_level]
+
     def question_item(self, e: JoinEdge) -> str:
         body = (
             _el("div", _el("strong", self.edge_line(e)) + " " + _el("span", self.t(f"MSG-REP-LABEL-{e.trust_level}"), "tag"))
             + _el("div", html_text(e.status_text))
-            + _el("div", self.t("MSG-REP-Q-action-route_search_stopped" if _unfinished_route_search(e) and e.trust_level not in {str(x) for x in self.r("question_labels")} else f"MSG-REP-Q-action-{e.trust_level}"), "muted")
+            + "".join(_el("div", self.t(f"MSG-REP-Q-action-{reason}"), "muted") for reason in self.question_reasons(e))
         )
         return _el("li", body, f"q q-{e.trust_level}")
 
@@ -480,6 +494,12 @@ def write_versioned(
 # --------------------------------------------------------------------------------------------------
 # One run: scan, relationships, report, audit
 # --------------------------------------------------------------------------------------------------
+def protected_folder(svc: ConfigService) -> Path:
+    """The app's own data folder: under the user's application data (else the home folder)."""
+    base = os.environ.get(str(_setting(svc, "default_base_env")))
+    return (Path(base) if base else Path.home()).joinpath(*[str(p) for p in _setting(svc, "default_subfolder")])
+
+
 def _audit(
     store: AuditStore | None, svc: ConfigService, cfg: EngineConfig, dialect: str, kind: str, details: dict[str, Any]
 ) -> None:
@@ -549,4 +569,7 @@ def discover_and_report(
         "report_written",
         {"snapshot_file": json_path.name, "report_file": html_path.name, "version": version},
     )
-    return ReportFiles(version=version, json_path=json_path, html_path=html_path, counts=counts)
+    return ReportFiles(
+        version=version, json_path=json_path, html_path=html_path, counts=counts,
+        outside_protected_folder=not json_path.resolve().is_relative_to(protected_folder(svc).resolve()),
+    )
