@@ -761,7 +761,8 @@ class SecondRulingTests(unittest.TestCase):
             "sale": [(s, c, (100, 10)[i] if i < 2 else 0) for i, (s, c) in enumerate(zip(sparse, customers))],
             "zledger": list(zip(sparse, swapped))})
         world.link()
-        self.assertTrue(world.edge("sale", "customer").accepted)
+        # ruling R2 (PM, 25 Dec): identical unique value sets are asked, not live; the figure stays, the way over it is refused
+        self.assertFalse(world.edge("sale", "customer").accepted)
         model = world.model({"amount": ("sale", "amount")})
         self.assertTrue(world.ask(model, "SUM(amount)")[1])
         self.assertFalse(world.ask(model, "SUM(amount)", filters=(_NORTH,))[1])

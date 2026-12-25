@@ -277,7 +277,10 @@ def _expectations(spec: MetricSpec, model: mg.Model, request: mg.Request) -> dic
             predicates.append(_plain(mg.member_filter_predicate(exp.column(dimension.column), item)))
     return {
         "expected_aggregations": aggregations,
-        "measure_columns": sorted({m.column for m in measures.values()}),
+        # the columns whose aggregations must be exactly the expected ones: the company's measures and what this formula uses. A
+        # figure the Build made over a key column does not count, or the plan's own link checks over that key look like extras
+        "measure_columns": sorted({m.column for i, m in measures.items()
+                                   if not m.generated or i in _measure_columns_ids(check.ast, measures)}),
         "expected_predicates": sorted(set(predicates)),
         "expected_row_filters": sorted([table, _plain(predicate)] for table, predicate in request.row_filters),
         "formula_ok": bool(check.ok and check.ast is not None),
