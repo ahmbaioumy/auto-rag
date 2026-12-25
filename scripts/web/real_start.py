@@ -537,7 +537,7 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
 
     # 1 a changed row and a new column, then "Update now"
     old = sql(statement)[0][0]
-    change("ALTER TABLE shipment ADD COLUMN pallet_count INTEGER")
+    change("ALTER TABLE shipment ADD COLUMN pallet_count INTEGER", "UPDATE shipment SET pallet_count = shipment_id % 5 + 1")
     raise_units(1000)
     update_page()
     pictures(run, page, "90-update-normal")
@@ -548,6 +548,30 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
     pictures(run, page, "91-update-done")
     run.step("the data really changed", sql(statement)[0][0] != old)
     same("after Update now the new value is answered", "92-answer-after-update")
+
+    # 1b the new column waits under "Confirm data"; a question back ("Do you mean") and its click
+    body = update_page()
+    offered = text("UI-ADMIN-UPDATE-NEW-COLUMNS").format(count=1)
+    run.step("the update page says one new column waits", offered in body, body[:400])
+    if offered in body:
+        press(page, "#update-panel a[href='/admin/data']")
+        pictures(run, page, "92b-confirm-new-column")
+        run.step("Confirm data lists the new column", "pallet_count" in page.inner_text("body"))
+        press(page, "form[action='/admin/data/confirm'] button")
+        run.step("after the confirmation nothing new waits", offered not in update_page())
+        same("after the confirmation the number is answered")
+    ask(user, question.rstrip("?") + " excluding damaged?")
+    choices = user.locator("#answer article").last.locator(".choices button")
+    shown = user.locator("#answer article").last.inner_text()
+    pictures(run, user, "92c-do-you-mean")
+    run.step("an unclear question is asked back", "Do you mean" in shown and choices.count() > 0, shown[:300])
+    if choices.count():
+        with user.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=90000):
+            choices.first.click()
+        user.wait_for_timeout(1000)
+        shown = user.locator("#answer article").last.inner_text()
+        pictures(run, user, "92d-do-you-mean-answered")
+        run.step("the click gives the right number", shows(shown, sql(statement)[0][0]), shown[:300])
 
     # 2 the daily time, a minute ahead: nobody presses anything
     raise_units(500)
@@ -619,6 +643,14 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
     same("after a killed update no wrong number is shown", "99c-answer-after-killed-update")
     row = wait_row(press_update(), "99d-update-after-kill", 90)
     run.step("after a killed update the next update succeeds", succeeded(row), " | ".join(row))
+
+    # 6 a right taken away after all of this
+    set_right(page, url, _TAKEN, False)
+    got = ask(user, question)
+    pictures(run, user, "99e-right-taken-away")
+    run.step("a right taken away refuses after the updates",
+             got["status"] == 200 and bool(got["message_id"]) and not shows(got["all"], sql(statement)[0][0]), got["answer"][:200])
+    set_right(page, url, _TAKEN, True)
 
 
 # ---- the data source, set up on the administrator's page -----------------------------------------------------------------------
