@@ -42,6 +42,7 @@ from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
+from autorag.engine import value_store as vs
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
@@ -91,6 +92,7 @@ MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every 
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
+MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -103,7 +105,7 @@ _NOTE_IDS = {
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
-    mg.REASON_LINK_FOUND: MSG_FOUND_LINK,
+    mg.REASON_LINK_FOUND: MSG_FOUND_LINK, mg.REASON_USUAL_WAY: MSG_USUAL_WAY,
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
     "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
@@ -155,6 +157,7 @@ class Catalogue:
     dimension_values: tuple[str, ...] = ()  # known member names, so an unapplied filter in a question is noticed
     glossary_terms: tuple[str, ...] = ()  # pack glossary terms and their English synonyms: words the question may use
     hidden_names: tuple[str, ...] = ()
+    kept_paths: tuple[str, ...] = ()  # ACL paths of the columns the administrator keeps hidden
     members: tuple[tuple[str, str], ...] = ()  # (dimension id, member value): a member named in the question is that filter
     # the members ONE principal may see (row rule applied, hidden columns never read); when set it replaces `members`, per answer,
     # so a member list is never shared between users with different rights (answer_factory.list_members)
@@ -287,7 +290,9 @@ def _link_answer_notes(builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> list
             parent, _, count = parent.partition(":")
             if not arrow or child in private:
                 continue
-            if kind == mg.REASON_LINK_FOUND:
+            if kind == mg.REASON_USUAL_WAY:
+                out.append(AnswerNote(kind, (("start", child), ("way", parent)), MSG_USUAL_WAY))
+            elif kind == mg.REASON_LINK_FOUND:
                 out.append(AnswerNote(kind, (("link", f"{child} -> {parent}"),), MSG_FOUND_LINK))
             elif kind in (mg.REASON_WITHOUT_PARTNER, mg.REASON_WITHOUT_VALUE) and count:
                 out.append(AnswerNote(kind, (("n", int(count)), ("parent", parent)), MSG_ROWS_WITHOUT_PARENT))
@@ -318,6 +323,9 @@ def _fieldless_text(message_id: str) -> str:
         except Exception:
             return ""
     return "" if "{" in text else text
+
+
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 class _Stop(Exception):
@@ -501,6 +509,7 @@ class AnswerEngine:
         """`catalogue_for` (M1 wiring): the catalogue of one published generation; `catalogue` is then the empty fallback.
         `hidden_names_reader`: the hidden names in force now, read for every answer (B3; added to the catalogue's)."""
         self._hidden_reader = hidden_names_reader
+        self._member_verdicts: tuple[tuple[str, ...], dict[str, bool]] = ((), {})
         self._gate, self._cache, self._entry = gate, cache, entrypoint
         self._store, self._connector, self._egress, self._audit = store, connector, egress, audit
         self._tls = threading.local()  # the catalogue of the generation THIS answer runs on (answers may run in parallel)
@@ -553,7 +562,7 @@ class AnswerEngine:
         return replace(out, message=km.redact_hidden(out.message, hidden) if out.message else out.message,
                        admin_message=km.redact_hidden(out.admin_message, hidden) if out.admin_message else out.admin_message,
                        note_texts=tuple(km.redact_hidden(n, hidden) for n in out.note_texts),
-                       refused_words=tuple(self._clean(w) for w in out.refused_words))
+                       refused_words=tuple(map(self._cleaner(), out.refused_words)) if out.refused_words else ())
 
     def _clean(self, text: str) -> str:
         return self._cleaner()(text)
@@ -563,14 +572,33 @@ class AnswerEngine:
         with thousands of members take minutes)."""
         hidden = self._hidden()
         words = {w.casefold() for name in hidden for w in re.split(r"[\W_]+", str(name)) if w}
-        return lambda text: self._clean_with(text, hidden, words)
+        redact = pg.PolicyGate.redactor(hidden)
+        return lambda text: self._clean_with(text, words, redact)
 
-    def _clean_with(self, text: str, hidden: tuple[str, ...], words: set[str]) -> str:
+    def _member_check(self) -> Callable[[str], bool]:
+        """Whether a member value passes `_clean` unchanged. Remembered per value while the hidden names stay the same (the
+        verdict depends on nothing about the user), so thousands of values are not judged again for every question."""
+        hidden = self._hidden()
+        if self._member_verdicts[0] != hidden:
+            self._member_verdicts = (hidden, {})
+        verdicts = self._member_verdicts[1]
+        clean: list[Callable[[str], str]] = []
+
+        def unchanged(value: str) -> bool:
+            found = verdicts.get(value)
+            if found is None:
+                if not clean:
+                    clean.append(self._cleaner())
+                found = verdicts[value] = clean[0](value) == value
+            return found
+
+        return unchanged
+
+    def _clean_with(self, text: str, words: set[str], redact: Callable[[str], str]) -> str:
         """A word or name typed by the user, for a refusal text or the audit log: contact values masked, and the whole text replaced
         by the hidden label when it holds a hidden name or any word of one (over-hiding is accepted)."""
         masked = self._sensitive.mask_text(text)
-        if any(part.casefold() in words for part in re.split(r"[\W_]+", masked) if part) or (
-                hidden and pg.PolicyGate.redact_names(masked, hidden) != masked):
+        if any(part.casefold() in words for part in re.split(r"[\W_]+", masked) if part) or redact(masked) != masked:
             return get_message(_HIDDEN_LABEL)
         return masked
 
@@ -583,6 +611,7 @@ class AnswerEngine:
         questions back of this user are remembered (OWN-28)."""
 
         self._tls.call = None
+        vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
 
         def run(asked: str) -> tuple[Answer, _Call]:
             return self._once(asked, principal_id, period, filters, draft, default_period)
@@ -681,7 +710,8 @@ class AnswerEngine:
         return Answer(kind, message_id=MSG_NOTHING_FOUND, message=get_message(MSG_NOTHING_FOUND, suggestions=suggestions))
 
     def _visible_measure_names(self, principal_id: str, question: str) -> tuple[str, ...]:
-        return tuple(self._clean(s.name or s.metric_id) for s in self._visible_measures(principal_id, question))
+        specs = self._visible_measures(principal_id, question)
+        return tuple(map(self._cleaner(), [s.name or s.metric_id for s in specs])) if specs else ()
 
     def _visible_measures(self, principal_id: str, question: str) -> tuple[mb.MetricSpec, ...]:
         """Names only measures whose planned columns and at least one visible table row pass this principal's current rights."""
@@ -689,6 +719,7 @@ class AnswerEngine:
         visible: list[tuple[int, int, float, int, mb.MetricSpec]] = []
         checked_tables: dict[str, bool] = {}
         question_words = {word.casefold() for word in re.findall(r"[^\W_]+", question)}
+        clean: Callable[[str], str] | None = None  # the hidden names are read once for this list
         for position, spec in enumerate(cat.metrics):
             built = mb.build(spec, cat.model, declared=cat.parameters, overrides=cat.parameters, source_id=cat.source_id,
                              row_filter=lambda table: self._gate.row_filter(principal_id, f"{cat.source_id}/{table.replace('.', '/')}"))
@@ -710,7 +741,8 @@ class AnswerEngine:
             if not all(checked_tables.get(table, False) for table in tables):
                 continue
             raw_label = spec.name or spec.metric_id
-            label = self._clean(raw_label)
+            clean = clean or self._cleaner()
+            label = clean(raw_label)
             if label != raw_label:
                 continue
             aliases = (spec.name or spec.metric_id, *spec.aliases)
@@ -783,7 +815,7 @@ class AnswerEngine:
             self._measure_rights(first, question, principal_id, filters, call=call)  # n9 point 8: before the member read and any query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
-                    call.members = tuple(reader(principal_id))
+                    call.members = self._reachable(tuple(reader(principal_id)), first.metrics)
                 except mg.MemberListLimitExceeded:
                     raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
@@ -1104,7 +1136,7 @@ class AnswerEngine:
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
             period, default_period = found, False
         named, member_spans = self._members_in(question, kind, call, first)
-        call.group_by, group_spans = self._group_by_in(question)
+        call.group_by, group_spans = self._group_by_in(question, first.metrics)
         call.consumed = spans + member_spans + group_spans
         given = {f.dimension: f for f in filters}
         for dimension, value in named.items():
@@ -1127,7 +1159,37 @@ class AnswerEngine:
         return bool(re.search(rf"\b(?:{lang.alternatives(lang.months)})\b", phrase, re.IGNORECASE)
                     and re.search(r"(?<!\d)\d{1,2}(?!\d)", phrase))
 
-    def _group_by_in(self, question: str) -> tuple[tuple[str, ...], list[tuple[int, int]]]:
+    def _home(self, metric_ids: Sequence[str]) -> str | None:
+        """The one table whose columns the asked figures read, when the figures were made by the Build; None otherwise."""
+        cat = self._catalogue
+        measures = {m.id: m.table for m in cat.model.measures}
+        tables = {measures.get(name) for spec in cat.metrics if spec.metric_id in metric_ids
+                  for name in _IDENTIFIER.findall(spec.formula) if name in measures}
+        return next(iter(tables)) if len(tables) == 1 else None
+
+    def _hops(self, home: str) -> dict[str, int]:
+        """Tables reachable from `home` over accepted links (many to one), with the number of links."""
+        found, edge = {home: 0}, [home]
+        while edge:
+            table = edge.pop(0)
+            for link in self._catalogue.model.links:
+                if link.accepted and link.child_table == table and link.parent_table not in found:
+                    found[link.parent_table] = found[table] + 1
+                    edge.append(link.parent_table)
+        return found
+
+    def _reachable(self, members: Sequence[tuple[str, str]], metric_ids: Sequence[str]) -> tuple[tuple[str, str], ...]:
+        """A value held by several columns is read on the columns the figure can reach; the others are not a second reading.
+        A value only unreachable columns hold stays, so it is refused and never ignored."""
+        home = self._home(metric_ids)
+        if home is None:
+            return tuple(members)
+        hops = self._hops(home)
+        near = {d.id for d in self._catalogue.model.dimensions if d.table in hops}
+        reached = {value.strip().casefold() for dim, value in members if dim in near}
+        return tuple((dim, value) for dim, value in members if dim in near or value.strip().casefold() not in reached)
+
+    def _group_by_in(self, question: str, metric_ids: Sequence[str] = ()) -> tuple[tuple[str, ...], list[tuple[int, int]]]:
         """Recognise one listed dimension after a configured grouping word and return its consumed span."""
         lang = language.load()
         grouping_words = lang.alternatives(lang.grouping_words)
@@ -1143,6 +1205,13 @@ class AnswerEngine:
                         groups.append(dimension.id)
                         spans.append(match.span())
                     break
+        home = self._home(metric_ids) if len(groups) > 1 else None
+        if home is not None:  # one name, several columns: the one nearest to the figure's own table, when only one is nearest
+            hops = self._hops(home)
+            tables = {d.id: d.table for d in self._catalogue.model.dimensions}
+            ranked = sorted((hops[tables[g]], g, s) for g, s in zip(groups, spans) if tables[g] in hops)
+            if ranked and len({span for _, _, span in ranked}) == 1 and (len(ranked) == 1 or ranked[0][0] < ranked[1][0]):
+                return (ranked[0][1],), [ranked[0][2]]
         if len(groups) > 1:
             return (), []
         return tuple(groups), spans
@@ -1159,7 +1228,10 @@ class AnswerEngine:
         measure_spans = language.phrase_spans(question, measure_aliases)
         dimensions = lang.alternatives(self._dimension_words())
         candidates: dict[tuple[int, int], set[str]] = {}
+        lowered = question.lower()
         for dimension, value in call.members:
+            if not language.may_stand(value, question, lowered):
+                continue
             for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
                 start, end = match.span()
                 if any(start < b and a < end for a, b in measure_spans):
@@ -1181,6 +1253,8 @@ class AnswerEngine:
             if value:
                 canonical_members.setdefault((dimension, value.casefold()), (dimension, value))
         for dimension, value in sorted(canonical_members.values(), key=lambda pair: (-len(pair[1]), pair)):
+            if not language.may_stand(value, question, lowered):
+                continue
             for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
                 start, end = match.span()
                 if any(start < b and a < end for a, b in measure_spans):
@@ -1844,7 +1918,9 @@ class AnswerEngine:
         emptied or marked unusable are left out and counted (BL-G5-14); the count is audited, never their names."""
         left_out = [i for i in items if _unusable(i)]
         call.left_out = len(left_out)
-        usable = [i for i in items if not _unusable(i) and i.content.get("text") and i.content.get("resource")]
+        gone = set(self._catalogue.kept_paths)  # "Keep hidden": a saved text of such a column does not exist
+        usable = [i for i in items if not _unusable(i) and i.content.get("text") and i.content.get("resource")
+                  and str(i.content["resource"]) not in gone]
         allowed = set(self._gate.permitted(principal_id, [str(i.content["resource"]) for i in usable], surface=pg.Surface.INDEX))
         kept = [i for i in usable if i.content["resource"] in allowed]
         return [tr.Passage(i.item_id, str(i.content["resource"]), str(i.content["text"])) for i in kept], kept
@@ -1976,6 +2052,9 @@ class AnswerEngine:
                     record = {_ADMIN_KEY: _ADMIN_PATH, **dict(built.decision.details)}
                 message = self._incomplete_text(dict(built.decision.details)) if built.decision.message_id == mg.MSG_INCOMPLETE \
                     else built.decision.message
+                for other in cat.metrics:  # an internal figure id is never shown: its readable name stands for it
+                    message = message and message.replace(other.metric_id, other.name or other.metric_id) \
+                        if other.built_by_app else message
                 raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=message,
                                    admin_record=record))
             builds.append((spec, built))
@@ -2007,7 +2086,22 @@ class AnswerEngine:
         disappear)."""
         spans = list(call.consumed)
         spans += language.phrase_spans(question, route.identifiers, spans)
-        return language.unused_words(question, used=spans, documents=route.kind == ar.MIXED)
+        return language.unused_words(question, used=spans, names=self._store_phrases(), documents=route.kind == ar.MIXED)
+
+    def _store_phrases(self) -> tuple[str, ...]:
+        """Words that name the data store as a whole ("in the database", "from the <connection name> system"): they change no
+        number, as a whole phrase only. The connection name is the one the admin gave the database in use."""
+        openings = self._service.engine_setting("answer", "whole_store_openings")
+        nouns = tuple(self._service.engine_setting("answer", "whole_store_words"))
+        source = self._catalogue.source_id
+        names = {str(entry.get("name") or "").strip() for entry in (self._config.get("sources.sql_connections") or [])
+                 if source and source in (str(entry.get("id") or ""), str(entry.get("name") or ""))}
+        phrases = [f"{opening} {noun}" for opening in openings for noun in nouns]
+        for name in sorted(names - {""}):
+            phrases += [f"{opening} {name} {noun}" for opening in openings for noun in nouns]
+            if name.split()[-1].casefold() in {noun.casefold() for noun in nouns}:  # "Sales database"
+                phrases += [f"{opening} {name}" for opening in openings]
+        return tuple(phrases)
 
     def _refuse_unclear_combination(self, route: ar.Route, question: str, specs: Sequence[mb.MetricSpec],
                                     filters: tuple[mg.Filter, ...], call: _Call) -> None:

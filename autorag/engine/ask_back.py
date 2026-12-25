@@ -89,6 +89,7 @@ class _Vocabulary:
                                for alias in (*s.aliases, *s.shared_aliases, s.name or "")}
         self.members = ask._members(principal_id) if self.specs else ()  # noqa: SLF001 - nothing to read without a measure
         self.entries: list[_Entry] = []
+        self._seen: set[_Entry] = set()
         for spec in self.specs:
             for alias in (*spec.aliases, *spec.shared_aliases):
                 self._add(alias, "measure")
@@ -118,8 +119,9 @@ class _Vocabulary:
 
     def _add(self, text: str, kind: str) -> None:
         words = tuple(text.split())
-        if words and _Entry(words, kind) not in self.entries:
-            self.entries.append(_Entry(words, kind))
+        if words and (entry := _Entry(words, kind)) not in self._seen:
+            self._seen.add(entry)
+            self.entries.append(entry)
 
 
 def _one_edit(a: str, b: str) -> bool:
@@ -369,8 +371,8 @@ class AskBack:
             found = tuple((dim, value) for dim, value in cat.members
                           if dim in tables and pg.lets_every_row(e._gate.row_filter(  # noqa: SLF001
                               principal_id, f"{cat.source_id}/{tables[dim].replace('.', '/')}")))
-        clean = e._cleaner()  # noqa: SLF001
-        return tuple((dim, value) for dim, value in found if value.strip() and clean(value) == value)
+        unchanged = e._member_check()  # noqa: SLF001
+        return tuple((dim, value) for dim, value in found if value.strip() and unchanged(value))
 
     # ---- dry run: does the engine itself accept this question? --------------------------------------------------------------
 
@@ -449,6 +451,7 @@ class AskBack:
             spans += phrases
         except ae._Stop:  # noqa: SLF001
             return None
+        spans += language.phrase_spans(question, e._store_phrases(), spans)  # noqa: SLF001
         rest = language.unused_words(question, used=spans, also=lang.why_question_words if why else (),
                                      documents=route.kind == ar.MIXED)
         if rest.numbers or rest.signs:
@@ -483,8 +486,8 @@ class AskBack:
         aliases = [self._alias(s, vocabulary) for s in specs]
         if unknown or not specs or any(a is None for a in aliases):
             return None
-        ambiguous = {value.casefold() for dim, value in vocabulary.members
-                     if sum(1 for d, v in vocabulary.members if v.casefold() == value.casefold()) > 1}
+        times = collections.Counter(value.casefold() for _, value in vocabulary.members)
+        ambiguous = {folded for folded, count in times.items() if count > 1}
         text = ""
         for dim, value in filters:
             text += (get_message(_FOR_DIM, dimension=dim.replace("_", " "), value=value) if value.casefold() in ambiguous
@@ -566,7 +569,7 @@ class AskBack:
         if self._set("ask_back_obvious_typo") != _SAY_IT or len(fixes) != 1:
             return False
         fix = fixes[0]
-        meaning = {w.casefold() for w in self._set("ask_back_never_drop_words")} | {
+        meaning = {w.casefold() for w in self._set("ask_back_never_correct_words")} | {
             w.casefold() for w in self.engine._router.exclusion_words}  # noqa: SLF001
         if fix.typed.casefold() in meaning or fix.word.casefold() in meaning or not fix.one_edit or fix.kind == "member":
             return False
@@ -669,7 +672,7 @@ class AskBack:
         elif out.message_id == ae.MSG_BREAKDOWN:
             for dim in out.labels:
                 for d, value in vocabulary.members:
-                    if d == dim and re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
+                    if d == dim and language.may_stand(value, question, question.lower()) and re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
                         offer(re.sub(rf"(?<![\w-]){re.escape(value)}(?![\w-])", f"{dim.replace('_', ' ')} {value}", question,
                                      flags=re.IGNORECASE))
                         break
@@ -720,9 +723,6 @@ class AskBack:
             unread = re.search(rf"(?<![\w-])(?:{lang.alternatives(short)})(?![\w-])", plain, re.IGNORECASE)
         if unread is not None:
             return [], get_message(_UNREAD_PERIOD, words=e._clean(unread[0]))  # noqa: SLF001
-        words = {w.casefold() for w in _TOKEN.findall(question)}
-        if words & {w.casefold() for w in (*self._set("ask_back_never_drop_words"), *e._router.exclusion_words)}:  # noqa: SLF001
-            return [], ""
         call = ae._Call()  # noqa: SLF001
         call.members = vocabulary.members
         try:
@@ -741,7 +741,8 @@ class AskBack:
         for start, end in self._period_phrases(rest_text):
             if not any(a <= start and end <= b for a, b in read):  # "may 2026": never read as the whole year
                 return [], get_message(_UNREAD_PERIOD, words=e._clean(question[start:end]))  # noqa: SLF001
-        rest = language.unused_words(rest_text, used=read, names=self._set("ask_back_vague_phrases"),
+        rest = language.unused_words(rest_text, used=read,
+                                     names=(*self._set("ask_back_vague_phrases"), *e._store_phrases()),  # noqa: SLF001
                                      also=self._set("ask_back_vague_carrier_words"))
         if rest.numbers or rest.signs:
             typed = " ".join((*rest.numbers, *rest.signs))
@@ -793,8 +794,9 @@ class AskBack:
                     and not any(question[a:b].casefold() in text for text in buttons)]
         said = [get_message(_ASKED_FOR, words=e._clean(words)) for words in dict.fromkeys(missing)]  # noqa: SLF001
         dropped = [value for value in dict.fromkeys(v for _, v in vocabulary.members)
-                   if re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", blanked, re.IGNORECASE)
-                   and not all(value.casefold() in text for text in buttons)]
+                    if language.may_stand(value, blanked, blanked.lower())
+                    and re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", blanked, re.IGNORECASE)
+                    and not all(value.casefold() in text for text in buttons)]
         if dropped:
             shown = lang.show_words([e._clean(v) for v in dropped], lambda text: text)  # noqa: SLF001
             said.append(get_message(_NOT_APPLIED, words=shown))

@@ -129,6 +129,10 @@ class WordsOnForeignDatabases(unittest.TestCase):
 
     def _run(self, name: str) -> None:
         engine, database = self._engine(name)
+        if name == "chinook":  # the whole data named: the number comes back
+            out = engine.answer("How many customers are in the database?", "ann", conversation_id="store")
+            self.assertIsNone(out.message_id, out.message)
+            self.assertIn(59.0, _numbers(out.text), out.text)
 
         def own(sql: str | None) -> float | None:
             if sql is None:

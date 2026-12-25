@@ -14,6 +14,7 @@ from unittest import mock
 
 from autorag.engine import answer_model as am
 from autorag.engine import discovery
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_import as ki
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
@@ -102,6 +103,22 @@ class Rule2AutomaticLinkTests(unittest.TestCase):
         self.assertTrue(build.model.links[0].accepted)
         self.assertNotIn("parent_id", build.fingerprint)
         self.assertNotIn("parent.id", {d.id for d in build.model.dimensions})
+
+    def test_a_declared_key_is_used_when_only_its_name_is_hidden_elsewhere(self) -> None:
+        # another table hides a column of the same name: the columns stay out of everything, the declared key still joins
+        other = _table("staff", [_col("home_id", _INT, sensitive=True, sensitive_reason="too_few_values")])
+        parent = _table("home", [_col("home_id", _INT), _col("region")], pk=["home_id"])
+        child = _table("client", [_col("client_id", _INT), _col("home_id", _INT), _col("amount", _NUM)], pk=["client_id"])
+        edge = _edge("rel_shared_name", "client", ["home_id"], "home", ["home_id"],
+                     unique_parent_key=True, parent_key_origin="declared", orphan_rows=0, checked_rows=5)
+        build = _build([other, parent, child], [edge], pack=_PACK, shares={"R01": 1.0})
+        live = [link for link in build.model.links if link.accepted]
+        self.assertEqual([(link.child_table, link.parent_table, link.private) for link in live], [("client", "home", True)],
+                         build.admin_records)
+        self.assertEqual([d.id for d in build.model.dimensions if "home" in d.id and "id" in d.id], [])
+        kept = am.Confirmation(gm.Q_MEASURE, "client.home_id", gm.HIDDEN, table="client", column="home_id")
+        after = _build([other, parent, child], [edge], pack=_PACK, shares={"R01": 1.0}, confirmations=[kept])
+        self.assertEqual([link for link in after.model.links if link.accepted], [])  # kept hidden by the admin serves nothing
 
     def test_a_verified_single_column_link_to_a_proven_key_is_used(self) -> None:
         build = _build([_PARENT, _CHILD], [_LINK])

@@ -13,11 +13,14 @@ import io
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from urllib.parse import quote
+
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from autorag.engine.auth_session import AuthError
+from autorag.ui import columns_view, links_view
 from autorag.ui.csv_import import preview_users_csv
 from autorag.ui.server import _error_response, _escape, _post_is_same_origin, _request_form, _text, _ui_setting
 
@@ -132,6 +135,59 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
         _t(ctx, "UI-ADMIN-RIGHTS"), no_data, "".join(rights))
 
 
+def rights_notice(ctx: AdminContext) -> str:
+    """One sentence with a link while an active user (the administrator too) has no right on any table yet."""
+    if ctx.knowledge is None:
+        return ""
+    paths = [path for path, _label in ctx.knowledge.resources()]
+    if len(paths) < 2 or all(ctx.knowledge.may_see_any(user, paths) for user, active, _roles in ctx.auth.policy_snapshot()[1] if active):
+        return ""
+    return '<p class="notice">{} <a href="/admin/users">{}</a></p>'.format(_t(ctx, "UI-NO-TABLE-RIGHTS"), _t(ctx, "UI-ADMIN-USERS"))
+
+
+def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
+    """The Columns part: the notice of the last save, the rights sentence, then one choice per column."""
+    data = ctx.knowledge.columns(principal)
+    service = ctx.config
+    params = request.query_params
+    saved = ""
+    if params.get("all", "").isdigit():
+        saved = _t(ctx, "UI-COLUMNS-SAVED-ALL", count=params["all"])
+    for _table, entries in data["tables"]:  # only a subject the page lists is ever said back
+        for entry in entries:
+            proposal = entry["proposal"]
+            if params.get("saved") == proposal.subject and entry["choice"]:
+                types = frozenset(str(x).lower() for x in service.engine_setting("answer_model", "time_types"))
+                groups = frozenset(str(x).lower() for x in service.engine_setting("answer_model", "dimension_types"))
+                kind = columns_view.value_kind(entry["type"], types, groups)
+                saved = _t(ctx, "UI-COLUMNS-SAVED", name=proposal.name,
+                           choice=_text(service, columns_view.choice_key(entry["choice"], kind, proposal.kind)))
+    notice = '<p class="notice" role="status">{}</p>'.format(saved) if saved else ""
+    if data["pack_dropped"]:
+        notice += '<p class="notice">{}</p>'.format(_t(ctx, "UI-PACK-NOT-FITTING"))
+    return notice + rights_notice(ctx) + columns_view.columns_section(
+        data, lambda key, **values: _text(service, key, **values), _hidden("csrf_token", request.cookies.get("csrf", "")),
+        time_types=frozenset(str(x).lower() for x in service.engine_setting("answer_model", "time_types")),
+        group_types=frozenset(str(x).lower() for x in service.engine_setting("answer_model", "dimension_types")),
+        search_from=int(service.engine_setting("generated_measures", "search_from")), search=params.get("q", ""))
+
+
+def _links_body(ctx: AdminContext, request: Request) -> str:
+    notice = ""
+    if request.query_params.get("link") == "1":
+        notice = '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-LINKS-SAVED"))
+    return notice + links_view.links_section(ctx.knowledge.links(), lambda key, **values: _text(ctx.config, key, **values),
+                                             _hidden("csrf_token", request.cookies.get("csrf", "")))
+
+
+def _doubtful(ctx: AdminContext, request: Request, review: dict[str, Any]) -> str:
+    """Pack bindings without name, type and value evidence: each with its own button."""
+    return "".join('<p class="notice">{}</p>{}'.format(
+        _t(ctx, "UI-PACK-DOUBTFUL", field=name, place=place),
+        form(ctx, request, "/admin/data/binding", _hidden("fingerprint", review["fingerprint"]) + _hidden("field", name),
+             "UI-PACK-ACCEPT")) for name, place in review["doubtful"])
+
+
 def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     """The open source review in simple words: each column with what it is now and what is proposed, each proposed binding, and
     one button. Names and tags only, never a value (hidden entries are left out by AdminKnowledge.review)."""
@@ -142,17 +198,19 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
                         for number, path in enumerate(review["undecided"], 1))
     if undecided:  # not part of the button: these stay hidden from users and from the AI
         undecided = "<h2>{}</h2><p>{}</p><ul>{}</ul>".format(_t(ctx, "UI-ADMIN-DECIDE"), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
-    if not review["open"]:
-        return "<h1>{}</h1><p>{}</p>{}".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-NOTHING"), undecided)
+    listed = _links_body(ctx, request) + _columns_body(ctx, request, principal)
+    doubtful = _doubtful(ctx, request, review)
+    if not (review["open"] and (review["columns"] or review["bindings"])):
+        return "<h1>{}</h1><p>{}</p>{}{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-NOTHING"), undecided, doubtful, listed)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
     columns = "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>".format(
         _t(ctx, "UI-ADMIN-COLUMN"), _t(ctx, "UI-ADMIN-NOW"), _t(ctx, "UI-ADMIN-PROPOSED"), rows)
     bindings = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-BINDING", field=field, place=place)) for field, place in review["bindings"])
     button = form(ctx, request, "/admin/data/confirm", _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM")
-    return "<h1>{}</h1><p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}".format(
+    return "<h1>{}</h1><p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}".format(
         _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
-        bindings, button, undecided)
+        bindings, button, doubtful, undecided, listed)
 
 
 def _csv_users(ctx: AdminContext, text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
@@ -341,6 +399,66 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED", 409)
         ctx.auth.audit_admin_action(admin, "data_confirm", str(ctx.knowledge.source_id))
         return done(ctx, token, "/admin/data")
+
+    async def column_change(request: Request, change: Callable[[str, dict[str, str]], Any]) -> Response:
+        """One change of the Columns part: guard, the change, one audit row, then the page says what was saved."""
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        if ctx.knowledge is None:
+            return refused(ctx, request, token, "UI-ADMIN-NO-DATA", 409)
+        outcome, action, target, back = await run_in_threadpool(change, admin, data)
+        if outcome != "saved":
+            return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED" if outcome.startswith("MSG-") else outcome, 409)
+        target = target or str(ctx.knowledge.source_id)
+        ctx.auth.audit_admin_action(admin, action, target)
+        return done(ctx, token, back)
+
+    def one_column(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        subject, choice = data.get("subject", ""), data.get("choice", "")
+        outcome = ctx.knowledge.choose(subject, choice, by=admin, name=data.get("name", ""),
+                                       words=tuple(data.get("words", "").split(",")), time_column=data.get("time_column", ""))
+        return outcome, "column_" + choice, subject, "/admin/data?saved=" + quote(subject, safe="")
+
+    def all_recommended(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        found = ctx.knowledge.recommended(by=admin)
+        ok = isinstance(found, int)
+        return ("saved" if ok else found), "column_recommended", str(ctx.knowledge.source_id), "/admin/data?all={}".format(found)
+
+    def one_binding(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        outcome = ctx.knowledge.accept_binding(data.get("fingerprint", ""), data.get("field", ""))
+        return ("saved" if outcome == "confirmed" else outcome), "data_binding", data.get("field", ""), "/admin/data"
+
+    @app.post("/admin/data/column")
+    async def admin_data_column(request: Request) -> Response:
+        return await column_change(request, one_column)
+
+    @app.post("/admin/data/recommended")
+    async def admin_data_recommended(request: Request) -> Response:
+        return await column_change(request, all_recommended)
+
+    def one_link(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        reference, choice = data.get("reference", ""), data.get("choice", "")
+        outcome = ctx.knowledge.choose_link(reference, choice, data.get("generation", ""))
+        return outcome, "link_" + choice, reference, "/admin/data?link=1#links"
+
+    def one_way(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        subject = data.get("subject", "")
+        outcome = ctx.knowledge.choose_way(subject, data.get("choice", ""), data.get("generation", ""))
+        return outcome, "usual_way", subject, "/admin/data?link=1#links"
+
+    @app.post("/admin/data/link")
+    async def admin_data_link(request: Request) -> Response:
+        return await column_change(request, one_link)
+
+    @app.post("/admin/data/way")
+    async def admin_data_way(request: Request) -> Response:
+        return await column_change(request, one_way)
+
+    @app.post("/admin/data/binding")
+    async def admin_data_binding(request: Request) -> Response:
+        return await column_change(request, one_binding)
 
     from autorag.ui import update_pages
     update_pages.register(app, ctx)

@@ -67,6 +67,7 @@ CHECK_DUPLICATE, CHECK_UNMATCHED = "duplicate_key", "unmatched_rows"
 EMPTY_PREFIX = "__empty_link_rows_"
 CHECK_EMPTY = "empty_link_value"
 REASON_WITHOUT_VALUE, REASON_LINK_FOUND = "rows_without_value", "link_found"
+REASON_USUAL_WAY = "usual_way"
 REASON_WITHOUT_PARTNER = "rows_without_partner"
 REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
@@ -179,6 +180,7 @@ class Model:
     dimensions: tuple[Dimension, ...]
     links: tuple[Link, ...]
     time_units: tuple[str, ...] = ()  # finest first
+    usual_ways: tuple[tuple[str, str, str], ...] = ()  # (from table, to table, way_key) the admin chose
 
 
 @dataclass(frozen=True)
@@ -267,6 +269,39 @@ def _link_text(link: Link) -> str:
     if link.private:
         return f"{link.child_table} -> {link.parent_table}"
     return f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+
+
+def way_key(path: Sequence[Link]) -> str:
+    """One stretch of links as a digest: it is stored with the admin's choice, and a hidden column name is never written there."""
+    text = "|".join(f"{k.child_table}.{k.child_column}>{k.parent_table}.{k.parent_column}" for k in path)
+    return km.sha256_hex(text)
+
+
+def _stretch(path: Sequence[Link], source: str, target: str) -> str:
+    """The key of the part of `path` from table `source` to table `target`; "" when the path does not pass both in this order."""
+    starts = next((i for i, link in enumerate(path) if link.child_table == source), None)
+    if starts is None:
+        return ""
+    ends = next((i for i, link in enumerate(path) if i >= starts and link.parent_table == target), None)
+    return "" if ends is None else way_key(path[starts:ends + 1])
+
+
+def usual_way_questions(model: "Model") -> tuple[tuple[str, str, tuple[tuple[Link, ...], ...]], ...]:
+    """(from table, to table, the certain ways) wherever two ways share no table in between: the places where the admin can say
+    which one is meant. Every longer way through such a place follows the same choice."""
+    world = _World(model)
+    out = []
+    tables = sorted({link.child_table for link in model.links if link.accepted})
+    goals = sorted({link.parent_table for link in model.links if link.accepted})
+    for start in tables:
+        for goal in goals:
+            if start == goal:
+                continue
+            paths, _complete = world._up_paths(start, goal, every=True)  # noqa: SLF001
+            between = [{link.parent_table for link in path[:-1]} for path in paths]
+            if any(not between[i] & between[j] for i in range(len(paths)) for j in range(i + 1, len(paths))):
+                out.append((start, goal, tuple(tuple(path) for path in paths)))
+    return tuple(out)
 
 
 def _without_partner_note(link: Link) -> str:
@@ -446,6 +481,9 @@ class _World:
         self.down: dict[str, list[Link]] = {}
         self.step_limit = int(get_engine_setting("answer_model", "route_step_limit"))
         self.joined: dict[Link, None] = {}  # every link any part of the plan joins over
+        # the admin's usual way where two certain ways exist: (from table, to table, key of that stretch); unknown keys count for nothing
+        self.usual = tuple(model.usual_ways)
+        self.usual_taken: list[tuple[str, str, list[Link]]] = []
         for link in dict.fromkeys(model.links):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
@@ -484,7 +522,7 @@ class _World:
                     pending.append((nxt, [*path, link]))
         return None
 
-    def _up_paths(self, start: str, goal: str) -> tuple[list[list[Link]], bool]:
+    def _up_paths(self, start: str, goal: str, *, every: bool = False) -> tuple[list[list[Link]], bool]:
         """Accepted up-paths from `start` to `goal` (no table twice), stopping at the second: (paths, searched to the end). The search
         takes at most `answer_model.route_step_limit` steps; a search cut short proves nothing."""
         found: list[list[Link]] = []
@@ -492,7 +530,7 @@ class _World:
 
         def walk(here: str, path: list[Link], seen: frozenset[str]) -> None:
             for link in self.up.get(here, ()):
-                if len(found) > 1 or budget[0] <= 0:
+                if (len(found) > 1 and not every) or budget[0] <= 0:
                     return
                 if not link.accepted or link.parent_table in seen:
                     continue
@@ -503,7 +541,14 @@ class _World:
                     walk(link.parent_table, [*path, link], seen | {link.parent_table})
 
         walk(start, [], frozenset({start}))
-        return found, budget[0] > 0 or len(found) > 1
+        return found, budget[0] > 0 or (len(found) > 1 and not every)
+
+    def _by_usual_way(self, paths: list[list[Link]]) -> list[list[Link]]:
+        """The one path that follows every usual way the admin chose; anything else leaves all paths (the question stays open)."""
+        kept = paths
+        for source, target, key in self.usual:
+            kept = [path for path in kept if (_stretch(path, source, target) or key) == key]
+        return kept if len(kept) == 1 else paths
 
     def _unconfirmed_up_paths(self, start: str, goal: str, *, chance_ignored: bool) -> tuple[list[list[Link]], bool]:
         """Find bounded upward alternatives containing at least one link the admin has not confirmed. `chance_ignored`: every step
@@ -539,7 +584,11 @@ class _World:
         if self._walk(start, goal, self.up, accepted_only=False, forward=True) is None:
             downward = self._walk(start, goal, self.down, accepted_only=False, forward=False)
             return ("down" if downward is not None else "none"), []
-        paths, complete = self._up_paths(start, goal)
+        paths, complete = self._up_paths(start, goal, every=bool(self.usual))
+        if self.usual and complete and len(paths) > 1:
+            paths = self._by_usual_way(paths)
+            if len(paths) == 1:
+                self.usual_taken.append((start, goal, paths[0]))
         # the confirmed way of this request: upward, or (no upward one) the downward way the fan-out refusal names
         down = None if paths else self._walk(start, goal, self.down, accepted_only=True, forward=False)
         live = paths or ([down] if down else [])
@@ -1030,6 +1079,8 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
         select = _combine(request, lifted, blocks, plan_blocks, world.names, group_output_names)
     select, checks = _result_checks(world, request, blocks, check.ast, select)
     notes += tuple(_link_note(REASON_LINK_FOUND, k) for k in world.joined if k.found and not k.private)
+    notes += tuple(dict.fromkeys(f"{REASON_USUAL_WAY}:{start}->{', '.join(link.parent_table for link in path)}"
+                                 for start, _goal, path in world.usual_taken if all(link in world.joined for link in path)))
     return Decision(True, plan=_quote_reserved(select), columns=(*group_output_names, VALUE_COLUMN), notes=notes, checks=checks)
 
 

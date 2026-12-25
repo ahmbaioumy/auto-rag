@@ -61,6 +61,7 @@ class SqlConnectionItem(BaseModel):
     credential_id: Optional[StrictStr] = None
     tls_cafile: Optional[StrictStr] = None
     expected_hostname: Optional[StrictStr] = None
+    domain_pack: Optional[StrictStr] = None  # the industry pack the admin assigned to THIS database (none = no pack)
 
     @field_validator("server", "database")
     @classmethod

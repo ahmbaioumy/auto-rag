@@ -251,6 +251,13 @@ class PolicyGate:
             return text
         return km.redact_restricted(text, hidden_names, get_message(_HIDDEN_LABEL))
 
+    @staticmethod
+    def redactor(hidden_names: Collection[str]) -> Callable[[str], str]:
+        """`redact_names` for many texts under the same names."""
+        if not hidden_names:
+            return lambda text: text
+        return km.restricted_redactor(hidden_names, get_message(_HIDDEN_LABEL))
+
     def result_table(self, principal_id: str, table: str, rows: Sequence[Mapping[str, Any]],
                      *, hidden_names: Collection[str] = ()) -> list[dict[str, Any]]:
         """Rows as a code-rendered table may show them: unreadable columns dropped, customer data masked unless switched off,

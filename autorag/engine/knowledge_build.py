@@ -215,6 +215,9 @@ def _build_knowledge_locked(
             proposed = sr.proposed_columns(rows, snapshot, config_service)
             classes = sr.classes(store, generation, source.source_id, snapshot, proposed)  # proof and proposals see proposed tags
             proof, records = None, ()
+            if pack is not None and not am.pack_fits(pack, snapshot, float(
+                    config_service.engine_setting("generated_measures", "pack_min_fit"))):
+                pack = None  # the pack is about other data: nothing of it is proposed or proven here
             if pack is not None:
                 reader = source.connect(list(_plan_tables(snapshot, classes, imported.hidden_names)))
                 try:
@@ -227,6 +230,8 @@ def _build_knowledge_locked(
                 records = am.build_answer_model(items, snapshot, classes, pack, confirmations_from_items(items), config_service=config_service,
                                                 hidden_names=imported.hidden_names, proof=proof).admin_records
         review = sr.build_review(source.source_id, proposed, records)
+        if pack is not None:
+            review = sr.with_doubts(review, am.doubtful_bindings(pack, snapshot, review["bindings"]))
         files = {HIDDEN_NAMES_FILE: json.dumps(sorted(imported.hidden_names), ensure_ascii=False).encode("utf-8"),
                  sr.REVIEW_FILE: json.dumps({source.source_id: review}, sort_keys=True, ensure_ascii=False).encode("utf-8")}
         if proof is not None:
@@ -266,7 +271,21 @@ def production_coordinator(store: KnowledgeStore, config_service: ConfigService,
     pack, the prover that measures the binding proof again. Both arguments have no default, so no caller can forget them; None
     means "there is none", and a refresh then withdraws the bindings."""
     prover = refresh_prover(source, pack, store, config_service) if source is not None and pack is not None else None
-    return kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover)
+    preparer = value_preparer(source, config_service) if source is not None else None
+    return kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover, value_preparer=preparer)
+
+
+def value_preparer(source: KnowledgeSource, config_service: ConfigService) -> kref.ValuePreparer:
+    """run-speed: reads the word-search values of this source for the generation a publish is making; None for another source."""
+    def prepare(source_id: str, snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
+                hidden: Sequence[str] | frozenset[str]) -> dict[str, Any] | None:
+        if source_id != source.source_id:
+            return None
+        from autorag.engine import answer_factory as af  # late import: the answer side is not needed to import this module
+
+        return af.prepare_values(source.connect, snapshot, classes, hidden, config_service)
+
+    return prepare
 
 
 def refresh_prover(source: KnowledgeSource, pack: Mapping[str, Any], store: KnowledgeStore,
@@ -391,6 +410,8 @@ def offer_new_columns(store: KnowledgeStore, source_id: str, pack: Mapping[str, 
     listed = {p: kref.TAG_PUBLIC for p in new
                if p in proposed or (rows.get(p) or {}).get("tag") == kref.TAG_PUBLIC}
     bindings: dict[str, str] = {}
+    if pack is not None and not am.pack_fits(pack, snapshot, float(config_service.engine_setting("generated_measures", "pack_min_fit"))):
+        pack = None
     if pack is not None:
         classes = sr.classes(store, generation, source_id, snapshot, {**proposed, **listed})
         with store.reader_for(generation) as reader:
@@ -402,6 +423,8 @@ def offer_new_columns(store: KnowledgeStore, source_id: str, pack: Mapping[str, 
                   for t in snapshot.tables for c in t.columns if sr.path_of(t, c) in listed}
         bindings = {f: place for f, place in sr.build_review(source_id, {}, records)["bindings"].items() if place in places}
     merged = sr.merged_review(review, listed, bindings)
+    if pack is not None:
+        merged = sr.with_doubts(merged, am.doubtful_bindings(pack, snapshot, bindings))
     if merged["fingerprint"] == review.get("fingerprint"):
         return
     republish(store, generation, add_files={sr.REVIEW_FILE: json.dumps({source_id: merged}, sort_keys=True,

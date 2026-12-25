@@ -341,6 +341,16 @@ class AnotherTargetOfADecidedColumn(unittest.TestCase):
             self.assertEqual(am._still_open([sibling, other, link("track_id", "track_id", False)], live), expected)  # noqa: SLF001
 
 
+class AKeyDeclaredTwice(unittest.TestCase):
+    def test_primary_key_and_unique_on_the_same_column_do_not_stop_the_build(self) -> None:
+        world = _World(self)
+        with contextlib.closing(sqlite3.connect(world.db)) as conn:
+            conn.executescript("CREATE TABLE halls (hall_id INTEGER NOT NULL PRIMARY KEY, seats INTEGER, UNIQUE (hall_id));"
+                               "INSERT INTO halls VALUES (1, 10), (2, 20);")
+        world.build()
+        self.assertIsNotNone(world.model())
+
+
 class Types(unittest.TestCase):
     """G8: timestamp, datetimeoffset and SQLite's usual date names are dates (answer_model.time_types)."""
 
@@ -414,7 +424,7 @@ class OneClickNeverSumsUnitCosts(unittest.TestCase):
                 self.assertEqual((proposals[column].certainty, proposals[column].proposal), (gm.DOUBTFUL, ""))
         self.assertEqual(proposals["amount"].certainty, gm.CLEAR)
         self.assertEqual({s for s in gm.confirm_all_clear(world.store, world.model(), by="admin") if s.startswith("items.")},
-                         {"items.amount"})
+                         {"items.amount", "items.id"})  # the key too: "use" as a group or filter, never summed
 
     def test_money_next_to_a_currency_column_is_doubtful_and_says_why(self) -> None:
         world, _auth = _shaped(self, _cost_tables())

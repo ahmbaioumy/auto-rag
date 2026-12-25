@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from autorag.engine import app_sources, answer_model, discovery, knowledge_build as kb
 from autorag.engine.sql_connector import ReadOnlySqlConnector, SqliteCatalogReader
 from autorag.ui import sources_view
-from autorag.ui.admin_pages import AdminContext, done, guard, refused
+from autorag.ui.admin_pages import AdminContext, done, guard, refused, rights_notice
 from autorag.ui.server import _local_time, _text
 
 
@@ -277,6 +277,8 @@ class SourcesController:
         previous = next((item for item in connections if str(item.get("id") or "") == ident), None)
         if previous is not None and not values.get("id") and str(previous.get("name") or "").casefold() != name.casefold():
             raise SourceOperationError("UI-SOURCE-NAME-TAKEN")
+        if previous is not None and previous.get("domain_pack") and self.same_database(previous, entry):
+            entry["domain_pack"] = previous["domain_pack"]  # the pack stays with its database, never with another one
         connection_limit = int(self.svc.engine_setting("sources_admin", "connection_limit"))
         if previous is None and len(connections) >= connection_limit:
             raise SourceOperationError("UI-SOURCE-ONE-DATABASE")
@@ -329,6 +331,24 @@ class SourcesController:
         with self._lock:
             self._verified.pop(fingerprint, None)
         return entry
+
+    def assign_pack(self, ident: str, name: str) -> None:
+        """The admin assigns the industry pack named in the settings to one database, or takes it away ("")."""
+        cfg = self.svc.load()
+        if name and name != str(cfg.get("knowledge.active_domain_pack") or ""):
+            raise SourceOperationError("UI-SOURCE-CHANGE-REFUSED")
+        connections = self._configured_connections()
+        entry = next((item for item in connections if str(item.get("id") or "") == ident), None)
+        if entry is None:
+            raise SourceOperationError("UI-SOURCE-CHANGE-REFUSED")
+        entry.pop("domain_pack", None)
+        if name:
+            entry["domain_pack"] = name
+        self.svc.save({"sources": {"sql_connections": connections}})
+        if ident == str(connections[0].get("id") or "") and self.on_published:
+            self.on_published(app_sources.knowledge_source(self.svc.load(), self.svc, audit=self.audit, egress=self.egress,
+                                                           entry=entry, data_root=self.data_root,
+                                                           protected_roots=self.protected_roots))
 
     def remove_connection(self, ident: str) -> None:
         guard = self.store.coordination_lock() if self.store is not None else contextlib.nullcontext()
@@ -580,7 +600,8 @@ class SourcesController:
                         self._write_state()
 
                 result = kb.build_knowledge(source, store=self.store, config_service=self.svc, config=cfg,
-                                            audit_store=self.audit, pack=self.pack, progress=progress)
+                                            audit_store=self.audit, progress=progress,
+                                            pack=app_sources.assigned_pack(self.svc.load(), self.svc, self.pack) or None)
                 last_source = source
                 completed_connections += 1
                 table_count += len(result.snapshot.tables)
@@ -689,6 +710,8 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         for row in connections:  # this computer's local date and time, as everywhere in the pages
             for key in ("last_reading", "last_tested"):
                 row[key] = _local_time(ctx.config, row[key])
+        state["pack_name"] = str(cfg.get("knowledge.active_domain_pack") or "")
+        state["notice"] = rights_notice(ctx)
         html = sources_view.build_page(
             connections, preview["tables"], preview["selected"], state,
             lambda key, **values: _text(ctx.config, key, **values), request.cookies.get("csrf", ""),
@@ -779,6 +802,19 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_choice_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_tables", str(data.get("id") or ""))
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/pack")
+    async def sources_pack(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        try:
+            await run_in_threadpool(controller.assign_pack, data.get("id", ""), data.get("pack", ""))
+        except Exception as exc:
+            return failure(request, token, admin, "source_pack_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_pack", str(data.get("id") or ""))
         return done(ctx, token, "/admin/sources")
 
     @app.post("/admin/sources/build")

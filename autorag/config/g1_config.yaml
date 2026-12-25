@@ -512,12 +512,19 @@ answer:
   ask_back_typo_min_letters: 4
   # Plain name: "Letters a one-word name's mistyped word needs to be answered at once". Default 5, recommended 5, range 4-12.
   ask_back_typo_min_letters_single_word: 5
-  # Plain name: "Words that are never left out of a question". They change what is calculated or meant: a suggestion without them
-  # is never offered, and they are never corrected. Editable list.
-  ask_back_never_drop_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean", "median",
-    "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast", "predict", "trend",
-    "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more", "less", "over", "under",
-    "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+  # Topic: answers. Plain name: "Words never read as a typing mistake". Default and recommended: this list. Range: any words.
+  # A word of this list is never changed into a similar name without asking. Editable list.
+  ask_back_never_correct_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean",
+    "median", "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast",
+    "predict", "trend", "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more",
+    "less", "over", "under", "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+  # Topic: answers. Plain name: "Words for the data as a whole". Default and recommended: database, data, system. Range: nouns
+  # that mean the whole connected database. After one of the openings below (with or without the connection name) they change
+  # no number. Editable list.
+  whole_store_words: ["database", "data", "system"]
+  # Topic: answers. Plain name: "Openings before the words for the data as a whole". Default and recommended: in the, of the,
+  # from the. Range: short openings. Editable list.
+  whole_store_openings: ["in the", "of the", "from the"]
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
@@ -1027,8 +1034,40 @@ generated_measures:
     recommended: [status, state, stage]
     range: "words"
     topic: measures
+  confirm_groups:
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: measures
+  search_from:
+    default: 30
+    recommended: 30
+    range: [1, 100000]
+    topic: measures
+  pack_min_fit:
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: measures
   audit_rule_id:
     default: CORE-MEA-01
     recommended: CORE-MEA-01
     range: "rule id"
     topic: measures
+
+value_store:
+  # run-speed. The values of the text columns are read once at Build and at each update; a question searches that copy.
+  # Topic: answers. Plain name: "Most different values of one column kept for word search". Default 50000, recommended 50000,
+  # range 100-1000000. A column with more is not kept; its words are looked up in the source when asked.
+  max_values_per_column: 50000
+  # Topic: answers. Plain name: "Most values kept for word search, all columns together". Default 500000, recommended 500000,
+  # range 1000-5000000. Columns past this are looked up in the source when asked.
+  max_values_total: 500000
+  # Topic: answers. Plain name: "Longest name looked up in the source, in words". Default 6, recommended 6, range 1-12.
+  lookup_max_words: 6
+  # Topic: answers. Plain name: "Most word groups of one question looked up in the source". Default 40, recommended 40,
+  # range 1-200. Longer groups are looked up first.
+  lookup_max_phrases: 40
+  # Topic: answers. Plain name: "Most columns searched in the source for a new word". Default 100, recommended 100,
+  # range 0-500. 0 = only the kept copy is searched.
+  lookup_max_columns: 100

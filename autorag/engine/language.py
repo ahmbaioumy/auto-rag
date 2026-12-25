@@ -205,12 +205,20 @@ def load(path: str | None = None) -> Language:
     return parse(service._read_yaml_dict(target, "language"))
 
 
+def may_stand(phrase: str, text: str, lowered: str) -> bool:
+    """False only when `phrase` can certainly not be found in `text` in any letter case (`lowered` = text.lower()), so that no
+    pattern is built for it: with thousands of member values the patterns alone took minutes. Decided for plain ASCII only."""
+    return not (phrase.isascii() and text.isascii()) or phrase.lower() in lowered
+
+
 def phrase_spans(text: str, phrases: Collection[str], taken: Sequence[Span] = ()) -> list[Span]:
     """Where the known phrases stand in `text`, by position: longest phrase first, whole words, any letter case, each occurrence once
     and never inside a span already taken (`taken`, or a longer phrase). Nothing is erased by text: two occurrences are two spans."""
     found: list[Span] = []
     busy = list(taken)
-    for phrase in sorted({p.strip() for p in phrases if p and p.strip()}, key=lambda p: (-len(p), p)):
+    lowered = text.lower()
+    for phrase in sorted({p.strip() for p in phrases if p and p.strip() and may_stand(p.strip(), text, lowered)},
+                         key=lambda p: (-len(p), p)):
         for match in re.finditer(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", text, re.IGNORECASE):
             start, end = match.span()
             if any(start < b and a < end for a, b in busy):

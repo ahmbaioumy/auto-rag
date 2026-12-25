@@ -36,8 +36,16 @@ _IDENT_STRIP = '[]"`'
 # --------------------------------------------------------------------------------------------------
 # Snapshot models
 # --------------------------------------------------------------------------------------------------
+def _not_text(value: Any) -> bool:
+    """A picture or file: binary content, or text holding a NUL character. Never sampled and never stored."""
+    return isinstance(value, (bytes, bytearray, memoryview)) or (isinstance(value, str) and "\x00" in value)
+
+
 def _finite(value: Any) -> Any:
-    """A non-finite float cannot survive JSON, so it is stored as its text (inf, -inf, nan) before anything is hashed."""
+    """A non-finite float cannot survive JSON, so it is stored as its text (inf, -inf, nan) before anything is hashed.
+    Binary content that got this far is dropped: it cannot be hashed either and is never stored."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return None
     return str(value) if isinstance(value, float) and not math.isfinite(value) else value
 
 
@@ -626,15 +634,20 @@ class _Scanner:
             c.not_comparable = not self._comparable(c.type_name) or self._binary_type(c.type_name)
         aggregate: dict[str, Any] | None = None
         while readable:
-            infer = [(i, c) for i, c in enumerate(readable) if self._needs_type_inference(c.type_name)]
+            infer = [(i, c) for i, c in enumerate(readable)
+                     if self._needs_type_inference(c.type_name) and not self._binary_type(c.type_name)]
             parts = "".join(
                 f", COUNT({self._q(c.name)}) AS c{i}"
                 + ("" if by_name[c.name] or c.not_comparable else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
                 for i, c in enumerate(readable)
             )
-            for i, c in infer:
-                for family in ("integer", "number", "date", "text"):
-                    parts += f", SUM(CASE WHEN {self._type_predicate(c.name, family)} THEN 1 ELSE 0 END) AS type_{family}_{i}"
+            counted: list[tuple[str, str]] = []  # (kind_column, test): how many rows pass it
+            if self.dialect == "sqlite":  # any column can hold any value here, so the values themselves are counted too
+                counted = [(f"blob_{i}", f"typeof({self._q(c.name)}) = 'blob'") for i, c in enumerate(readable)]
+            counted += [(f"{family}_{i}", self._type_predicate(c.name, family))
+                        for i, c in infer for family in ("integer", "number", "date", "text")]
+            for alias, test in counted:
+                parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
             try:
                 aggregate = self._run(conn, f"SELECT COUNT(*) AS n{parts} FROM {source}")[0]
@@ -687,7 +700,7 @@ class _Scanner:
         for i, c in enumerate(readable):
             filled = int(aggregate[f"c{i}"])
             c.fill_rate = (filled / total) if total else 0.0
-            if self._binary_type(c.type_name):
+            if self._binary_type(c.type_name) or int(aggregate.get(f"type_blob_{i}") or 0):
                 c.sensitive, c.sensitive_reason, c.checked = True, "binary_value", True
                 self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
             elif 0 < filled < min_rows:
@@ -775,17 +788,13 @@ class _Scanner:
         except Exception as exc:
             failed = type(exc).__name__
         if failed is not None:
-            for _, c in candidates:
-                c.sensitive, c.sensitive_reason = True, "value_check_failed"
-            self.spot("value_check_failed", schema=t.schema_name, table=t.name, error_type=failed)
-            return
+            rows = []  # one column that cannot be read must not hide the others: each is read on its own below
         min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
         for pos, (i, c) in enumerate(candidates):
             sample = [r[c.name] for r in rows if r.get(c.name) is not None]
             filled = int(aggregate[f"c{i}"])
-            if any(isinstance(value, (bytes, bytearray, memoryview)) for value in sample):
-                c.sensitive, c.sensitive_reason, c.checked, c.distinct_count = True, "binary_value", True, None
-                self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+            if any(_not_text(value) for value in sample):
+                self._unusable(t, c)
                 continue
             if len(sample) < min(filled, value_rows):
                 try:
@@ -797,8 +806,14 @@ class _Scanner:
                 except EgressBlockedError:
                     raise
                 except Exception as exc:
-                    c.sensitive, c.sensitive_reason = True, "value_check_failed"
-                    self.spot("value_check_failed", schema=t.schema_name, table=t.name, error_type=type(exc).__name__)
+                    if self._not_decodable(exc):
+                        self._unusable(t, c)
+                    else:
+                        c.sensitive, c.sensitive_reason = True, "value_check_failed"
+                        self.spot("value_check_failed", schema=t.schema_name, table=t.name, column=c.name, error_type=type(exc).__name__)
+                    continue
+                if any(_not_text(value) for value in sample):
+                    self._unusable(t, c)
                     continue
                 if len(sample) < min_rows:
                     c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
@@ -812,6 +827,15 @@ class _Scanner:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)
             else:
                 c.distinct_count = self._distinct(aggregate, i)
+
+    def _unusable(self, t: TableInfo, c: ColumnInfo) -> None:
+        """This one column holds a picture, a file or unreadable text: hidden from every later step, the others stay."""
+        c.sensitive, c.sensitive_reason, c.checked, c.distinct_count = True, "binary_value", True, None
+        c.min_value = c.max_value = None
+        self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+
+    def _not_decodable(self, exc: Exception) -> bool:
+        return self.dialect == "sqlite" and "decode" in str(exc).lower()
 
     @staticmethod
     def _distinct(aggregate: dict[str, Any], i: int) -> int | None:
@@ -925,15 +949,31 @@ class _Scanner:
         ]
         if not eligible:
             return
-        parts = ", ".join(f"MIN({self._q(c.name)}) AS lo{i}, MAX({self._q(c.name)}) AS hi{i}" for i, c in eligible)
+        def read(wanted: list[tuple[int, ColumnInfo]]) -> dict[str, Any]:
+            parts = ", ".join(f"MIN({self._q(c.name)}) AS lo{i}, MAX({self._q(c.name)}) AS hi{i}" for i, c in wanted)
+            return self._run(conn, f"SELECT {parts} FROM {ref}")[0]
+
         try:
-            row = self._run(conn, f"SELECT {parts} FROM {ref}")[0]
+            row = read(eligible)
         except (_BudgetExhausted, EgressBlockedError):
             raise
         except Exception:
-            self.spot("profile_failed", schema=t.schema_name, table=t.name)
-            return
+            row = {}
+            for i, c in list(eligible):
+                try:
+                    row.update(read([(i, c)]))
+                except (_BudgetExhausted, EgressBlockedError):
+                    raise
+                except Exception as exc:
+                    eligible.remove((i, c))
+                    if self._not_decodable(exc):
+                        self._unusable(t, c)
+                    else:
+                        self.spot("profile_failed", schema=t.schema_name, table=t.name, column=c.name)
         for i, c in eligible:
+            if _not_text(row.get(f"lo{i}")) or _not_text(row.get(f"hi{i}")):
+                self._unusable(t, c)
+                continue
             # S8-M1: the privacy check only saw a sample, so the lowest/highest value of the whole table is checked again here,
             # once at the source. The snapshot (JSON) and the HTML report both read this masked value.
             c.min_value, c.max_value = self._mask_sample(row.get(f"lo{i}")), self._mask_sample(row.get(f"hi{i}"))
@@ -955,36 +995,53 @@ class _Scanner:
             return
         ref = self._ref(t.schema_name, t.name)
         order = ", ".join(self._q(c) for c in t.primary_key)
-        cols = ", ".join(self._q(c.name) for c in shown)
-        failed: str | None = None
-        rows: list[dict[str, Any]] = []
+        top = int(self.cfg.get("auto_build.sample_rows_shown"))
+
+        def read(wanted: list[ColumnInfo]) -> list[dict[str, Any]]:
+            cols = ", ".join(self._q(c.name) for c in wanted)
+            return self._run(conn, self._top(top, f"FROM {ref} ORDER BY {order}", cols))
+
         try:
-            rows = self._run(conn, self._top(int(self.cfg.get("auto_build.sample_rows_shown")), f"FROM {ref} ORDER BY {order}", cols))
+            rows = read(shown)
         except (_BudgetExhausted, EgressBlockedError):
             raise
         except Exception as exc:
             failed = type(exc).__name__
-        if failed is not None:
-            self.spot("sample_failed", schema=t.schema_name, table=t.name, error_type=failed)
-            return
+            good: list[ColumnInfo] = []
+            for c in shown:
+                try:
+                    read([c])
+                    good.append(c)
+                except (_BudgetExhausted, EgressBlockedError):
+                    raise
+                except Exception as one:
+                    if self._not_decodable(one):
+                        self._unusable(t, c)
+            rows = []
+            if good and len(good) < len(shown):
+                shown = good
+                try:
+                    rows = read(shown)
+                    failed = ""
+                except (_BudgetExhausted, EgressBlockedError):
+                    raise
+                except Exception as again:
+                    failed = type(again).__name__
+            if failed:
+                self.spot("sample_failed", schema=t.schema_name, table=t.name, error_type=failed)
+                return
+        for c in [c for c in shown if any(_not_text(r.get(c.name)) for r in rows)]:
+            self._unusable(t, c)
+            shown = [other for other in shown if other is not c]
         for r in rows:
-            sample = {
-                    c.name: (
-                        self.policy.mask_value(_finite(r.get(c.name)), whole=True)
-                        if self.mask_on and (t.schema_name, t.name, c.name) in exempt
-                        else self._mask_sample(r.get(c.name))
-                    )
-                    for c in shown
-                }
-            binary = {name for name, value in sample.items() if isinstance(value, (bytes, bytearray, memoryview))}
-            for name in binary:
-                col = next((candidate for candidate in t.columns if candidate.name == name), None)
-                if col is not None:
-                    col.sensitive, col.sensitive_reason, col.distinct_count = True, "binary_value", None
-                sample.pop(name, None)
-            t.samples.append(sample)
-        for name in sorted({c.name for c in t.columns if c.sensitive_reason == "binary_value"}):
-            self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=name)
+            t.samples.append({
+                c.name: (
+                    self.policy.mask_value(_finite(r.get(c.name)), whole=True)
+                    if self.mask_on and (t.schema_name, t.name, c.name) in exempt
+                    else self._mask_sample(r.get(c.name))
+                )
+                for c in shown
+            })
 
     # ---- run ----------------------------------------------------------------------------------
     def run(self) -> Snapshot:
@@ -1019,6 +1076,12 @@ class _Scanner:
         self.hide_unchecked(tables)
         self._flags(tables, raw)
         self.snap.tables, self.snap.queries_used = tables, self.budget.used
+        once: set[tuple[str, str | None, str | None, str | None]] = set()
+        self.spots = [
+            spot for spot in self.spots
+            if spot.reason_id != "binary_value_not_usable"
+            or not ((key := (spot.reason_id, spot.schema_name, spot.table, spot.column)) in once or once.add(key))
+        ]
         self.snap.blind_spots = self.spots
         self.snap.foreign_keys = [
             f for f in raw.fks if not self.is_hidden(f.schema_name, f.table) and not self.is_hidden(f.ref_schema, f.ref_table)
