@@ -993,7 +993,10 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
         measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
         period=_readable_days(config, str(item.get("period", ""))), filters=item.get("filters", ""), read_at=_local_time(config, str(item.get("read_at", "")))))) for item in lines)
+    notes = "".join("<li>{}</li>".format(_escape(str(note))) for note in _answer_value(answer, "note_texts", ()) or ())
     inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
+    if inner and notes:  # "I read ... as ..." belongs to how the number was got (askback3)
+        inner += "<ul>{}</ul>".format(notes)
     inner = _day_html(answer) + inner if inner else inner
     if inner:
         card += '<details><summary>{}</summary>{}</details>'.format(t("UI-WHY"), inner)

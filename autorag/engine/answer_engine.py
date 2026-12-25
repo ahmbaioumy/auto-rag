@@ -54,6 +54,7 @@ MSG_NOTHING_FOUND = "MSG-SEM-31"
 MSG_MEASURE_SUGGESTIONS = "MSG-SEM-30"
 MSG_TODAY_EMPTY = "MSG-SEM-29"  # no data today; the note beside it names the latest day
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
+MSG_SHARED_NAME = "MSG-SEM-94"  # {name}: two or more figures the user may see carry the name the question uses
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
 # texts in ui/strings.proposal.yaml (40-44; 32-36 are reserved for the number repairs)
@@ -633,9 +634,12 @@ class AnswerEngine:
         return Answer(kind, message_id=MSG_NOTHING_FOUND, message=get_message(MSG_NOTHING_FOUND, suggestions=suggestions))
 
     def _visible_measure_names(self, principal_id: str, question: str) -> tuple[str, ...]:
+        return tuple(self._clean(s.name or s.metric_id) for s in self._visible_measures(principal_id, question))
+
+    def _visible_measures(self, principal_id: str, question: str) -> tuple[mb.MetricSpec, ...]:
         """Names only measures whose planned columns and at least one visible table row pass this principal's current rights."""
         cat = self._catalogue
-        visible: list[tuple[int, float, int, str]] = []
+        visible: list[tuple[int, float, int, mb.MetricSpec]] = []
         checked_tables: dict[str, bool] = {}
         question_words = {word.casefold() for word in re.findall(r"[^\W_]+", question)}
         for position, spec in enumerate(cat.metrics):
@@ -669,8 +673,8 @@ class AnswerEngine:
                               for question_word in question_words
                               for alias in aliases
                               for alias_word in re.findall(r"[^\W_]+", alias)), default=0.0)
-            visible.append((-overlap, -similarity, position, label))
-        return tuple(item[3] for item in sorted(visible))
+            visible.append((-overlap, -similarity, position, spec))
+        return tuple(item[3] for item in sorted(visible, key=lambda item: item[:3]))
 
     @staticmethod
     def _worded(out: Answer) -> Answer:
@@ -718,6 +722,8 @@ class AnswerEngine:
         first = self._route(question, ())  # language and parameter refusals need no read at all
         if self._definition_request(question, first):
             first = self._definition_text_route(question, ())
+        else:
+            self._shared_name_check(first, question, principal_id)
         second_name = self._unassigned_second_measure(question, first)
         if second_name:
             cleaned = self._clean(second_name)
@@ -967,6 +973,49 @@ class AnswerEngine:
         return next((alias for alias in second.aliases if re.search(
             rf"(?<![\w-])(?:{references})\s+(?:(?:{articles})\s+)?{re.escape(alias)}(?![\w-])", question, re.IGNORECASE
         )), None)
+
+    # ---- one name, several figures --------------------------------------------------------------------------------------
+
+    def _shared_spans(self, question: str) -> list[tuple[int, int, tuple[mb.MetricSpec, ...]]]:
+        """Where the question uses a name that two or more loaded measures carry: (start, end, the carriers). Longest name
+        first, like the router, so a longer name of one measure wins over a shared name inside it."""
+        carriers: dict[str, list[mb.MetricSpec]] = {}
+        for spec in self._catalogue.metrics:
+            for name in {n.casefold() for n in (spec.name, *spec.aliases, *spec.shared_aliases) if n}:
+                carriers.setdefault(name, []).append(spec)
+        taken: list[tuple[int, int]] = []
+        found: list[tuple[int, int, tuple[mb.MetricSpec, ...]]] = []
+        for name in sorted(carriers, key=lambda n: (-len(n), n)):
+            for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", question, re.IGNORECASE):
+                start, end = match.span()
+                if any(start < b and a < end for a, b in taken):
+                    continue
+                taken.append((start, end))
+                if len(carriers[name]) > 1:
+                    found.append((start, end, tuple(carriers[name])))
+        return sorted(found, key=lambda item: item[:2])
+
+    def _rights_paths(self, spec: mb.MetricSpec, principal_id: str) -> tuple[str, ...]:
+        """The tables and columns of a measure this user has the right to read; () otherwise. No data is read."""
+        cat = self._catalogue
+        found = mb.dependencies(spec, cat.model, parameters=cat.parameters)
+        paths = tuple(mb.dependency_paths(found, cat.model, cat.source_id)) if found is not None else ()
+        return paths if paths and self._gate.check(principal_id, paths).allowed else ()
+
+    def _shared_name_check(self, route: ar.Route, question: str, principal_id: str) -> None:
+        """Never a number for one of several figures the user may see under one name (askback3); and when only one of them is
+        visible, never the number of yet another figure whose shorter name stands inside it. A document question stays one."""
+        if route.kind == ar.TEXT and re.search(rf"\b(?:{'|'.join(map(re.escape, self._router.text_cue_words))})\b",
+                                               question, re.IGNORECASE):
+            return
+        for start, end, specs in self._shared_spans(question):
+            visible = [(spec, paths) for spec in specs if (paths := self._rights_paths(spec, principal_id))]
+            if len(visible) > 1:
+                name = self._clean(question[start:end])
+                raise _Stop(Answer(route.kind, message_id=MSG_SHARED_NAME, message=get_message(MSG_SHARED_NAME, name=name),
+                                   resources=tuple(dict.fromkeys(p for _, paths in visible for p in paths))))
+            if visible and route.metrics and visible[0][0].metric_id not in route.metrics:
+                raise _Stop(self._nothing_found(route.kind, question, principal_id))
 
     # ---- the period and filters a question states --------------------------------------------------------------------------
 
