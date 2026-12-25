@@ -22,6 +22,10 @@ KIT_CONFIG_DIR = (
 
 
 class TestConfigService(unittest.TestCase):
+    def test_measured_parent_key_minimum_is_documented_as_twenty_rows(self) -> None:
+        service = ConfigService()
+        self.assertEqual(service.engine_setting("join_evidence", "min_parent_rows_for_measured_key"), 20)
+
     def setUp(self) -> None:
         self.service = ConfigService(
             schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
@@ -39,7 +43,28 @@ class TestConfigService(unittest.TestCase):
         self.assertFalse(cfg.get("sources.python_tds_enabled"))
         self.assertEqual(cfg.get("model.source"), "local")
         self.assertFalse(cfg.get("model.company_api_enabled"))
-        self.assertEqual(len(self.service.schema_keys), 248)
+        self.assertEqual(len(self.service.schema_keys), 258)  # E2 and H7 add documented join safety settings.
+
+    def test_min_child_values_for_auto_link_is_documented_and_bounded(self) -> None:
+        cfg = self.service.load()
+        self.assertEqual(cfg.get("auto_build.min_child_values_for_auto_link"), 3)
+        meta = self.service._schema["auto_build"]["min_child_values_for_auto_link"]
+        self.assertEqual(meta["range"], [1, 100])
+        self.assertIn("different", meta["help"].lower())
+
+    def test_numeric_text_key_conversion_share_is_documented_and_never_below_ninety_nine_percent(self) -> None:
+        cfg = self.service.load()
+        self.assertEqual(cfg.get("auto_build.min_numeric_text_key_conversion_share"), 0.99)
+        meta = self.service._schema["auto_build"]["min_numeric_text_key_conversion_share"]
+        self.assertEqual(meta["range"], [0.99, 1.0])
+        self.assertIn("canonical digits", meta["help"])
+
+    def test_join_discovery_time_budget_is_a_documented_seconds_setting(self) -> None:
+        cfg = self.service.load()
+        self.assertEqual(cfg.get("auto_build.max_join_discovery_seconds"), 1800)
+        meta = self.service._schema["auto_build"]["max_join_discovery_seconds"]
+        self.assertEqual(meta["unit"], "seconds")
+        self.assertIn("unchecked", meta["help"].lower())
 
     def test_get_message_loads_msg_off_and_msg_acc(self) -> None:
         msg_off = self.service.get_message("MSG-OFF-01", destination="8.8.8.8:443")

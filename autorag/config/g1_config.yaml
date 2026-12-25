@@ -57,6 +57,18 @@ audit:
 pack_validator:
   formula_error_snippet_len: 25
 
+# Technical values of the answer path (not kit settings; no admin screen).
+language_file:
+  # The English number words are read by position, so the lists must be complete: zero .. nineteen and twenty .. ninety.
+  unit_word_count: 20
+  tens_word_count: 8
+
+restricted_names:
+  # A restricted name of at least this many letters/digits is found anywhere in a text (also inside another word); a shorter one is
+  # found between word borders (space, "_" or any other separator), with an optional "s" or a number after it ("Al", "_Al_", "Als",
+  # "Al2" but not "Alpha"). Both after Unicode folding (fullwidth, invisible characters): knowledge_model.find_restricted.
+  substring_min_length: 4
+
 sql_guard:
   allowed_functions:
     - abs
@@ -72,6 +84,7 @@ sql_guard:
     - dateadd
     - datediff
     - datepart
+    - datalength
     - datetime
     - day
     - extract
@@ -166,6 +179,10 @@ discovery_catalog:
   non_comparable_types:
     tsql: [xml, text, ntext, image, geography, geometry, hierarchyid, sql_variant]
     sqlite: []
+  # Binary storage types only; SQL Server timestamp is rowversion, while SQLite timestamp is a date/time type.
+  binary_types:
+    tsql: [binary, varbinary, image, rowversion, timestamp]
+    sqlite: [blob, tinyblob, mediumblob, longblob, bytea]
   audit_rule_id: CORE-DISC-01
   mask_known_value_min_length: 4
   mask_config_key: privacy.mask_customer_data
@@ -228,6 +245,51 @@ join_evidence:
   id_length: 10
   # Pairs of one child table answered by one statement (one table scan per statement).
   pairs_per_statement: 20
+  max_seconds_per_pair:
+    label: Time limit for checking one possible table link (seconds)
+    help: A link whose check takes longer is reported as not checked. The SQL query timeout and the total discovery time still apply.
+    default: 30
+  max_orphan_share:
+    label: Rows without a partner allowed in an automatic link (share, 0 = none)
+    help: 0.001 allows one row in a thousand. Such rows stay in totals and are an own group in breakdowns; filtering over the link is refused.
+    default: 0
+  max_question_groups:
+    label: Question groups shown first
+    help: Every group remains in question_groups; this sets the visible review queue size.
+    default: 10
+  min_parent_rows_for_measured_key:
+    label: Minimum parent rows for measured keys
+    help: A measured unique parent key needs this many whole-table rows before it can support an automatic link.
+    default: 20
+  dense_key_min_share:
+    label: Numbers count as a running number from this share of used values
+    help: If a key uses more than this share of the numbers between its smallest and largest value, another column with numbers in the same range can fit it by chance. Such an unnamed, unconfirmed second way no longer blocks a way that has a name, view or declared proof.
+    default: 0.9
+    recommended: 0.9
+    range: "0 to 1 (1 = never)"
+    topic: Knowledge layer
+  use_found_connections:
+    label: Use found connections
+    help: automatically = a connection found by the app is used at once and named in the answer. after_confirmation = it is used only after you confirm it. Connections declared in the database are always used.
+    default: automatically
+    recommended: automatically
+    range: "automatically or after_confirmation"
+    topic: Knowledge layer
+  offered_questions_first:
+    label: Further possible connections shown first
+    help: Columns listed at first under "Show more" (connections that are not used and were not asked); all others stay in the list.
+    default: 10
+    recommended: 10
+    range: "1 or more"
+    topic: Knowledge layer
+  # Order of offered connections only (never decides use, blocking or a number): weight of each signal, 0 = off.
+  offer_rank_weights:
+    label: Weights for the order of offered connections
+    help: Signals used to sort the questions, most likely first. They change only the order, never what is used.
+    default: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}
+    recommended: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}
+    range: "0 or more per signal"
+    topic: Knowledge layer
   # Exact integer arithmetic for the chance-overlap p-value up to this population size; log-space series above it.
   exact_p_max_population: 5000
   # SEMANTIC_CONTRACT.md:176 fixed mathematical bounds of the estimator (not operational settings):
@@ -238,6 +300,26 @@ join_evidence:
   type_families:
     integer: [int, integer, bigint, smallint, tinyint]
     text: [char, nchar, varchar, nvarchar, text, ntext]
+
+answer_model:
+  # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
+  # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
+  route_step_limit: 200
+  # Time units of the model, finest first; a table's single date column is stored in the finest one.
+  time_units: [day, month]
+  # Declared column types (lower case, size removed) that count as a date column.
+  time_types: [date, datetime, datetime2, smalldatetime]
+  # Declared column types that may become a dimension (text only: a number or date member would be read as a filter value).
+  dimension_types: [char, nchar, varchar, nvarchar, text]
+  # Ranked column proposals per unbound pack field in the admin queue.
+  max_binding_proposals: 3
+  # Binding proof (M1b, rule 7c; share threshold = auto_build.rule_match_share, terms = auto_build.max_rule_terms):
+  # columns tried per pack field, ranked by name;
+  binding_candidates_per_field: 6
+  # assignments of columns to one rule's fields that may be measured; more = a question for the admin, never a partial result;
+  binding_max_assignments: 1000
+  # rows that hold with a non-zero total needed before a rule proves anything.
+  binding_min_informative_rows: 20
 
 discovery_report:
   # Engine-internal (not admin-editable): file naming, page structure and style of the owner report (WO-G2-DISC S4).
@@ -250,6 +332,8 @@ discovery_report:
   default_base_env: LOCALAPPDATA
   default_subfolder: [AutoRAG, discovery]
   default_audit_file: [AutoRAG, discovery_audit.sqlite]
+  # Texts the app adds itself (the kit's text file is not changed).
+  app_strings_file: autorag/ui/strings.proposal.yaml
   keyring_service: autorag-sql
   sections: [summary, tables, relationships, questions, blind_spots, glossary]
   label_order: [verified-proof, inferred, corroboration_needed, ambiguous, rejected]
