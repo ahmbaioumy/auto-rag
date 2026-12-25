@@ -76,13 +76,13 @@ def make_database(path: Path) -> dict[str, int]:
     conn.executescript("""
         CREATE TABLE depot (depot_id INTEGER PRIMARY KEY, zone_label TEXT, depot_label TEXT);
         CREATE TABLE item (item_id INTEGER PRIMARY KEY, group_label TEXT, item_label TEXT);
-        CREATE TABLE shipment (shipment_id INTEGER PRIMARY KEY, ship_date DATE, depot_id INTEGER REFERENCES depot(depot_id),
-                               item_id INTEGER REFERENCES item(item_id), units INTEGER, charge_amount INTEGER);
-        CREATE TABLE return_note (return_id INTEGER PRIMARY KEY, return_date DATE, depot_id INTEGER REFERENCES depot(depot_id),
+        CREATE TABLE shipment (shipment_id INTEGER PRIMARY KEY, ship_date DATE, depot_id INTEGER,
+                               item_id INTEGER, units INTEGER, charge_amount INTEGER);
+        CREATE TABLE return_note (return_id INTEGER PRIMARY KEY, return_date DATE, depot_id INTEGER,
                                   returned_units INTEGER);
-        CREATE TABLE staff_cost (cost_id INTEGER PRIMARY KEY, cost_date DATE, depot_id INTEGER REFERENCES depot(depot_id),
+        CREATE TABLE staff_cost (cost_id INTEGER PRIMARY KEY, cost_date DATE, depot_id INTEGER,
                                  cost_amount INTEGER);
-        CREATE TABLE stock_level (level_date DATE, item_id INTEGER REFERENCES item(item_id), stock_units INTEGER,
+        CREATE TABLE stock_level (level_date DATE, item_id INTEGER, stock_units INTEGER,
                                   PRIMARY KEY (item_id, level_date));
     """)
     conn.executemany("INSERT INTO depot VALUES (?,?,?)", [(i, zones[i % 4], f"Depot {chr(64 + i)}") for i in range(1, 13)])
@@ -392,6 +392,9 @@ def main(out_dir: str) -> int:
         counts = make_database(database)
         make_pack(work / "packs" / PACK_ID)
         run.step("invented database", True, json.dumps(counts))
+        with contextlib.closing(sqlite3.connect(database)) as conn:  # the connections between tables are to be found
+            declared = [t for t in counts if conn.execute(f"PRAGMA foreign_key_list({t})").fetchall()]  # noqa: S608
+        run.step("the database declares no link between tables", not declared, ", ".join(declared))
 
         settings = pack_settings(work / "packs")
         from autorag.engine.config import ConfigService
