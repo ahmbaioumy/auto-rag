@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-measures-1 (from app-measures bbf94c96cea628a78b90c32ad80ea798a07915f0)
+ALL
