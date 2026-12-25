@@ -412,12 +412,14 @@ def relation_id(key: tuple, length: int) -> str:
 
 def points_at(child_column: str, parent_table: str, parent_column: str, parent_keys: set[str]) -> bool:
     """The column name itself says it points at this column of this table: the same name as a key-like column and the name of
-    the table inside it, or the name of the table with the key of that table."""
+    the table inside it, a role word before the full name of such a key, or the name of the table with the key of that table."""
     child, parent = _norm(child_column), _norm(parent_column)
     forms = _table_forms(parent_table)
     named = any(child == form or child.startswith(f"{form}_") or child.endswith(f"_{form}") or f"_{form}_" in child for form in forms)
     if child == parent:
         return child not in {"id", "code"} and (parent_column in parent_keys or (named and child.endswith(_KEY_SUFFIXES)))
+    if named and parent_column in parent_keys and parent.endswith(_KEY_SUFFIXES) and child.endswith(f"_{parent}"):
+        return True
     return table_name_score(child_column, parent_table) in _TABLE_NAMED and (parent_column in parent_keys or parent == "id")
 
 
@@ -1520,7 +1522,7 @@ class _Joiner:
         for edge in [*edges, *undecided]:
             if self.link_only(edge):
                 edge.corroboration_flags.append(HIDDEN_LINK_ONLY)
-                if edge.accepted:  # never live by itself
+                if edge.accepted and "declared_fk" not in edge.sources:  # never live by itself; a declared key keeps its rule
                     self.demote(edge, "open_alternative")
         shown = [edge for edge in edges if edge.rel_id not in hidden]
         ranks = self.rank(shown)
@@ -1543,8 +1545,9 @@ class _Joiner:
         return evidence
 
     def link_only(self, edge: JoinEdge) -> bool:
-        """A link the database does not declare over columns hidden only for how their values look."""
-        if "declared_fk" in edge.sources or edge.dropped or edge.trust_level == REJECTED or len(edge.from_cols) != 1:
+        """A link over columns hidden only for how their values look: offered to the administrator, no name published. (A
+        declared key measured in this same build is still joined internally, the older rule.)"""
+        if edge.dropped or edge.trust_level == REJECTED or len(edge.from_cols) != 1:
             return False
         ends = [(edge.from_schema, edge.from_table, edge.from_cols[0]), (edge.to_schema, edge.to_table, edge.to_cols[0])]
         hidden = [column for column in (self.col_info(*end) for end in ends) if column is not None and column.sensitive]
