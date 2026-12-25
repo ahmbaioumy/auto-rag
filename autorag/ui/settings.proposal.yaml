@@ -185,3 +185,60 @@ ai:
     range: "fixed: the file the settings page writes"
     topic: "AI model"
     advanced: true
+# ai-wire W5: the AI loop's settings (moved from autorag/engine/loop_settings.proposal.yaml, which is no longer read).
+# Values: autorag/config/g1_config.yaml section answer_loop; this entry gives name, default, recommended, range and topic.
+answer_loop:
+  pending_clarification_ttl_sec:
+    name: "How long a question back of the AI waits for a choice (seconds)"
+    default: 300
+    recommended: 300
+    range: [30, 1800]
+    topic: "AI model"
+  inline_catalogue_limit:
+    name: "Names the AI sees at once before it must search"
+    default: 40
+    recommended: 40
+    range: [0, 200]
+    topic: "AI model"
+  malformed_output_retries:
+    name: "Repairs of an unreadable AI step"
+    default: 1
+    recommended: 1
+    range: [0, 2]
+    topic: "AI model"
+  find_plan_limit:
+    name: "Results of one AI search"
+    default: 8
+    recommended: 8
+    range: [1, 40]
+    topic: "AI model"
+  clarification_choices_max:
+    name: "Choices in a question back of the AI"
+    default: 4
+    recommended: 4
+    range: [2, 4]
+    topic: "AI model"
+  source_quote_max_chars:
+    name: "Longest document quote in an AI answer (characters)"
+    default: 300
+    recommended: 300
+    range: [40, 2000]
+    topic: "AI model"
+  gap_names_max:
+    name: "Names listed when some data is missing"
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: "AI model"
+  course_min_days:
+    name: "Fewest days shown as a course over time"
+    default: 3
+    recommended: 3
+    range: [3, 31]
+    topic: "AI model"
+  remarks_max:
+    name: "Remarks the AI may add to an answer"
+    default: 2
+    recommended: 2
+    range: [0, 5]
+    topic: "AI model"
