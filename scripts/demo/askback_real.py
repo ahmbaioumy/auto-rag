@@ -33,6 +33,7 @@ from judge import judge, numbers, same  # noqa: E402
 
 rs, data, questions = demo.rs, demo.data, demo.questions
 
+_LIST = re.compile(r"I can answer questions about: ([^.]*)\.")
 READ_TOTL = "I read 'totl sales' as total sales."
 FAULTS: list[str] = []
 LINES: list[str] = []
@@ -145,7 +146,13 @@ def twenty(page, url: str, database: Path, asked: list[dict], out: Path) -> None
         offered = buttons(page)
         both_sizes(page, out, f"q{number:02d}")
         check(found["verdict"] != "WRONG", f"Q{number:02d} {found['verdict']} {q['text']} | {got['shown'][:300]} {found['note']}")
-        check(got.get("visible") == got.get("saved") == got.get("reloaded"), f"Q{number:02d} saved and reloaded read the same")
+        if got.get("refused") and not offered:  # a refusal that only lists names is shown once, later its fixed text (n12 F6)
+            later = got.get("saved", "")
+            check(later == got.get("reloaded") and not any(ch.isdigit() for ch in later) and
+                  (later == got.get("visible") or "I can answer questions about" not in later),
+                  f"Q{number:02d} saved and reloaded: the same, or the fixed text without list | {later!r}")
+        else:
+            check(got.get("visible") == got.get("saved") == got.get("reloaded"), f"Q{number:02d} saved and reloaded read the same")
         if found["verdict"] == "RIGHT":
             tally["right_before"] += 1
             if number == 17:
@@ -200,8 +207,12 @@ def owner_cases(page, url: str, database: Path, out: Path) -> None:
         seen = []
         for name in (forbidden, invented):
             got = put(page, url, f"What is {name} in March 2025?")
-            seen.append((got["visible"].replace(name, "NAME"), [(v.replace(name, "NAME"), label) for v, label in buttons(page)],
-                         got["message_id"]))
+            # The listed names are ranked by likeness to the TYPED letters, among the permitted names only, so two different words
+            # may list them in another order. The list is compared apart (no forbidden name in it); everything else word by word.
+            listed = _LIST.search(got["visible"])
+            check(not listed or "staff" not in listed[1], f"'{name}': the list holds no forbidden name | {listed and listed[1]}")
+            seen.append((_LIST.sub("LIST", got["visible"]).replace(name, "NAME"),
+                         [(v.replace(name, "NAME"), label) for v, label in buttons(page)], got["message_id"]))
             both_sizes(page, out, f"c-norights{index + 1}-{'hidden' if name == forbidden else 'invented'}")
             check(not has_figure(got), f"no right / invented '{name}': no figure")
         check(seen[0] == seen[1], f"'{forbidden}' reads like the invented '{invented}': {seen[0]} / {seen[1]}")

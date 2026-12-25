@@ -263,6 +263,19 @@ class Rights(unittest.TestCase):
             cards.append((card.replace(typed, "XXXXX").split('<form')[0], chat.answers.out.text))
         self.assertEqual(cards[0], cards[1])
 
+    def test_the_reply_is_the_same_whether_the_forbidden_name_exists_or_not(self) -> None:
+        hidden = mb.MetricSpec("PAY", "v", "SUM(talk)", None, ("staff pay",), "count", "Staff pay")
+        more = tuple(mb.MetricSpec(f"M{n}", "v", "SUM(points)", None, (name,), "count", name)
+                     for n, name in enumerate(("average price per unit", "total hours worked", "stock on hand")))
+        cards = []
+        for extra in ((*_SHOP, *more, hidden), (*_SHOP, *more)):
+            world = _world(self, extra)
+            world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
+            for question in ("What is staff pay in December 2026?", "What is staf pay in December 2026?"):
+                chat = _Chat(self, world)
+                cards.append((chat.ask(question), chat.buttons()))
+        self.assertEqual(cards[:2], cards[2:])
+
     def test_a_changed_button_text_is_an_ordinary_question(self) -> None:
         world = _world(self)
         chat = _Chat(self, world)
