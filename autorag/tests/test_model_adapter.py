@@ -130,6 +130,21 @@ class TestModelAdapter(unittest.TestCase):
             server.server_close()
             server_thread.join(timeout=2.0)
 
+    def test_reasoning_only_or_empty_content_is_not_an_empty_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, guard, audit = _make_guard_and_audit(Path(tmp))
+            slot = ModelSlotConfig(
+                slot_name="slot_a", engine_type="bundled_llama_cpp", endpoint_url="http://127.0.0.1:18080",
+                model_id="model", ctx_size=1024, temperature=0.0, max_tokens=64, request_timeout_sec=2.0,
+                malformed_output_retries=1, pending_limit=2, max_concurrent_requests=1,
+            )
+            transport = httpx.MockTransport(lambda _req: httpx.Response(200, json={"choices": [{"message": {
+                "content": "", "reasoning_content": "{\"status\":\"ready\"}"
+            }}]}))
+            adapter = LocalModelAdapter(slot, guard, audit_store=audit, config_service=svc, transport=transport)
+            with self.assertRaises(ModelAdapterError):
+                adapter.complete_json("connection check", {"status"}, schema_name="connection_check")
+
     def test_f4_halt_before_the_release_decision_discards_result_and_writes_no_ok_status(self) -> None:
         from autorag.engine.egress_guard import EgressBlockedError
 

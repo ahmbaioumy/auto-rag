@@ -8,12 +8,14 @@ import os
 import re
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from dataclasses import field
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,7 @@ from autorag.engine.egress_guard import (
     build_guarded_httpx_client,
     strip_proxy_env,
 )
+from autorag.engine.process_job import assign_job_object, close_job_object
 from autorag.tools.manifest import sha256_file
 
 PROXY_ENV_KEYS = (
@@ -265,6 +268,8 @@ class ModelSlotConfig:
     pending_limit: int
     max_concurrent_requests: int
     system_prompt_file: Path | None = None
+    company_endpoint: bool = False
+    api_key: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_engine_config(
@@ -330,10 +335,14 @@ class LocalModelAdapter:
 
     def swap_slot(self, new_slot: ModelSlotConfig) -> None:
         """Switch active model slot purely via configuration (no code change)."""
-        validate_loopback_endpoint(new_slot.endpoint_url)
         parsed = urlparse(new_slot.endpoint_url)
-        port = int(parsed.port or 80)
-        self.egress_guard.allow_loopback_port(port)
+        if new_slot.company_endpoint:
+            if parsed.scheme != "https" or not parsed.hostname:
+                raise ModelAdapterError(self.config_service.get_message("MSG-MOD-01", endpoint_url=new_slot.endpoint_url))
+            self.egress_guard.resolve_host_ipv4(parsed.hostname, int(parsed.port or 443))
+        else:
+            validate_loopback_endpoint(new_slot.endpoint_url, config_service=self.config_service)
+            self.egress_guard.allow_loopback_port(int(parsed.port or 80))
         self._slot = new_slot
 
     def _record_audit(
@@ -551,6 +560,11 @@ class LocalModelAdapter:
                     request_socket: list[socket.socket | None] = [None]
                     request_client_box: list[httpx.Client | None] = [None]
 
+                    api_path = str(self.config_service.engine_setting("app_model", "completion_path"))
+                    if active.company_endpoint and urlparse(base_url).path.rstrip("/").endswith(
+                            str(self.config_service.engine_setting("app_model", "api_version_path"))):
+                        api_path = str(self.config_service.engine_setting("app_model", "completion_path_after_version"))
+
                     def _read_response() -> None:
                         response_parts: list[bytes] = []
                         try:
@@ -561,8 +575,9 @@ class LocalModelAdapter:
                             ) as request_client:
                                 request_client_box[0] = request_client
                                 with request_client.stream(
-                                    "POST", f"{base_url}/v1/" + "ch" + "at/completions",
-                                    json=payload, timeout=call_timeout,
+                                    "POST", base_url.rstrip("/") + api_path, json=payload,
+                                    headers={"Authorization": "Bearer " + active.api_key} if active.api_key else None,
+                                    timeout=call_timeout,
                                 ) as resp:
                                     network_stream = resp.extensions.get("network_stream")
                                     if network_stream is not None:
@@ -644,6 +659,8 @@ class LocalModelAdapter:
                             payload["ch" + "at_template_kwargs"] = dict(cut_template_args)
                             content = None
                         raise ModelAdapterError(self.config_service.get_message("MSG-MOD-04", error=_CUT))
+                    if not isinstance(content, str) or not content.strip():
+                        raise ModelAdapterError(self.config_service.get_message("UI-ADMIN-MODEL-EMPTY-CONTENT"))
                     parsed_json = parse_json_schema_content(content, required_keys)
                     late_stop = self._stop_reason(deadline, cancel)
                     if late_stop is not None:
@@ -795,6 +812,8 @@ class LlamaServerProcess:
         port: int | None = None,
         config_service: ConfigService | None = None,
         egress_guard: EgressGuard | None = None,
+        log_path: Path | None = None,
+        port_attempts: int | None = None,
     ) -> None:
         self.llama_exe = Path(llama_exe)
         self.expected_llama_sha256 = expected_llama_sha256.strip().upper()
@@ -810,13 +829,65 @@ class LlamaServerProcess:
         self.kill_wait_sec = float(kill_wait_sec)
         self.config_service = config_service or ConfigService()
         self.egress_guard = egress_guard
+        self.log_path = Path(log_path) if log_path is not None else (
+            Path(tempfile.gettempdir()) / str(self.config_service.engine_setting("app_model", "log_file_name")))
+        self.port_attempts = int(port_attempts if port_attempts is not None else
+                                 self.config_service.engine_setting("app_model", "port_attempts"))
 
         self.port: int = int(port) if port is not None else 0
         self.base_url: str = ""
         self.proc: subprocess.Popen[bytes] | None = None
         self.clean_shutdown: bool = False
+        self.job_handle: int | None = None
+        self._log_thread: threading.Thread | None = None
+        self._log_lock = threading.Lock()
+
+    def _drain_output(self) -> None:
+        if self.proc is None or self.proc.stdout is None:
+            return
+        limit = int(self.config_service.engine_setting("app_model", "log_limit_bytes"))
+        chunk_size = int(self.config_service.engine_setting("app_model", "log_chunk_bytes"))
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        written = 0
+        with self.log_path.open("wb") as log_file:
+            while True:
+                chunk = self.proc.stdout.read(chunk_size)
+                if not chunk:
+                    return
+                with self._log_lock:
+                    if written < limit:
+                        kept = chunk[:limit - written]
+                        log_file.write(kept)
+                        log_file.flush()
+                        written += len(kept)
+
+    def _start_error_text(self) -> str:
+        tail_chars = int(self.config_service.engine_setting("model_adapter", "startup_error_tail_chars"))
+        try:
+            return self.log_path.read_text(encoding="utf-8", errors="replace")[-tail_chars:]
+        except OSError:
+            return ""
 
     def start(self) -> str:
+        attempts = self.port_attempts if self.port == 0 else 1
+        last_error: Exception | None = None
+        for _attempt in range(attempts):
+            if self.port == 0:
+                self.port = _pick_ephemeral_port(self.host)
+            try:
+                return self._start_once()
+            except (ModelAdapterError, OSError) as exc:
+                last_error = exc
+                log_text = self._start_error_text().casefold()
+                self.stop()
+                if "address already in use" not in (log_text + " " + str(exc).casefold()):
+                    raise
+                self.port = 0
+        if last_error is not None:
+            raise last_error
+        raise ModelAdapterError(self.config_service.get_message("MSG-MOD-10", health_url=self.base_url))
+
+    def _start_once(self) -> str:
         """Verify binary and GGUF SHA-256, bind 127.0.0.1 ephemeral port, and wait for /health."""
         if not self.llama_exe.is_file():
             raise ModelAdapterError(
@@ -833,8 +904,6 @@ class LlamaServerProcess:
             )
         verify_gguf_sha256(self.gguf_path, self.expected_gguf_sha256, config_service=self.config_service)
 
-        if self.port == 0:
-            self.port = _pick_ephemeral_port(self.host)
         self.base_url = f"http://{self.host}:{self.port}"
         validate_loopback_endpoint(self.base_url)
 
@@ -854,12 +923,27 @@ class LlamaServerProcess:
             cmd,
             env=build_llama_env(config_service=self.config_service),
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
+        self._log_thread = threading.Thread(target=self._drain_output, daemon=True)
+        self._log_thread.start()
+        if os.name == "nt":
+            cfg = self.config_service
+            self.job_handle = assign_job_object(
+                int(self.proc._handle),
+                active_process_limit=int(cfg.engine_setting("appcontainer_worker", "active_process_limit")),
+                kill_flag=int(cfg.engine_setting("appcontainer_worker", "win32_job_limit_kill_on_close")),
+                active_flag=int(cfg.engine_setting("appcontainer_worker", "win32_job_limit_active_process")),
+                info_class=int(cfg.engine_setting("appcontainer_worker", "win32_job_ext_limit_info_class")),
+                errors={"create": str(cfg.engine_setting("app_model", "job_create_error")),
+                        "configure": str(cfg.engine_setting("app_model", "job_configure_error")),
+                        "assign": str(cfg.engine_setting("app_model", "job_assign_error"))},
+            )
         if self.egress_guard is not None:
             self.egress_guard.register_managed_process(self)
 
+        tail_chars = int(self.config_service.engine_setting("model_adapter", "startup_error_tail_chars"))
         deadline = time.perf_counter() + self.health_timeout_sec
         with httpx.Client(trust_env=False, timeout=self.health_timeout_sec) as client:
             while time.perf_counter() < deadline:
@@ -867,8 +951,9 @@ class LlamaServerProcess:
                     self.stop()
                     self.egress_guard.ensure_healthy()
                 if self.proc.poll() is not None:
-                    err = (self.proc.stderr.read() or b"").decode("utf-8", errors="replace") if self.proc.stderr else ""
-                    tail_chars = int(self.config_service.engine_setting("model_adapter", "startup_error_tail_chars"))
+                    if self._log_thread is not None:
+                        self._log_thread.join(timeout=self.shutdown_timeout_sec)
+                    err = self._start_error_text()
                     raise ModelAdapterError(
                         self.config_service.get_message(
                             "MSG-MOD-09",
@@ -896,6 +981,8 @@ class LlamaServerProcess:
         if self.egress_guard is not None:
             self.egress_guard.unregister_managed_process(self)
         if self.proc is None:
+            close_job_object(self.job_handle)
+            self.job_handle = None
             self.clean_shutdown = True
             return True
         if self.proc.poll() is None:
@@ -909,6 +996,10 @@ class LlamaServerProcess:
                 self.clean_shutdown = False
         else:
             self.clean_shutdown = self.proc.returncode == 0
+        close_job_object(self.job_handle)
+        self.job_handle = None
+        if self._log_thread is not None and self._log_thread is not threading.current_thread():
+            self._log_thread.join(timeout=self.shutdown_timeout_sec)
         return self.clean_shutdown
 
     def __enter__(self) -> LlamaServerProcess:

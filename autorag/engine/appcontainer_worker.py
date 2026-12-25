@@ -25,6 +25,7 @@ from typing import Any, Sequence
 
 from autorag.engine.config import ConfigService
 from autorag.engine.doc_ingest import DocRefusal, refuse
+from autorag.engine.process_job import assign_job_object
 
 
 _LOG = logging.getLogger(__name__)
@@ -267,42 +268,6 @@ class _PROCESS_INFORMATION(ctypes.Structure):
     ]
 
 
-class _IO_COUNTERS(ctypes.Structure):
-    _fields_ = [
-        ("ReadOperationCount", ctypes.c_uint64),
-        ("WriteOperationCount", ctypes.c_uint64),
-        ("OtherOperationCount", ctypes.c_uint64),
-        ("ReadByteCount", ctypes.c_uint64),
-        ("WriteByteCount", ctypes.c_uint64),
-        ("OtherByteCount", ctypes.c_uint64),
-    ]
-
-
-class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
-    _fields_ = [
-        ("PerProcessUserTimeLimit", ctypes.c_int64),
-        ("PerJobUserTimeLimit", ctypes.c_int64),
-        ("LimitFlags", wintypes.DWORD),
-        ("MinimumWorkingSetSize", ctypes.c_size_t),
-        ("MaximumWorkingSetSize", ctypes.c_size_t),
-        ("ActiveProcessLimit", wintypes.DWORD),
-        ("Affinity", ctypes.c_size_t),
-        ("PriorityClass", wintypes.DWORD),
-        ("SchedulingClass", wintypes.DWORD),
-    ]
-
-
-class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
-    _fields_ = [
-        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
-        ("IoInfo", _IO_COUNTERS),
-        ("ProcessMemoryLimit", ctypes.c_size_t),
-        ("JobMemoryLimit", ctypes.c_size_t),
-        ("PeakProcessMemoryUsed", ctypes.c_size_t),
-        ("PeakJobMemoryUsed", ctypes.c_size_t),
-    ]
-
-
 @dataclass(frozen=True)
 class AclGrant:
     """Recorded NTFS ACE grant applied for an AppContainer SID."""
@@ -472,27 +437,12 @@ def _assign_job(
     info_class: int,
     svc: ConfigService,
 ) -> int:
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    job = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        raise OSError(ctypes.get_last_error(), _err(svc, "create_job"))
-    info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-    info.BasicLimitInformation.LimitFlags = kill_flag | active_flag
-    info.BasicLimitInformation.ActiveProcessLimit = active_process_limit
-    ok = kernel32.SetInformationJobObject(
-        job,
-        info_class,
-        ctypes.byref(info),
-        ctypes.sizeof(info),
+    return assign_job_object(
+        proc_handle, active_process_limit=active_process_limit, kill_flag=kill_flag, active_flag=active_flag,
+        info_class=info_class,
+        errors={"create": _err(svc, "create_job"), "configure": _err(svc, "set_job_info"),
+                "assign": _err(svc, "assign_job")},
     )
-    if not ok:
-        _close_handle(int(job))
-        raise OSError(ctypes.get_last_error(), _err(svc, "set_job_info"))
-    if not kernel32.AssignProcessToJobObject(job, wintypes.HANDLE(proc_handle)):
-        _close_handle(int(job))
-        raise OSError(ctypes.get_last_error(), _err(svc, "assign_job"))
-    return int(job)
 
 
 def _write_all(handle: int, data: bytes, err_msg: str) -> None:
