@@ -512,6 +512,22 @@ answer:
   ask_back_typo_min_letters: 4
   # Plain name: "Letters a one-word name's mistyped word needs to be answered at once". Default 5, recommended 5, range 4-12.
   ask_back_typo_min_letters_single_word: 5
+  # Topic: answers. Plain name: "Words that stand for a part of a calculation". A word of a question counts as used only when
+  # the plan has that part. Editable lists.
+  question_plan_words:
+    operations:
+      rows: ["how many", "number of", "count"]
+      different: ["different", "distinct", "unique"]
+      sum: ["total", "sum", "how much", "overall"]
+      average: ["average", "mean", "avg"]
+      smallest: ["smallest", "lowest", "minimum", "cheapest", "earliest"]
+      largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
+      last: ["latest", "newest", "current", "last"]
+      share: ["share", "percentage", "percent", "proportion"]
+    split: ["each", "per", "by", "broken down"]
+    rank: ["most", "top", "least", "best", "worst"]
+    time: ["year", "years", "month", "months", "monthly", "yearly"]
+    numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
   # Plain name: "Words that are never left out of a question". They change what is calculated or meant: a suggestion without them
   # is never offered, and they are never corrected. Editable list.
   ask_back_never_drop_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean", "median",
