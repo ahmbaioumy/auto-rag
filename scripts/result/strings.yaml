@@ -1,0 +1,46 @@
+verdict_right: RIGHT
+verdict_wrong: WRONG
+verdict_refused: REFUSED
+verdict_refused_correctly: REFUSED CORRECTLY
+verdict_refused_answerable: REFUSED ALTHOUGH ANSWERABLE
+verdict_right_not_named: RIGHT, BUT NOT NAMED
+verdict_fault: FAULT
+verdict_asked_back: ASKED BACK
+recommended_action_not_selected: not selected
+recommended_action_clicked: clicked
+confirmation_not_there: not there
+confirmation_offered: offered
+recommended_action_not_there: not there
+control_not_there: not there
+policy_no_confirm: no_confirm
+policy_recommended: recommended
+policy_decisions: decisions
+dataset_error: Dataset setup failed; inspect the private runner logs locally.
+no_datasets_error: No dataset folders with source.yaml and questions.yaml were found.
+no_results_error: No database result files were found for aggregation.
+cli_description: Run the completed-app company result test.
+yaml_mapping_invalid: Expected a YAML mapping.
+dataset_folder_missing: Dataset folder does not exist.
+source_metadata_incomplete: source.yaml needs an HTTP address, licence, and SHA-256.
+source_hash_mismatch: Downloaded dataset SHA-256 did not match source.yaml.
+sql_select_only: Question SQL must be a read-only SELECT statement.
+sql_number_shape: Number questions require own SQL to return one row and one column.
+sql_list_shape: List questions require label and numeric value columns.
+question_kind_invalid: Question kind must be number, list, or must_refuse.
+first_admin_form_missing: First administrator form is unavailable.
+login_form_missing: Administrator sign-in form is unavailable.
+decisions_file_missing: decisions.yaml is required for the decisions policy.
+question_count_invalid: questions.yaml must contain the configured number of question records.
+refusal_count_invalid: questions.yaml must contain the configured not-answerable count.
+question_record_invalid: Each question record needs question, own SQL, period wording, and required terms.
+refusal_reason_missing: Not-answerable questions need refusal_reason_terms for the visible reason check.
+github_download_only: Dataset downloads are only allowed inside a GitHub Actions job.
+cli_mode_missing: Pass --dataset, --aggregate, or --discover-matrix.
+result_title: Company result test
+privacy_note: Public results contain question number, class, message ID, refusal reason when relevant, elapsed seconds, and asked-back status; full question and answer details stay in the runner workspace.
+exit_red: One or more questions were wrong or faulted.
+download_error: Dataset download failed validation.
+configuration_error: Dataset configuration is invalid.
+key_broken: KEY BROKEN
+reveal_tuning_only: --reveal is available only for the tuning data.
+by_message_title: Refused, by message id

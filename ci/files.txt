@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-4 (from app-result 3e7aea5c808915b20fa2c8b3a43e156302b2f83c)
+ALL
