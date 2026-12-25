@@ -21,3 +21,8 @@ autorag/tests/fixtures/g3/** text eol=lf
 # Policy: UTF-8, no byte-order mark, LF line endings (the proof writes raw bytes in exactly this form).
 PROJECT_HQ/WORK_ORDERS/g3_evidence/** text eol=lf
 PROJECT_HQ/WORK_ORDERS/G3-EVIDENCE.md text eol=lf
+
+# G6 pinned tokenizer test fixture: raw binary bytes so SHA-256 never changes across checkouts.
+autorag/tests/fixtures/g6/tokenizer.json binary
+# Shell scripts must always use LF line endings on Windows clones (Git Bash fails on CRLF).
+*.sh text eol=lf
