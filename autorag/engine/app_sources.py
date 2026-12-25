@@ -14,6 +14,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import auth_store
 from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
 from autorag.engine.audit import AuditStore
@@ -93,6 +94,12 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
     if entry is None:
         raise SourceRefused(MSG_NEED_SOURCE)
     sid = source_id_of(entry)
+
+    def denied() -> tuple[str, ...]:
+        if data_root is None:
+            return ()
+        return auth_store.denied_resources(Path(data_root) / str(svc.engine_setting("app_main", "auth_file")))
+
     if str(entry.get("dialect") or "") == _SQLITE:
         path = _sqlite_path(str(entry["database"]), svc, data_root, protected_roots)
 
@@ -100,7 +107,7 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
             return ReadOnlySqlConnector.for_sqlite(path, allowed_tables=list(allowed), config_service=svc, audit_store=audit,
                                                    egress_guard=egress)
 
-        return kb.KnowledgeSource(sid, connect_file)
+        return kb.KnowledgeSource(sid, connect_file, denied=denied)
     if not (cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled")):
         raise SourceRefused(MSG_SERVER_LOCKED)
     if not is_loopback_server(str(entry.get("server"))):
@@ -119,7 +126,7 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
             expected_hostname=entry.get("expected_hostname"), config_service=svc, audit_store=audit, egress_guard=egress)
 
     catalog = tuple(str(t) for t in svc.engine_setting("discovery_catalog", "sqlserver_tables"))
-    return kb.KnowledgeSource(sid, connect_server, catalog, egress.socket_guard.intercept_sockets)
+    return kb.KnowledgeSource(sid, connect_server, catalog, egress.socket_guard.intercept_sockets, denied)
 
 
 def answer_tables(cfg: EngineConfig, snapshot: discovery.Snapshot | None, hidden_names: Collection[str] = ()) -> tuple[str, ...]:
