@@ -56,6 +56,18 @@ class CredentialVaultError(RuntimeError):
     """Raised when the OS credential vault is locked or unavailable (MSG-ACC-04)."""
 
 
+def _connection_error_code(exc: Exception, config_service: ConfigService | None = None) -> str:
+    """Return a safe category for the admin source test; never return a driver message."""
+    cause = getattr(exc, "orig", None)
+    text_value = (str(exc) + " " + str(cause or "")).casefold()
+    svc = config_service or ConfigService()
+    if any(str(term) in text_value for term in svc.engine_setting("connection_errors", "login_markers")):
+        return "AUTHENTICATION_FAILED"
+    if any(str(word) in text_value for word in svc.engine_setting("connection_errors", "certificate_markers")):
+        return "CERTIFICATE_VERIFY_FAILED"
+    return "CONNECTION_FAILED"
+
+
 @dataclass(frozen=True)
 class ConnectionStatus:
     """Trustworthy structured status returned by ReadOnlySqlConnector.test_connection()."""
@@ -838,7 +850,7 @@ class ReadOnlySqlConnector:
                 read_only_enforced=False,
                 principal_checked=False,
                 message=self._config_service.get_message("MSG-SQL-07", error_type=type(exc).__name__),
-                error_code="CONNECTION_FAILED",
+                error_code=_connection_error_code(exc, self._config_service),
             )
 
     def execute_query(

@@ -355,7 +355,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
-               admin: Any = None) -> FastAPI:
+               admin: Any = None, sources: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -365,6 +365,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     started = int(time.time()) if not_before is None else int(not_before)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
+    app.state.status_provider = status_provider
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
     history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
     listen = getattr(answers, "on_drop", None)
@@ -647,6 +648,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             chats.append('<li><a href="/chat?conversation_id={}"{}>{}</a></li>'.format(ident, marked, _escape(label)))
         transcript = []
         conv = history.owned(principal_id, current) if current else None
+        is_admin = callable(getattr(auth_store, "is_admin", None)) and bool(auth_store.is_admin(principal_id))
         if conv:
             epoch = getattr(answers, "rights_epoch", None)
             lock_getter = getattr(answers, "coordination_lock", None)
@@ -662,7 +664,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     question = shown_question(principal_id, turn.question)
                     if released:
                         rendered.append(_answer_html(question, turn.answer, config_service, current,
-                                                      request.cookies.get("csrf", "")))
+                                                      request.cookies.get("csrf", ""), is_admin))
                     else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
                         fixed_getter = getattr(answers, "fixed_text", None)
                         try:
@@ -716,9 +718,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         composer = ('<div class="composer"><p id="working" class="working" role="status" hidden>{}</p><div id="notice"></div>'
                     '<p id="send-failed" class="send-failed" role="alert" hidden>{}</p>{}</div>'.format(
                         t("UI-WORKING"), t("UI-SEND-FAILED"), question))
+        # no database yet: said before any question, with the way to fix it
+        notice = ('<section class="card">{}</section>'.format(_no_data_html(config_service, is_admin))
+                  if not transcript and not getattr(answers, "connected", True) else "")
         return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + sidebar +
-                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1><div id="answer">' + "".join(transcript) +
-                '</div><p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>' + composer + '</section></div>' + script)
+                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + notice + '<div id="answer">' + "".join(transcript) +
+                '</div>' + ('' if notice else '<p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>') + composer + '</section></div>' + script)
 
     @app.get("/chat")
     async def chat_page(request: Request) -> Response:
@@ -808,9 +813,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
     from autorag.ui import admin_pages  # late import: admin_pages uses this module's helpers
 
-    admin_pages.register(app, admin_pages.AdminContext(
+    admin_context = admin_pages.AdminContext(
         config_service, auth_store, sessions, identity, lambda body, code: response_html(render_app_shell(shell(), body), code),
-        set_session_response, from_this_computer, admin))
+        set_session_response, from_this_computer, admin, sources)
+    app.state.admin_context = admin_context
+    admin_pages.register(app, admin_context)
     return app
 
 
@@ -904,7 +911,20 @@ def _unique(values: Any) -> str:
     return ", ".join(dict.fromkeys(str(value) for value in values if str(value)))
 
 
-def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "") -> str:
+# the replies that only mean "there is no database": the page says it in its own words (the catalogue text of the first one
+# names command-line options)
+_NO_DATA_IDS = frozenset({"MSG-REP-CLI-need-source", "UI-SOURCE-NOT-CONNECTED"})
+
+
+def _no_data_html(config: Any, is_admin: bool) -> str:
+    """"No data connected yet", with the link to the sources page for an administrator, else whom to ask."""
+    action = ('<a href="/admin/sources">{}</a>'.format(_escape(_text(config, "UI-NO-DATA-CONNECT"))) if is_admin
+              else _escape(_text(config, "UI-NO-DATA-ASK")))
+    return '<p class="answer-text">{}</p><p>{}</p>'.format(_escape(_text(config, "UI-NO-DATA")), action)
+
+
+def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "",
+                 is_admin: bool = False) -> str:
     """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
     Empty fields are left out."""
     def t(key: str) -> str:
@@ -933,8 +953,9 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
             t("UI-QUESTION-BACK"), _escape(text), buttons, notes_html, id_html)
         kind = "ask-back"
     elif message_id and not source:
-        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p>{}{}'.format(
-            t("UI-NOT-ANSWERED"), _escape(text), notes_html, id_html)
+        said = (_no_data_html(config, is_admin) if message_id in _NO_DATA_IDS
+                else '<p class="answer-text">{}</p>'.format(_escape(text)))
+        body = '<h2 class="card-title">{}</h2>{}{}{}'.format(t("UI-NOT-ANSWERED"), said, notes_html, id_html)
         kind = "refusal"
     else:
         body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}'.format(

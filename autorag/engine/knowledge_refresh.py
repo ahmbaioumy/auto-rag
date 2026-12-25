@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import threading
 import uuid
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -555,6 +555,13 @@ def _relation_column_lists(
         if item.item_id in out and isinstance(sources, list) and all(s in _LINK_SOURCES for s in sources):
             out[item.item_id]["sources"] = list(sources)
     return out
+
+
+@contextmanager
+def source_operation_lock(store: ks.KnowledgeStore):
+    """The one cross-process lock for builds, daily refresh publication, and source connection changes."""
+    with store.coordination_lock():
+        yield
 
 
 def _split_ready_items(
@@ -1289,7 +1296,15 @@ class RefreshCoordinator:
             if v is not None and not isinstance(v, bool) and str(v).strip() and sensitive.is_below_release_check(v, min_length)
         })
 
-    def publish(self, captures: Sequence[rc.SourceCapture], run_id: str) -> rc.PublicationResult:
+    def publish(self, captures: Sequence[rc.SourceCapture], run_id: str, *,
+                hidden_names: Collection[str] = ()) -> rc.PublicationResult:
+        """`hidden_names`: what the caller already knows must be hidden in THIS publication (a build's own scan): they are in
+        the generation from the moment it is active, never only after a later republish."""
+        with source_operation_lock(self.store):
+            return self._publish_locked(captures, run_id, hidden_names)
+
+    def _publish_locked(self, captures: Sequence[rc.SourceCapture], run_id: str,
+                        also_hidden: Collection[str] = ()) -> rc.PublicationResult:
         cfg = self._config_service.load()
         page_limit = int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(cfg.get("refresh_capture.default_max_records"))
@@ -1479,6 +1494,10 @@ class RefreshCoordinator:
                 elif carried == _BINDING_PROOF_NAME:
                     carried_bytes, proof_source, waiting = self._carried_proof(carried_bytes, updated_ids, fresh_proofs)
                 payload[carried] = carried_bytes
+            if also_hidden:  # listed with the carried names (union): between this publish and the build's end nothing shows
+                carried_names = json.loads(payload[_HIDDEN_NAMES_NAME].decode("utf-8")) if _HIDDEN_NAMES_NAME in payload else []
+                payload[_HIDDEN_NAMES_NAME] = json.dumps(sorted({str(n) for n in (*carried_names, *also_hidden)}),
+                                                         ensure_ascii=False).encode("utf-8")
             if _BINDING_PROOF_NAME not in payload and len(fresh_proofs) == 1:  # the first proof of a source, measured by the capture
                 payload[_BINDING_PROOF_NAME] = next(iter(fresh_proofs.values()))
             if proof_source and waiting:
@@ -1526,6 +1545,14 @@ class RefreshCoordinator:
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
 
     def catch_up_missed_runs(
+        self,
+        pending_sources: Sequence[str],
+        runner: Callable[[str], rc.SourceCapture],
+    ) -> dict[str, rc.PublicationResult]:
+        with source_operation_lock(self.store):
+            return self._catch_up_missed_runs_locked(pending_sources, runner)
+
+    def _catch_up_missed_runs_locked(
         self,
         pending_sources: Sequence[str],
         runner: Callable[[str], rc.SourceCapture],

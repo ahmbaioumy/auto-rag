@@ -43,6 +43,7 @@ _PROOF_OVERRIDE_ALLOWLIST: frozenset[str] = frozenset(
     {"sources.sql_server_enabled", "sources.python_tds_enabled"}
 )
 _PROOF_OVERRIDE_UNLOCKED_KEYS: frozenset[str] = frozenset({"sources.sql_driver"})
+NO_TABLES_SELECTED = "__autorag_none_selected__"  # persisted selection marker; an empty legacy list still means all
 
 
 class SqlConnectionItem(BaseModel):
@@ -57,7 +58,7 @@ class SqlConnectionItem(BaseModel):
     port: Optional[StrictInt] = None
     database: StrictStr
     username: Optional[StrictStr] = None
-    password: Optional[StrictStr] = None
+    credential_id: Optional[StrictStr] = None
     tls_cafile: Optional[StrictStr] = None
     expected_hostname: Optional[StrictStr] = None
 
@@ -383,7 +384,7 @@ def _is_local_sqlite_file(conn: SqlConnectionItem) -> bool:
     """Accept only an explicit SQLite source backed by a local drive file."""
     if conn.dialect != "sqlite" or conn.server.strip().casefold() != "local":
         return False
-    if conn.port is not None or conn.username is not None or conn.password is not None:
+    if conn.port is not None or conn.username is not None:
         return False
     database = conn.database.strip()
     if not database or any(marker in database for marker in (";", "://", "?", "=")):
@@ -457,6 +458,7 @@ class ConfigService:
             else _resolve_repo_path(g1_paths["v6_defaults_path"])
         )
         self.user_config_path = _resolve_repo_path(user_config_path) if user_config_path else None
+        self.legacy_connection_password_seen = False
         self.proof_override_path = (
             _resolve_repo_path(proof_override_path) if proof_override_path is not None else None
         )
@@ -817,11 +819,13 @@ class ConfigService:
 
     def load(self) -> EngineConfig:
         """Load defaults + optional user overlay, ignoring inert v6-defaults.json."""
+        self.legacy_connection_password_seen = False
         defaults = self._read_yaml_dict(self.defaults_path, "defaults")
         merged = defaults
         if self.user_config_path is not None and self.user_config_path.is_file():
             overlay = self._read_yaml_dict(self.user_config_path, "user config")
             overlay = self._apply_retired_path_migrations(overlay)
+            overlay = self._remove_legacy_connection_passwords(overlay)
             merged = _deep_merge(defaults, overlay)
         unlocked_proof_keys: frozenset[str] = frozenset()
         if self.proof_override_path is not None:
@@ -830,6 +834,17 @@ class ConfigService:
             unlocked_proof_keys = _PROOF_OVERRIDE_ALLOWLIST
         # OFF-N1-009: v6-defaults.json is strictly inert design metadata and never merged.
         return self._validate_and_build(merged, unlocked_proof_keys=unlocked_proof_keys)
+
+    def _remove_legacy_connection_passwords(self, overlay: dict[str, Any]) -> dict[str, Any]:
+        result = copy.deepcopy(overlay)
+        sources = result.get("sources")
+        connections = sources.get("sql_connections") if isinstance(sources, dict) else None
+        if isinstance(connections, list):
+            for entry in connections:
+                if isinstance(entry, dict) and "password" in entry:
+                    self.legacy_connection_password_seen = True
+                    entry.pop("password", None)
+        return result
 
     def setting_label(self, dotted: str) -> str:
         """Return schema admin_label for a dotted key, falling back to the dotted key."""
@@ -910,6 +925,8 @@ class ConfigService:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
             raise
+        if self.user_config_path is None or dest.resolve() == self.user_config_path.resolve():
+            self.legacy_connection_password_seen = False
         return validated
 
     def get_message(self, message_id: str, /, **kwargs: Any) -> str:

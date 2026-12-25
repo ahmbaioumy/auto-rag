@@ -38,13 +38,59 @@ HIDDEN_NAMES_FILE = kref._HIDDEN_NAMES_NAME  # noqa: SLF001
 READ_TIMES_FILE = kref._SNAPSHOTS_FILE_NAME  # noqa: SLF001 - source id -> when it was read; the G5 freshness check reads it
 PROOF_FILE = kref._BINDING_PROOF_NAME  # noqa: SLF001 - the refresh re-measures or withdraws it (R4)
 STRUCTURE_FILE = kref._STRUCTURE_SNAPSHOTS_NAME  # noqa: SLF001 - per-source structure snapshot (no values) the answer model reads
+BUILD_STATE_FILE = "source_build_state.json"  # durable UI build state, including fail-closed startup recovery
 STEPS = ("scan", "joins", "import", "publish", "bindings")
+_RUNNING_STATE = "running"  # technical state word of the stored build file, not a setting
+_NO_BASE_REASON = "UI-SOURCE-BUILD-NO-BASE"
+_RESTORE_FAILED_REASON = "UI-SOURCE-BUILD-RESTORE-FAILED"
+_STOPPED_KEPT_REASON = "UI-SOURCE-BUILD-STOPPED-KEPT"
 _ADMIN_KIND = "admin_confirmation"
 _CONFIRM_STEP = "confirm"  # step and error type of a refused republish: internal codes, never shown as text
 _NO_GENERATION = "NoGeneration"
 _CONFIRMATION_FIELDS = tuple(f.name for f in dataclasses.fields(am.Confirmation))
 
 Progress = Callable[[str, int, int], None]
+
+
+def recover_interrupted_build(store: KnowledgeStore) -> bool:
+    """Restore the last proven generation before any startup component reads the active generation.
+
+    False means the interrupted run had no prior proven generation or its restoration failed; callers must refuse answers.
+    """
+    with kref.source_operation_lock(store):
+        path = Path(store.root) / BUILD_STATE_FILE
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        if not isinstance(state, dict):
+            return False
+        if state.get("state") == _RUNNING_STATE or state.get("step") in (*STEPS, _RUNNING_STATE):
+            previous = state.get("previous_generation")
+            if previous is None:
+                state.update({"state": "failed", "step": "failed", "step_text": "UI-SOURCE-BUILD-FAILED",
+                              "reason": _NO_BASE_REASON})
+            else:
+                try:
+                    generation = int(previous)
+                    if store.active_generation() != generation:
+                        store.activate(generation)
+                    state.update({"state": "stopped", "step": "stopped", "step_text": "UI-SOURCE-BUILD-STOPPED",
+                                  "reason": _STOPPED_KEPT_REASON})
+                except Exception:
+                    state.update({"state": "failed", "step": "failed", "step_text": "UI-SOURCE-BUILD-FAILED",
+                                  "reason": _RESTORE_FAILED_REASON})
+            temp_path = path.with_name(path.name + ".recovering")  # technical suffix of the temporary file, not a setting
+            try:
+                temp_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+                temp_path.replace(path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    temp_path.unlink()
+                return False
+        return state.get("reason") not in {_NO_BASE_REASON, _RESTORE_FAILED_REASON}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -91,6 +137,21 @@ def build_knowledge(
     pack: Mapping[str, Any] | None = None,
     progress: Progress | None = None,
 ) -> BuildResult:
+    with kref.source_operation_lock(store):
+        return _build_knowledge_locked(source, store=store, config_service=config_service, config=config,
+                                       audit_store=audit_store, pack=pack, progress=progress)
+
+
+def _build_knowledge_locked(
+    source: KnowledgeSource,
+    *,
+    store: KnowledgeStore,
+    config_service: ConfigService,
+    config: EngineConfig | None = None,
+    audit_store: AuditStore | None = None,
+    pack: Mapping[str, Any] | None = None,
+    progress: Progress | None = None,
+) -> BuildResult:
     """`pack` given: its validation rules prove bindings on the data (M1b, rule 7c) and its unproven fields get a proposal."""
     tell = progress or _no_progress
     started = time.time()
@@ -105,8 +166,10 @@ def build_knowledge(
                 status = catalog.test_connection()  # M1c connector check: a failed read-only probe builds nothing
                 if not status.ok:
                     raise ConnectorSecurityError(status.message)
+                configured_tables = cfg.get("sources.selected_tables") or []
+                selected_tables = configured_tables or None  # the "none chosen" marker names no table, so nothing is read
                 snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=cfg,
-                                          audit_store=audit_store, selected_tables=cfg.get("sources.selected_tables") or None,
+                                          audit_store=audit_store, selected_tables=selected_tables,
                                           write_output=False)
             finally:
                 _close(catalog)
@@ -125,7 +188,8 @@ def build_knowledge(
             coordinator = production_coordinator(store, config_service, source=source, pack=pack)
             capture = coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                           str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
-            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000.0)}")
+            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000.0)}",
+                                            hidden_names=imported.hidden_names)
             if not published.published or published.generation is None:
                 raise BuildFailed(step, published.message_id or "refused")
             generation = published.generation

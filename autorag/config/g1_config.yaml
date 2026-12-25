@@ -66,6 +66,27 @@ model_adapter:
 audit:
   sentinel_no_port: 0
 
+# Words a database driver puts in its error text, by kind: the source test shows a plain message, never the driver's text.
+connection_errors:
+  login_markers:
+    default: ["login failed", "18456", "cannot open database", "authentication"]
+    topic: source_admin
+  certificate_markers:
+    default: ["certificate", "unknown ca", "hostname mismatch", "tls", "ssl"]
+    topic: source_admin
+
+sources_admin:
+  connection_limit:
+    default: 1
+    recommended: 1
+    range: [1, 1]
+    topic: source_admin
+  progress_poll:
+    default: 3
+    recommended: 3
+    range: [1, 30]
+    topic: source_admin
+
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
 # (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
 g9_security:
@@ -825,3 +846,8 @@ app_main:
   egress_block_file: last_egress_block.json
   auth_file: auth_acl.sqlite
   first_admin_token_file: first_admin.token
+  build_shutdown_wait_seconds:
+    default: 10
+    recommended: 10
+    range: [0, 60]
+    topic: source_admin

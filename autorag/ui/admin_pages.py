@@ -39,6 +39,7 @@ class AdminContext:
     keep_session: Callable[[Response, str], None]  # sets the refreshed session and its CSRF cookie
     this_computer: Callable[[Request], bool]
     knowledge: Any = None  # app_main.AdminKnowledge, or None when no source is configured
+    sources: Any = None  # sources_pages.SourcesController
 
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:
@@ -182,11 +183,14 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         _principal, token, _ = checked
-        body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li></ul>'.format(
-            _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"))
+        body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li><li><a href="/admin/sources">{}</a></li></ul>'.format(
+            _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES-PAGE"))
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result
+
+    from autorag.ui import sources_pages
+    sources_pages.register(app, ctx, ctx.sources)
 
     @app.get("/admin/users")
     async def admin_users(request: Request) -> Response:
