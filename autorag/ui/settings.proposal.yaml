@@ -209,6 +209,84 @@ generated_measures:
     recommended: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
     range: words
     topic: "Measures"
+  identity_words:
+    name: "Parts of column names that name a person or where they live"
+    default: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    recommended: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    range: words
+    topic: "Measures"
+  person_tables:
+    name: "Table names that hold persons"
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    range: words
+    topic: "Measures"
+  person_columns:
+    name: "Column names that may hold a person's name or note in a table of persons"
+    default: [name, notes, note, photo, photopath, extension, nickname]
+    recommended: [name, notes, note, photo, photopath, extension, nickname]
+    range: words
+    topic: "Measures"
+  score_words:
+    name: "Words of scores and ranks (never added up)"
+    default: [score, rating, rank, grade]
+    recommended: [score, rating, rank, grade]
+    range: words
+    topic: "Measures"
+  quantity_words:
+    name: "Words of a quantity (a price may be multiplied with it)"
+    default: [qty, quantity, units]
+    recommended: [qty, quantity, units]
+    range: words
+    topic: "Measures"
+  price_words:
+    name: "Words of a price per unit"
+    default: [price]
+    recommended: [price]
+    range: words
+    topic: "Measures"
+  discount_words:
+    name: "Words of a discount"
+    default: [discount]
+    recommended: [discount]
+    range: words
+    topic: "Measures"
+  bookkeeping_date_words:
+    name: "Words of a date about the record itself (not the event)"
+    default: [update, updated, modified, created, create, inserted, changed]
+    recommended: [update, updated, modified, created, create, inserted, changed]
+    range: words
+    topic: "Measures"
+  yesno_types:
+    name: "Database types of yes/no values"
+    default: [bit, bool, boolean]
+    recommended: [bit, bool, boolean]
+    range: words
+    topic: "Measures"
+  integer_types_without_fraction:
+    name: "Database types that cannot hold a part of 1 (a discount of such a type is not taken off)"
+    default: [int, integer, bigint, smallint, tinyint]
+    recommended: [int, integer, bigint, smallint, tinyint]
+    range: words
+    topic: "Measures"
+  address_value_pattern:
+    name: "Pattern of a value that is a street address (such a column waits for you)"
+    default: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    recommended: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    range: text
+    topic: "Measures"
+  address_value_share:
+    name: "Share of sample values that must look like a street address"
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: "Measures"
+  max_time_parts:
+    name: "Most years or months one answer may be split into"
+    default: 120
+    recommended: 120
+    range: [1, 1200]
+    topic: "Measures"
   table_prefixes:
     name: "Usual beginnings of table names (left out in other words)"
     default: [dim, fact, tbl, t, vw, v, stg]

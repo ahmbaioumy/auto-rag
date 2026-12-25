@@ -306,7 +306,8 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
                     fingerprint: str | None = None, pending_fields: Collection[str] | Mapping[str, str] = (),
                     proof_checked_at: str = "", generated: Sequence[Any] = (),
                     group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
-                    waiting_groups: Sequence[tuple[str, str]] = (), stored_values: Mapping[str, Any] | None = None) -> ae.Catalogue:
+                    waiting_groups: Sequence[tuple[str, str]] = (), stored_values: Mapping[str, Any] | None = None,
+                    entries: Sequence[Any] = ()) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
     proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
@@ -377,7 +378,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
-        pending_terms=pending_terms, proof_checked_at=proof_checked_at,
+        pending_terms=pending_terms, proof_checked_at=proof_checked_at, entries=tuple(entries),
         kept_paths=tuple(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."), column))
                          for table, column in kept_paths),
     )
@@ -456,12 +457,12 @@ class GenerationModels:
                    hidden: Sequence[str] | None = None, checked_at: str = "", generated: Sequence[Any] = (),
                    group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
                    pack: Mapping[str, Any] | None = None, waiting_groups: Sequence[tuple[str, str]] = (),
-                   stored_values: Mapping[str, Any] | None = None) -> ae.Catalogue:
+                   stored_values: Mapping[str, Any] | None = None, entries: Sequence[Any] = ()) -> ae.Catalogue:
         return build_catalogue(config_service=self._service, pack=self._pack if pack is None else pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
                                members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
                                proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths,
-                               waiting_groups=waiting_groups, stored_values=stored_values)
+                               waiting_groups=waiting_groups, stored_values=stored_values, entries=entries)
 
     def _values(self, generation: int, reader: Any) -> Mapping[str, Any] | None:
         """This source's value store of the generation; none, or unreadable: every column is read live."""
@@ -534,7 +535,8 @@ class GenerationModels:
             catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted), hidden=hidden,
                                         checked_at=str(measured.get("at", "") or ""), generated=build.generated,
                                         group_words=build.group_words, kept_paths=build.kept_paths,
-                                        waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values)
+                                        waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values,
+                                        entries=build.entries)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue
