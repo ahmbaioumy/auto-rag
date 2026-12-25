@@ -29,7 +29,7 @@ from sqlglot import expressions as exp
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
-from autorag.engine.config import get_message
+from autorag.engine.config import get_engine_setting, get_message
 
 MSG_FINER_GRAIN = "MSG-SEM-04"
 MSG_NON_ADDITIVE = "MSG-GRD-01"
@@ -37,6 +37,7 @@ MSG_SEMI_ADDITIVE = "MSG-GRD-02"
 MSG_ROW_RATIO = "MSG-GRD-03"
 MSG_FAN_OUT = "MSG-GRD-04"
 MSG_LINK_UNCONFIRMED = "MSG-GRD-05"
+MSG_NO_LINK = "MSG-SEM-107"  # no way at all between the two tables: nothing an admin could confirm
 MSG_UNKNOWN_NAME = "MSG-GRD-06"
 MSG_CANNOT_PLAN = "MSG-GRD-07"
 MSG_BAD_PERIOD = "MSG-GRD-08"
@@ -46,6 +47,10 @@ MSG_WHY_SEMI = "MSG-GRD-WHY-semi"
 MSG_WHY_MIXED = "MSG-GRD-WHY-mixed"
 MSG_WHY_NOT_METRIC = "MSG-GRD-WHY-not-metric"
 MSG_GRAIN_AND = "MSG-GRD-AND"
+# M1 rule 8: two accepted ways to reach a table = refuse and ask the admin. The kit has no "two ways" text yet (MSG-GRD-10 is only
+# proposed in the M1 report), so the "link not confirmed" text stands in; the reason tells the two cases apart.
+MSG_PATH_AMBIGUOUS = MSG_LINK_UNCONFIRMED
+REASON_AMBIGUOUS = "ambiguous_path"
 
 REASON_FINER = "finer_than_grain"
 REASON_NON_ADDITIVE = "non_additive_sum"
@@ -54,10 +59,20 @@ REASON_ROW_RATIO = "row_ratio_average"
 REASON_ROW_RATIO_TOTAL = "row_ratio_aggregate"
 REASON_FAN_OUT = "fan_out"
 REASON_LINK = "link_not_confirmed"
+REASON_NO_LINK = "no_link"
+MEASURED_KEY_DUPLICATE_PREFIX = "__measured_key_duplicate_"
+WITHOUT_PARTNER_PREFIX = "__rows_without_partner_"
+UNMATCHED_PREFIX = "__unmatched_rows_"
+CHECK_DUPLICATE, CHECK_UNMATCHED = "duplicate_key", "unmatched_rows"
+EMPTY_PREFIX = "__empty_link_rows_"
+CHECK_EMPTY = "empty_link_value"
+REASON_WITHOUT_VALUE, REASON_LINK_FOUND = "rows_without_value", "link_found"
+REASON_WITHOUT_PARTNER = "rows_without_partner"
 REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
 REASON_PERIOD = "bad_period"
 REASON_CONFLICT = kr.REASON_CONFLICT
+REASON_COLUMN_TYPE = "unknown_column_type"
 
 VALUE_COLUMN = "value"
 _SEMI_PREFIX = "semi_additive:"
@@ -74,6 +89,16 @@ _MEASURE_PREFIX = "m"
 _BLOCK_PREFIX = "b"
 _KEYS_ALIAS = "k"
 _DOUBLE = "DOUBLE"
+_BIGINT = "BIGINT"
+# declared source column types (lower case, size suffix removed); any other declared type fails closed
+_INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "bit"})
+_NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
+_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
+_SUMMING = frozenset({"SUM", "AVG"})
+_COMPLETE, _SAMPLE, _UNKNOWN = "complete", "sample", "unknown"
+MSG_INCOMPLETE = "MSG-SEM-03"
+MSG_UNKNOWN_TYPE = "MSG-SEM-08"
+REASON_COMPLETENESS = "incompatible_completeness"
 _TSQL_NAMES = frozenset({"tsql", "mssql"})
 _END_MARK = "# end:"
 _QUOTE_PAIRS = frozenset({("[", "]"), ("\"", "\""), ("`", "`")})
@@ -104,6 +129,8 @@ class Table:
     time_column: str | None = None
     time_unit: str | None = None
     label: str = ""
+    completeness: str = _COMPLETE  # "complete" or "sample" (SEMANTIC_CONTRACT fact declaration, R7)
+    entity_columns: tuple[str, ...] | None = None  # explicit proof of the stable entity grain for stock-level measures
 
 
 @dataclass(frozen=True)
@@ -111,8 +138,9 @@ class Measure:
     id: str
     table: str
     column: str
-    additivity: str = "additive"
+    additivity: str  # always given (G-3): no measure is ever summed by default; unknown = "non_additive"
     aggregate: str | None = None  # "distinct_count" for a field whose base aggregate is a distinct count
+    column_type: str | None = None  # declared source type; drives safe integer widening
 
 
 @dataclass(frozen=True)
@@ -120,6 +148,7 @@ class Dimension:
     id: str
     table: str
     column: str
+    column_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -129,7 +158,17 @@ class Link:
     child_column: str
     parent_table: str
     parent_column: str
-    accepted: bool = True
+    accepted: bool  # always given (G-3): a link is never confirmed by default
+    parent_key_origin: str | None = None
+    rel_id: str | None = None
+    orphans: bool = False  # a few child rows have no parent row (tolerated): kept, shown apart, never filtered over
+    # the admin accepted the link knowing rows have no partner: shown apart in a breakdown, a filter answered with their number
+    noted: bool = field(default=False, compare=False)
+    coverage: bool = field(default=False, compare=False)  # count the rows without a partner again with every query over this link
+    private: bool = field(default=False, compare=False)  # over a hidden column: no name and no count is ever shown
+    evidenced: bool = field(default=False, compare=False)  # a name, a view or a declaration of the database points here
+    chance: bool = field(default=False, compare=False)  # open, and dense running numbers explain the overlap by chance
+    found: bool = field(default=False, compare=False)  # live by the link search alone: the answer names it
 
 
 @dataclass(frozen=True)
@@ -145,6 +184,31 @@ class Model:
 class Filter:
     dimension: str
     value: str
+    raw_values: tuple[str, ...] = ()  # exact source spellings for this canonical member, read under the user's current rights
+
+
+class MemberListLimitExceeded(RuntimeError):
+    """The principal-visible distinct member set exceeds its configured query row limit."""
+
+
+def member_filter_predicate(column: exp.Expression, item: Filter) -> exp.Expression:
+    """Match one canonical member through the exact raw spellings found in the source; keep the predicate indexable."""
+    values = tuple(dict.fromkeys(item.raw_values or (item.value,)))
+    return exp.In(this=column.copy(), expressions=[exp.Literal.string(value) for value in values])
+
+
+def group_member_expression(column: exp.Expression, dimension: str,
+                            group_members: Sequence[tuple[str, str, tuple[str, ...]]]) -> exp.Expression:
+    """Merge empty values and known spellings before aggregation; collapse unknown spellings to a message-key label."""
+    if not any(dim == dimension for dim, _, _ in group_members):
+        return column.copy()
+    empty = exp.Or(this=exp.Is(this=column.copy(), expression=exp.Null()),
+                   expression=exp.EQ(this=exp.Trim(this=column.copy()), expression=exp.Literal.string("")))
+    branches = [exp.If(this=empty, true=exp.Literal.string("MSG-SEM-23"))]
+    branches.extend(exp.If(this=member_filter_predicate(column, Filter(dimension, label, spellings)),
+                           true=exp.Literal.string(label))
+                    for dim, label, spellings in group_members if dim == dimension and spellings)
+    return fa.BRANCH_NODE(ifs=branches, default=exp.Literal.string("MSG-SEM-24"))
 
 
 @dataclass(frozen=True)
@@ -160,7 +224,20 @@ class Request:
     sum_across: tuple[str, ...] = ()  # the caller wants to add already-grouped values up across these dimensions
     sum_across_time: bool = False  # ... or across time
     filters: tuple[Filter, ...] = ()
+    group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # dimension, canonical label, exact source spellings
     join_tables: tuple[str, ...] = ()  # tables a view or the planner joined without needing a column from them
+    require_column_types: bool = False  # the answer path: an undeclared type is as unknown as an unrecognised one
+    parameters: tuple[tuple[str, int | float], ...] = ()  # declared pack parameters with validated numbers
+    row_filters: tuple[tuple[str, exp.Expression], ...] = ()  # (table, ACL row predicate over that table's columns)
+
+
+@dataclass(frozen=True)
+class Check:
+    """A column of the final result that must be there and be read before a number is released."""
+    column: str
+    kind: str  # CHECK_DUPLICATE, CHECK_UNMATCHED or CHECK_EMPTY
+    link: Link
+    refuse: bool = True  # CHECK_UNMATCHED only: rows without a partner refuse; else they are noted with their number
 
 
 @dataclass(frozen=True)
@@ -173,6 +250,8 @@ class Decision:
     columns: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     side_ids: tuple[str, ...] = ()
+    details: tuple[tuple[str, str], ...] = ()  # message fields or admin record: names and types, never values
+    checks: tuple[Check, ...] = ()
 
     def sql(self, dialect: str) -> str:
         if self.plan is None:
@@ -180,6 +259,34 @@ class Decision:
         if str(dialect).lower() in _TSQL_NAMES:
             return _for_tsql(self.plan).sql(dialect=dialect)
         return self.plan.sql(dialect=dialect)
+
+
+def _without_partner_note(link: Link) -> str:
+    return _link_note(REASON_WITHOUT_PARTNER, link)
+
+
+def _link_note(reason: str, link: Link) -> str:
+    return f"{reason}:{link.child_table}.{link.child_column}->{link.parent_table}"
+
+
+def check_result(decision: Decision, rows: Sequence[Any]) -> tuple[Check | None, tuple[str, ...]]:
+    """(the check that forbids releasing these rows, the notes to show). A check column that is missing or empty forbids it too."""
+    notes = list(decision.notes)
+    for check in decision.checks:
+        values = [row[check.column] if check.column in row.keys() else None for row in rows]
+        if any(value is None for value in values):
+            return check, tuple(notes)
+        found = max((int(value) for value in values), default=0)
+        if not found:
+            continue
+        if check.kind == CHECK_EMPTY:  # not a fault: rows that name no parent at all, said as a number of their own
+            notes.append(f"{_link_note(REASON_WITHOUT_VALUE, check.link)}:{found}")
+            continue
+        if check.kind == CHECK_DUPLICATE or check.refuse or check.link.private:
+            return check, tuple(notes)
+        plain = _without_partner_note(check.link)
+        notes = [note for note in notes if note != plain] + [f"{plain}:{found}"]
+    return None, tuple(notes)
 
 
 class _Refusal(Exception):
@@ -269,7 +376,7 @@ def _refuse(reason: str, message_id: str, **fields: Any) -> _Refusal:
 class _Names:
     """The one alias allocator of a plan. Every name a generated query projects (and every generated table alias) comes from here:
     it never repeats (case-insensitively, SQL Server is case-insensitive by default) and never equals a physical column or table
-    name of the model, so a generated name can not shadow a real column or collide with another generated one."""
+    name or dimension id of the model, so a generated name can not shadow a real column, output label, or another generated one."""
 
     def __init__(self, model: Model) -> None:
         taken: set[str] = set()
@@ -279,6 +386,7 @@ class _Names:
             if table.time_column:
                 taken.add(table.time_column)
         taken.update(m.column for m in model.measures)
+        taken.update(d.id for d in model.dimensions)
         taken.update(d.column for d in model.dimensions)
         for link in model.links:
             taken.update((link.child_column, link.parent_column))
@@ -305,9 +413,22 @@ class _Names:
         return name
 
 
+def _base_type(declared: str) -> str:
+    return declared.split("(", 1)[0].strip().lower()
+
+
+def is_integer_type(declared: str | None) -> bool:
+    return declared is not None and _base_type(declared) in _INTEGER_TYPES
+
+
+def is_numeric_type(declared: str | None) -> bool:
+    return declared is not None and _base_type(declared) in _NUMERIC_TYPES
+
+
 class _World:
     def __init__(self, model: Model) -> None:
         self.model = model
+        self.widen = frozenset(m.id for m in model.measures if is_integer_type(m.column_type))
         self.names = _Names(model)
         self._aliases: dict[str, str] = {}
         self.tables = {t.name: t for t in model.tables}
@@ -315,7 +436,9 @@ class _World:
         self.dimensions = {d.id: d for d in model.dimensions}
         self.up: dict[str, list[Link]] = {}
         self.down: dict[str, list[Link]] = {}
-        for link in model.links:
+        self.step_limit = int(get_engine_setting("answer_model", "route_step_limit"))
+        self.joined: dict[Link, None] = {}  # every link any part of the plan joins over
+        for link in dict.fromkeys(model.links):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
 
@@ -353,13 +476,85 @@ class _World:
                     pending.append((nxt, [*path, link]))
         return None
 
+    def _up_paths(self, start: str, goal: str) -> tuple[list[list[Link]], bool]:
+        """Accepted up-paths from `start` to `goal` (no table twice), stopping at the second: (paths, searched to the end). The search
+        takes at most `answer_model.route_step_limit` steps; a search cut short proves nothing."""
+        found: list[list[Link]] = []
+        budget = [self.step_limit]
+
+        def walk(here: str, path: list[Link], seen: frozenset[str]) -> None:
+            for link in self.up.get(here, ()):
+                if len(found) > 1 or budget[0] <= 0:
+                    return
+                if not link.accepted or link.parent_table in seen:
+                    continue
+                budget[0] -= 1
+                if link.parent_table == goal:
+                    found.append([*path, link])
+                else:
+                    walk(link.parent_table, [*path, link], seen | {link.parent_table})
+
+        walk(start, [], frozenset({start}))
+        return found, budget[0] > 0 or len(found) > 1
+
+    def _unconfirmed_up_paths(self, start: str, goal: str, *, chance_ignored: bool) -> tuple[list[list[Link]], bool]:
+        """Find bounded upward alternatives containing at least one link the admin has not confirmed. `chance_ignored`: every step
+        of the live way has name, view or declared evidence, so an open step that chance explains is not an alternative."""
+        found: list[list[Link]] = []
+        budget = [self.step_limit]
+
+        def walk(here: str, path: list[Link], seen: frozenset[str], unconfirmed: bool) -> None:
+            for link in self.up.get(here, ()):
+                if len(found) > 1 or budget[0] <= 0:
+                    return
+                if link.parent_table in seen or (chance_ignored and link.chance and not link.accepted):
+                    continue
+                budget[0] -= 1
+                candidate = [*path, link]
+                has_unconfirmed = unconfirmed or not link.accepted
+                if link.parent_table == goal:
+                    if has_unconfirmed:
+                        found.append(candidate)
+                else:
+                    walk(link.parent_table, candidate, seen | {link.parent_table}, has_unconfirmed)
+
+        walk(start, [], frozenset({start}), False)
+        return found, budget[0] > 0 or len(found) > 1
+
     def route(self, start: str, goal: str) -> tuple[str, list[Link]]:
-        """How a column of `goal` is reached from rows of `start`: same, up (safe), down (multiplies rows), unconfirmed or none."""
+        """How a column of `goal` is reached from rows of `start`: same, up (safe, exactly one accepted way), ambiguous (two accepted
+        ways, or a search cut short: the admin must choose; M1 rule 8, never "the shortest"), down (multiplies rows), unconfirmed or
+        none. For "ambiguous" the list holds the first link of each way found."""
         if start == goal:
             return "same", []
-        path = self._walk(start, goal, self.up, accepted_only=True, forward=True)
-        if path is not None:
-            return "up", path
+        # no upward way at all, confirmed or not: nothing to search, so a search limit can not turn this into a waiting link
+        if self._walk(start, goal, self.up, accepted_only=False, forward=True) is None:
+            downward = self._walk(start, goal, self.down, accepted_only=False, forward=False)
+            return ("down" if downward is not None else "none"), []
+        paths, complete = self._up_paths(start, goal)
+        # the confirmed way of this request: upward, or (no upward one) the downward way the fan-out refusal names
+        down = None if paths else self._walk(start, goal, self.down, accepted_only=True, forward=False)
+        live = paths or ([down] if down else [])
+        unconfirmed, unconfirmed_complete = self._unconfirmed_up_paths(
+            start, goal, chance_ignored=bool(live) and all(link.evidenced for path in live for link in path)
+        )
+        if down and not unconfirmed and unconfirmed_complete:
+            return "down", []
+        if len(paths) > 1:
+            return "ambiguous", list(dict.fromkeys([*(path[0] for path in paths), *(path[0] for path in unconfirmed)]))
+        if paths and unconfirmed:
+            first_links = [paths[0][0], *(path[0] for path in unconfirmed)]
+            return "unconfirmed", list(dict.fromkeys(first_links))
+        if paths and not unconfirmed_complete:
+            return "unconfirmed", [paths[0][0]]
+        if len(paths) == 1 and complete:
+            return "up", paths[0]
+        if paths:
+            return "ambiguous", [path[0] for path in paths]
+        if unconfirmed:
+            return "unconfirmed", list(dict.fromkeys(path[0] for path in unconfirmed))
+        if not unconfirmed_complete:
+            return "unconfirmed", []
         if self._walk(start, goal, self.up, accepted_only=False, forward=True) is not None:
             return "unconfirmed", []
         if self._walk(start, goal, self.down, accepted_only=False, forward=False) is not None:
@@ -484,15 +679,58 @@ class _Scope:
             return exp.column(column, table=self.world.alias_of(table))
         how, path = self.world.route(self.table, table)
         if how == "up":
+            if purpose != "group" and any(link.orphans for link in path):
+                raise self._without_partner(name, table, path)
             for link in path:
                 self.joins.setdefault(link.parent_table, link)
             return exp.column(column, table=self.world.alias_of(table))
+        if how == "ambiguous":  # admin record: table and column names only, never a value
+            ways = "; ".join(f"{k.child_table}.{k.child_column} -> {k.parent_table}.{k.parent_column}" for k in path)
+            text = get_message(MSG_PATH_AMBIGUOUS, metric=self.metric, other=name, table_a=self.table, table_b=table)
+            raise _Refusal(Decision(False, MSG_PATH_AMBIGUOUS, text, REASON_AMBIGUOUS,
+                                    details=(("table_a", self.table), ("table_b", table), ("first_links", ways))))
+        if how == "unconfirmed":
+            candidates = "; ".join(
+                f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+                for link in path
+            )
+            text = get_message(MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+            raise _Refusal(Decision(
+                False, MSG_LINK_UNCONFIRMED, text, REASON_LINK,
+                details=(("table_a", self.table), ("table_b", table),
+                         ("candidate_links", candidates), ("missing_link", candidates)),
+            ))
         label = self.world.tables[self.table].label or ", ".join(self.world.tables[self.table].grain)
         if how == "down":
             if purpose == "group":
                 raise _refuse(REASON_FINER, MSG_FINER_GRAIN, metric=self.metric, source_grain=label, requested_grain=name)
             raise _refuse(REASON_FAN_OUT, MSG_FAN_OUT, metric=self.metric, source_grain=label, other=table)
+        if how == "none":
+            raise _refuse(REASON_NO_LINK, MSG_NO_LINK, metric=self.metric, other=name, table_a=self.table, table_b=table)
         raise _refuse(REASON_LINK, MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+
+    def _without_partner(self, name: str, table: str, path: list[Link]) -> "_Refusal":
+        """A filter or calculation over a link with tolerated orphan rows cannot keep those rows: refused."""
+        missing = "; ".join(
+            f"{k.child_table}.{k.child_column} -> {k.parent_table}.{k.parent_column}" for k in path if k.orphans
+        )
+        text = get_message(MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+        return _Refusal(Decision(False, MSG_LINK_UNCONFIRMED, text, REASON_WITHOUT_PARTNER,
+                                 details=(("table_a", self.table), ("table_b", table), ("links", missing))))
+
+    def without_partner(self, select: exp.Select) -> tuple[exp.Select, list[exp.Expression]]:
+        """For a breakdown: one marker per joined link with orphans (the group of the rows without a partner) and their count."""
+        markers: list[exp.Expression] = []
+        for index, link in enumerate(link for link in self.joins.values() if link.orphans or link.noted):
+            child = exp.column(link.child_column, table=self.world.alias_of(link.child_table))
+            parent = exp.column(link.parent_column, table=self.world.alias_of(link.parent_table))
+            marker = exp.If(
+                this=exp.and_(exp.Not(this=exp.Is(this=child, expression=exp.Null())), exp.Is(this=parent, expression=exp.Null())),
+                true=exp.Literal.number(1), false=exp.Literal.number(0),
+            )
+            markers.append(marker)
+            select = select.select(exp.Sum(this=marker.copy()).as_(f"{WITHOUT_PARTNER_PREFIX}{index}"))
+        return select, markers
 
     def attach(self, select: exp.Select) -> exp.Select:
         world = self.world
@@ -502,6 +740,7 @@ class _Scope:
                 expression=exp.column(link.child_column, table=world.alias_of(link.child_table)),
             )
             select = select.join(world.source(parent), on=on, join_type="left")
+        world.joined.update(dict.fromkeys(self.joins.values()))
         return select
 
 
@@ -516,11 +755,22 @@ def _paren(expression: exp.Expression) -> exp.Expression:
 
 
 class _Compiler:
-    def __init__(self, ref: Callable[[str], exp.Expression], hook: Callable[[dict[str, Any]], exp.Expression | None] | None = None) -> None:
-        self.ref, self.hook = ref, hook
+    def __init__(
+        self, ref: Callable[[str], exp.Expression], hook: Callable[[dict[str, Any]], exp.Expression | None] | None = None,
+        widen: frozenset[str] = frozenset(),
+    ) -> None:
+        self.ref, self.hook, self.widen = ref, hook, widen
 
     def inner(self) -> "_Compiler":
-        return _Compiler(self.ref)
+        return _Compiler(self.ref, widen=self.widen)
+
+    def _widened(self) -> "_Compiler":
+        """Inside SUM every integer measure is read as BIGINT, so neither the row arithmetic nor the total can overflow 32 bits."""
+        def ref(name: str) -> exp.Expression:
+            column = self.ref(name)
+            return exp.Cast(this=column, to=exp.DataType.build(_BIGINT)) if name in self.widen else column
+
+        return _Compiler(ref, widen=self.widen)
 
     def sql(self, node: dict[str, Any]) -> exp.Expression:
         tag = node["t"]
@@ -549,7 +799,7 @@ class _Compiler:
         if tag == "switch":
             ifs = [exp.If(this=self.sql(w["c"]), true=self.sql(w["v"])) for w in node["w"]]
             default = self.sql(node["e"]) if node.get("e") else None
-            return fa._BRANCH_NODE(ifs=ifs, default=default)
+            return fa.BRANCH_NODE(ifs=ifs, default=default)
         if tag in _COMPARISONS:
             return _COMPARISONS[tag](this=self.sql(args[0]), expression=self.sql(args[1]))
         if tag in {"and", "or"}:
@@ -573,7 +823,8 @@ class _Compiler:
                 hooked = self.hook(node)
                 if hooked is not None:
                     return hooked
-            argument = self.inner().sql(node["a"][0])
+            inner = self._widened() if name == "SUM" and not node.get("d") else self.inner()
+            argument = inner.sql(node["a"][0])
             if node.get("d"):
                 return exp.Count(this=exp.Distinct(expressions=[argument]))
             return _AGGREGATES[name](this=_floating(argument) if name == "AVG" else argument)
@@ -632,6 +883,65 @@ def _metric_additivity(request: Request, world: _World, names: Iterable[str]) ->
     return kinds[0] if kinds else ""
 
 
+def _check_column_types(world: _World, request: Request, ast: Any, where_ast: Any) -> None:
+    """Fail closed before any SQL is built: every measure and filter column has a recognised type; SUM / AVG need a numeric one."""
+    summed = {n for node in _walk_nodes(ast) if _is_aggregate(node) and node.get("n") in _SUMMING and not node.get("d") for n in _names(node)}
+    used = {*_names(ast), *_names(where_ast), *request.group_by, *(f.dimension for f in request.filters)}
+    for name in sorted(used):
+        item = world.measures.get(name) or world.dimensions.get(name)
+        if item is None or (item.column_type is None and not request.require_column_types):
+            continue
+        kind = _base_type(item.column_type or "")
+        allowed = _NUMERIC_TYPES if name in summed and name in world.measures else _NUMERIC_TYPES | _OTHER_TYPES
+        if kind not in allowed:
+            record = (("table", item.table), ("column", item.column), ("column_type", item.column_type or ""))
+            raise _Refusal(Decision(False, MSG_UNKNOWN_TYPE, get_message(MSG_UNKNOWN_TYPE), REASON_COLUMN_TYPE, details=record))
+
+
+def _is_rate(node: Any) -> bool:
+    """Every summed or counted value sits over a column denominator (or is averaged): a total divided by a constant is a total."""
+    if not _names(node):
+        return True
+    tag = node.get("t")
+    if tag == "div" and _names(node["a"][1]):
+        return True
+    if tag == "fn" and node.get("n") == "AVG":
+        return True
+    if tag == "col" or _is_aggregate(node) or "a" not in node:
+        return False
+    return _is_rate(node["a"][0]) if tag == "div" else all(_is_rate(child) for child in node["a"] if isinstance(child, dict))
+
+
+def _check_completeness(world: _World, request: Request, blocks: list[_Block], ast: Any) -> tuple[str, ...]:
+    """R7: sample and complete facts are never combined, and a sample is never presented as a total; a rate inside one
+    sample is allowed and labelled."""
+    tables = [b.table for b in blocks]
+    kinds = {world.tables[t].completeness for t in tables}
+    if kinds == {_COMPLETE}:
+        return ()
+    if kinds == {_SAMPLE} and _is_rate(ast):
+        return (_SAMPLE,)
+    if kinds <= {_COMPLETE, _UNKNOWN} and _UNKNOWN in kinds:
+        return ("unknown_completeness",)
+    names = [n for n in _names(ast) if n in world.measures]
+    fields = (("metric_a", request.metric), ("metric_b", names[-1] if names else request.metric),
+              ("table_a", tables[0]), ("table_b", tables[-1]))
+    message = get_message(MSG_INCOMPLETE, **dict(fields))
+    raise _Refusal(Decision(False, MSG_INCOMPLETE, message, REASON_COMPLETENESS, details=fields))
+
+
+def _check_row_filter_reach(world: _World, request: Request, blocks: list[_Block], built: list[_Built]) -> None:
+    """A row predicate is applied to a block's own table only; a filtered table reached by a join would be read unfiltered: refuse."""
+    restricted = {name for name, _ in request.row_filters}
+    if not restricted:
+        return
+    for block, query in zip(blocks, built):
+        names = [f"g{n}" for n in range(len(request.group_by))]
+        read = {f"{t.db}.{t.name}" if t.db else t.name for t in query.blockwise(names).find_all(exp.Table)}
+        if (read & restricted) - {block.table}:
+            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_MIXED))
+
+
 def _finish(decision: Decision, hidden_names: Collection[str], *, message_done: bool = False) -> Decision:
     """The ONE exit every decision leaves through: every owner-visible text (message, notes, side ids) is redacted with the caller's
     hidden-name registry, whatever refusal built it and whatever parameter carried the name. `message_done` is for a message the
@@ -643,6 +953,7 @@ def _finish(decision: Decision, hidden_names: Collection[str], *, message_done: 
     return dataclasses.replace(
         decision, message=decision.message if message_done else hide(decision.message),
         notes=tuple(hide(n) for n in decision.notes), side_ids=tuple(hide(i) for i in decision.side_ids),
+        details=tuple((key, hide(value)) for key, value in decision.details),
     )
 
 
@@ -669,8 +980,10 @@ def _check_tables(model: Model, request: Request) -> None:
 def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     _check_period(request)
     _check_tables(world.model, request)
+    values = dict(request.parameters)
     check = fa.check_formula(
         request.formula, measures=world.measures, dimensions=world.dimensions, dialect=dialect, where=request.where,
+        parameters=values, parameter_values=values,
     )
     if not check.ok or check.ast is None:
         reason = REASON_UNKNOWN if check.reason == fa.REASON_UNKNOWN_IDENTIFIER else REASON_CANNOT
@@ -697,15 +1010,98 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
             raise _refuse(REASON_UNKNOWN, MSG_UNKNOWN_NAME, metric=request.metric, name=name)
 
     lifted = _lift(check.ast, world, request.metric, request.group_by)
+    _check_column_types(world, request, lifted, check.where_ast)
     blocks, terms = _blocks(world, request, lifted)
+    completeness = _check_completeness(world, request, blocks, check.ast)
     where_ast = check.where_ast
+    open_links = _group_orphan_links(world, request, blocks)
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
-    notes = tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
+    _check_row_filter_reach(world, request, blocks, plan_blocks)
+    notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
+    notes += tuple(_without_partner_note(k) for k in open_links if not k.private)
+    group_output_names = tuple(world.names.indexed(_GROUP_PREFIX, 1)
+                               if name.casefold() == VALUE_COLUMN.casefold() else name for name in request.group_by)
     if len(blocks) == 1:
-        select = plan_blocks[0].single(lifted)
-        return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
-    combined = _quote_reserved(_combine(request, lifted, blocks, plan_blocks, world.names))
-    return Decision(True, plan=combined, columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+        select = plan_blocks[0].single(lifted, group_output_names)
+    else:
+        select = _combine(request, lifted, blocks, plan_blocks, world.names, group_output_names)
+    select, checks = _result_checks(world, request, blocks, check.ast, select)
+    notes += tuple(_link_note(REASON_LINK_FOUND, k) for k in world.joined if k.found and not k.private)
+    return Decision(True, plan=_quote_reserved(select), columns=(*group_output_names, VALUE_COLUMN), notes=notes, checks=checks)
+
+
+def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: Any,
+                   select: exp.Select) -> tuple[exp.Select, tuple[Check, ...]]:
+    """What the data must still show NOW, as independent scalar columns of the final result, so no step of the plan can lose
+    them: a measured key is still unique, and how many child rows of a joined link have no parent row."""
+    # Rows without a partner fall out of the calculation itself when: several facts are put side by side, a first / last row
+    # is picked per entity, or the formula reads a column over the link (a share of a total).
+    whole = len(blocks) > 1 or any(block.semi is not None for block in blocks)
+    for name in _names(ast):
+        if name in world.dimensions:
+            table = world.column_home(name)[0]
+            whole = whole or any(block.table != table for block in blocks)
+    checks: list[Check] = []
+    for index, link in enumerate(world.joined):
+        suffix = link.rel_id if link.rel_id is not None else str(index)
+        if link.parent_key_origin == "measured":
+            twice = (
+                exp.select(exp.Literal.number(1)).from_(world.source(link.parent_table))
+                .group_by(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
+                .having(exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1)))
+            )
+            guard = exp.If(this=exp.Exists(this=twice), true=exp.Literal.number(1), false=exp.Literal.number(0))
+            checks.append(Check(MEASURED_KEY_DUPLICATE_PREFIX + suffix, CHECK_DUPLICATE, link))
+            select = select.select(exp.alias_(guard, checks[-1].column))
+        if link.coverage:
+            checks.append(Check(f"{UNMATCHED_PREFIX}{index}", CHECK_UNMATCHED, link, refuse=whole))
+            select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link)), checks[-1].column))
+            if not link.private:
+                checks.append(Check(f"{EMPTY_PREFIX}{index}", CHECK_EMPTY, link, refuse=False))
+                select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link, empty=True)), checks[-1].column))
+    return select, tuple(checks)
+
+
+def _unmatched(world: _World, request: Request, link: Link, *, empty: bool = False) -> exp.Select:
+    """How many rows of the child table hold a value that has no parent row (`empty`: hold no value at all), within the asked
+    period and the row rule."""
+    child = world.alias_of(link.child_table)
+    value = exp.column(link.child_column, table=child)
+    parents = (
+        exp.select(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
+        .from_(world.source(link.parent_table))
+        .where(exp.Not(this=exp.Is(this=exp.column(link.parent_column, table=world.alias_of(link.parent_table)), expression=exp.Null())))
+    )
+    conditions = [exp.Is(this=value.copy(), expression=exp.Null()) if empty
+                  else exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
+    table = world.tables[link.child_table]
+    if request.period is not None and table.time_column is not None:
+        column = exp.column(table.time_column, table=child)
+        conditions.append(exp.GTE(this=column, expression=_day(request.period[0])))
+        conditions.append(exp.LT(this=column.copy(), expression=_day(request.period[1])))
+    for name, predicate in request.row_filters:
+        if name == link.child_table:
+            own = predicate.copy()
+            for found in own.find_all(exp.Column):
+                found.set("table", exp.to_identifier(child))
+            conditions.append(exp.Paren(this=own))
+    if not empty:
+        conditions.insert(0, exp.Not(this=exp.Is(this=value, expression=exp.Null())))
+    return exp.select(exp.Count(this=exp.Star())).from_(world.source(link.child_table)).where(*conditions)
+
+
+def _group_orphan_links(world: _World, request: Request, blocks: list[_Block]) -> list[Link]:
+    """The links with orphan rows that a breakdown goes over. Only one plain block can show those rows as an own group."""
+    found: dict[Link, None] = {}
+    for block in blocks:
+        for name in request.group_by:
+            table = world.column_home(name)[0]
+            how, path = world.route(block.table, table) if table != block.table else ("same", [])
+            open_links = [link for link in path if how == "up" and (link.orphans or link.noted)]
+            if open_links and (len(blocks) > 1 or block.semi is not None):
+                raise _Scope(world, block.table, request.metric)._without_partner(name, table, path)
+            found.update(dict.fromkeys(open_links))
+    return list(found)
 
 
 def _blocks(world: _World, request: Request, lifted: Any) -> tuple[list[_Block], dict[int, _Term]]:
@@ -761,13 +1157,28 @@ def _check_grain(world: _World, request: Request, block: _Block) -> None:
         raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
 
 
+def _stock_entity(world: _World, request: Request, table: Table) -> list[str]:
+    """The entity columns of a stock (semi-additive) measure. `entity_columns` given (the answer model's proof, n9 point 7): used
+    as given, and () means NOT proven, so the measure is refused (never guessed from the dimensions). Not given (None, a model
+    built by hand): the dimension columns of the grain besides the time column."""
+    if table.time_column is None or table.time_column not in table.grain:
+        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+    entity_columns = table.entity_columns if table.entity_columns is not None else tuple(dict.fromkeys(
+        dimension.column for dimension in world.dimensions.values()
+        if dimension.table == table.name and dimension.column in table.grain and dimension.column != table.time_column
+    ))
+    if not entity_columns or any(column not in table.grain or column == table.time_column for column in entity_columns):
+        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+    return list(entity_columns)
+
+
 class _Built:
     """One block ready to be put together: it produces its own select, or the final select when it is the only block."""
 
     def __init__(self, world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> None:
         self.world, self.request, self.block, self.where_ast = world, request, block, where_ast
 
-    def _conditions(self, scope: _Scope) -> list[exp.Expression]:
+    def _conditions(self, scope: _Scope, *, include_filters: bool = True) -> list[exp.Expression]:
         table = self.world.tables[self.block.table]
         conditions: list[exp.Expression] = []
         if self.request.period is not None and table.time_column is not None:
@@ -775,10 +1186,17 @@ class _Built:
             start, end = self.request.period
             conditions.append(exp.GTE(this=column, expression=_day(start)))
             conditions.append(exp.LT(this=column.copy(), expression=_day(end)))
-        for item in self.request.filters:
-            conditions.append(exp.EQ(this=scope.ref(item.dimension), expression=exp.Literal.string(item.value)))
+        if include_filters:
+            for item in self.request.filters:
+                conditions.append(member_filter_predicate(scope.ref(item.dimension), item))
         if self.where_ast is not None:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
+        for name, predicate in self.request.row_filters:
+            if name == table.name:
+                own = predicate.copy()
+                for column in own.find_all(exp.Column):
+                    column.set("table", exp.to_identifier(self.world.alias_of(name)))
+                conditions.append(exp.Paren(this=own))
         return conditions
 
     def query(
@@ -788,8 +1206,9 @@ class _Built:
         `group_names` are the output names of the group columns (one per `request.group_by`)."""
         block, request, world = self.block, self.request, self.world
         scope = _Scope(world, block.table, request.metric)
-        conditions = self._conditions(scope)
-        group_refs = [scope.ref(name, purpose="group") for name in request.group_by]
+        conditions = self._conditions(scope, include_filters=block.semi is None)
+        group_refs = [group_member_expression(scope.ref(name, purpose="group"), name, request.group_members)
+                      for name in request.group_by]
         needed = sorted({n for term in block.terms for n in _names(term.node) if n in world.dimensions})
         if block.semi is None:
             dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
@@ -797,7 +1216,10 @@ class _Built:
             select = scope.attach(select)
             if conditions:
                 select = select.where(*conditions)
-            return select.group_by(*[ref.copy() for ref in group_refs]) if group_refs else select
+            if not group_refs:
+                return select
+            select, markers = scope.without_partner(select)
+            return select.group_by(*[ref.copy() for ref in group_refs], *markers)
         return self._semi(scope, conditions, projections, needed, group_names)
 
     def _semi(
@@ -810,8 +1232,10 @@ class _Built:
         table = world.tables[block.table]
         names = world.names
         alias = world.alias_of(table.name)  # what the columns of this table are called inside the plan
-        entity = [c for c in table.grain if c != table.time_column]
-        wanted = [*request.group_by, *(n for n in needed if n not in request.group_by)]
+        entity = _stock_entity(world, request, table)
+        filter_dimensions = [item.dimension for item in request.filters]
+        wanted = [*request.group_by, *filter_dimensions,
+                  *(n for n in needed if n not in request.group_by and n not in filter_dimensions)]
         foreign = {n: names.indexed(_DIM_PREFIX, 1) for n in wanted if world.column_home(n)[0] != block.table}
         foreign_refs = [exp.alias_(scope.ref(n), name) for n, name in foreign.items()]
         used_measures = sorted({n for t in block.terms for n in _names(t.node) if n in world.measures})
@@ -852,16 +1276,21 @@ class _Built:
             inner = exp.select(*[exp.column(c, table=alias) for c in kept], *[exp.column(a, table=alias) for a in foreign.values()])
             inner = inner.from_(rows.subquery(alias)).join(edge.subquery(edge_alias), on=on)
         outer_scope = _Scope(world, block.table, request.metric, aliased=aliased)
-        group_refs = [outer_scope.ref(name, purpose="group") for name in request.group_by]
+        group_refs = [group_member_expression(outer_scope.ref(name, purpose="group"), name, request.group_members)
+                      for name in request.group_by]
         dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
         outer = exp.select(*dims, *projections(outer_scope.ref)).from_(inner.subquery(alias))
+        for item in request.filters:
+            outer = outer.where(member_filter_predicate(outer_scope.ref(item.dimension), item))
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
-    def single(self, lifted: Any) -> exp.Select:
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(lifted), VALUE_COLUMN)], self.request.group_by)
+    def single(self, lifted: Any, group_names: Sequence[str]) -> exp.Select:
+        widen = self.world.widen
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(lifted), VALUE_COLUMN)], group_names)
 
     def blockwise(self, group_names: Sequence[str]) -> exp.Select:
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(t.node), t.alias) for t in self.block.terms], group_names)
+        widen = self.world.widen
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(t.node), t.alias) for t in self.block.terms], group_names)
 
 
 def _build_block(world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> _Built:
@@ -874,7 +1303,8 @@ def _same_group(left: exp.Expression, right: exp.Expression) -> exp.Expression:
     return exp.Paren(this=exp.or_(exp.EQ(this=left, expression=right), exp.Paren(this=both_null)))
 
 
-def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built], names: _Names) -> exp.Select:
+def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built], names: _Names,
+             output_group_names: Sequence[str]) -> exp.Select:
     """Several facts of different grain: each is aggregated on its own, then the blocks are put side by side per group."""
     aliases = [names.indexed(_BLOCK_PREFIX) for _ in blocks]
     keys_alias = names.take(_KEYS_ALIAS)
@@ -899,11 +1329,80 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
         part = exp.select(*[exp.column(g, table=keys_alias) for g in group_names]).from_(query.subquery(keys_alias))
         keys = part if keys is None else exp.union(keys, part, distinct=True)
     assert keys is not None
-    select = exp.select(*[exp.alias_(exp.column(g, table=keys_alias), d) for g, d in zip(group_names, dims)], value).from_(keys.subquery(keys_alias))
+    select = exp.select(*[exp.alias_(exp.column(g, table=keys_alias), d) for g, d in zip(group_names, output_group_names)], value).from_(keys.subquery(keys_alias))
     for alias, query in queries:
         on = exp.and_(*[_same_group(exp.column(g, table=keys_alias), exp.column(g, table=alias)) for g in group_names])
         select = select.join(query.subquery(alias), on=on, join_type="left")
     return select
+
+
+# ------------------------------------------------------------------------------------------------ probes of a certified plan
+
+@dataclass(frozen=True)
+class ProbeSource:
+    """The rows ONE block of the plan reads (n9 point 6): the same FROM, joins and WHERE as the plan (period, the question's
+    filters, the metric's own filter and the row rule), without its aggregates. Every check about the number (newest day, rows
+    today, data range, empty rows, entities of a stock) is one probe query over exactly these rows, so it can not see other rows
+    than the number does. `measures` are the block's measure ids with their column inside the frame; `entities` the entity
+    columns of a stock block (else ()). Every generated name comes from the plan's allocator (never a company column's name)."""
+    table: str
+    time: exp.Expression | None
+    measures: tuple[tuple[str, exp.Expression], ...]
+    entities: tuple[exp.Expression, ...]
+    frame: exp.Select
+    names: _Names
+    groups: tuple[exp.Expression, ...] = ()  # n10 point C: the group expressions of a breakdown, as the plan groups them
+
+    def take(self, base: str) -> str:
+        return self.names.take(base)
+
+    def query(self, projections: Sequence[tuple[str, exp.Expression]], *, where: Sequence[exp.Expression] = (),
+              group: Sequence[exp.Expression] = ()) -> tuple[exp.Select, tuple[str, ...]]:
+        """The frame with these projections (base name -> expression), extra conditions and grouping; the output names."""
+        columns = tuple(self.names.take(base) for base, _ in projections)
+        select = self.frame.copy().select(*[exp.alias_(expression.copy(), name) for (_, expression), name in zip(projections, columns)])
+        if where:
+            select = select.where(*[condition.copy() for condition in where])
+        if group:
+            select = select.group_by(*[item.copy() for item in group])
+        return select, columns
+
+
+def probe_decision(select: exp.Select, columns: Sequence[str]) -> Decision:
+    """A probe query as a decision of its own (quoted like every plan, read through the same connector and release)."""
+    return Decision(True, plan=_quote_reserved(select), columns=tuple(columns))
+
+
+def plan_probes(model: Model, request: Request, *, dialect: str | None = None) -> tuple[Decision, tuple[ProbeSource, ...]]:
+    """The plan of `request` and the rows each of its blocks reads. A refused request gives its refusal and no source."""
+    world = _World(model)
+    try:
+        decision = _plan(world, request, dialect)
+        values = dict(request.parameters)
+        check = fa.check_formula(request.formula, measures=world.measures, dimensions=world.dimensions, dialect=dialect,
+                                 where=request.where, parameters=values, parameter_values=values)
+        lifted = _lift(check.ast, world, request.metric, request.group_by)
+        blocks, _ = _blocks(world, request, lifted)
+        sources = tuple(_probe_source(world, request, block, check.where_ast) for block in blocks)
+    except _Refusal as refusal:
+        return refusal.decision, ()
+    return decision, sources
+
+
+def _probe_source(world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> ProbeSource:
+    table = world.tables[block.table]
+    alias = world.alias_of(table.name)
+    scope = _Scope(world, block.table, request.metric)
+    conditions = _Built(world, request, block, where_ast)._conditions(scope)  # filters included: the rows of the asked members
+    measure_ids = sorted({n for term in block.terms for n in _names(term.node) if n in world.measures})
+    measures = tuple((n, exp.column(world.column_home(n)[1], table=alias)) for n in measure_ids)
+    time = exp.column(table.time_column, table=alias) if table.time_column else None
+    entities = tuple(exp.column(c, table=alias) for c in _stock_entity(world, request, table)) if block.semi is not None else ()
+    groups = tuple(group_member_expression(scope.ref(name, purpose="group"), name, request.group_members) for name in request.group_by)
+    frame = scope.attach(exp.Select().from_(world.source(table.name)))
+    if conditions:
+        frame = frame.where(*conditions)
+    return ProbeSource(table.name, time, measures, entities, frame, world.names, groups)
 
 
 # ------------------------------------------------------------------------------------------------ resolver glue

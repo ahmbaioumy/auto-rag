@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-links-1-2 (from links-b-ci 5c96d808c1ffb45ac71f85294a4d4941333823de)
+ALL
