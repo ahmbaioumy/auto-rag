@@ -1,0 +1,83 @@
+web:
+  max_request_body_bytes: 1024
+  max_question_chars: 200
+  # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
+  max_admin_body_bytes: 131072
+  csv_max_bytes: 65536
+  csv_max_rows: 500
+refresh:
+  daily_time:
+    name: "Daily update time"
+    default: "02:00"
+    recommended: "02:00"
+    range: "00:00 through 23:59 (local time)"
+    topic: "Daily update"
+update:
+  history_limit:
+    name: "Update run history kept"
+    default: 50
+    recommended: 50
+    range: [1, 500]
+    topic: "Daily update"
+  poll_wait_seconds:
+    name: "Update schedule check interval"
+    default: 30
+    recommended: 30
+    range: [1, 300]
+    topic: "Daily update"
+  stop_join_seconds:
+    name: "Update shutdown wait"
+    default: 1
+    recommended: 1
+    range: [0, 10]
+    topic: "Daily update"
+  retry_max_tries_per_day:
+    name: "Update attempts per day"
+    default: 4
+    recommended: 4
+    range: [1, 10]
+    topic: "Daily update"
+  retry_base_wait_minutes:
+    name: "First retry wait"
+    default: 5
+    recommended: 5
+    range: [1, 120]
+    topic: "Daily update"
+sources_admin:
+  connection_limit:
+    type: int
+    default: 1
+    recommended: 1
+    range: [1, 1]
+    topic: source_admin
+    screen: Sources
+    help: UI-SOURCE-ONE-DATABASE
+  progress_poll:
+    type: int
+    default: 3
+    recommended: 3
+    range: [1, 30]
+    topic: source_admin
+    screen: Sources > Build progress
+    help: UI-SOURCE-PROGRESS-POLL-HELP
+app_main:
+  build_shutdown_wait_seconds:
+    type: int
+    default: 10
+    recommended: 10
+    range: [0, 60]
+    topic: source_admin
+    screen: Shutdown
+    help: UI-SOURCE-SHUTDOWN-WAIT-HELP
+
+answer:
+  suggested_measure_limit:
+    default: 5
+    recommended: 5
+    range: [0, 5]
+    topic: "answering"
+  note_name_limit:
+    default: 5
+    recommended: 5
+    range: [1, 20]
+    topic: "answering"
