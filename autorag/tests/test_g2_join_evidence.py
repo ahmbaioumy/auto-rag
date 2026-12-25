@@ -946,7 +946,8 @@ class CandidateReachTests(unittest.TestCase):
             *_inserts("scan_line", [(i + 1, codes[i % 40], codes[i % 40], codes[(i + 1) % 40]) for i in range(80)]),
         ])
         edges = _by_key(ev)
-        self.assertTrue(edges[("scan_line", ("parcel",), "parcel", ("parcel",))].accepted)
+        hidden = edges[("scan_line", ("parcel",), "parcel", ("parcel",))]  # never live by itself: offered to the admin only
+        self.assertEqual((hidden.accepted, je.HIDDEN_LINK_ONLY in hidden.corroboration_flags), (False, True))
         self.assertIn(("scan_line", ("parcel_ref",), "parcel", ("parcel",)), edges)
         self.assertNotIn(("scan_line", ("note",), "parcel", ("parcel",)), edges)  # no name evidence: not even counted
         self.assertNotIn(codes[0], ev.model_dump_json())
