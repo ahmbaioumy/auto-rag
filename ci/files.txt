@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-words-show-red (from local/app-show-words 1360a431badd247c6d8ea9792df51f24a21da6f0)
+autorag/tests/test_words_dbs.py
