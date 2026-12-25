@@ -131,6 +131,7 @@ class Measure:
     additivity: str  # always given (G-3): no measure is ever summed by default; unknown = "non_additive"
     aggregate: str | None = None  # "distinct_count" for a field whose base aggregate is a distinct count
     column_type: str | None = None  # declared source type; drives safe integer widening
+    generated: bool = False  # made by the Build itself (generated_measures): its own rules decide what may be summed or averaged
 
 
 @dataclass(frozen=True)

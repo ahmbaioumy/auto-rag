@@ -136,7 +136,7 @@ def _proposal(world: _World, subject: str) -> gm.Proposal:
 
 
 class AnswersAtOnceWithoutAPack(unittest.TestCase):
-    """G1/G2: count and min/max on a database without a pack, through the production path, with the definition in words."""
+    """G1/G2: counts on a database without a pack, through the production path, with the definition in words."""
 
     def test_number_of_rows_with_definition_naming_the_status_column(self) -> None:
         world, auth = _ready(self)
@@ -144,14 +144,6 @@ class AnswersAtOnceWithoutAPack(unittest.TestCase):
         self.assertEqual(_number(self, out), world.sql("SELECT COUNT(*) FROM orders"))
         notes = " ".join(out.note_texts)
         self.assertIn("Number of rows in orders. All rows count, whatever their status.", notes)
-
-    def test_smallest_and_largest_amount_answer_at_once(self) -> None:
-        world, auth = _ready(self)
-        engine = world.engine(auth)
-        low = engine.answer("What is the smallest amount in orders?", "ann")
-        high = engine.answer("What is the largest amount in orders?", "ann")
-        self.assertEqual(_number(self, low), world.sql("SELECT MIN(amount) FROM orders"))
-        self.assertEqual(_number(self, high), world.sql("SELECT MAX(amount) FROM orders"))
 
     def test_different_values_of_a_proven_key(self) -> None:
         world, auth = _ready(self)
@@ -313,6 +305,242 @@ class Types(unittest.TestCase):
         for declared in ("DATE", "DATETIME", "TIMESTAMP", "datetimeoffset(7)", "datetime2(3)"):
             self.assertIn(gm.base_type(declared), settings.time_types, declared)
             self.assertIn(gm.base_type(declared), mg._OTHER_TYPES, declared)  # noqa: SLF001 - MIN/MAX type check accepts it
+
+
+
+# ---------------------------------------------------------------- PM ruling and audit 95 (red first)
+
+_STYLES = {
+    "camel": ("CREATE TABLE OrderItem (OrderItemID INTEGER PRIMARY KEY, SalesAmount INTEGER NOT NULL, OrderStatus TEXT NOT NULL)",
+              "OrderItem"),
+    "snake": ("CREATE TABLE order_items (order_item_id INTEGER PRIMARY KEY, sales_amount INTEGER NOT NULL, order_status TEXT NOT NULL)",
+              "order_items"),
+    "prefixed": ("CREATE TABLE dim_order_item (order_item_id INTEGER PRIMARY KEY, sales_amount INTEGER NOT NULL, order_status TEXT NOT NULL)",
+                 "dim_order_item"),
+}
+_COST_COLUMNS = ("unit_cost", "standard_cost", "cost_per_unit", "max_value", "credit_limit_amount", "target_hours", "cumulative_total",
+                 "sales_ytd", "SalesYTD", "salary_amount")
+
+
+class _Shaped(_World):
+    """Another database, same parts: `script` = list of (create statement, table name, rows)."""
+
+    def __init__(self, case: unittest.TestCase, tables: list[tuple[str, str, list[tuple[Any, ...]]]]) -> None:
+        def make(path: Path) -> Path:
+            with sqlite3.connect(path) as conn:
+                for create, name, rows in tables:
+                    conn.execute(create)
+                    conn.executemany(f"INSERT INTO {name} VALUES ({','.join('?' * len(rows[0]))})", rows)
+            return path
+
+        real, globals()["_db"] = _db, make
+        try:
+            super().__init__(case)
+        finally:
+            globals()["_db"] = real
+        self.hidden = ()
+
+
+def _shaped(case: unittest.TestCase, tables: list[tuple[str, str, list[tuple[Any, ...]]]]) -> tuple[_World, Any]:
+    world = _Shaped(case, tables)
+    auth = tr._auth(case)  # noqa: SLF001
+    auth.grant_resource("analyst", [SRC])
+    world.build()
+    return world, auth
+
+
+def _cost_tables() -> list[tuple[str, str, list[tuple[Any, ...]]]]:
+    names = ", ".join(f"{c} INTEGER NOT NULL" for c in _COST_COLUMNS)
+    rows = [(i, *[(i * (n + 3)) % 89 + 1 for n in range(len(_COST_COLUMNS))], (i * 7) % 61 + 1) for i in range(1, 101)]
+    fx = [(i, ("EUR", "USD", "GBP")[i % 3], (i * 13) % 97 + 1) for i in range(1, 101)]
+    return [(f"CREATE TABLE items (id INTEGER PRIMARY KEY, {names}, amount INTEGER NOT NULL)", "items", rows),
+            ("CREATE TABLE invoices (id INTEGER PRIMARY KEY, currency TEXT NOT NULL, amount INTEGER NOT NULL)", "invoices", fx)]
+
+
+class OneClickNeverSumsUnitCosts(unittest.TestCase):
+    """A1."""
+
+    def test_unit_limit_target_and_running_words_are_doubtful(self) -> None:
+        world, _auth = _shaped(self, _cost_tables())
+        proposals = {p.column: p for p in gm.list_proposals(world.model()) if p.table == "items"}
+        for column in _COST_COLUMNS:
+            with self.subTest(column=column):
+                self.assertEqual((proposals[column].certainty, proposals[column].proposal), (gm.DOUBTFUL, ""))
+        self.assertEqual(proposals["amount"].certainty, gm.CLEAR)
+        self.assertEqual({s for s in gm.confirm_all_clear(world.store, world.model(), by="admin") if s.startswith("items.")},
+                         {"items.amount"})
+
+    def test_money_next_to_a_currency_column_is_doubtful_and_says_why(self) -> None:
+        world, _auth = _shaped(self, _cost_tables())
+        found = _proposal(world, "invoices.amount")
+        self.assertEqual((found.certainty, found.proposal), (gm.DOUBTFUL, ""))
+        self.assertIn("currency", found.reason)
+
+
+class RowVersionIsNoDate(unittest.TestCase):
+    """A2: "timestamp" is a row version on SQL Server, a date only for SQLite."""
+
+    def _model(self, dialect: str) -> Any:
+        from autorag.engine import answer_model as am
+        from autorag.engine import discovery
+        from autorag.engine.config import ConfigService
+
+        def column(name: str, kind: str, ordinal: int) -> discovery.ColumnInfo:
+            return discovery.ColumnInfo(name=name, type_name=kind, nullable=False, ordinal=ordinal, checked=True, distinct_count=50)
+
+        schema = "dbo" if dialect == "tsql" else "main"
+        table = discovery.TableInfo(schema_name=schema, name="t", primary_key=("id",),
+                                    columns=[column("id", "int", 1), column("row_stamp", "timestamp", 2)])
+        snapshot = discovery.Snapshot(dialect=dialect, tables=[table])
+        return am.build_answer_model([], snapshot, am.classes_from_column_info(snapshot), {}, config_service=ConfigService())
+
+    def test_sql_server_timestamp_is_no_date_and_no_measure(self) -> None:
+        build = self._model("tsql")
+        self.assertIsNone(build.model.tables[0].time_column)
+        self.assertEqual([p.column for p in build.proposals if p.column == "row_stamp"], [])
+        self.assertEqual([s.column for s in build.generated if s.column == "row_stamp"], [])
+
+    def test_sqlite_timestamp_stays_a_date(self) -> None:
+        self.assertEqual(self._model("sqlite").model.tables[0].time_column, "row_stamp")
+
+
+class OpenLinkProvesNothing(unittest.TestCase):
+    """A3."""
+
+    def test_an_open_link_takes_no_sum_away(self) -> None:
+        from autorag.engine import discovery
+        from autorag.engine.config import ConfigService
+
+        def column(name: str, ordinal: int) -> discovery.ColumnInfo:
+            return discovery.ColumnInfo(name=name, type_name="int", nullable=False, ordinal=ordinal, checked=True, distinct_count=50)
+
+        info = discovery.TableInfo(schema_name="main", name="t", columns=[column("amount", 1)])
+        parent = discovery.TableInfo(schema_name="main", name="p", columns=[column("amount", 1)])
+        names = {"main.t": ("t", info), "main.p": ("p", parent)}
+        usable = {("t", "amount"): info.columns[0], ("p", "amount"): parent.columns[0]}
+        made = gm.generate(names, usable, {}, [mg.Link("t", "amount", "p", "amount", accepted=False)], [], set(), {},
+                           config_service=ConfigService())
+        self.assertIn("t.amount", [p.subject for p in made.proposals])
+        self.assertEqual([s for s in made.specs if "different" in s.name], [])
+
+
+class AtOnceOnlyCounts(unittest.TestCase):
+    """PM ruling: smallest and largest wait for the confirmation of the column, like sum and average."""
+
+    def test_smallest_and_largest_wait_then_answer(self) -> None:
+        world, auth = _ready(self)
+        question = "What is the largest amount in orders?"
+        before = world.engine(auth).answer(question, "ann")
+        self.assertEqual(before.message_id, ae.MSG_UNCONFIRMED, before)
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin")
+        self.assertEqual(_number(self, world.engine(auth).answer(question, "ann")), world.sql("SELECT MAX(amount) FROM orders"))
+        low = world.engine(auth).answer("What is the smallest amount in orders?", "ann")
+        self.assertEqual(_number(self, low), world.sql("SELECT MIN(amount) FROM orders"))
+        self.assertIn("whatever their status", " ".join(low.note_texts))  # A4
+
+    def test_a_date_column_is_clear_and_waits_for_the_click(self) -> None:
+        world, auth = _ready(self)
+        question = "What is the latest order_date in orders?"
+        found = _proposal(world, "orders.order_date")
+        self.assertEqual((found.proposal, found.certainty), (gm.USE, gm.CLEAR))
+        self.assertNotEqual(world.engine(auth).answer("What is the maximum order_date in orders?", "ann").message_id, None, question)
+        gm.confirm_all_clear(world.store, world.model(), by="admin")
+        out = world.engine(auth).answer("What is the maximum order_date in orders?", "ann")
+        self.assertIsNone(out.message_id, out)
+        with sqlite3.connect(world.db) as conn:
+            self.assertIn(conn.execute("SELECT MAX(order_date) FROM orders").fetchone()[0][:4], out.text)
+
+    def test_confirmed_average_answers_with_the_status_sentence(self) -> None:
+        world, auth = _ready(self)
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.AVG, by="admin")
+        out = world.engine(auth).answer("What is the average amount in orders?", "ann")
+        self.assertIsNone(out.message_id, out)
+        self.assertAlmostEqual(float(_number(self, out)), float(world.sql("SELECT AVG(amount) FROM orders")), places=1)
+        self.assertIn("whatever their status", " ".join(out.note_texts))  # A4
+
+
+class SpokenNames(unittest.TestCase):
+    """A5, A6, A7."""
+
+    def _db(self, style: str) -> tuple[_World, Any, str]:
+        create, name = _STYLES[style]
+        world, auth = _shaped(self, [(create, name, [(i, (i * 7) % 61 + 1, _STATUSES[i % 3]) for i in range(1, 61)])])
+        gm.confirm_all_clear(world.store, world.model(), by="admin")
+        return world, auth, name
+
+    def _ask(self, style: str) -> None:
+        world, auth, table = self._db(style)
+        engine = world.engine(auth)
+        column = "SalesAmount" if style == "camel" else "sales_amount"
+        total = world.sql(f"SELECT SUM({column}) FROM {table}")
+        for question in ("What is the total sales amount?", f"What is the total {column}?"):
+            self.assertEqual(_number(self, engine.answer(question, "ann")), total, question)
+        for question in ("How many order items?", "How many order item?", f"How many {table}?"):
+            self.assertEqual(_number(self, engine.answer(question, "ann")), Decimal(60), question)
+
+    def test_camel_case_singular_table(self) -> None:
+        self._ask("camel")
+
+    def test_snake_case_plural_table(self) -> None:
+        self._ask("snake")
+
+    def test_table_prefix(self) -> None:
+        self._ask("prefixed")
+
+    def test_two_tables_with_the_same_spoken_name_are_asked(self) -> None:
+        rows = [(i, (i * 7) % 61 + 1) for i in range(1, 61)]
+        world, auth = _shaped(self, [("CREATE TABLE ticket (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL)", "ticket", rows[:40]),
+                                     ("CREATE TABLE tickets (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL)", "tickets", rows)])
+        out = world.engine(auth).answer("How many tickets?", "ann")
+        if out.message_id is None:  # the exact table name may answer; then it is that table
+            self.assertEqual(_number(self, out), Decimal(60))
+        out = world.engine(auth).answer("What is the total amount?", "ann")
+        self.assertIsNotNone(out.message_id, out)
+
+
+class GeneratedFiguresComeAfterTheCompanysOwn(unittest.TestCase):
+    """B2 and B3."""
+
+    def test_rank(self) -> None:
+        made = [gm.GeneratedSpec("gf_a_rows", "number of a", "COUNT(gm_a_rows)", (), "d", gm.READY, "a", "id", gm.RANK_COUNT),
+                gm.GeneratedSpec("gf_a_x_max", "largest x", "MAX(gm_a_x)", (), "d", gm.READY, "a", "x", gm.RANK_EXTREME),
+                gm.GeneratedSpec("gf_a_x_sum", "total x", "SUM(gm_a_x)", (), "d", gm.READY, "a", "x", gm.RANK_OWN)]
+        specs, _waiting = af.generated_metrics(made, [], SRC)
+        self.assertEqual({s.metric_id: s.rank for s in specs}, {"gf_a_rows": 1, "gf_a_x_max": 2, "gf_a_x_sum": 0})
+
+    def test_the_list_offers_the_confirmed_figure_first(self) -> None:
+        world, auth = _ready(self)
+        gm.confirm_one(world.store, world.model(), "payments.amount", gm.SUM, by="admin")
+        out = world.engine(auth).answer("What is the zorbe?", "ann")
+        listed = out.message.split("questions about:", 1)[1]
+        self.assertTrue(listed.strip().startswith("total amount"), out.message)
+        self.assertNotIn("largest", listed.split(",")[0])
+
+
+class ForbiddenTablesStayUnnamed(unittest.TestCase):
+    """B1: a generated figure of a table the user may not see is in no text."""
+
+    def _check(self, granted: tuple[str, ...], forbidden: tuple[str, ...], extra: str) -> None:
+        world, auth = _ready(self)
+        other = tr._auth(self)  # noqa: SLF001
+        other.grant_resource("analyst", [f"{SRC}/{t}" for t in granted])
+        gm.confirm_all_clear(world.store, world.model(), by="admin")
+        gm.confirm_one(world.store, world.model(), "stock.stock_level", gm.LAST, by="admin")
+        engine = world.engine(other)
+        seen = []
+        for question in ("What can you tell me?", "What is the zorbe?", "What is the number of rows in stock?", extra,
+                         "What is the earliest day?", "What is the total?", "How many?", "How is business going?"):
+            out = engine.answer(question, "ann", conversation_id="b1")
+            shown = " ".join([out.message or "", out.text or "", *(c.label + " " + c.value for c in out.choices),
+                              *out.note_texts])
+            shown = shown.replace(question, "")
+            seen.append(shown)
+            for word in forbidden:
+                self.assertNotIn(word.casefold(), shown.casefold(), (question, shown))
+        self.assertTrue(any("orders" in s for s in seen), seen)  # the check saw real lists
+
+    def test_no_name_of_a_forbidden_table(self) -> None:
+        self._check(("customers", "orders", "payments"), ("stock", "stock_level"), "What is the last stock_level?")
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ from autorag.engine import ask_back
 from autorag.engine import answer_verifier as av
 from autorag.engine import knowledge_model as km
 from autorag.engine import formula_ast as fa
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import language
 from autorag.engine import metric_builder as mb
@@ -341,6 +342,8 @@ class _Call:
     # named days and quarters that `_period_in` turned into the period: the later qualifier check must not read their words again
     read_periods: list[tuple[int, int]] = field(default_factory=list)
     masked: list[tuple[str, str]] = field(default_factory=list)  # (measure label, released text) of values the release masked
+    # run-measures G2/G8: (label, day, certificate) of the earliest / latest date the Build's figure read
+    dated: list[tuple[str, str, str]] = field(default_factory=list)
     # B1: ACL paths of every table the measures of this call depend on (mb.dependencies), once known; a refusal made after that
     # carries them as its resources, so it is checked at every display like an answer
     resources: tuple[str, ...] = ()
@@ -607,6 +610,7 @@ class AnswerEngine:
             except _Moved as moved:
                 generation = moved.generation
                 call.left_out, call.members, call.consumed, call.masked, call.resources, call.checked = 0, (), [], [], (), ()
+                call.dated = []
         raise _Stop(Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED))
 
     def _waiting(self, kind: str, question: str, principal_id: str, call: _Call) -> Answer | None:
@@ -642,7 +646,7 @@ class AnswerEngine:
     def _visible_measures(self, principal_id: str, question: str) -> tuple[mb.MetricSpec, ...]:
         """Names only measures whose planned columns and at least one visible table row pass this principal's current rights."""
         cat = self._catalogue
-        visible: list[tuple[int, float, int, mb.MetricSpec]] = []
+        visible: list[tuple[int, int, float, int, mb.MetricSpec]] = []
         checked_tables: dict[str, bool] = {}
         question_words = {word.casefold() for word in re.findall(r"[^\W_]+", question)}
         for position, spec in enumerate(cat.metrics):
@@ -676,8 +680,8 @@ class AnswerEngine:
                               for question_word in question_words
                               for alias in aliases
                               for alias_word in re.findall(r"[^\W_]+", alias)), default=0.0)
-            visible.append((-overlap, -similarity, position, spec))
-        return tuple(item[3] for item in sorted(visible, key=lambda item: item[:3]))
+            visible.append((spec.rank, -overlap, -similarity, position, spec))
+        return tuple(item[4] for item in sorted(visible, key=lambda item: item[:4]))
 
     @staticmethod
     def _worded(out: Answer) -> Answer:
@@ -870,9 +874,9 @@ class AnswerEngine:
         answer_notes.extend(call.group_notes)
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
-        if builds and (not (claims or call.masked) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
+        if builds and (not (claims or call.masked or call.dated) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
             self._rows_visible(route, builds, principal_id, period, scope)
-        if builds and (not (claims or call.masked) or any(c.raw_value is None for c in claims)):
+        if builds and (not (claims or call.masked or call.dated) or any(c.raw_value is None for c in claims)):
             # rows are visible for the period but none is left after the question's filter (SUM/AVG give NULL), or a denominator is
             # zero (NULLIF gives NULL): say so, never a blank, a 0 or a guessed number. A COUNT over no row is 0, and that 0 is right.
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
@@ -1986,8 +1990,9 @@ class AnswerEngine:
         """AVG over a value that is not declared addable may be an average of averages (unknown counts as not addable); COALESCE
         around a total or a division shows a number where there is no data."""
         tree = sqlglot.parse_one(spec.formula)
+        # a measure the Build made itself names only itself: it says nothing about a pack measure's column of the same name
         unaddable = {name.casefold() for m in self._catalogue.model.measures if m.additivity.startswith("non_additive")
-                     for name in (m.id, m.column)}
+                     for name in ((m.id,) if m.generated else (m.id, m.column))}
         if any(column.name.casefold() in unaddable for avg in tree.find_all(exp.Avg) for column in avg.find_all(exp.Column)):
             raise _Stop(Answer(kind, message_id=MSG_AVERAGE_OF_AVERAGES))
         if any(filled.find(exp.AggFunc, exp.Div) is not None for filled in tree.find_all(exp.Coalesce)):
@@ -2055,7 +2060,17 @@ class AnswerEngine:
                 limit_note = self._group_row_limit_note(group_count, row_limit)
                 if limit_note is not None and not any(note.kind == "group_rows_limited" for note in call.group_notes):
                     call.group_notes.append(limit_note)
-            call.masked += [(label, str(row.get(mg.VALUE_COLUMN))) for row in rows if not _is_number(row.get(mg.VALUE_COLUMN))]
+            days = set()
+            if spec.rank == gm.RANK_EXTREME:  # a date as the query returned it (never a value the release changed)
+                for index, (before, after) in enumerate(zip(raw, rows)):
+                    value = after.get(mg.VALUE_COLUMN)
+                    day = _ISO_DAY.match(str(value))
+                    if not _is_number(value) and before.get(mg.VALUE_COLUMN) == value and day:
+                        days.add(index)
+                        group = f", {_group_label(str(after.get(built.decision.columns[0])))}" if call.group_by else ""
+                        call.dated.append((label + group, str(_shown_value(day[0])), built.certificate["certificate_id"]))
+            call.masked += [(label, str(row.get(mg.VALUE_COLUMN))) for index, row in enumerate(rows)
+                            if index not in days and not _is_number(row.get(mg.VALUE_COLUMN))]
             bound = av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
                             label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
                             certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
@@ -2109,10 +2124,12 @@ class AnswerEngine:
             restricted_values=self._hidden(), known_values=self._values(call),
             scope_shown=bool(builds), today=self._today().isoformat(),  # every data answer is shown with its scope line, see _worded
         )
-        if not verification.ok:
+        if not verification.ok and (rendered or not call.dated):
             raise _Stop(Answer(route.kind, message_id=verification.message_id))
+        # the dates come straight from the query, never from a draft or a model: added after the check of the figures
+        text = "\n".join(part for part in (text, *(f"{label}: {day}" for label, day, _ in call.dated)) if part)
         labels = tuple(dict.fromkeys(note for _, built in builds for note in built.decision.notes))
-        evidence = tuple(p.passage_id for p in found) + tuple(c.plan_certificate_id for c in claims)
+        evidence = tuple(p.passage_id for p in found) + tuple(c.plan_certificate_id for c in claims) + tuple(c for _, _, c in call.dated)
         return replace(Answer(route.kind), text=text, evidence=evidence, labels=labels)
 
     def _record(self, principal_id: str, out: Answer, call: _Call, extra: Mapping[str, object] | None = None) -> None:

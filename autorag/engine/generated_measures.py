@@ -5,9 +5,10 @@ calls no model. Same path as pack measures: each generated measure is an `mg.Mea
 same hidden-name rule, because only `answer_model.usable_columns` enter) and each formula goes through `formula_ast.check_formula`.
 A pack term always wins on a name clash.
 
-What answers at once (G2): number of rows of a table, number of different values of a PROVEN key (a link column over an accepted
-link), smallest / largest value of a date or number column. What waits for the administrator (G3): sum, average, last value; each
-proposal carries a reason in words and is CLEAR (may be confirmed together) or DOUBTFUL (one by one). Ids, codes, years, phone and
+What answers at once (G2, PM ruling 25 Dec): number of rows of a table and number of different values of a PROVEN key (a link
+column over an accepted link). What waits for the administrator (G3): sum, average, last value AND smallest / largest (an extreme,
+like the lowest salary or any extreme of a small group, is one person's value); each proposal carries a reason in words and is
+CLEAR (may be confirmed together) or DOUBTFUL (one by one). Ids, codes, years, phone and
 postal numbers give no measure at all. The admin's decision is one `answer_model.Confirmation` of kind "measure" (the existing store
 for admin decisions: admin items, carried by every rebuild and daily update; no second store).
 
@@ -31,31 +32,42 @@ from autorag.engine.config import ConfigService
 _SECTION = "generated_measures"
 Q_MEASURE = "measure"  # Confirmation.kind of one admin decision about a column's measures
 # choices of the admin (Confirmation.choice); "" or WITHDRAWN = no decision (taken back)
-SUM, AVG, LAST, HIDDEN, WITHDRAWN = "sum", "avg", "last", "hidden", "withdrawn"
-CHOICES = (SUM, AVG, LAST, HIDDEN)
+SUM, AVG, LAST, USE, HIDDEN, WITHDRAWN = "sum", "avg", "last", "use", "hidden", "withdrawn"
+CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only
 CLEAR, DOUBTFUL = "clear", "doubtful"
 READY, WAITING = "ready", "waiting"
 # proposal kinds (why a column is in the admin list)
 P_AMOUNT, P_RATE, P_STOCK, P_UNKNOWN, P_FEW_VALUES, P_KIND_CHANGED = "amount", "rate", "stock", "unknown", "few_values", "kind_changed"
+P_DOUBT, P_CURRENCY, P_PERSONAL, P_STORED_AVG, P_DATE = "per_unit_or_limit", "currency", "personal", "stored_average", "date"
+# order of a figure in every list: the company's own (pack or confirmed by the admin) first, the counts after them, extremes last
+RANK_OWN, RANK_COUNT, RANK_EXTREME = 0, 1, 2
+_MONEY_TYPES = frozenset({"money", "smallmoney"})
 _FIGURE = "gf"  # figure (metric) ids: gf_...
 _PREFIX = "gm"  # measure ids: gm_<table>_<column>[_<role>]; an identifier the formula check reads as a measure name
 _ROLE_ROWS, _ROLE_KEYS, _ROLE_LAST = "rows", "keys", "last"
 _ADDITIVE, _NON_ADDITIVE, _SEMI_LAST = "additive", "non_additive", mg._SEMI_PREFIX + mg._SEMI_LAST  # noqa: SLF001
 _FEW_VALUES_REASON = "too_few_values"  # discovery's sensitive_reason of the privacy rule (min_value_check_rows), never lowered here
-_SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
+_SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _IDENT = re.compile(r"[^A-Za-z0-9_]+")
 _OFFSET_TYPES = frozenset({"datetimeoffset"})
 
 
 @dataclass(frozen=True)
 class Settings:
-    """`generated_measures` in g1_config.yaml (topic "Measures"; names in ui/settings.proposal.yaml)."""
+    """The section `generated_measures` of the engine settings file (topic "Measures"; names in ui/settings.proposal.yaml)."""
     enabled: bool
     rate_words: frozenset[str]
     stock_words: frozenset[str]
     amount_words: frozenset[str]
     no_measure_words: frozenset[str]
     status_words: frozenset[str]
+    doubtful_words: frozenset[str]
+    average_words: frozenset[str]
+    money_words: frozenset[str]
+    currency_words: frozenset[str]
+    personal_words: frozenset[str]
+    table_prefixes: frozenset[str]
+    plural_endings: tuple[tuple[str, str], ...]
     time_types: frozenset[str]
 
     @classmethod
@@ -63,8 +75,12 @@ class Settings:
         def words(key: str) -> frozenset[str]:
             return frozenset(str(w).casefold() for w in service.engine_setting(_SECTION, key) or ())
 
+        endings = tuple(tuple(str(e).casefold().split(":", 1)) for e in service.engine_setting(_SECTION, "plural_endings") or ()
+                        if ":" in str(e))
         return cls(bool(service.engine_setting(_SECTION, "enabled")), words("rate_words"), words("stock_words"),
-                   words("amount_words"), words("no_measure_words"), words("status_words"),
+                   words("amount_words"), words("no_measure_words"), words("status_words"), words("doubtful_words"),
+                   words("average_words"), words("money_words"), words("currency_words"), words("personal_words"),
+                   words("table_prefixes"), endings,  # type: ignore[arg-type]
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")))
 
 
@@ -79,6 +95,7 @@ class GeneratedSpec:
     state: str
     table: str
     column: str
+    rank: int = RANK_OWN
 
 
 @dataclass(frozen=True)
@@ -114,6 +131,38 @@ def _text(service: ConfigService, key: str, **values: Any) -> str:
 def words_of(name: str) -> tuple[str, ...]:
     """The words of a column name: snake, camel and digits split; case kept for the name shown, folded for matching."""
     return tuple(w for w in _SPLIT.split(name) if w)
+
+
+def spoken(name: str) -> str:
+    """A name as a person says it ("SalesAmount" -> "sales amount"); an abbreviation in capitals stays as it is."""
+    return " ".join(w if len(w) > 1 and w.isupper() else w.lower() for w in words_of(name)) or name
+
+
+def _other_number(word: str, endings: Sequence[tuple[str, str]]) -> list[str]:
+    """The singular or plural forms of one word, by the ending rules "plural:singular" of the settings."""
+    out = []
+    for plural, singular in endings:
+        if word.endswith(plural) and len(word) > len(plural):
+            out.append(word[: -len(plural)] + singular)
+        if word.endswith(singular) and len(word) > len(singular):
+            out.append(word[: len(word) - len(singular)] + plural)
+    return out
+
+
+def table_forms(label: str, settings: Settings) -> tuple[str, ...]:
+    """What people may call a table: its spoken name first, the name as written, without a usual prefix (dim_, fact_, tbl_),
+    and each in singular and plural. A form two tables share names neither (ask back)."""
+    full = spoken(label)
+    bases = [full]
+    parts = full.split(" ")
+    if len(parts) > 1 and parts[0].casefold() in settings.table_prefixes:
+        bases.append(" ".join(parts[1:]))
+    forms = [full, label]
+    for base in bases:
+        head, _, last = base.rpartition(" ")
+        forms.append(base)
+        forms += [f"{head} {w}".strip() for w in _other_number(last, settings.plural_endings)]
+    return tuple(dict.fromkeys(forms))
 
 
 def _has(name: str, vocabulary: Collection[str]) -> bool:
@@ -156,16 +205,20 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     chosen = {d.subject: d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN)}
     labels = {plan: info.name for plan, info in names.values()}
     keyed = {(t, c) for t, sets in keys.items() for k in sets for c in k}
-    linked = {(l.child_table, l.child_column) for l in links} | {(l.parent_table, l.parent_column) for l in links}
+    proven = [l for l in links if l.accepted]  # an open link proves nothing and takes no sum away
+    linked = {(l.child_table, l.child_column) for l in proven} | {(l.parent_table, l.parent_column) for l in proven}
     # a column name used by measure columns in two tables: names carry the table, the short name belongs to several figures
     candidates = [(t, c) for (t, c), i in usable.items() if (_is_number(i) or _is_date(i, settings)) and not i.not_comparable]
-    shared = Counter(c.casefold() for _, c in candidates)
+    shared = Counter(spoken(c).casefold() for _, c in candidates)
     measures: list[mg.Measure] = []
     specs: list[GeneratedSpec] = []
     proposals: list[Proposal] = []
     time_choices: dict[str, str] = {}
     for plan, info in names.values():
         table = labels[plan]
+        forms = table_forms(table, settings)
+        currency = next((c.name for c in info.columns
+                         if _has(c.name, settings.currency_words) and not _hidden(c.name, hidden_names)), None)
         dated = tuple(c.name for c in info.columns if (plan, c.name) in usable and _is_date(usable[(plan, c.name)], settings))
         for c in info.columns:
             decision = chosen.get(f"{plan}.{c.name}")
@@ -174,20 +227,25 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
         time = time_picks.get(plan) or time_choices.get(plan) or (dated[0] if len(dated) == 1 else None)
         date_words = _date_words(config_service, plan, time, dated, usable)
         status = next((c.name for c in info.columns if (plan, c.name) in usable and _has(c.name, settings.status_words)), None)
+        status_words = _text(config_service, "MEA-DEF-STATUS", status=status) if status else ""
         row_column = _row_column(plan, info, usable, keys)
         if row_column is not None:  # G2: number of rows, answers at once
             ident = _ident(plan, _ROLE_ROWS)  # ids from the plan name: the same table name in two schemas never shares one
             definition = (_text(config_service, "MEA-DEF-ROWS-STATUS", table=table, status=status) if status
                           else _text(config_service, "MEA-DEF-ROWS", table=table)) + date_words
-            measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name))
-            specs.append(GeneratedSpec(ident, _text(config_service, "MEA-NAME-ROWS", table=table), f"COUNT({ident})",
-                                       (_text(config_service, "MEA-ALIAS-ROWS", table=table),), definition, READY, plan, row_column))
+            measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name,
+                                       generated=True))
+            names_of = [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
+            specs.append(GeneratedSpec(ident, names_of[0], f"COUNT({ident})", tuple(dict.fromkeys(names_of[1:])), definition, READY,
+                                       plan, row_column, RANK_COUNT))
         for column in sorted({c for t, c in linked if t == plan and (t, c) in usable and (t, c) not in keyed}):
             ident = _ident(plan, column, _ROLE_KEYS)  # G2: different values of a PROVEN key (the child side of an accepted link)
-            measures.append(mg.Measure(ident, plan, column, additivity=_NON_ADDITIVE, column_type=usable[(plan, column)].type_name))
-            shown = _shown(config_service, "MEA-NAME-KEYS", column, table, shared)
+            measures.append(mg.Measure(ident, plan, column, additivity=_NON_ADDITIVE, column_type=usable[(plan, column)].type_name,
+                                       generated=True))
+            shown = _shown(config_service, "MEA-NAME-KEYS", column, forms, shared)
             specs.append(GeneratedSpec(ident, shown[0], f"COUNT(DISTINCT {ident})", shown[1:],
-                                       _text(config_service, "MEA-DEF-KEYS", column=column, table=table) + date_words, READY, plan, column))
+                                       _text(config_service, "MEA-DEF-KEYS", column=column, table=table) + date_words, READY, plan,
+                                       column, RANK_COUNT))
         for c in info.columns:
             place = (plan, c.name)
             column_info = usable.get(place)
@@ -201,26 +259,27 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             subject = f"{plan}.{c.name}"
             decision = chosen.get(subject)
             if decision is not None and decision.choice == HIDDEN:
-                proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision))
+                proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision,
+                                           currency=currency))
                 continue
             base = _ident(plan, c.name)
             kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(column_info.type_name)
             confirmed = decision.choice if decision is not None and kind_ok else ""
-            allowed = _allowed(c.name, settings) if number else ()
+            allowed = _allowed(c.name, settings, number)
             if confirmed and confirmed not in allowed:
                 confirmed = ""  # a choice the rules forbid (sum of a rate) is never used, whatever is stored
-            additivity = _ADDITIVE if confirmed == SUM else _NON_ADDITIVE
-            measures.append(mg.Measure(base, plan, c.name, additivity=additivity, column_type=column_info.type_name))
+            additivity = _ADDITIVE if confirmed in (SUM, AVG) else _NON_ADDITIVE
+            measures.append(mg.Measure(base, plan, c.name, additivity=additivity, column_type=column_info.type_name, generated=True))
             offset = base_type(column_info.type_name) in _OFFSET_TYPES
-            extra = _text(config_service, "MEA-DEF-OFFSET", column=c.name) if offset else ""
+            extra = status_words + (_text(config_service, "MEA-DEF-OFFSET", column=c.name) if offset else "")
+            own = decision if confirmed else None
+            proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
+                                       currency))
             for role, key in (("MIN", "MEA-NAME-MIN-DATE" if date else "MEA-NAME-MIN"), ("MAX", "MEA-NAME-MAX-DATE" if date else "MEA-NAME-MAX")):
-                shown = _shown(config_service, key, c.name, table, shared, decision)
+                shown = _shown(config_service, key, c.name, forms, shared, own)
                 definition = _text(config_service, f"MEA-DEF-{role}", column=c.name, table=table) + extra
-                specs.append(GeneratedSpec(f"{base}_{role.lower()}", shown[0], f"{role}({base})", shown[1:], definition, READY,
-                                           plan, c.name))
-            if not number:
-                continue
-            proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok))
+                specs.append(GeneratedSpec(f"{base}_{role.lower()}", shown[0], f"{role}({base})", shown[1:], definition,
+                                           READY if confirmed else WAITING, plan, c.name, RANK_EXTREME))
             for choice, key, formula_of in ((SUM, "MEA-NAME-SUM", "SUM({})"), (AVG, "MEA-NAME-AVG", "AVG({})"),
                                             (LAST, "MEA-NAME-LAST", "SUM({})")):
                 if choice not in allowed or (confirmed and confirmed != choice):
@@ -228,12 +287,14 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                 ident = f"{base}_{_ROLE_LAST}" if choice == LAST else f"{base}_{choice}"
                 state = READY if confirmed == choice else WAITING
                 if choice == LAST and state == READY:
-                    measures.append(mg.Measure(ident, plan, c.name, additivity=_SEMI_LAST, column_type=column_info.type_name))
+                    measures.append(mg.Measure(ident, plan, c.name, additivity=_SEMI_LAST, column_type=column_info.type_name,
+                                               generated=True))
                 measure_name = ident if choice == LAST else base
-                shown = _shown(config_service, key, c.name, table, shared, decision if confirmed == choice else None)
-                definition = _text(config_service, f"MEA-DEF-{choice.upper()}", column=c.name, table=table) + date_words
+                shown = _shown(config_service, key, c.name, forms, shared, own)
+                definition = (_text(config_service, f"MEA-DEF-{choice.upper()}", column=c.name, table=table)
+                              + status_words + date_words)
                 specs.append(GeneratedSpec(f"{base}_{choice}", shown[0], formula_of.format(measure_name), shown[1:], definition,
-                                           state, plan, c.name))
+                                           state, plan, c.name, RANK_OWN))
         for c in info.columns:  # G8: hidden by the privacy rule "few values": a proposal, never used before the admin's review
             if ((plan, c.name) not in usable and c.sensitive and c.sensitive_reason == _FEW_VALUES_REASON
                     and not _hidden(c.name, hidden_names)):  # a hidden name is never named, not even in the admin list
@@ -280,7 +341,7 @@ def _row_column(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str,
                 return column
     for c in info.columns:
         if (plan, c.name) in usable and not usable[(plan, c.name)].not_comparable and (
-                not c.nullable or (c.fill_rate is not None and c.fill_rate >= 1.0)):
+                not c.nullable or (c.fill_rate is not None and c.fill_rate >= 1)):
             return c.name
     return None
 
@@ -296,22 +357,38 @@ def _date_words(service: ConfigService, plan: str, time: str | None, dated: Sequ
     return ""
 
 
-def _allowed(column: str, settings: Settings) -> tuple[str, ...]:
-    """Rates, percentages, ratios, scores, prices: never a sum. Balances and stock: last value, never a sum over time."""
+def _allowed(column: str, settings: Settings, number: bool = True) -> tuple[str, ...]:
+    """Dates and stored averages: smallest / largest only. Rates, percentages, ratios, scores, prices: never a sum. Balances and
+    stock: last value, never a sum over time."""
+    if not number or _has(column, settings.average_words):
+        return (USE, HIDDEN)
     if _has(column, settings.rate_words):
-        return (AVG, HIDDEN)
+        return (AVG, USE, HIDDEN)
     if _has(column, settings.stock_words):
-        return (LAST, AVG, HIDDEN)
-    return (SUM, AVG, LAST, HIDDEN)
+        return (LAST, AVG, USE, HIDDEN)
+    return (SUM, AVG, LAST, USE, HIDDEN)
 
 
 def _proposal(service: ConfigService, settings: Settings, plan: str, table: str, column: str, info: discovery.ColumnInfo,
-              dated: Sequence[str], shared: Counter[str], decision: Any = None, kind_ok: bool = True) -> Proposal:
+              dated: Sequence[str], shared: Counter[str], decision: Any = None, kind_ok: bool = True,
+              currency: str | None = None) -> Proposal:
     evidence = _value_evidence(info)
+    number = _is_number(info) and not _is_date(info, settings)
+    money = _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES
     if not kind_ok:
         kind, proposal, certainty, why = P_KIND_CHANGED, "", DOUBTFUL, "MEA-WHY-KIND-CHANGED"
+    elif _has(column, settings.personal_words):
+        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
+    elif not number:
+        kind, proposal, certainty, why = P_DATE, USE, CLEAR, "MEA-WHY-DATE"
+    elif _has(column, settings.average_words):
+        kind, proposal, certainty, why = P_STORED_AVG, "", DOUBTFUL, "MEA-WHY-STORED-AVG"
+    elif _has(column, settings.doubtful_words):
+        kind, proposal, certainty, why = P_DOUBT, "", DOUBTFUL, "MEA-WHY-DOUBT"
     elif _has(column, settings.rate_words):
         kind, proposal, certainty, why = P_RATE, AVG, DOUBTFUL, "MEA-WHY-RATE"
+    elif currency and money:
+        kind, proposal, certainty, why = P_CURRENCY, "", DOUBTFUL, "MEA-WHY-CURRENCY"
     elif _has(column, settings.stock_words):
         kind, proposal = P_STOCK, LAST
         certainty, why = (CLEAR, "MEA-WHY-STOCK") if evidence and len(dated) == 1 else (DOUBTFUL, "MEA-WHY-STOCK-DATES")
@@ -319,23 +396,29 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
         kind, proposal, certainty, why = P_AMOUNT, SUM, CLEAR, "MEA-WHY-AMOUNT"
     else:
         kind, proposal, certainty, why = P_UNKNOWN, "", DOUBTFUL, "MEA-WHY-UNKNOWN"
-    name = column if shared[column.casefold()] == 1 else _text(service, "MEA-IN-TABLE", name=column, table=table)
+    name = spoken(column)
+    if shared[name.casefold()] > 1:
+        name = _text(service, "MEA-IN-TABLE", name=name, table=spoken(table))
     stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN) and kind_ok else ""
-    return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, column=column), _allowed(column, settings),
+    words = {"column": column, "currency": currency} if why == "MEA-WHY-CURRENCY" else {"column": column}
+    return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
+                    _allowed(column, settings, number),
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
                     stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "")
 
 
-def _shown(service: ConfigService, key: str, column: str, table: str, shared: Counter[str], decision: Any = None) -> tuple[str, ...]:
-    """(name, *other words) of a figure. Unique column name: the natural form ("total amount") plus the form with the table. A column
-    name two tables share: the form with the table is the name; the short form is a word of several figures (ask back, never one)."""
-    own = decision.name if decision is not None and getattr(decision, "name", "") else column
-    short = _text(service, key, column=own)
-    full = _text(service, "MEA-IN-TABLE", name=short, table=table)
+def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],
+           decision: Any = None) -> tuple[str, ...]:
+    """(name, *other words) of a figure: the spoken column name, the form with the table, the raw spellings and the other table
+    forms. A column name two tables share: the form with the table is the name; the short form is a word of several figures."""
+    named = str(getattr(decision, "name", "") or "") if decision is not None else ""
+    short = _text(service, key, column=named or spoken(column))
+    raw = [] if named else [_text(service, key, column=column)]
+    shorts = list(dict.fromkeys((short, *raw)))
+    full = [_text(service, "MEA-IN-TABLE", name=s, table=form) for form in forms for s in shorts]
     others = tuple(getattr(decision, "words", ()) or ()) if decision is not None else ()
-    if shared[column.casefold()] > 1 and not (decision is not None and getattr(decision, "name", "")):
-        return (full, short, *others)
-    return (short, full, *others)
+    ordered = (full[0], *shorts) if shared[spoken(column).casefold()] > 1 and not named else (short, *shorts, *full)
+    return tuple(dict.fromkeys((*ordered, *full, *others)))
 
 
 def _norm(text: str) -> str:

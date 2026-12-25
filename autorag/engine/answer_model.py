@@ -97,6 +97,7 @@ class ModelBuild:
 class _Settings:
     time_units: tuple[str, ...]
     time_types: frozenset[str]
+    row_version_types: frozenset[str]
     dimension_types: frozenset[str]
     proposals: int
     rule_share: float
@@ -107,6 +108,7 @@ class _Settings:
             return service.engine_setting(_SECTION, key)
 
         return cls(tuple(str(u) for u in get("time_units")), frozenset(str(t).lower() for t in get("time_types")),
+                   frozenset(str(t).lower() for t in get("row_version_types")),
                    frozenset(str(t).lower() for t in get("dimension_types")), int(get("max_binding_proposals")),
                    float(service.load().get("auto_build.rule_match_share")))
 
@@ -250,6 +252,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     chosen = {(c.kind, c.subject): c for c in confirmations}
     admin_items: list[AdminRecord] = list(proof.doubts) if proof is not None else []  # one question per doubt, with its measured shares
     names, usable = usable_columns(snapshot, classes, hidden_names)
+    if snapshot.dialect != "sqlite":  # there a "timestamp" is a row version, not a date: neither date nor number nor measure
+        usable = {place: info for place, info in usable.items() if mg._base_type(info.type_name) not in settings.row_version_types}  # noqa: SLF001
     for (table, column), info in usable.items():
         if info.type_inference_mixed:
             shares = tuple((family, f"{share:.4f}") for family, share in sorted(info.type_inference_shares.items()))

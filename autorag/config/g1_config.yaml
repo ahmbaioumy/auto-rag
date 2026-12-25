@@ -483,6 +483,8 @@ answer_model:
   # Declared column types (lower case, size removed) that count as a date column.
   # run-measures G8: timestamp (SQLite, PostgreSQL) and datetimeoffset (SQL Server; the date as written in the value) too.
   time_types: [date, datetime, datetime2, smalldatetime, timestamp, datetimeoffset]
+  # Type names that are a row version on SQL Server (never a date, number or measure there; SQLite's timestamp stays a date).
+  row_version_types: [timestamp, rowversion]
   # Declared column types that may become a dimension (text only: a number or date member would be read as a filter value).
   dimension_types: [char, nchar, varchar, nvarchar, text]
   # Ranked column proposals per unbound pack field in the admin queue.
@@ -912,8 +914,43 @@ generated_measures:
     range: "words"
     topic: measures
   no_measure_words:
-    default: [id, key, code, no, nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
-    recommended: [id, key, code, no, nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    default: [id, key, code, "no", nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    recommended: [id, key, code, "no", nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    range: "words"
+    topic: measures
+  doubtful_words:
+    default: [unit, per, each, standard, list, limit, target, plan, planned, budget, forecast, min, minimum, max, maximum, cumulative, running, ytd, mtd, qtd, quota, cap, threshold]
+    recommended: [unit, per, each, standard, list, limit, target, plan, planned, budget, forecast, min, minimum, max, maximum, cumulative, running, ytd, mtd, qtd, quota, cap, threshold]
+    range: "words"
+    topic: measures
+  average_words:
+    default: [avg, average, mean]
+    recommended: [avg, average, mean]
+    range: "words"
+    topic: measures
+  money_words:
+    default: [amount, cost, revenue, sales, value, price, total, fee, tax, discount, payment, charge, balance, income]
+    recommended: [amount, cost, revenue, sales, value, price, total, fee, tax, discount, payment, charge, balance, income]
+    range: "words"
+    topic: measures
+  currency_words:
+    default: [currency, curr, ccy, cur]
+    recommended: [currency, curr, ccy, cur]
+    range: "words"
+    topic: measures
+  personal_words:
+    default: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
+    recommended: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
+    range: "words"
+    topic: measures
+  table_prefixes:
+    default: [dim, fact, tbl, t, vw, v, stg]
+    recommended: [dim, fact, tbl, t, vw, v, stg]
+    range: "words"
+    topic: measures
+  plural_endings:
+    default: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
     range: "words"
     topic: measures
   status_words:
