@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-words-show-green (from local/app-show-words fb179f480f3e543a93c958a851db16db0c2f2d9f)
+ALL
