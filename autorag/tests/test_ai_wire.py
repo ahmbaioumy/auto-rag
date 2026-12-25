@@ -9,6 +9,7 @@ settings read fresh, "Answer without AI", leaving the page, the loop's own quest
 from __future__ import annotations
 
 import dataclasses
+from html import escape
 import datetime
 import sqlite3
 import threading
@@ -410,7 +411,7 @@ class Page(unittest.TestCase):
         html = server._thoughts_html(kept, svc)  # noqa: SLF001
         self.assertIn('<details class="ai-thoughts"><summary>', html)
         self.assertNotIn("<details open", html)
-        self.assertIn(get_message(ai_reasons.THOUGHTS_NOT_CHECKED), html)
+        self.assertIn(escape(get_message(ai_reasons.THOUGHTS_NOT_CHECKED)), html)  # the apostrophe is escaped on the page
         self.assertIn("&lt;b&gt;raw&lt;/b&gt;", html)
         left = server._thoughts_html({"thoughts": "", "thoughts_note": "left out", "ai_steps": 1}, svc)  # noqa: SLF001
         self.assertIn("left out", left)

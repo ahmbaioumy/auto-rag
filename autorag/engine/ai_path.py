@@ -27,7 +27,6 @@ import yaml
 from autorag.engine import answer_loop as al
 from autorag.engine.ai_reasons import (  # noqa: F401 - the reason ids, shared with answer_engine
     THOUGHTS_LEFT_OUT, THOUGHTS_NOT_CHECKED, WHY_BUSY, WHY_FAILED, WHY_NO_MODEL, WHY_NO_SAFE, WHY_OFF, WHY_WITHOUT)
-from autorag.engine.config import ConfigError
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.model_adapter import CancelToken
 
@@ -49,12 +48,15 @@ def _proposal() -> dict[str, Any]:
 
 
 def setting(service: Any, key: str) -> Any:
-    """`ai.<key>`: the engine settings first, else the default of ui/settings.proposal.yaml (read fresh every time)."""
+    """`ai.<key>`: the engine settings first, else the default of ui/settings.proposal.yaml (read fresh every time). A value of
+    another kind than the declared default (a settings object that does not know the key) gives the default."""
+    entry = _proposal()[_SECTION][key]
+    default = entry["default"] if isinstance(entry, dict) else entry
     try:
-        return service.engine_setting(_SECTION, key)
-    except (KeyError, ConfigError, AttributeError):
-        entry = _proposal()[_SECTION][key]
-        return entry["default"] if isinstance(entry, dict) else entry
+        value = service.engine_setting(_SECTION, key)
+    except Exception:  # noqa: BLE001 - not in the engine settings: the declared default
+        return default
+    return value if _ok(_spec(key), value) or (isinstance(default, str) and isinstance(value, str)) else default
 
 
 def _spec(key: str) -> dict[str, Any]:
