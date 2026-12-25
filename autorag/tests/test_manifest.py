@@ -198,6 +198,7 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
     ANCHOR_PATH = REPO_ROOT / "autorag" / "manifests" / "manifest_anchor.sha256"
     LICENCES_DIR = REPO_ROOT / "autorag" / "manifests" / "LICENCES"
     REQUIREMENTS_CI_PATH = REPO_ROOT / "autorag" / "requirements-ci.txt"
+    REQUIREMENTS_NODEPS_PATH = REPO_ROOT / "autorag" / "requirements-nodeps.txt"
 
     REQUIRED_EXACT_G1 = {
         "sqlalchemy": "2.1.10",
@@ -243,18 +244,11 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
             ]
             self.assertTrue(matches, f"Missing non-empty LICENCES/ file for {pkg}")
 
-    def test_requirements_ci_hash_parity_with_manifest(self):
-        self.assertTrue(self.REQUIREMENTS_CI_PATH.is_file(), f"Missing {self.REQUIREMENTS_CI_PATH}")
-        data = json.loads(self.MANIFEST_PATH.read_text(encoding="utf-8"))
-        wheel_assets = {
-            a["asset_id"].split("==", 1)[0].strip().lower(): a
-            for a in data.get("assets", [])
-            if a.get("category") == "wheel"
-        }
-
+    @staticmethod
+    def _parse_requirements(path: Path) -> dict[str, tuple[str, list[str]]]:
         req_entries: dict[str, tuple[str, list[str]]] = {}
         current_pkg: str | None = None
-        for raw_line in self.REQUIREMENTS_CI_PATH.read_text(encoding="utf-8").splitlines():
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -262,7 +256,7 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
                 pkg_part = line.split("\\", 1)[0].strip()
                 name, ver_part = pkg_part.split("==", 1)
                 ver = ver_part.split(";", 1)[0].strip()
-                current_pkg = name.strip().lower()
+                current_pkg = name.strip().lower().replace("-", "_")
                 hashes = []
                 if "--hash=sha256:" in line:
                     hashes.append(line.split("--hash=sha256:", 1)[1].split()[0].upper())
@@ -270,13 +264,40 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
             elif line.startswith("--hash=sha256:") and current_pkg is not None:
                 h = line.split("--hash=sha256:", 1)[1].split("\\", 1)[0].strip().upper()
                 req_entries[current_pkg][1].append(h)
+        return req_entries
+
+    def test_requirements_ci_hash_parity_with_manifest(self):
+        self.assertTrue(self.REQUIREMENTS_CI_PATH.is_file(), f"Missing {self.REQUIREMENTS_CI_PATH}")
+        self.assertTrue(self.REQUIREMENTS_NODEPS_PATH.is_file(), f"Missing {self.REQUIREMENTS_NODEPS_PATH}")
+        data = json.loads(self.MANIFEST_PATH.read_text(encoding="utf-8"))
+        wheel_assets = {
+            a["asset_id"].split("==", 1)[0].strip().lower().replace("-", "_"): a
+            for a in data.get("assets", [])
+            if a.get("category") == "wheel"
+        }
+
+        ci_entries = self._parse_requirements(self.REQUIREMENTS_CI_PATH)
+        nodeps_entries = self._parse_requirements(self.REQUIREMENTS_NODEPS_PATH)
+
+        overlap = set(ci_entries) & set(nodeps_entries)
+        self.assertFalse(overlap, f"Packages duplicated across requirements-ci.txt and requirements-nodeps.txt: {sorted(overlap)}")
+        self.assertNotIn("tokenizers", ci_entries, "tokenizers must NOT be in requirements-ci.txt")
+        self.assertEqual(set(nodeps_entries), {"tokenizers"}, "requirements-nodeps.txt must hold ONLY tokenizers")
 
         for pkg in self.REQUIRED_G1_PACKAGES:
-            self.assertIn(pkg, req_entries, f"Missing {pkg} in requirements-ci.txt")
-            ver, hashes = req_entries[pkg]
-            asset = wheel_assets[pkg]
-            self.assertEqual(ver, asset["version"], f"Version mismatch for {pkg}")
-            self.assertIn(asset["sha256"].upper(), hashes, f"SHA-256 mismatch for {pkg} in requirements-ci.txt")
+            norm_pkg = pkg.replace("-", "_")
+            self.assertIn(norm_pkg, ci_entries, f"Missing G1 package {pkg} in requirements-ci.txt")
+
+        for norm_pkg, asset in wheel_assets.items():
+            in_ci = norm_pkg in ci_entries
+            in_nodeps = norm_pkg in nodeps_entries
+            self.assertTrue(
+                in_ci ^ in_nodeps,
+                f"Manifest wheel {asset['asset_id']} must be in exactly one of requirements-ci.txt or requirements-nodeps.txt",
+            )
+            ver, hashes = ci_entries[norm_pkg] if in_ci else nodeps_entries[norm_pkg]
+            self.assertEqual(ver, asset["version"], f"Version mismatch for {asset['asset_id']}")
+            self.assertIn(asset["sha256"].upper(), hashes, f"SHA-256 mismatch for {asset['asset_id']}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,78 @@
+"""Admin-only model page and guarded connection-test action."""
+
+from __future__ import annotations
+
+import html
+import secrets
+import unittest
+
+from fastapi.testclient import TestClient
+
+from autorag.tests.test_app8_admin_users import AdminWorld, _EVIL, _HOST, _PASSWORD, _POST
+from autorag.ui.server import create_app
+
+
+class ModelPageTests(unittest.TestCase):
+    def setUp(self):
+        self.world = AdminWorld(self)
+        self.model = _ModelService()
+        _gate, _entry, answers = self.world.app.parts()
+        app = create_app(self.world.app.svc, self.world.app.auth, self.world.app.auth.codec, answers,
+                         admin=self.world.knowledge, model_service=self.model)
+        app.state.bound_port = 8000
+        self.client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                                 client=("127.0.0.1", 50301))
+
+    def sign_in(self, username):
+        self.client.get("/login", headers=_HOST)
+        return self.client.post("/login", data={"username": username, "password": _PASSWORD,
+                                "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
+
+    def test_page_and_action_are_admin_and_same_origin_guarded(self):
+        self.assertEqual(self.client.get("/admin/model", headers=_HOST).headers.get("location"), "/login")
+        self.sign_in("ann")
+        self.assertEqual(self.client.get("/admin/model", headers=_HOST).status_code, 403)
+        self.sign_in("ada")
+        response = self.client.post("/admin/model/test", data={"source": "local", "model_file": "safe.gguf",
+                                                               "csrf_token": self.client.cookies["csrf"]},
+                                    headers=_EVIL)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.model.calls, 0)
+
+    def test_page_lists_models_and_links_shared_thinking_settings(self):
+        self.sign_in("ada")
+        page = self.client.get("/admin/model", headers=_HOST)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("model.gguf", page.text)
+        self.assertIn("fits into this pc's available memory", html.unescape(page.text).casefold())  # the page escapes the apostrophe
+        self.assertIn('href="/admin/settings?q=thinking"', page.text)
+        self.assertNotIn("C:\\Users", page.text)
+
+    def test_model_test_is_audited_and_key_field_is_not_echoed(self):
+        self.sign_in("ada")
+        typed = secrets.token_urlsafe()
+        form = {"source": "company", "endpoint": "https://company.example/v1", "csrf_token": self.client.cookies["csrf"]}
+        form["api_key"] = typed
+        response = self.client.post("/admin/model/test", data=form, headers=_POST)
+        self.assertEqual(response.status_code, 303)
+        self.assertNotIn(typed, response.text)
+        actions = [details for kind, details in self.world.audit() if kind == "admin_action"]
+        self.assertTrue(any(item.get("action") == "model_test" for item in actions))
+
+
+class _ModelService:
+    def __init__(self):
+        self.calls = 0
+
+    def snapshot(self):
+        return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local"},
+                "files": ({"name": "model.gguf", "size": 1024, "fits": "yes"},),
+                "free_memory": 4096, "model_folder_name": "models"}
+
+    def test_choice(self, **_values):
+        self.calls += 1
+        return True
+
+
+if __name__ == "__main__":
+    unittest.main()
