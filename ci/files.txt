@@ -1,0 +1,2 @@
+# Snapshot file list for ci/proof-core-2 (from loop-target 72d8beef1efed0fcda11283d8b9083f5630bd0a5)
+ALL
