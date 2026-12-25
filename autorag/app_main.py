@@ -99,6 +99,7 @@ class _Release:
     once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
     notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
     choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
+    access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
 
 
 class _Unknown:
@@ -257,6 +258,7 @@ class Answers:
                     entrypoint: Any, refusal: str | None, *, ai: Any = None, without_ai: bool = False,
                     thinking: str | None = None) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
+        access = self._access(principal_id)
         if engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
         else:
@@ -276,18 +278,20 @@ class Answers:
         # B1, the ONE place for every reply: an answer is kept with its handoff; a refusal with its dependencies (resources) is
         # kept and checked at every display like an answer; a refusal that names something (its text is more than the fixed
         # catalogue text of its id) but has no known dependencies is shown once only, later "no longer available".
-        once = handoff is None and not out.resources and bool(_names_something(out) or getattr(out, "note_texts", ()))
+        named = bool(_names_something(out) or getattr(out, "choices", ()))  # a button names a figure too (askback3)
+        once = handoff is None and not out.resources and (named or bool(getattr(out, "note_texts", ())))
         # A refusal that is only the fixed catalogue text of its id reveals nothing, so it needs no rights to be shown. Without
         # this every denial would check the very right the user lacks and read "no longer available" instead of the denial.
         # notes are part of the released answer: they may name a group or a day, so an answer with notes needs the same rights
         notes = tuple(getattr(out, "note_texts", ()) or ())
-        needed = tuple(out.resources) if handoff is not None or notes or _names_something(out) else ()
+        needed = tuple(out.resources) if handoff is not None or notes or named else ()
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
         with self._lock:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
                                                                   once, notes,
-                                                                  tuple(c.value for c in getattr(out, "choices", ())))
+                                                                  tuple(c.value for c in getattr(out, "choices", ())),
+                                                                  access)
             fixed = _fixed_form(out) if once else ""
             if fixed:
                 self._fixed[(principal_id, release_id)] = fixed
@@ -364,6 +368,14 @@ class Answers:
             hidden = _Unknown()
         return mask, hidden
 
+    def _access(self, principal_id: str) -> Any:
+        """The access identity an answer handoff carries (roles and rights version); `_Unknown` when it can not be read."""
+        try:
+            now = self._gate.check(principal_id, ())
+            return now.effective_role_scope, now.acl_version
+        except Exception:
+            return _Unknown()
+
     def _columns(self, generation: int, resources: Sequence[str], entrypoint: Any = None) -> str:
         """The classification key of the columns used: the G5 tags and the admin's accepted review tags of `generation`."""
         store = (entrypoint or self._entry).store
@@ -383,6 +395,8 @@ class Answers:
         with self._lock:
             entrypoint = self._entry
         if record.state != self._state(entrypoint):
+            return False
+        if record.choices and record.access != self._access(principal_id):  # rows too: a reply with buttons has no handoff
             return False
         if record.resources and (self._gate is None or not self._gate.check(principal_id, record.resources).allowed):
             return False

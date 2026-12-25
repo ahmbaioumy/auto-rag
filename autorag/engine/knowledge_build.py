@@ -373,8 +373,8 @@ def read_structure(store: KnowledgeStore, generation: int | None, source_id: str
 
 def offer_new_columns(store: KnowledgeStore, source_id: str, pack: Mapping[str, Any] | None,
                       config_service: ConfigService) -> None:
-    """Step C1: what an update found new is offered under "Confirm data" with the same checks as after a Build (only public or
-    undecided number and date columns; hidden and personal ones are neither named nor offered), and the pack fields that
+    """Step C1: what an update found new is listed under "Confirm data" with the same checks as after a Build (only public or
+    undecided number and date columns; hidden and personal ones are neither named nor listed), and the pack fields that
     have no proof are proposed on the new columns. Nothing is confirmed here."""
     generation = store.active_generation()
     if generation is None:
@@ -387,20 +387,20 @@ def offer_new_columns(store: KnowledgeStore, source_id: str, pack: Mapping[str, 
     hidden = read_hidden_names(store, generation)
     rows = sr.column_rows(store, generation, source_id)
     proposed = sr.proposed_columns(rows, snapshot, config_service)
-    offered = {p: kref.TAG_PUBLIC for p in new
+    listed = {p: kref.TAG_PUBLIC for p in new
                if p in proposed or (rows.get(p) or {}).get("tag") == kref.TAG_PUBLIC}
     bindings: dict[str, str] = {}
     if pack is not None:
-        classes = sr.classes(store, generation, source_id, snapshot, {**proposed, **offered})
+        classes = sr.classes(store, generation, source_id, snapshot, {**proposed, **listed})
         with store.reader_for(generation) as reader:
             items = reader.read_items()
         records = am.build_answer_model(items, snapshot, classes, pack, confirmations_from_items(items),
                                         config_service=config_service, hidden_names=hidden,
                                         proof=read_proof(store, generation)).admin_records
         places = {"{}.{}".format(am.physical_name(snapshot.dialect, t.schema_name, t.name), c.name)
-                  for t in snapshot.tables for c in t.columns if sr.path_of(t, c) in offered}
+                  for t in snapshot.tables for c in t.columns if sr.path_of(t, c) in listed}
         bindings = {f: place for f, place in sr.build_review(source_id, {}, records)["bindings"].items() if place in places}
-    merged = sr.merged_review(review, offered, bindings)
+    merged = sr.merged_review(review, listed, bindings)
     if merged["fingerprint"] == review.get("fingerprint"):
         return
     republish(store, generation, add_files={sr.REVIEW_FILE: json.dumps({source_id: merged}, sort_keys=True,

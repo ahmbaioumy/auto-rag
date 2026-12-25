@@ -255,6 +255,7 @@ def run(out: Path) -> None:
         (work / "settings.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
         options = ["--settings", str(work / "settings.yaml")]
     defaults = ConfigService().defaults_path
+    original = defaults.read_bytes()  # the real start goes on after this script: its installs must not see the demo's source
     merged = yaml.safe_load(defaults.read_text(encoding="utf-8"))
     rs.merge_into(merged, settings)
     defaults.write_text(yaml.safe_dump(merged, sort_keys=False, allow_unicode=True), encoding="utf-8")
@@ -296,6 +297,7 @@ def run(out: Path) -> None:
             browser.close()
     finally:
         app.stop()
+        defaults.write_bytes(original)
         text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
         (out / "askback-server.log").write_text(rs.redact(text), encoding="utf-8")
         for line in rs.redact(text).splitlines()[-30:]:

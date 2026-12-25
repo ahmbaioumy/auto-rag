@@ -36,6 +36,7 @@ class MetricSpec:
     aliases: tuple[str, ...]
     unit: str = ""
     name: str = ""  # the pack name shown beside the value
+    shared_aliases: tuple[str, ...] = ()  # names other loaded metrics carry too (askback3): never routed, never answered
 
 
 @dataclass(frozen=True)
@@ -132,7 +133,8 @@ def load_metrics(pack: Mapping[str, Any], metric_ids: Sequence[str]) -> tuple[Me
     for spec in specs:
         for alias in spec.aliases:
             owners[alias.casefold()] = owners.get(alias.casefold(), 0) + 1
-    return tuple(replace(s, aliases=tuple(a for a in s.aliases if owners[a.casefold()] == 1)) for s in specs)
+    return tuple(replace(s, aliases=tuple(a for a in s.aliases if owners[a.casefold()] == 1),
+                         shared_aliases=tuple(a for a in s.aliases if owners[a.casefold()] > 1)) for s in specs)
 
 
 def load_parameters(pack: Mapping[str, Any]) -> dict[str, object]:

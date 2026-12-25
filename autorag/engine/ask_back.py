@@ -34,6 +34,8 @@ _IN_MONTH, _IN_YEAR, _ON_DAY, _BETWEEN = "MSG-SEM-85", "MSG-SEM-86", "MSG-SEM-87
 _MEAN, _WHICH, _NOT_APPLIED, _ALL_DATES_PART, _UNKNOWN = "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-72", "MSG-SEM-76", "MSG-SEM-77"
 NOTE_CONFIRMED, NOTE_READ_AS, NOTE_YEAR_TAKEN = "MSG-SEM-73", "MSG-SEM-74", "MSG-SEM-75"
 _YES, _NO, _NONE, _CHANGE = "MSG-SEM-90", "MSG-SEM-91", "MSG-SEM-92", "MSG-SEM-93"
+# what happened to the period of a question: the newest month offered, an asked period missing, not read, or without data
+_NEWEST_TAKEN, _ASKED_FOR, _UNREAD_PERIOD, _NO_DATA_THERE = "MSG-SEM-63", "MSG-SEM-65", "MSG-SEM-68", "MSG-SEM-69"
 _SAY_IT = "answer_and_say"
 _TOKEN = re.compile(r"[^\W_]+")
 _ISO = re.compile(r"(?<![\d-])\d{4}-\d{2}-\d{2}(?![\d-])")
@@ -57,6 +59,8 @@ class _Offer:
     all_dates: bool
     unknown: tuple[str, ...]
     resources: tuple[str, ...]
+    period: Any = None
+    left: tuple[str, ...] = ()  # known words of the question the button does not carry
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,7 @@ class _Dialog:
     change: tuple[_Offer, ...] = ()  # what the "Change" button of a corrected answer shows
     in_row: int = 0  # questions back in a row
     declined: dict[str, set[str]] = dataclasses.field(default_factory=dict)
+    access: object = None  # who the user was (rights version and roles) when the lists above were made
 
 
 class _Vocabulary:
@@ -81,14 +86,13 @@ class _Vocabulary:
     def __init__(self, ask: "AskBack", question: str, principal_id: str) -> None:
         e = ask.engine
         cat = e._catalogue  # noqa: SLF001
-        self.labels = e._visible_measure_names(principal_id, question)  # noqa: SLF001 - rights and visible rows checked
-        by_label = {e._clean(s.name or s.metric_id): s for s in cat.metrics}  # noqa: SLF001
-        self.specs = tuple(by_label[label] for label in self.labels if label in by_label)
-        self.hidden_aliases = {alias.casefold() for s in cat.metrics if s not in self.specs for alias in (*s.aliases, s.name or "")}
+        self.specs = e._visible_measures(principal_id, question)  # noqa: SLF001 - rights and visible rows checked
+        self.hidden_aliases = {alias.casefold() for s in cat.metrics if s not in self.specs
+                               for alias in (*s.aliases, *s.shared_aliases, s.name or "")}
         self.members = ask._members(principal_id) if self.specs else ()  # noqa: SLF001 - nothing to read without a measure
         self.entries: list[_Entry] = []
         for spec in self.specs:
-            for alias in spec.aliases:
+            for alias in (*spec.aliases, *spec.shared_aliases):
                 self._add(alias, "measure")
         dimensions = {dim for dim, _ in self.members}
         self.group_words: list[str] = []
@@ -166,6 +170,15 @@ class AskBack:
             path = Path(__file__).resolve().parent.parent / "ui" / "settings.proposal.yaml"
             return int(ConfigService._read_yaml_dict(path, "settings")["web"]["max_question_chars"])  # noqa: SLF001
 
+    def _access(self, principal_id: str) -> object:
+        """The access identity an answer handoff carries (roles and rights version; every stored change of rights or row rules
+        moves the version). Not readable: a value equal to nothing, so it counts as changed."""
+        try:
+            now = self.engine._gate.check(principal_id, ())  # noqa: SLF001
+            return now.effective_role_scope, now.acl_version
+        except Exception:
+            return object()
+
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
     def respond(self, question: str, principal_id: str, conversation_id: str,
@@ -178,13 +191,26 @@ class AskBack:
         while len(self._dialogs) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._dialogs.popitem(last=False)
         audit: dict[str, object] = {}
+        e._tls.ask_members = None  # noqa: SLF001 - never the list read for an earlier question
         word = question.strip().casefold()
+        access = self._access(principal_id)
+        stale, state.access = bool(state.shown_buttons or state.change) and state.access != access, access
+        if stale:  # the lists were made for other rights: gone. A clicked question runs as a new one.
+            state.shown_buttons, state.change, state.asked, state.in_row = (), (), "", 0
+            if word in (get_message(_CHANGE).casefold(), get_message(_NO).casefold(), get_message(_NONE).casefold()):
+                gone = ae_ids().Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED)
+                return e._hidden_now_pass(e._worded(gone)), None, {"access_changed": True}  # noqa: SLF001
         if state.shown_buttons and word in (get_message(_NO).casefold(), get_message(_NONE).casefold()):
             state.declined.setdefault(state.asked.casefold(), set()).update(state.shown_buttons)
             out, call = self._list_reply(principal_id, state.asked), None
             state.shown_buttons, state.change, state.in_row = (), (), 0
             return out, call, {"declined_suggestions": True}
         if state.change and word == get_message(_CHANGE).casefold():
+            # rights as of now; no dry run here: between answers the engine does not hold the catalogue of the active data
+            state.change = tuple(o for o in state.change if e._gate.check(principal_id, o.resources).allowed)  # noqa: SLF001
+            if not state.change:
+                state.shown_buttons, state.in_row = (), 0
+                return self._list_reply(principal_id, state.asked), None, {"change_asked": True}
             out = self._change_reply(state)
             state.shown_buttons = tuple(o.question for o in state.change)
             state.change = ()
@@ -199,6 +225,12 @@ class AskBack:
         if confirmed:
             out = self._day_warned(state.asked, question, principal_id, out)
             out = self._noted(out, "confirmed", (("question", e._clean(question)),), NOTE_CONFIRMED)  # noqa: SLF001
+        if out.message_id == ae_ids().MSG_SHARED_NAME:  # one name, several figures: the engine gave no number
+            shared = self._shared_reply(question, question, principal_id, state, out)
+            if shared is not None:
+                return shared, call, {**audit, "asked_back": True}
+            state.in_row = 0
+            return out, call, audit
         if out.choices or getattr(out, "ai_steps", 0):  # ai-wire W2: the AI led (or asked itself): ask back never asks as well
             state.in_row = 0
             return out, call, audit
@@ -206,10 +238,6 @@ class AskBack:
         if out.message_id is None and self._maybe_mistyped(question, out):  # a document quote for a mistyped figure name
             text_instead, out = out, self._list_reply(principal_id, question)
         if out.message_id is None:
-            shared = None if confirmed else self._shared_alias(question, principal_id, state, out)
-            if shared is not None:
-                state.asked, state.in_row = question, state.in_row + 1
-                return shared, call, {**audit, "asked_back": True}
             state.in_row = 0
             return self._year_note(question, out), call, audit
         if state.in_row >= int(self._set("ask_back_max_in_row")):  # enough questions back: what can be asked
@@ -220,15 +248,24 @@ class AskBack:
         if confirmed or out.answer_notes or out.admin_record:
             state.in_row = 0
             return out, call, audit
-        plan = self._plan(question, principal_id, out)
+        plan = self._plan(question, principal_id, out, run)
         if text_instead is not None and (plan is None or not plan[2]):  # no mistyped name after all: the quote stands
             return text_instead, call, audit
         if plan is None:
             return out, call, audit
-        corrected, vocabulary, fixes, offers = plan
+        corrected, vocabulary, fixes, offers, said = plan
         if corrected is not None:  # an obvious typing mistake: answered at once, and said
             second, second_call = run(corrected)
             fix = fixes[0]
+            if second.message_id == ae_ids().MSG_SHARED_NAME:  # the correction leads to a name of several figures: asked
+                typed, read = e._clean(fix.phrase), e._clean(fix.read)  # noqa: SLF001
+                second = self._noted(second, "read_as", (("typed", typed), ("read", read)), NOTE_READ_AS)
+                audit.update(original=e._clean(question), reading=e._clean(corrected))  # noqa: SLF001
+                shared = self._shared_reply(corrected, question, principal_id, state, second)
+                if shared is not None:
+                    return shared, second_call, {**audit, "asked_back": True}
+                state.in_row = 0
+                return second, second_call, audit
             if second.message_id not in (ae_ids().MSG_UNKNOWN_WORD, ae_ids().MSG_NOTHING_FOUND, av.MSG_REFUSED):
                 typed, read = e._clean(fix.phrase), e._clean(fix.read)  # noqa: SLF001
                 second = self._noted(second, "read_as", (("typed", typed), ("read", read)), NOTE_READ_AS)
@@ -242,12 +279,14 @@ class AskBack:
         declined = state.declined.get(question.casefold(), set())
         offers = [o for o in offers if o.question not in declined]
         if not offers:
+            if said:  # no button, and why: a period that is not read or has no data is never replaced by another one
+                out = e._hidden_now_pass(dataclasses.replace(out, message=f"{out.message} {said}"))  # noqa: SLF001
             if declined and out.message_id != ae_ids().MSG_NOTHING_FOUND:
                 out = self._with_list(out, principal_id, question)
             state.in_row = 0
             return out, call, audit
         state.asked, state.shown_buttons, state.in_row = question, tuple(o.question for o in offers), state.in_row + 1
-        return self._asking(out, offers), call, {**audit, "asked_back": True}
+        return self._asking(out, offers, said), call, {**audit, "asked_back": True}
 
     def _day_warned(self, asked: str, question: str, principal_id: str, out: Any) -> Any:
         """S9 after a click: the question behind the button asked for today's or the latest figure, so a number that stands for
@@ -297,13 +336,15 @@ class AskBack:
             parts.append(mean)
         else:
             parts.append(get_message(_WHICH))
-        if unknown:
+        left = tuple(dict.fromkeys((*unknown, *(word for o in offers for word in o.left))))
+        if left:
+            shown = language.load().show_words([self.engine._clean(w) for w in left], lambda text: text)  # noqa: SLF001
             parts.append(get_message(_NOT_APPLIED, words=shown))
         return " ".join(parts)
 
-    def _asking(self, out: Any, offers: Sequence[_Offer]) -> Any:
+    def _asking(self, out: Any, offers: Sequence[_Offer], said: str = "") -> Any:
         """The original refusal (same id, same reason) with the question back and its buttons."""
-        message = f"{out.message} {self._sentence(offers)}".strip()
+        message = f"{out.message} {self._sentence(offers)} {said}".strip()
         resources = tuple(dict.fromkeys([*out.resources, *(r for o in offers for r in o.resources)]))
         return self.engine._hidden_now_pass(dataclasses.replace(  # noqa: SLF001
             out, message=message, choices=self._buttons(offers), resources=resources))
@@ -353,6 +394,7 @@ class AskBack:
             route = e._route(question, ())  # noqa: SLF001
             if e._definition_request(question, route) or e._unassigned_second_measure(question, route) or not route.metrics:  # noqa: SLF001
                 return None
+            e._shared_name_check(route, question, principal_id)  # noqa: SLF001
             call.members = self._members(principal_id) if e._catalogue.member_reader else tuple(e._catalogue.members)  # noqa: SLF001
             e._measure_rights(route, question, principal_id)  # noqa: SLF001
             period, filters, _ = e._stated(question, route, None, (), False, call)  # noqa: SLF001
@@ -446,8 +488,10 @@ class AskBack:
 
     def _alias(self, spec: Any, vocabulary: _Vocabulary) -> str | None:
         """A name of this measure that no other visible measure carries (the measure's own name first)."""
-        others = {a.casefold() for s in vocabulary.specs if s is not spec for a in s.aliases}
-        names = [a for a in ((spec.name,) if spec.name in spec.aliases else ()) + tuple(spec.aliases) if a]
+        others = {a.casefold() for s in vocabulary.specs if s is not spec for a in (*s.aliases, *s.shared_aliases, s.name or "")}
+        ids = {spec.metric_id.casefold(), spec.metric_id.replace("_", " ").casefold()}  # the technical id is offered last
+        names = [a for a in ((spec.name,) if spec.name in spec.aliases else ())
+                 + tuple(sorted(spec.aliases, key=lambda a: a.casefold() in ids)) if a]
         return next((a for a in names if a.casefold() not in others), None)
 
     def _offer(self, principal_id: str, vocabulary: _Vocabulary, specs: Sequence[Any], period: Any,
@@ -475,7 +519,7 @@ class AskBack:
         if (found or None) != (period or None) or {f.dimension for f in applied} != {d for d, _ in filters}:
             return None
         resources = tuple(dict.fromkeys(r for _, built in builds for r in built.resources))
-        return _Offer(question, period is None, tuple(unknown), resources)
+        return _Offer(question, period is None, tuple(unknown), resources, period)
 
     def _newest_month(self, principal_id: str, vocabulary: _Vocabulary, spec: Any) -> Any:
         """The last month this user has data for, or None."""
@@ -584,8 +628,10 @@ class AskBack:
 
     # ---- which suggestions for this refusal ---------------------------------------------------------------------------------
 
-    def _plan(self, question: str, principal_id: str, out: Any) -> tuple[str | None, Any, list[_Fix], list[_Offer]] | None:
-        """(corrected question to answer at once or None, vocabulary, the correction, offers); None: the refusal stays as it is."""
+    def _plan(self, question: str, principal_id: str, out: Any,
+              run: Callable[[str], tuple[Any, Any]]) -> tuple[str | None, Any, list[_Fix], list[_Offer], str] | None:
+        """(corrected question to answer at once or None, vocabulary, the correction, offers, what to say about a period or a
+        filter); None: the refusal stays as it is."""
         ae = ae_ids()
         ids = (ae.MSG_NOTHING_FOUND, ae.MSG_UNKNOWN_WORD, ae.MSG_BREAKDOWN, ae.MSG_WHY_UNSUPPORTED, ae.MSG_COMPARE_PERIODS,
                av.MSG_REFUSED)
@@ -600,8 +646,18 @@ class AskBack:
         most = int(self._set("ask_back_max_choices"))
         offers: list[_Offer] = []
         fixes: list[_Fix] = []
+        said: list[str] = []
 
         def offer(text: str, periods_apart: bool = False, why: bool = False) -> None:
+            before = len(offers)
+            collect(text, periods_apart, why)
+            said.extend(s for s in self._changed(text, vocabulary, offers[before:]) if s not in said)
+
+        def collect(text: str, periods_apart: bool, why: bool) -> None:
+            shared = self._shared_offers(text, principal_id, vocabulary, why=why)
+            if shared is not None:
+                offers.extend(o for o in shared if o.question not in {x.question for x in offers})
+                return
             parts = self._understand(text, principal_id, vocabulary, several_periods=periods_apart, why=why)
             if parts is None:
                 return
@@ -637,21 +693,115 @@ class AskBack:
                 for text in variants:
                     offer(text)
                 if len(variants) == 1 and self._obvious(fixes, vocabulary):
+                    if self._shared_offers(variants[0], principal_id, vocabulary) is not None:
+                        return variants[0], vocabulary, fixes, offers, ""
                     parts = self._understand(variants[0], principal_id, vocabulary)
                     if parts is not None and not parts[4]:  # nothing else unknown: answer at once
-                        return variants[0], vocabulary, fixes, offers
+                        return variants[0], vocabulary, fixes, offers, ""
             elif out.message_id == ae.MSG_UNKNOWN_WORD:
                 offer(question)
             if not offers and not fixes and self._vague(question):
-                for spec in vocabulary.specs[:most]:
-                    period = self._newest_month(principal_id, vocabulary, spec)
-                    if period is not None:
-                        found = self._offer(principal_id, vocabulary, [spec], period, ())
-                        if found is not None:
-                            offers.append(found)
+                offers, reason = self._vague_offers(question, principal_id, vocabulary, run)
+                said = [reason] if reason else []
         if len(offers) > most:  # too many equal readings: never pick some of them; the list of what can be asked instead
-            return None, vocabulary, fixes, []
-        return (None, vocabulary, fixes, offers) if offers else None
+            return None, vocabulary, fixes, [], ""
+        return (None, vocabulary, fixes, offers, " ".join(said)) if offers or said else None
+
+    def _vague_offers(self, question: str, principal_id: str, vocabulary: _Vocabulary,
+                      run: Callable[[str], tuple[Any, Any]]) -> tuple[list[_Offer], str]:
+        """Buttons for a general question, for the period it names (only the newest month when it names none) and with its
+        filter and group; (offers, the sentence that says what happened to the period)."""
+        e, ae, lang = self.engine, ae_ids(), language.load()
+        plain = language.blank(question, language.phrase_spans(question, [*lang.today_words, *lang.latest_words]))
+        unread = e._part_of_period(plain)  # noqa: SLF001
+        if unread is None:  # "last month", "Monday": a period that is named and not read; said, never replaced
+            relative = lang.alternatives((*lang.relative_words, *lang.relative_prefixes, *lang.weekdays))
+            units = lang.alternatives((*lang.relative_units, *lang.weekdays))
+            unread = re.search(rf"(?<![\w-])(?:{relative})(?:\s+(?:{units}))?(?![\w-])", plain, re.IGNORECASE)
+        short = [w for w in lang.month_abbreviations if w not in lang.months]
+        if unread is None and short:
+            unread = re.search(rf"(?<![\w-])(?:{lang.alternatives(short)})(?![\w-])", plain, re.IGNORECASE)
+        if unread is not None:
+            return [], get_message(_UNREAD_PERIOD, words=e._clean(unread[0]))  # noqa: SLF001
+        words = {w.casefold() for w in _TOKEN.findall(question)}
+        if words & {w.casefold() for w in (*self._set("ask_back_never_drop_words"), *e._router.exclusion_words)}:  # noqa: SLF001
+            return [], ""
+        call = ae._Call()  # noqa: SLF001
+        call.members = vocabulary.members
+        try:
+            named, member_spans = e._members_in(question, ar.METRIC, call, ar.Route(ar.METRIC))  # noqa: SLF001
+        except ae._Stop:  # noqa: SLF001
+            return [], ""
+        group_by, group_spans = e._group_by_in(question)  # noqa: SLF001
+        blanked = language.blank(question, member_spans + group_spans)
+        newest_words = language.phrase_spans(blanked, [*lang.today_words, *lang.latest_words])
+        rest_text = language.blank(blanked, newest_words)
+        try:
+            period, read = e._period_in(rest_text, ar.METRIC)  # noqa: SLF001
+        except ae._Stop as stop:  # noqa: SLF001
+            typed = " ".join(question[a:b] for a, b in self._period_phrases(question))
+            return [], stop.answer.message or get_message(_UNREAD_PERIOD, words=e._clean(typed or question))  # noqa: SLF001
+        for start, end in self._period_phrases(rest_text):
+            if not any(a <= start and end <= b for a, b in read):  # "may 2026": never read as the whole year
+                return [], get_message(_UNREAD_PERIOD, words=e._clean(question[start:end]))  # noqa: SLF001
+        rest = language.rest_of(language.blank(rest_text, [*read, *language.phrase_spans(rest_text, self._set("ask_back_vague_phrases"))]),
+                                words=(*lang.filler_words, *lang.document_words, *lang.all_scope_words,
+                                       *self._set("ask_back_vague_carrier_words")), signs=lang.filler_signs)
+        if rest.numbers or rest.signs:
+            typed = " ".join((*rest.numbers, *rest.signs))
+            return [], get_message(_UNREAD_PERIOD, words=e._clean(typed))  # noqa: SLF001
+        filters = tuple((dim, value) for dim, value in named.items())
+        offers: list[_Offer] = []
+        tried = False
+        for spec in vocabulary.specs:
+            if len(offers) >= int(self._set("ask_back_max_choices")):
+                break
+            when = period or self._newest_month(principal_id, vocabulary, spec)
+            found = self._offer(principal_id, vocabulary, [spec], when, filters, group_by) if when else None
+            if found is None:
+                continue
+            tried = True
+            if period is None or run(found.question)[0].message_id is None:  # a named period: only figures that have data
+                offers.append(dataclasses.replace(found, left=tuple(rest.words)))
+        if not offers:
+            none = period is not None and tried
+            return [], get_message(_NO_DATA_THERE, words=self._period_words(period).strip()) if none else ""
+        return offers, "" if period else get_message(_NEWEST_TAKEN)
+
+    def _changed(self, question: str, vocabulary: _Vocabulary, offers: Sequence[_Offer]) -> list[str]:
+        """The guard of every offer: a period or a listed member of the question that the buttons do not carry, in words."""
+        if not offers:
+            return []
+        e, ae, lang = self.engine, ae_ids(), language.load()
+        names = [a for s in vocabulary.specs for a in (*s.aliases, *s.shared_aliases)]
+        blanked = language.blank(question, language.phrase_spans(question, names))
+        phrases = self._period_phrases(blanked)
+        periods, read = [], []
+        try:
+            found, read = e._period_in(blanked, ar.METRIC)  # noqa: SLF001
+            periods = [found] if found else []
+        except ae._Stop:  # noqa: SLF001 - several periods: one at a time
+            for start, end in phrases:
+                try:
+                    one, _ = e._period_in(blanked[start:end], ar.METRIC)  # noqa: SLF001
+                except ae._Stop:  # noqa: SLF001
+                    one = None
+                if one is not None:
+                    periods.append(one)
+                    read.append((start, end))
+        buttons = [o.question.casefold() for o in offers]
+        missing = [self._period_words(p).strip() for p in periods if p not in {o.period for o in offers}]
+        missing += [question[a:b] for a, b in phrases if not any(x <= a and b <= y for x, y in read)
+                    and not any(question[a:b].casefold() in text for text in buttons)]
+        said = [get_message(_ASKED_FOR, words=e._clean(words)) for words in dict.fromkeys(missing)]  # noqa: SLF001
+        dropped = [value for value in dict.fromkeys(v for _, v in vocabulary.members)
+                   if re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", blanked, re.IGNORECASE)
+                   and not all(value.casefold() in text for text in buttons)
+                   and not any(value.casefold() == w.casefold() for o in offers for w in o.unknown)]
+        if dropped:
+            shown = lang.show_words([e._clean(v) for v in dropped], lambda text: text)  # noqa: SLF001
+            said.append(get_message(_NOT_APPLIED, words=shown))
+        return said
 
     def _vague(self, question: str) -> bool:
         return any(re.search(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", question, re.IGNORECASE)
@@ -671,34 +821,40 @@ class AskBack:
                     out.append(found)
         return tuple(out)
 
-    def _shared_alias(self, question: str, principal_id: str, state: _Dialog, out: Any) -> Any:
-        """Two measures this user may see carry the name the question uses: both as choices, never silently the first one."""
-        cat = self.engine._catalogue  # noqa: SLF001
-        counts: dict[str, int] = {}
-        for spec in cat.metrics:
-            for alias in {a.casefold() for a in spec.aliases}:
-                counts[alias] = counts.get(alias, 0) + 1
-        twice = [a for a, n in counts.items() if n > 1 and re.search(rf"(?<!\w){re.escape(a)}(?!\w)", question, re.IGNORECASE)]
-        if not twice or state.in_row >= int(self._set("ask_back_max_in_row")):
+    def _shared_offers(self, question: str, principal_id: str, vocabulary: _Vocabulary, *, why: bool = False) -> list[_Offer] | None:
+        """None: no shared name in the question. Otherwise one complete question per visible figure carrying it, each with that
+        figure's own name in its place; [] when that can not be done for all readings (two shared names, more figures than
+        buttons): the engine's refusal stands."""
+        found = self.engine._shared_spans(question)  # noqa: SLF001
+        if not found:
             return None
-        vocabulary = _Vocabulary(self, question, principal_id)
-        specs = [s for s in vocabulary.specs if twice[0] in {a.casefold() for a in s.aliases}]
-        if len(specs) < 2 or len(specs) > int(self._set("ask_back_max_choices")):
+        start, end, carriers = found[0]
+        specs = [s for s in vocabulary.specs if s in carriers]
+        if len(found) > 1 or len(specs) > int(self._set("ask_back_max_choices")):
+            return []
+        offers: list[_Offer] = []
+        for spec in specs:
+            alias = self._alias(spec, vocabulary)
+            parts = self._understand(question[:start] + alias + question[end:], principal_id, vocabulary, why=why) if alias else None
+            if parts is None or spec not in parts[0]:
+                continue
+            chosen, periods, filters, group_by, unknown = parts
+            offer = self._offer(principal_id, vocabulary, chosen, periods[0] if periods else None, filters, group_by, unknown)
+            if offer is not None:
+                offers.append(offer)
+        return offers
+
+    def _shared_reply(self, question: str, asked: str, principal_id: str, state: _Dialog, out: Any) -> Any:
+        """The engine's refusal with the figures as choices; None when it stays a plain refusal."""
+        if state.in_row >= int(self._set("ask_back_max_in_row")):
             return None
-        route_parts = self._understand(question, principal_id, vocabulary)
-        if route_parts is None:
-            return None
-        _, periods, filters, group_by, _ = route_parts
-        offers = [o for o in (self._offer(principal_id, vocabulary, [s], periods[0] if periods else None, filters, group_by)
-                              for s in specs) if o is not None]
-        offers = [o for o in offers if o.question not in state.declined.get(question.casefold(), set())]
+        offers = self._shared_offers(question, principal_id, _Vocabulary(self, question, principal_id)) or []
+        offers = [o for o in offers if o.question not in state.declined.get(asked.casefold(), set())]
         if len(offers) < 2:
             return None
-        ae = ae_ids()
-        state.shown_buttons = tuple(o.question for o in offers)
-        resources = tuple(dict.fromkeys(r for o in offers for r in o.resources))
-        return self.engine._hidden_now_pass(ae.Answer(  # noqa: SLF001
-            out.kind, message_id=_WHICH, message=self._sentence(offers), choices=self._buttons(offers), resources=resources))
+        state.asked, state.shown_buttons, state.in_row = asked, tuple(o.question for o in offers), state.in_row + 1
+        said = self._changed(question, _Vocabulary(self, question, principal_id), offers)
+        return self._asking(out, offers, " ".join(said))
 
     # ---- month without a year ------------------------------------------------------------------------------------------------
 
