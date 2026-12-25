@@ -80,7 +80,8 @@ def admin_choice(service: Any, key: str) -> Any:
     `<settings file name><suffix>`, keys written as `ai.<key>`), else the default. A damaged file or a value outside the offered
     ones gives the default (fail safe: users may change nothing). Read at every call, never kept."""
     default = setting(service, key)
-    path = getattr(service, "user_config_path", None)
+    reader = getattr(service, "settings_file", None)  # the service's read-only accessor (only config.py writes it)
+    path = reader() if callable(reader) else None
     if path is None:
         return default
     side = Path(path).with_name(Path(path).name + str(setting(service, _OPTIONS_SUFFIX_KEY)))

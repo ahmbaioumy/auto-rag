@@ -67,6 +67,9 @@ class Service:
     def engine_setting(self, section: str, key: str) -> Any:
         return self._real.engine_setting(section, key)
 
+    def settings_file(self) -> Path:
+        return self.user_config_path
+
 
 class Wire:
     def __init__(self, case: unittest.TestCase, *steps: Any, ready: bool = True, hidden: tuple[str, ...] = (),

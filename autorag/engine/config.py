@@ -888,6 +888,10 @@ class ConfigService:
             return val
         return None
 
+    def settings_file(self) -> Path | None:
+        """The admin's settings file (read only; None without one), for readers of files kept next to it (ai options)."""
+        return self.user_config_path
+
     def save(
         self,
         updates: dict[str, Any],
