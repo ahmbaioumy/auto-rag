@@ -275,7 +275,7 @@ join_evidence:
     recommended: automatically
     range: "automatically or after_confirmation"
     topic: Knowledge layer
-  offered_questions_first:
+  further_questions_first:
     label: Further possible connections shown first
     help: Columns listed at first under "Show more" (connections that are not used and were not asked); all others stay in the list.
     default: 10
@@ -283,7 +283,7 @@ join_evidence:
     range: "1 or more"
     topic: Knowledge layer
   # Order of offered connections only (never decides use, blocking or a number): weight of each signal, 0 = off.
-  offer_rank_weights:
+  further_rank_weights:
     label: Weights for the order of offered connections
     help: Signals used to sort the questions, most likely first. They change only the order, never what is used.
     default: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}

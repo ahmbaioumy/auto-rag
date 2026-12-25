@@ -1611,9 +1611,11 @@ class CapAndBudgetTests(unittest.TestCase):
         extra = next(e for e in ev.edges if _edge_key(e) not in fks)
         self.assertIn("view_sql", extra.sources)  # the first non-declared candidate is the view-evidenced one
         spots = [b for b in ev.blind_spots if b.reason_id == "limit_reached"]
-        self.assertEqual(len(spots), 1)
-        self.assertEqual(spots[0].count, ev.candidates_total - (declared + 1))
-        self.assertTrue(spots[0].message)
+        whole = [b for b in spots if b.table is None]
+        self.assertEqual(len(whole), 1)
+        self.assertEqual(whole[0].count, ev.candidates_total - (declared + 1))
+        self.assertTrue(whole[0].message)
+        self.assertEqual(sum(b.count for b in spots if b.table is not None), whole[0].count)  # and every table is named
 
     def test_cap_zero_checks_nothing(self) -> None:
         _, ev = _propose(self.g2, _with_auto(self.cfg, max_candidate_pairs=0), snap=self.snap)

@@ -103,7 +103,7 @@ class JoinEvidence(BaseModel):
     blind_spots: list[JoinBlindSpot] = Field(default_factory=list)
     question_groups: list[dict[str, Any]] = Field(default_factory=list)
     question_group_limit: int = 100
-    offered: list[dict[str, Any]] = Field(default_factory=list)  # "Show more": never used, one entry per child column
+    further: list[dict[str, Any]] = Field(default_factory=list)  # "Show more": never used, one entry per child column
     dropped_candidates: int = 0
     queries_used: int = 0
     candidates_total: int = 0
@@ -1474,7 +1474,7 @@ class _Joiner:
             blind_spots=self.spots,
             question_groups=question_groups,
             question_group_limit=self.question_limit(),
-            offered=self.offered(shown, ranks),
+            further=self.further_links(shown, ranks),
             dropped_candidates=dropped,
             queries_used=self.used,
             candidates_total=total,
@@ -1584,8 +1584,19 @@ class _Joiner:
             if edge.dropped or len(edge.from_cols) != 1:
                 continue
             stat = self.stats.get((edge.from_schema, edge.from_table, edge.from_cols[0]))
-            identical = (  # the same set of values, unique on both sides, whether the keys are declared or only measured
-                stat is not None and stat.nonnull == stat.rows == stat.distinct
+            # the same set of values, unique on both sides, whether the keys are declared or only measured (a measured key as
+            # everywhere: enough rows); two tables without any declared key and the same column name as before
+            table = self.tables.get((edge.from_schema, edge.from_table))
+            parent = self.tables.get((edge.to_schema, edge.to_table))
+            keys = self.single_keys(table) if table is not None else set()
+            other = self.single_keys(parent) if parent is not None else set()
+            top = self.stats.get((edge.to_schema, edge.to_table, edge.to_cols[0]))
+            as_keys = (
+                (edge.from_cols[0] in keys or (stat is not None and stat.rows >= self.min_parent_rows))
+                and (edge.to_cols[0] in other or (top is not None and top.rows >= self.min_parent_rows))
+            ) or (not keys and not other and _norm(edge.from_cols[0]) == _norm(edge.to_cols[0]))
+            identical = (
+                as_keys and stat is not None and stat.nonnull == stat.rows == stat.distinct
                 and edge.unique_parent_key and edge.orphan_rows == 0 and edge.child_distinct == edge.key_domain
             )
             if not identical:
@@ -1647,7 +1658,7 @@ class _Joiner:
         """One score per link for the ORDER of questions only, from published foreign key signals (Rostin et al. 2009; HoPF 2020):
         coverage of the parent key, difference of value lengths, child values outside the parent's range, table sizes, name
         similarity over table and column, one main key per table, no cycles. It changes no label, no live link, no number."""
-        weights = self.j("offer_rank_weights")
+        weights = self.j("further_rank_weights")
         reaches: dict[tuple[str, str], set[tuple[str, str]]] = {}
         for e in edges:
             if e.accepted:
@@ -1672,9 +1683,9 @@ class _Joiner:
         key = self.stats.get((e.to_schema, e.to_table, e.to_cols[0]))
         parent = self.tables.get((e.to_schema, e.to_table))
         coverage = (e.overlap or 0) / e.key_domain if e.key_domain else 0.0
-        length = outside = size = 0.0
+        length = outside = rows = 0.0
         if child is not None and key is not None:
-            size = min(child.rows, key.rows) / key.rows if key.rows else 0.0
+            rows = min(child.rows, key.rows) / key.rows if key.rows else 0.0
             if None not in (child.low, child.high, key.low, key.high):
                 own = (len(str(child.low)) + len(str(child.high)), len(str(key.low)) + len(str(key.high)))
                 length = min(own) / max(own)
@@ -1682,7 +1693,7 @@ class _Joiner:
                 inside = min(int(child.high), int(key.high)) - max(int(child.low), int(key.low)) + 1
                 outside = max(inside, 0) / span
         return {
-            "coverage": coverage, "length": length, "outside": outside, "size": size,
+            "coverage": coverage, "length": length, "outside": outside, "size": rows,
             "name": difflib.SequenceMatcher(None, _norm(e.from_cols[0]), _norm(f"{e.to_table}_{e.to_cols[0]}")).ratio(),
             "main_key": float(parent is not None and (
                 tuple(parent.primary_key) == e.to_cols or (not parent.primary_key and e.to_cols[0] in self.single_keys(parent))
@@ -1690,7 +1701,7 @@ class _Joiner:
             "cycle": float(not cycle),
         }
 
-    def offered(self, edges: list[JoinEdge], ranks: dict[str, float]) -> list[dict[str, Any]]:
+    def further_links(self, edges: list[JoinEdge], ranks: dict[str, float]) -> list[dict[str, Any]]:
         """The pairs that are not asked (no name or view evidence, and a failed test) but have the right type and a unique parent
         key: never used, listed under "Show more" as ONE question per child column with its best parents as choices."""
         columns: dict[tuple, list[JoinEdge]] = {}
@@ -1708,7 +1719,7 @@ class _Joiner:
                 "links": [self.group_link(e) for e in members],  # the same shape as a question, so it can be confirmed
             })
         items.sort(key=lambda x: (-ranks[x["choices"][0]["rel_id"]], repr(x["child"])))
-        first = int(self.j("offered_questions_first"))
+        first = int(self.j("further_questions_first"))
         for i, item in enumerate(items):
             item["displayed"] = i < first
         return items

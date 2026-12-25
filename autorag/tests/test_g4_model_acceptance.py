@@ -798,7 +798,7 @@ class SecondRulingTests(unittest.TestCase):
         self.assertIn("link_found:job.area_id->area", world.ask(model, "SUM(amount)", filters=(_NORTH,))[3])
         self.assertEqual(world.ask(model, "SUM(amount)")[3], ())  # no link used: nothing to name
         entry = build.found[0]
-        self.assertEqual((entry.kind, entry.reason, entry.choices), (am.Q_LINK, am.R_FOUND, (am.REJECT,)))
+        self.assertEqual(entry.choices, (am.REJECT,))
         off = self._build(world, am.Confirmation(am.Q_LINK, entry.subject, am.REJECT))
         self.assertEqual(off.found, ())
         self.assertFalse(world.ask(off.model, "SUM(amount)", filters=(_NORTH,))[1])
@@ -843,7 +843,7 @@ class SecondRulingTests(unittest.TestCase):
                 self.assertNotIn("zzmark", text)
 
 
-class OfferedLinkTests(unittest.TestCase):
+class FurtherLinkTests(unittest.TestCase):
     """R7: pairs that are not asked are still offered, ranked; the rank decides only the order."""
 
     def _world(self) -> _ReviewWorld:
@@ -858,24 +858,24 @@ class OfferedLinkTests(unittest.TestCase):
     def test_one_offered_question_per_column_with_the_best_parents_first(self) -> None:
         world = self._world()
         evidence = world.link()
-        items = [x for x in evidence.offered if x["child"] == {"schema": "main", "table": "move", "columns": ["src"]}]
+        items = [x for x in evidence.further if x["child"] == {"schema": "main", "table": "move", "columns": ["src"]}]
         self.assertEqual(len(items), 1)
         self.assertEqual({c["to_table"] for c in items[0]["choices"]}, {"plant", "depot"})
         self.assertEqual(items[0]["choices"][0]["to_table"], "plant")  # the values cover more of the small table
         self.assertTrue(all(c["reasons"] for c in items[0]["choices"]))
         self.assertFalse(any(e.accepted for e in evidence.edges if e.from_table == "move"))
-        with _setting_as("offered_questions_first", 0):
-            self.assertFalse(any(x["displayed"] for x in world.link().offered))
+        with _setting_as("further_questions_first", 0):
+            self.assertFalse(any(x["displayed"] for x in world.link().further))
 
     def test_the_weights_change_the_order_only(self) -> None:
         world = self._world()
         ranked = world.link()
-        with _setting_as("offer_rank_weights", dict.fromkeys(("coverage", "length", "outside", "size", "name", "main_key", "cycle"), 0)):
+        with _setting_as("further_rank_weights", dict.fromkeys(("coverage", "length", "outside", "size", "name", "main_key", "cycle"), 0)):
             flat = world.link()
         self.assertEqual([(e.rel_id, e.accepted, e.trust_level, e.dropped) for e in ranked.edges],
                          [(e.rel_id, e.accepted, e.trust_level, e.dropped) for e in flat.edges])
-        self.assertEqual(sorted(c["rel_id"] for x in ranked.offered for c in x["choices"]),
-                         sorted(c["rel_id"] for x in flat.offered for c in x["choices"]))
+        self.assertEqual(sorted(c["rel_id"] for x in ranked.further for c in x["choices"]),
+                         sorted(c["rel_id"] for x in flat.further for c in x["choices"]))
 
 
 if __name__ == "__main__":

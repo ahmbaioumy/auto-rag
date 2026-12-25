@@ -484,8 +484,13 @@ class EndToEndTests(unittest.TestCase):
                 world = World(self, teams=True)
                 if marks is not None:
                     real = world.entry.prepare
-                    world.entry.prepare = lambda q, p, _real=real: dataclasses.replace(  # type: ignore[method-assign]
-                        _real(q, p), source_watermarks=marks)
+
+                    def prepare(q: str, p: str, _real=real, _marks=marks) -> rc.AnswerHandoff:
+                        got = _real(q, p)
+                        identity = dataclasses.replace(got.cache_identity, source_watermarks=_marks)
+                        return dataclasses.replace(got, source_watermarks=_marks, cache_identity=identity)
+
+                    world.entry.prepare = prepare  # type: ignore[method-assign]
                 filters = (mg.Filter("team", "Tier1"),)
                 first, second = world.ask("What is AHT?", filters=filters), world.ask("What is AHT?", filters=filters)
                 self.assertEqual((first.text, second.text), ("Average handle time: 90.00 seconds",) * 2)

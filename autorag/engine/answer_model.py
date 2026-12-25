@@ -38,7 +38,6 @@ _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # admin-queue kinds and reasons
 Q_LINK, Q_BINDING, Q_TIME, Q_NAME = "link", "binding", "time_column", "name"
 R_NOT_PROVEN, R_SHAPE, R_PARENT_KEY, R_COLUMN = "not_proven", "not_single_many_to_one", "parent_not_unique", "column_not_checked"
-R_FOUND = "found_automatically"  # live without a declaration: listed so the admin can switch it off (choice "reject")
 R_NO_PROOF, R_ADMIN_UNUSABLE, R_SEVERAL_DATES, R_NAME_CLASH = "binding_not_proven", "admin_choice_not_usable", "several_date_columns", "name_clash"
 _EDGE_EVIDENCE = ("trust_level", "inclusion", "orphan_rows", "checked_rows", "chance_p", "parent_key_origin")
 EXACT_NAME = 100  # name_score of a column spelled exactly like the field (above any count of shared words)
@@ -69,12 +68,20 @@ class QueueEntry:
 
 
 @dataclass(frozen=True)
+class FoundLink:
+    """A link in use without a declaration, for the admin's list: a "reject" confirmation on `subject` switches it off."""
+    subject: str
+    evidence: tuple[tuple[str, str], ...] = ()
+    choices: tuple[str, ...] = (REJECT,)
+
+
+@dataclass(frozen=True)
 class ModelBuild:
     model: mg.Model
     fingerprint: str  # sha256 of the model's canonical JSON: names and types only
     admin_queue: tuple[QueueEntry, ...]
     bound: tuple[QueueEntry, ...] = ()  # evidence of each binding the data proved (rule id, rows checked, share, rivals)
-    found: tuple[QueueEntry, ...] = ()  # links in use that the link search found by itself
+    found: tuple[FoundLink, ...] = ()  # links in use that the link search found by itself
 
 
 @dataclass(frozen=True)
@@ -168,7 +175,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     for item in items:
         if item.kind == _GRAIN and item.usable and not item.admin_conflict and item.subject in names:
             keys.setdefault(names[item.subject][0], []).append(tuple(item.content.get("keys") or ()))
-    found_links: list[QueueEntry] = []
+    found_links: list[FoundLink] = []
     links, joined = _links(items, names, usable, keys, chosen, evidence, queue, found_links,
                            wait=found_needs_confirmation(config_service))
     proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in (proof.bound if proof is not None else ())}
@@ -189,7 +196,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
 def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], keys: Mapping[str, list[tuple[str, ...]]],
            chosen: Mapping[tuple[str, str], Confirmation], evidence: JoinEvidence | None,
-           queue: list[QueueEntry], found_links: list[QueueEntry], *, wait: bool) -> tuple[list[mg.Link], set[tuple[str, str]]]:
+           queue: list[QueueEntry], found_links: list[FoundLink], *, wait: bool) -> tuple[list[mg.Link], set[tuple[str, str]]]:
     """Rules 2 and 3: automatic only for an eligible, usable, accepted, single-column link to one parent row over a proven parent key.
     An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link.
     A key that was only measured as unique counts as a key; every query over it checks again that it still is."""
@@ -235,7 +242,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             tolerated = edge is not None and "orphans_tolerated" in edge.corroboration_flags
             found = _found(content) and not (decision is not None and decision.choice == ACCEPT)
             if found and not hidden_declared_proof:
-                found_links.append(QueueEntry(Q_LINK, item.item_id, R_FOUND, _link_evidence(item, edge), (REJECT,)))
+                found_links.append(FoundLink(item.item_id, _link_evidence(item, edge)))
             out.append(mg.Link(
                 child, child_cols[0], parent, parent_cols[0], accepted=True,
                 orphans=tolerated,
