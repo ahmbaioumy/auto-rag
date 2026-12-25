@@ -510,8 +510,8 @@ class AdminKnowledge:
                 proposal = listed.get(subject)
                 if src_review.redacted(column.name, hidden):
                     continue
-                if proposal is None:
-                    path = f"{table.schema_name}.{table.name}{kref.COLUMN_PATH_SEPARATOR}{column.name}"
+                path = f"{table.schema_name}.{table.name}{kref.COLUMN_PATH_SEPARATOR}{column.name}"
+                if proposal is None or (proposal.kind == gm.P_FEW_VALUES and not self._may_see(principal_id, path)):
                     out["protected"].append(f"{plan}.{column.name}" if self._may_see(principal_id, path) else "")
                     continue
                 decision = decided.get(subject)

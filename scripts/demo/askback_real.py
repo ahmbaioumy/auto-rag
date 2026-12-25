@@ -269,7 +269,7 @@ def run(out: Path) -> None:
     data.make_pack(work / "packs" / data.PACK_ID)
     asked = questions.build(database)
     settings = {"sources": {"sql_connections": [{"id": data.SOURCE_ID, "dialect": "sqlite", "server": "local",
-                                                 "database": str(database)}]},
+                                                 "database": str(database), "domain_pack": data.PACK_ID}]},
                 "knowledge": {"domain_packs_folder": str(work / "packs"), "active_domain_pack": data.PACK_ID}}
     options: list[str] = []
     if hasattr(app_main, "settings_path"):

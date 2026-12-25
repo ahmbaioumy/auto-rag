@@ -132,7 +132,8 @@ def make_pack(folder: Path) -> None:
 
 def admin_settings(database: Path, packs: Path) -> dict:
     """Settings WITH the source (ui_shots.py); the real start itself begins without one (`pack_settings`)."""
-    return {"sources": {"sql_connections": [{"id": SOURCE_ID, "dialect": "sqlite", "server": "local", "database": str(database)}]},
+    return {"sources": {"sql_connections": [{"id": SOURCE_ID, "dialect": "sqlite", "server": "local", "database": str(database),
+                                             "domain_pack": PACK_ID}]},
             **pack_settings(packs)}
 
 
@@ -414,6 +415,10 @@ def main(out_dir: str) -> int:
         asked_back = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "askback")],
                                     cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
         run.step("ask back in the started app (20 demo questions and the owner's cases)", asked_back.returncode == 0)
+        # run-columns: use / keep hidden on the Confirm data page, no pack (its own app data folder and database)
+        columns = subprocess.run([sys.executable, str(REPO / "scripts" / "web" / "columns_real.py"), str(out / "columns")],
+                                 cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
+        run.step("confirm data: hide and show a column, other words, no pack", columns.returncode == 0)
         try:
             measure(run, work, url, passwords["chosen"])
         except Exception as exc:  # noqa: BLE001
@@ -744,6 +749,11 @@ def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> No
     pictures(run, page, tag + "-3-tables-chosen")
     chosen = page.locator("form[action='/admin/sources/choice'] input[type=checkbox]:checked").count()
     run.step(tag + " choose tables and save", chosen == 6, f"{chosen} tables checked")
+    assign = page.locator("form[action='/admin/sources/pack'] select")
+    if assign.count():  # the pack run: the administrator assigns the industry pack to this database
+        assign.first.select_option(PACK_ID)
+        press(page, "form[action='/admin/sources/pack'] button")
+        run.step(tag + " the industry pack is assigned to this database", assign.first.input_value() == PACK_ID)
 
 
 def press_build(page, url: str) -> None:
@@ -1026,7 +1036,9 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             page.goto(url + "/admin/sources")
             submit(page, "a[href='/admin/data']")
             pictures(run, page, "04b-confirm-data")
-            submit(page, "form[action='/admin/data/confirm'] button")
+            if page.locator("form[action='/admin/data/confirm'] button").count():
+                submit(page, "form[action='/admin/data/confirm'] button")
+            submit(page, "form[action='/admin/data/recommended'] button")
             pictures(run, page, "04c-data-confirmed")
             run.step(step, text("UI-ADMIN-DATA-NOTHING") in page.inner_text("body"), page.inner_text("body")[:300])
         except Exception as exc:  # noqa: BLE001

@@ -192,10 +192,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
         undecided = "<h2>{}</h2><p>{}</p><ul>{}</ul>".format(_t(ctx, "UI-ADMIN-DECIDE"), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
     listed = _columns_body(ctx, request, principal)
     doubtful = _doubtful(ctx, request, review)
-    if not review["open"]:
+    if not (review["open"] and (review["columns"] or review["bindings"])):
         return "<h1>{}</h1><p>{}</p>{}{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-NOTHING"), undecided, doubtful, listed)
-    if not (review["columns"] or review["bindings"]):
-        return "<h1>{}</h1>{}{}{}".format(_t(ctx, "UI-ADMIN-DATA"), undecided, doubtful, listed)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
     columns = "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>".format(

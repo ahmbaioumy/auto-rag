@@ -166,7 +166,7 @@ class DemoCompany:
         data.make_pack(root / "packs" / data.PACK_ID)
         svc = self.svc = cfg_mod.ConfigService(user_config_path=root / "settings.yaml")
         svc.save({"sources": {"sql_connections": [{"id": data.SOURCE_ID, "dialect": "sqlite", "server": "local",
-                                                   "database": str(database)}]},
+                                                   "database": str(database), "domain_pack": data.PACK_ID}]},
                   "knowledge": {"domain_packs_folder": str(root / "packs"), "active_domain_pack": data.PACK_ID}})
         cfg = self.cfg = svc.load()
         self.pack, _folder = app_main.load_pack(cfg)

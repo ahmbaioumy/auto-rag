@@ -51,7 +51,7 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], csrf: str, *
     """`t` = catalogue text (not escaped)."""
     say = lambda key, **values: escape(t(key, **values))  # noqa: E731
     token = '<input type="hidden" name="csrf_token" value="{}">'.format(escape(csrf))
-    heading = "<h2>{}</h2>".format(say("UI-ADMIN-COLUMNS"))
+    heading = "<h2>{}</h2>".format(say("UI-COLUMNS-HEADING"))
     total = sum(len(entries) for _, entries in data["tables"])
     if not total:
         return heading + "<p>{}</p>".format(say("UI-COLUMNS-NOTHING"))
