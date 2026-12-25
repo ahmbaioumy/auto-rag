@@ -2304,15 +2304,11 @@ class AnswerEngine:
 
     def _rest(self, question: str, route: ar.Route, call: _Call) -> language.Leftovers:
         """What is left of the question after everything `_stated` recognised (`call.consumed`) and the permitted document ids the
-        route names were consumed by position. The known words are the language file's filler, document and latest words only: no
-        admin list and no exclusion word ("not", "except", "without" change the meaning) can make a word disappear."""
+        route names were consumed by position (`language.unused_words`: no admin list and no exclusion word can make a word
+        disappear)."""
         spans = list(call.consumed)
         spans += language.phrase_spans(question, route.identifiers, spans)
-        lang = language.load()
-        spans += language.phrase_spans(question, [w for w in lang.latest_words if " " in w], spans)  # "most recent", "so far"
-        return language.rest_of(language.blank(question, spans),
-                                words=(*lang.filler_words, *lang.document_words, *lang.latest_words, *lang.all_scope_words),
-                                signs=lang.filler_signs)
+        return language.unused_words(question, used=spans, documents=route.kind == ar.MIXED)
 
     def _refuse_unclear_combination(self, route: ar.Route, question: str, specs: Sequence[mb.MetricSpec],
                                     filters: tuple[mg.Filter, ...], call: _Call) -> None:
