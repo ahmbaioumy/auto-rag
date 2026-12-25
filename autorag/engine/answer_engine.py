@@ -682,11 +682,12 @@ class AnswerEngine:
     def _on_generation(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                        filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call) -> Answer:
         """M1 wiring: the answer model of the active generation answers. If the entrypoint pins another generation, the answer
-        starts once more on the pinned one; a second move refuses (nothing is answered from a model of another generation)."""
+        starts again on the pinned one. One update publishes at most twice (the data, then the columns it offers), so two
+        moves are followed; a third refuses (nothing is answered from a model of another generation)."""
         if self._catalogue_for is None:
             return self._answer(question, principal_id, period, filters, draft, default_period, call, None)
         generation = self._store.active_generation()
-        for _attempt in range(2):
+        for _attempt in range(3):
             self._tls.catalogue = self._catalogue_for(generation) if generation is not None else None
             try:
                 return self._answer(question, principal_id, period, filters, draft, default_period, call, generation)

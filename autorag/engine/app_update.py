@@ -332,10 +332,8 @@ class AppUpdateService:
                 if source is None or runner is None:
                     return False
                 with source.network():
-                    run = self.scheduler.run_refresh(source.source_id, runner, trigger=trigger,
-                                                     daily_time=daily_time, cancelled=cancelled)
-                if run.result == "ok":
-                    self._offer_new_columns(source.source_id)
+                    run = self.scheduler.run_refresh(source.source_id, runner, trigger=trigger, daily_time=daily_time,
+                                                     cancelled=cancelled, after_publish=self._offer_new_columns)
                 return run
         except Exception as exc:
             source = source or self.source
@@ -454,12 +452,14 @@ class AppUpdateService:
             except (OSError, ValueError, AttributeError):
                 active_data["read_at"] = None
         runs = self.scheduler.list_runs()
+        running_since = self.supervisor.running_since  # read after the runs: a run listed here and still busy is not finished
+        if running_since is not None:
+            runs = tuple(run for run in runs if datetime.fromisoformat(run.started_at) < running_since)
         failure = runs[0] if runs and runs[0].result == "failed" else None
         if failure is not None and self.source is not None:
             active_read = self._active_read_time(self.source.source_id)
             if active_read is not None and active_read >= datetime.fromisoformat(failure.ended_at).astimezone():
                 failure = None
-        running_since = self.supervisor.running_since
         return {"daily_time": daily_time, "next_run": next_daily_due(now, daily_time).isoformat(),
                 "runs": runs, "failed": failure, "active_data": active_data,
                 "daily_time_default": default_daily_time(self.config_service),

@@ -251,8 +251,10 @@ class RefreshScheduler:
         return row
 
     def run_refresh(self, source_id: str, runner: Callable[[str], rc.SourceCapture], *, trigger: str,
-                    daily_time: str, now: datetime | None = None, cancelled: Callable[[], bool] | None = None) -> RefreshRun:
-        """Capture and publish one source under the shared Build lock; a cancellation before publish keeps the active generation."""
+                    daily_time: str, now: datetime | None = None, cancelled: Callable[[], bool] | None = None,
+                    after_publish: Callable[[str], None] | None = None) -> RefreshRun:
+        """Capture and publish one source under the shared Build lock; a cancellation before publish keeps the active generation.
+        `after_publish`: what still belongs to a successful update. The run is recorded (listed as finished) only after it."""
         from autorag.engine import knowledge_build as kb
         from autorag.engine import knowledge_refresh as kr
 
@@ -278,6 +280,8 @@ class RefreshScheduler:
                 failure_kind = str(getattr(report, "failure_kind", "") or "")
                 if not published:
                     message_id = message_id or _MSG_REF_04
+                elif after_publish is not None:
+                    after_publish(source_id)
         except Exception as exc:
             message_id = str(getattr(exc, "message_id", None) or _MSG_REF_04)
             failure_kind = _failure_kind(exc)
