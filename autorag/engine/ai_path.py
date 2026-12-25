@@ -25,6 +25,8 @@ from typing import Any, Callable
 import yaml
 
 from autorag.engine import answer_loop as al
+from autorag.engine.ai_reasons import (  # noqa: F401 - the reason ids, shared with answer_engine
+    THOUGHTS_LEFT_OUT, THOUGHTS_NOT_CHECKED, WHY_BUSY, WHY_FAILED, WHY_NO_MODEL, WHY_NO_SAFE, WHY_OFF, WHY_WITHOUT)
 from autorag.engine.config import ConfigError
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.model_adapter import CancelToken
@@ -36,12 +38,9 @@ _OPTIONS_SUFFIX_KEY = "options_file_suffix"
 # report for the PM): Fast = thinking off, Automatic = short thinking, Deep = the server's full thinking.
 _REASONING = {"fast": al.REASONING_OFF, "automatic": al.REASONING_LOW, "deep": None}
 
-from autorag.engine.ai_reasons import (  # noqa: E402,F401 - the reason ids, shared with answer_engine
-    THOUGHTS_LEFT_OUT, THOUGHTS_NOT_CHECKED, WHY_BUSY, WHY_FAILED, WHY_NO_MODEL, WHY_NO_SAFE, WHY_OFF, WHY_WITHOUT)
-
 
 class AiStopped(Exception):
-    """The user left, signed out or chose "Answer without AI" while the AI worked: nothing of this question is shown."""
+    """The user left the page or signed out while the AI worked: nothing of this question is shown or kept."""
 
 
 def _proposal() -> dict[str, Any]:
@@ -210,7 +209,7 @@ class AiRunner:
         token = CancelToken()
         ticket = object()
         with self._turn:
-            if len(self._line) > int(setting(self._service, "queue_limit")):
+            if len(self._line) > int(admin_choice(self._service, "queue_limit")):
                 return None, WHY_BUSY
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
@@ -266,7 +265,7 @@ class AiRunner:
 
     def _wait_turn(self, ticket: object, token: CancelToken) -> None:
         """In order, one at a time; at most `ai.wait_seconds` in the line (then the calculated path answers)."""
-        limit = float(setting(self._service, "wait_seconds"))
+        limit = float(admin_choice(self._service, "wait_seconds"))
         until = self._clock() + limit
         with self._turn:
             while self._line and self._line[0] is not ticket:
