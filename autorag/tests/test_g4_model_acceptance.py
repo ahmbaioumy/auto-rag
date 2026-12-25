@@ -193,6 +193,18 @@ class AcceptanceTests(unittest.TestCase):
         out = self._engine(self._build()).answer("What is U_QTY by zone_name?", "ann")
         self.assertEqual(out.message_id, mg.MSG_LINK_UNCONFIRMED, out)
 
+    def test_the_answer_says_which_found_link_it_used_and_how_many_rows_have_no_partner(self) -> None:
+        right = self._relation("u", "r_id", "r")  # the admin accepts this one and turns down every other way from u
+        chosen = [am.Confirmation(am.Q_LINK, i.item_id, am.ACCEPT if i.item_id == right else am.REJECT)
+                  for i in self.items if i.kind == "relationship" and i.content.get("from") == "main.u"]
+        confirmed = self._build(*chosen)
+        links = tuple(dataclasses.replace(link, found=link.child_table == "u") for link in confirmed.model.links)
+        build = dataclasses.replace(confirmed, model=dataclasses.replace(confirmed.model, links=links))
+        out = self._engine(build).answer("What is U_QTY by zone_name?", "ann")
+        self.assertIsNone(out.message_id, out)
+        self.assertIn(ae.get_message("MSG-SEM-105", link="u.r_id -> r"), out.note_texts)
+        self.assertIn(ae.get_message("MSG-SEM-104", n=1, parent="r"), out.note_texts)
+
     # four different replies over a link: it waits for the administrator, there is none, no right, no data
     def test_reply_for_a_link_that_waits_for_the_admin(self) -> None:
         self.assertEqual(self._ask(self._build(), "U_QTY", "zone_name", "West").message_id, mg.MSG_LINK_UNCONFIRMED)
