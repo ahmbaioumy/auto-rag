@@ -204,7 +204,25 @@ class Safety(unittest.TestCase):
 
     def test_a_stored_ai_answer_is_dropped_when_the_rights_change(self) -> None:
         wire = Wire(self, *_answering())
-        answers = Answers(wire.world.engine, None, wire.world.gate, entrypoint=wire.world.entry, max_records=5)
+
+        class Entry:  # the loop world's G5 double lacks what the app's release record reads (unknown = never equal = always
+            # dropped, even before a change); here computed fresh from the double, as the real entrypoint does
+            def __init__(self, inner: Any) -> None:
+                self.inner, self.store = inner, inner.store
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self.inner, name)
+
+            def current_hidden_names(self) -> tuple[str, ...]:
+                return ()
+
+            def hidden_names_key(self, names: Any) -> str:
+                return "|".join(sorted(names))
+
+            def release_identity(self, handoff: Any) -> Any:
+                return self.inner.prepare(handoff.question, handoff.principal_id).cache_identity
+
+        answers = Answers(wire.world.engine, None, wire.world.gate, entrypoint=Entry(wire.world.entry), max_records=5)
         answers.attach_ai(wire.runner)
         out = answers.ask("ann", "c1", _QUESTION)
         self.assertGreater(out.ai_steps, 0)
