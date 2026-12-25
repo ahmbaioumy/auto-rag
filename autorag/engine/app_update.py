@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kr
+from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService
 from autorag.engine.knowledge_store import KnowledgeStore
@@ -284,6 +285,30 @@ class AppUpdateService:
                                            max_attempts_per_day=int(config_service.engine_setting("update", "retry_max_tries_per_day")),
                                            failure_handler=self._record_unhandled_failure)
 
+    def _offer_new_columns(self, source_id: str) -> None:
+        """The data is already updated; a failure here only means the new columns are offered at the next update (they stay
+        unusable meanwhile)."""
+        try:
+            with kr.source_operation_lock(self.store):
+                kb.offer_new_columns(self.store, source_id, self.pack, self.config_service)
+        except Exception as exc:  # noqa: BLE001
+            _LOG.error("new_columns_not_offered err=%s", type(exc).__name__)
+
+    def _new_column_count(self, generation: int | None) -> int:
+        if generation is None or self.source is None:
+            return 0
+        sid = self.source.source_id
+        try:
+            review = sr.read_reviews(self.store, generation).get(sid)
+            if not review:
+                return 0
+            with self.store.reader_for(generation) as reader:
+                accepted = sr.accepted(reader.read_items(), sid)
+            return sr.pending_new(review, accepted, kb.read_hidden_names(self.store, generation))
+        except (OSError, ValueError, KeyError) as exc:
+            _LOG.error("new_columns_not_counted err=%s", type(exc).__name__)
+            return 0
+
     def _record_unhandled_failure(self, trigger: str, exc: BaseException) -> RefreshRun | bool:
         source = self.source
         if source is None:
@@ -301,8 +326,11 @@ class AppUpdateService:
                 if source is None or runner is None:
                     return False
                 with source.network():
-                    return self.scheduler.run_refresh(source.source_id, runner, trigger=trigger,
-                                                      daily_time=daily_time, cancelled=cancelled)
+                    run = self.scheduler.run_refresh(source.source_id, runner, trigger=trigger,
+                                                     daily_time=daily_time, cancelled=cancelled)
+                if run.result == "ok":
+                    self._offer_new_columns(source.source_id)
+                return run
         except Exception as exc:
             source = source or self.source
             if source is None:
@@ -428,6 +456,7 @@ class AppUpdateService:
         return {"daily_time": daily_time, "next_run": next_daily_due(now, daily_time).isoformat(),
                 "runs": runs, "failed": failure, "active_data": active_data,
                 "daily_time_default": default_daily_time(self.config_service),
+                "new_columns": self._new_column_count(generation),
                 "running_since": running_since.isoformat() if running_since is not None else None}
 
 

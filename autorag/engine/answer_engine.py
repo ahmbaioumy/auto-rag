@@ -44,7 +44,7 @@ from autorag.engine import text_route as tr
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
-from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.egress_guard import EgressBlockedError, EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.sensitive import SensitivePolicy, build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
@@ -62,6 +62,7 @@ _PROPOSED = Path(__file__).resolve().parent.parent / "ui" / "strings.proposal.ya
 MSG_NO_LATEST = "MSG-SEM-40"  # a latest/now question and no period applied: no number
 MSG_COMPARE_PERIODS = "MSG-SEM-27"
 MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
+MSG_DB_UNREACHABLE = "MSG-SEM-64"  # the database can not be reached: the true reason, no number, path or name
 # answer notes (n9); texts the kit does not carry are in the app's own strings file
 MSG_LATEST_AVAILABLE = "MSG-SEM-26"  # {requested_day} {latest_day}
 MSG_ROWS_AFTER_TODAY = "MSG-SEM-32"  # {today}
@@ -545,11 +546,20 @@ class AnswerEngine:
             except Exception as error:
                 last = getattr(self._tls, "call", None) or _Call()
                 self._record_failure(principal_id, error, last)  # written down, then still raised
-                raise
+                if isinstance(error, EgressBlockedError) or not self._database_gone():
+                    raise
+                return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
             self._record(principal_id, out, call or _Call(), extra)
             return out
         finally:
             self._tls.catalogue = None
+
+    def _database_gone(self) -> bool:
+        """Step C2: asked only after a failure; a probe that itself fails leaves the failure as it is."""
+        try:
+            return self._connector.database_unreachable() is True
+        except Exception:  # noqa: BLE001
+            return False
 
     def _once(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
               filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool) -> tuple[Answer, _Call]:

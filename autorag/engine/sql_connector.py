@@ -860,6 +860,19 @@ class ReadOnlySqlConnector:
                 failure_kind=_FAILURE_KINDS.get(_connection_error_code(exc, self._config_service), "database_unreachable"),
             )
 
+    def database_unreachable(self) -> bool:
+        """True when the database can not be reached now (file gone, server off). Read-only probe; unlike `test_connection`
+        it leaves the verified state as it is, so the next question works as soon as the database is back."""
+        self._egress_guard.ensure_healthy()
+        try:
+            self._executor._probe()  # noqa: SLF001
+        except EgressBlockedError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - classified like the connection test
+            code = _connection_error_code(exc, self._config_service)
+            return _FAILURE_KINDS.get(code, "database_unreachable") == "database_unreachable"
+        return False
+
     def execute_query(
         self,
         sql: str,

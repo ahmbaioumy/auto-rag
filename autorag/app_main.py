@@ -425,7 +425,9 @@ class AdminKnowledge:
             accepted = src_review.accepted(reader.read_items(), self.source_id)
         visible, places = src_review.on_page(review, kb.read_hidden_names(self.store, generation))
         tags = kref.read_column_tags(self.store, generation, self.source_id)
-        columns = [(path, tags.get(path, kref.TAG_UNCHECKED), tag) for path, tag in visible.items()]
+        waiting = set(review.get(src_review.NEW_KEY) or ()) - set(accepted.get("columns") or {})  # found by an update
+        columns = [(path, kref.TAG_UNCHECKED if path in waiting else tags.get(path, kref.TAG_UNCHECKED), tag)
+                   for path, tag in visible.items()]
         undecided = [path if self._may_see(principal_id, path) else ""
                      for path in sorted(review.get("columns") or {}) if path not in visible]
         fingerprint = str(review.get("fingerprint", ""))

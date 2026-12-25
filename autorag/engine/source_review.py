@@ -32,6 +32,7 @@ KIND = "source_review"
 MSG_UNCONFIRMED = "MSG-KNW-04"  # {subject}
 MSG_NO_REVIEW = "MSG-KNW-01"  # nearest kit text: no saved fact (here: no proposal to confirm)
 _PROPOSABLE = frozenset({"too_few_values", "not_checked"})
+NEW_KEY = "new_columns"  # review entry: columns an update found; unusable until the admin confirms them
 
 
 class ReviewMissing(LookupError):
@@ -68,16 +69,20 @@ def proposed_columns(rows: Mapping[str, Mapping[str, str]], snapshot: discovery.
 
 
 def classes(store: KnowledgeStore, generation: int, source_id: str, snapshot: discovery.Snapshot,
-            accepted: Mapping[str, str] | None = None) -> dict[tuple[str, str, str], str]:
+            accepted: Mapping[str, str] | None = None, new: Collection[str] = ()) -> dict[tuple[str, str, str], str]:
     """(schema, table, column) -> tag for the answer model: the G5 tags (`read_column_tags`), where `unchecked` is replaced by an
-    accepted tag of the admin's review. A column missing from the classification is `unchecked`."""
+    accepted tag of the admin's review. A column missing from the classification is `unchecked`. A column in `new` (found by an
+    update) is `unchecked` whatever its tag until the admin accepted it: nothing new is answered by itself."""
     tags = kref.read_column_tags(store, generation, source_id)
     chosen = accepted or {}
     out = {}
     for t in snapshot.tables:
         for c in t.columns:
             tag = tags.get(path_of(t, c), kref.TAG_UNCHECKED)
-            out[(t.schema_name, t.name, c.name)] = chosen.get(path_of(t, c), tag) if tag == kref.TAG_UNCHECKED else tag
+            path = path_of(t, c)
+            if path in new and path not in chosen:
+                tag = kref.TAG_UNCHECKED
+            out[(t.schema_name, t.name, c.name)] = chosen.get(path, tag) if tag == kref.TAG_UNCHECKED else tag
     return out
 
 
@@ -86,6 +91,47 @@ def build_review(source_id: str, columns: Mapping[str, str], records: Sequence[a
     review: dict[str, Any] = {"source_id": source_id, "columns": dict(sorted(columns.items())), "bindings": dict(sorted(bindings.items()))}
     review["fingerprint"] = km.sha256_hex(km.canonical_json(review))
     return review
+
+
+def _signed(review: Mapping[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in review.items() if k != "fingerprint"}
+    out["fingerprint"] = km.sha256_hex(km.canonical_json(out))
+    return out
+
+
+def mark_new_columns(raw: bytes, source_id: str, previous: discovery.Snapshot, current: discovery.Snapshot) -> bytes:
+    """The review file with the columns `current` has and `previous` did not, in tables `previous` already had, listed under
+    `NEW_KEY` (names only). Entries no longer in the data are dropped. Unchanged bytes when nothing is new."""
+    reviews = json.loads(raw.decode("utf-8"))
+    if not isinstance(reviews, dict) or not isinstance(reviews.get(source_id), Mapping):
+        return raw
+    review = dict(reviews[source_id])
+    old = {path_of(t, c) for t in previous.tables for c in t.columns}
+    tables = {(t.schema_name, t.name) for t in previous.tables}
+    present = {path_of(t, c) for t in current.tables for c in t.columns}
+    found = {path_of(t, c) for t in current.tables if (t.schema_name, t.name) in tables for c in t.columns} - old
+    listed = set(review.get(NEW_KEY) or ())
+    wanted = sorted((listed | found) & present)
+    if wanted == sorted(listed):
+        return raw
+    review[NEW_KEY] = wanted
+    reviews[source_id] = _signed(review)
+    return json.dumps(reviews, sort_keys=True, ensure_ascii=False).encode("utf-8")
+
+
+def merged_review(review: Mapping[str, Any], columns: Mapping[str, str], bindings: Mapping[str, str]) -> dict[str, Any]:
+    """The review with more proposals; what it already held stays (the admin's confirm replaces the whole accepted item)."""
+    out = dict(review)
+    out["columns"] = dict(sorted({**dict(review.get("columns") or {}), **columns}.items()))
+    out["bindings"] = dict(sorted({**dict(review.get("bindings") or {}), **bindings}.items()))
+    return _signed(out)
+
+
+def pending_new(review: Mapping[str, Any], accepted_review: Mapping[str, Any], hidden_names: Collection[str]) -> int:
+    """How many new columns the "Confirm data" page offers that are not accepted yet."""
+    columns, _ = on_page(review, hidden_names)
+    done = accepted_review.get("columns") or {}
+    return sum(1 for path in review.get(NEW_KEY) or () if path in columns and path not in done)
 
 
 def read_reviews(store: KnowledgeStore, generation: int) -> dict[str, dict[str, Any]]:

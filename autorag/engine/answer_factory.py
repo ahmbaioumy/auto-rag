@@ -326,11 +326,12 @@ class GenerationModels:
             catalogue = self.empty(hidden)
         else:
             accepted = sr.accepted(items, self._source_id)  # the admin's confirmed review of this source (carried across builds)
+            review = sr.read_reviews(self._store, generation).get(self._source_id) or {}
             if structured:  # the G5 per-column tags, `unchecked` replaced only by the admin's accepted tags
-                classes = sr.classes(self._store, generation, self._source_id, snapshot, accepted.get("columns"))
+                classes = sr.classes(self._store, generation, self._source_id, snapshot, accepted.get("columns"),
+                                     new=frozenset(review.get(sr.NEW_KEY) or ()))
             else:
                 classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
-            review = sr.read_reviews(self._store, generation).get(self._source_id) or {}
             stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
             proof = kb.read_proof(self._store, generation)
             build = am.build_answer_model(items, snapshot, classes, self._pack, (*self._confirmations, *stored),

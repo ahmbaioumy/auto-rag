@@ -36,6 +36,10 @@ def _duration(ctx: AdminContext, start: str, end: str) -> str:
     return _t(ctx, "UI-ADMIN-UPDATE-DURATION", minutes=minutes)
 
 
+def _names(ctx: AdminContext, names: tuple[str, ...], empty: str) -> str:
+    return _escape(", ".join(names)) if names else _t(ctx, empty)
+
+
 def _folded_names(ctx: AdminContext, names: tuple[str, ...], empty: str = "UI-ADMIN-UPDATE-NO-TABLES") -> str:
     if not names:
         return _t(ctx, empty)
@@ -44,9 +48,36 @@ def _folded_names(ctx: AdminContext, names: tuple[str, ...], empty: str = "UI-AD
 
 
 def _source(ctx: AdminContext, value: str) -> str:
-    if "/" in value or "\\" in value or ":" in value:
-        return _t(ctx, "UI-ADMIN-UPDATE-SOURCE-GENERIC")
-    return _escape(value)
+    """The connection under the name the admin gave it; never an internal id or a path."""
+    for entry in ctx.config.load().get("sources.sql_connections") or ():
+        if isinstance(entry, dict) and str(entry.get("id") or "") == value:
+            shown = str(entry.get("name") or value)
+            if "/" not in shown and "\\" not in shown and ":" not in shown:
+                return _escape(shown)
+    return _t(ctx, "UI-ADMIN-UPDATE-SOURCE-GENERIC")
+
+
+def _result(ctx: AdminContext, run: Any) -> str:
+    """Completed, or did not complete with the reason in words (no message number, no table or column name)."""
+    if run.result == "ok":
+        return _t(ctx, "UI-ADMIN-UPDATE-OK")
+    reason = classify_update_failure(run.failure_kind, run.message_id)
+    reason = {"UI-ADMIN-UPDATE-REASON-STRUCTURE": "UI-ADMIN-UPDATE-ROW-STRUCTURE",
+              "UI-ADMIN-UPDATE-REASON-UNKNOWN": "UI-ADMIN-UPDATE-ROW-UNKNOWN"}.get(reason, reason)
+    return "{}<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-ERROR"), _t(ctx, reason))
+
+
+def _line(ctx: AdminContext, label: str, value: str) -> str:
+    return "<p><strong>{}</strong> {}</p>".format(_t(ctx, label), value)
+
+
+def _details(ctx: AdminContext, run: Any) -> str:
+    changed = "UI-ADMIN-UPDATE-NOTHING-CHANGED" if run.result == "ok" else "UI-ADMIN-UPDATE-NOT-READ"
+    lines = (_line(ctx, "UI-ADMIN-UPDATE-LENGTH", _duration(ctx, run.started_at, run.ended_at))
+             + _line(ctx, "UI-ADMIN-UPDATE-SOURCE", _source(ctx, run.source_id))
+             + _line(ctx, "UI-ADMIN-UPDATE-TABLES-READ", _names(ctx, run.tables_read, "UI-ADMIN-UPDATE-NOT-READ"))
+             + _line(ctx, "UI-ADMIN-UPDATE-TABLES-CHANGED", _names(ctx, run.tables_changed, changed)))
+    return "<details><summary>{}</summary>{}</details>".format(_t(ctx, "UI-ADMIN-UPDATE-DETAILS"), lines)
 
 
 def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
@@ -56,15 +87,10 @@ def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
     trigger_keys = {"start": "UI-ADMIN-UPDATE-TRIGGER-START", "daily": "UI-ADMIN-UPDATE-TRIGGER-DAILY",
                     "by_hand": "UI-ADMIN-UPDATE-TRIGGER-MANUAL", "retry": "UI-ADMIN-UPDATE-TRIGGER-RETRY"}
     for run in runs:
-        result_key = "UI-ADMIN-UPDATE-OK" if run.result == "ok" else "UI-ADMIN-UPDATE-ERROR"
         trigger_key = trigger_keys.get(run.trigger, "UI-ADMIN-UPDATE-TRIGGER-OTHER")
-        rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
-            _date_time(ctx, run.started_at), _duration(ctx, run.started_at, run.ended_at), _t(ctx, trigger_key),
-            _source(ctx, run.source_id), _t(ctx, result_key), _escape(run.message_id or ""), _folded_names(ctx, run.tables_read, "UI-ADMIN-UPDATE-NOT-READ"),
-            _folded_names(ctx, run.tables_changed,
-                          "UI-ADMIN-UPDATE-NOTHING-CHANGED" if run.result == "ok" else "UI-ADMIN-UPDATE-NOT-READ")))
-    headers = ("UI-ADMIN-UPDATE-START", "UI-ADMIN-UPDATE-LENGTH", "UI-ADMIN-UPDATE-TRIGGER", "UI-ADMIN-UPDATE-SOURCE",
-               "UI-ADMIN-UPDATE-RESULT", "UI-ADMIN-UPDATE-MESSAGE-ID", "UI-ADMIN-UPDATE-TABLES-READ", "UI-ADMIN-UPDATE-TABLES-CHANGED")
+        rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+            _result(ctx, run), _date_time(ctx, run.started_at), _t(ctx, trigger_key), _details(ctx, run)))
+    headers = ("UI-ADMIN-UPDATE-RESULT", "UI-ADMIN-UPDATE-START", "UI-ADMIN-UPDATE-TRIGGER", "UI-ADMIN-UPDATE-DETAILS")
     head = "".join("<th>{}</th>".format(_t(ctx, key)) for key in headers)
     return '<div class="table-scroll" tabindex="0"><table class="run-table"><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
         head, "".join(rows))
@@ -76,10 +102,12 @@ async def update_body(ctx: AdminContext, request: Request) -> str:
     snapshot = await run_in_threadpool(ctx.update.snapshot)
     metadata = _ui_setting(ctx.config, "refresh", "daily_time")
     time_form = '<form method="post" action="/admin/update/schedule">{}<label for="daily-time">{}</label>' \
-                '<input id="daily-time" type="time" name="daily_time" value="{}" required>' \
-                '<p>{}</p><p>{}</p><p>{}</p><button>{}</button><button name="reset" value="true">{}</button></form>'.format(
+                '<input id="daily-time" name="daily_time" value="{}" {} required>' \
+                '<p>{}</p><p>{}</p><p>{}</p><div class="button-row"><button>{}</button>' \
+                '<button name="reset" value="true">{}</button></div></form>'.format(
                     '<input type="hidden" name="csrf_token" value="{}">'.format(_escape(request.cookies.get("csrf", ""))),
                     _t(ctx, "UI-ADMIN-UPDATE-TIME"), _escape(snapshot["daily_time"]),
+                    _text(ctx.config, "UI-ADMIN-UPDATE-TIME-ATTRIBUTE"),
                     _t(ctx, "UI-ADMIN-UPDATE-TIME-HELP"),
                     _t(ctx, "UI-ADMIN-UPDATE-SETTING-DEFAULT", value=metadata["default"]),
                     _t(ctx, "UI-ADMIN-UPDATE-SETTING-RANGE", value=metadata["range"]),
@@ -113,7 +141,12 @@ async def update_body(ctx: AdminContext, request: Request) -> str:
     attrs = _text(ctx.config, "UI-ADMIN-UPDATE-POLL-ATTRIBUTE", seconds=poll)
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
         attrs, running, failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"]), active_text)
-    return '<script src="/static/htmx.min.js" defer></script><h1>{}</h1><p>{}</p><p>{}</p>{}<h2>{}</h2>{}{}'.format(
+    waiting = snapshot.get("new_columns") or 0
+    new_columns = '<p class="notice"><a href="/admin/data">{}</a></p>'.format(
+        _t(ctx, "UI-ADMIN-UPDATE-NEW-COLUMNS", count=waiting)) if waiting else ""
+    panel = panel.replace('</section>', new_columns + '</section>') if new_columns else panel
+    return ('<script src="/static/htmx.min.js" defer></script><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p><p>{}</p>{}'
+            '<h2>{}</h2>{}{}').format(_t(ctx, "UI-ADMIN-BACK"),
         _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-HELP"),
         _t(ctx, "UI-ADMIN-UPDATE-NEXT", at=_date_time(ctx, snapshot["next_run"])), time_form,
         _t(ctx, "UI-ADMIN-UPDATE-RUN"), action, panel)

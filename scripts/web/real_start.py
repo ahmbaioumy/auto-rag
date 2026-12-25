@@ -527,7 +527,7 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
         return found.group(0) if found else ""
 
     def succeeded(row: list[str]) -> bool:
-        return bool(row) and row[4] == text("UI-ADMIN-UPDATE-OK")
+        return bool(row) and row[0] == text("UI-ADMIN-UPDATE-OK")
 
     app.close(60)
     app.command = ("scripts/web/slow_update_app.py", str(flag))
@@ -543,7 +543,8 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
     pictures(run, page, "90-update-normal")
     row = wait_row(press_update(), "91-update-now", 90)
     run.step("Update now ends with a successful run", succeeded(row), " | ".join(row))
-    run.step("the run names the changed table", len(row) > 7 and "shipment" in row[7], " | ".join(row[6:]))
+    run.step("the run names the changed table",
+             len(row) > 3 and "shipment" in row[3].split(text("UI-ADMIN-UPDATE-TABLES-CHANGED"))[-1], " | ".join(row[3:]))
     pictures(run, page, "91-update-done")
     run.step("the data really changed", sql(statement)[0][0] != old)
     same("after Update now the new value is answered", "92-answer-after-update")
@@ -586,7 +587,7 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
         row = wait_row(press_update(), "97-file-gone", 90)
         body = update_page()
         pictures(run, page, "97-update-failed")
-        run.step("without the database file the update fails", bool(row) and row[4] == text("UI-ADMIN-UPDATE-ERROR"), " | ".join(row))
+        run.step("without the database file the update fails", bool(row) and row[0].startswith(text("UI-ADMIN-UPDATE-ERROR")), " | ".join(row))
         run.step("the page gives the true reason", text("UI-ADMIN-UPDATE-REASON-DATABASE") in body, body[:400])
         got = ask(user, question)
         pictures(run, user, "98-question-without-file")
@@ -595,7 +596,8 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
         away.rename(database)
     row = wait_row(press_update(), "99-file-back", 90)
     run.step("with the file back the next try succeeds", succeeded(row), " | ".join(row))
-    run.step("the failure is gone from the page", text("UI-ADMIN-UPDATE-REASON-DATABASE") not in update_page())
+    update_page()
+    run.step("the failure is gone from the page", page.locator(".error-card").count() == 0)
     same("with the file back the right number is answered")
 
     # 5 the process is killed in the middle of an update

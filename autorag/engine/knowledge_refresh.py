@@ -1367,7 +1367,8 @@ class RefreshCoordinator:
                 else:
                     new_snaps.pop(cap.source_id, None)
             hide_now = self._hide_list(cfg_now, read_active_file)
-            structures = {k: v.model_dump(mode="json") for k, v in _structure_snapshots(read_active_file(_STRUCTURE_SNAPSHOTS_NAME)).items()}
+            previous_structures = _structure_snapshots(read_active_file(_STRUCTURE_SNAPSHOTS_NAME))
+            structures = {k: v.model_dump(mode="json") for k, v in previous_structures.items()}
             for cap in captures:
                 snap = cap.structure  # B6: the structure of THIS capture, never one kept per source
                 if snap is None:
@@ -1494,6 +1495,13 @@ class RefreshCoordinator:
                 elif carried == _BINDING_PROOF_NAME:
                     carried_bytes, proof_source, waiting = self._carried_proof(carried_bytes, updated_ids, fresh_proofs)
                 payload[carried] = carried_bytes
+            from autorag.engine import source_review as sr  # late import: the review module imports this one
+
+            if isinstance(payload.get(sr.REVIEW_FILE), bytes):  # a column a refresh found waits for the admin (step C1)
+                for cap in captures:
+                    if cap.structure is not None and cap.source_id in previous_structures:
+                        payload[sr.REVIEW_FILE] = sr.mark_new_columns(payload[sr.REVIEW_FILE], cap.source_id,
+                                                                      previous_structures[cap.source_id], cap.structure)
             if also_hidden:  # listed with the carried names (union): between this publish and the build's end nothing shows
                 carried_names = json.loads(payload[_HIDDEN_NAMES_NAME].decode("utf-8")) if _HIDDEN_NAMES_NAME in payload else []
                 payload[_HIDDEN_NAMES_NAME] = json.dumps(sorted({str(n) for n in (*carried_names, *also_hidden)}),
@@ -1501,8 +1509,6 @@ class RefreshCoordinator:
             if _BINDING_PROOF_NAME not in payload and len(fresh_proofs) == 1:  # the first proof of a source, measured by the capture
                 payload[_BINDING_PROOF_NAME] = next(iter(fresh_proofs.values()))
             if proof_source and waiting:
-                from autorag.engine import source_review as sr  # late import: the review module imports this one
-
                 current = payload.get(sr.REVIEW_FILE)
                 payload[sr.REVIEW_FILE] = self._review_with_waiting(current if isinstance(current, bytes) else None, proof_source,
                                                                     waiting)

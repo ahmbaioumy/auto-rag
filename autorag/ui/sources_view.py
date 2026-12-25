@@ -119,8 +119,11 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             connect += "<p>{}</p>".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")))
         if shown_form:
             connect += sql_form if kind == "sql_server" else sqlite_form
+    said = str(state.get("test_result") or "")  # a card says the same when the test just worked: told once
+    if said == "UI-SOURCE-TEST-OK" and any(str(item.get("status_text") or "") == said for item in connections):
+        said = ""
     step_messages = (
-        ("<p role=\"status\">{}</p>".format(t(str(state["test_result"]))) if state.get("test_result") else "")
+        ("<p role=\"status\">{}</p>".format(t(said)) if said else "")
         + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "")
         + ("" if shown_form else form_reason))  # a refusal is told once: in its form, else here
 
@@ -161,12 +164,12 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
             '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     return (
-        '<h1>{}</h1><p>{}</p>'
+        '<div class="admin-forms"><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p>'
         '<section><h2>{} {}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div></section>'
         '<section><h2>{} {}</h2>{}</section><section><h2>{} {}</h2><p>{}</p>{}<div>{}</div>{}</section>'
-        '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}'
+        '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
     ).format(
-        t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
+        t("UI-ADMIN-BACK"), t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
         t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), step_messages, "".join(cards), connect,
         t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), choose,
         t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,

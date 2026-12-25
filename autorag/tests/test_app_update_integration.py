@@ -202,6 +202,9 @@ class ProductionUpdateIntegration(unittest.TestCase):
         self.assertIn("main.sale", service.scheduler.list_runs()[0].tables_changed)
 
         review = sr.read_reviews(app.store, app.store.active_generation())[app.source.source_id]
+        self.assertEqual(service.snapshot()["new_columns"], 1)  # offered, and not answerable before the confirmation
+        before = _last_answer(_ask(self, client, "What is total bonus?"))
+        self.assertNotIn(expected_bonus, _numbers(before), before)
         self.assertEqual(app_main.confirm_source_review(app.svc, store=app.store, source_id=app.source.source_id,
                                                         expected_fingerprint=review["fingerprint"]), "confirmed")
         amount_answer = _last_answer(_ask(self, client, _AMOUNT_Q))
@@ -292,6 +295,26 @@ class ProductionUpdateIntegration(unittest.TestCase):
             away.rename(app.db)
         self.assertEqual(service.scheduler.list_runs()[0].failure_kind, "database_unreachable")
         self.assertTrue(service.supervisor.run_now("by_hand"))
+
+    def test_a_question_while_the_file_is_gone_says_why_and_the_next_one_works(self) -> None:
+        app = _App(self)
+        app.build()
+        app.confirm_review()
+        _gate, _entry, answers = app.parts()
+        expected = app.total("sale", "amount")
+        self.assertIn(expected, _numbers(answers.ask("ann", "gone", _AMOUNT_Q).text))
+        gc.collect()
+        away = app.db.with_suffix(".away")
+        app.db.rename(away)
+        try:
+            out = answers.ask("ann", "gone", _AMOUNT_Q)
+        finally:
+            away.rename(app.db)
+        self.assertEqual(out.message_id, "MSG-SEM-64")
+        self.assertIn("cannot be reached", out.message)
+        self.assertEqual(_numbers(out.message), set())
+        self.assertNotIn(app.db.name, out.message)
+        self.assertIn(expected, _numbers(answers.ask("ann", "gone", _AMOUNT_Q).text))
 
     def test_the_app_holds_no_handle_on_the_source_file_between_reads(self) -> None:
         """Started app: first build, a question, an update, a question - then the file can be renamed at once."""
