@@ -91,7 +91,8 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
         return heading + "<p>{}</p>".format(say("UI-LINKS-NOTHING"))
     item = lambda row: _item(row, say, t, form_guard, generation)  # noqa: E731
     waiting = [r for r in rows if r["state"] == "waiting"]
-    doubtful = [item(r) for r in waiting if r["can_accept"] and not r["clear"]]
+    doubtful = [item(r) for r in waiting if r["can_accept"] and not r["clear"] and not r["weak"]]
+    weak = [item(r) for r in waiting if r["can_accept"] and r["weak"]]
     clear = [item(r) for r in waiting if r["clear"]]
     unusable = [item(r) for r in waiting if not r["can_accept"]]
     done = [item(r) for r in rows if r["state"] in ("confirmed", "unconfirmed")]
@@ -108,6 +109,7 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
     out.append(_fold(say("UI-LINKS-CLEAR", count=len(clear)), clear))
     if rejected:
         out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-REJECTED", count=len(rejected)), "".join(rejected)))
+    out.append(_fold(say("UI-LINKS-WEAK", count=len(weak)), weak))
     out.append(_fold(say("UI-LINKS-IN-USE", count=len(done)), done))
     out.append(_fold(say("UI-LINKS-UNUSABLE", count=len(unusable)), unusable))
     return "".join(out)

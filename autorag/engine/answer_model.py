@@ -98,6 +98,8 @@ class FoundLink:
 # the one state of a link, exactly as this build uses it (the Confirm data page lists these, never a second calculation)
 L_CONFIRMED, L_UNCONFIRMED, L_WAITING, L_REJECTED = "confirmed", "unconfirmed", "waiting", "rejected"
 W_DECLARED, W_FOUND, W_CONFIRMED, W_REJECTED, W_HIDDEN = "declared", "found", "confirmed", "rejected", "hidden"
+W_CHANCE, W_HIDDEN_WEAK = "chance", "hidden_weak"  # nothing but the values points there: listed folded, never recommended
+WEAK = (W_CHANCE, W_HIDDEN_WEAK)
 _STATE_ORDER = (L_CONFIRMED, L_UNCONFIRMED, L_REJECTED, L_WAITING)  # one link listed by two items: the first of these stands
 
 
@@ -450,7 +452,8 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
                 states.append(LinkState(item.item_id, child, "", parent, "", L_CONFIRMED, W_CONFIRMED))
             else:
                 open_links.append(link)
-                asked.append((link, LinkState(item.item_id, child, "", parent, "", L_WAITING, W_HIDDEN,
+                declared = "declared_fk" in (content.get("sources") or ())
+                asked.append((link, LinkState(item.item_id, child, "", parent, "", L_WAITING, W_HIDDEN if declared else W_HIDDEN_WEAK,
                                               can_accept=link.parent_key_origin is not None or (link.parent_column,) in keys.get(parent, ()))))
             continue
         if content.get("hidden_refs") and not hidden_declared_proof:
@@ -512,7 +515,8 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             liftable = reason == R_NOT_PROVEN
             clear = (liftable and link.evidenced and not link.chance and edge is not None and not edge.orphan_rows
                      and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
-            asked.append((link, LinkState(item.item_id, *ends, L_WAITING, reason, share, can_accept=liftable, clear=clear)))
+            why = W_CHANCE if liftable and link.chance and not link.evidenced else reason
+            asked.append((link, LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=liftable, clear=clear)))
     still = _still_open(open_links, out)
     out.extend(still)
     kept_open = {id(link) for link in still}

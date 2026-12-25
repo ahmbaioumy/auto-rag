@@ -586,7 +586,7 @@ class AdminKnowledge:
         for state in build.link_states:
             out["links"].append({
                 "reference": km.sha256_hex(state.subject), "state": state.state, "why": state.why,
-                "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
+                "weak": state.why in am.WEAK, "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
                 "parent_column": shown(state.parent_column), "can_accept": state.can_accept, "clear": state.clear,
                 "percent": None if state.share is None else int(state.share * 100)})  # rounded down: never more than measured
         chosen = {f"{start}>{goal}": key for start, goal, key in build.model.usual_ways}

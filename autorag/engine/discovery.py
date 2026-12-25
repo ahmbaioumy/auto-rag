@@ -641,13 +641,13 @@ class _Scanner:
                 + ("" if by_name[c.name] or c.not_comparable else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
                 for i, c in enumerate(readable)
             )
+            counted: list[tuple[str, str]] = []  # (kind_column, test): how many rows pass it
             if self.dialect == "sqlite":  # any column can hold any value here, so the values themselves are counted too
-                for i, c in enumerate(readable):
-                    name = self._q(c.name)
-                    parts += f", SUM(CASE WHEN typeof({name}) = 'blob' THEN 1 ELSE 0 END) AS b{i}"
-            for i, c in infer:
-                for family in ("integer", "number", "date", "text"):
-                    parts += f", SUM(CASE WHEN {self._type_predicate(c.name, family)} THEN 1 ELSE 0 END) AS type_{family}_{i}"
+                counted = [(f"blob_{i}", f"typeof({self._q(c.name)}) = 'blob'") for i, c in enumerate(readable)]
+            counted += [(f"{family}_{i}", self._type_predicate(c.name, family))
+                        for i, c in infer for family in ("integer", "number", "date", "text")]
+            for alias, test in counted:
+                parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
             try:
                 aggregate = self._run(conn, f"SELECT COUNT(*) AS n{parts} FROM {source}")[0]
@@ -700,7 +700,7 @@ class _Scanner:
         for i, c in enumerate(readable):
             filled = int(aggregate[f"c{i}"])
             c.fill_rate = (filled / total) if total else 0.0
-            if self._binary_type(c.type_name) or int(aggregate.get(f"b{i}") or 0):
+            if self._binary_type(c.type_name) or int(aggregate.get(f"type_blob_{i}") or 0):
                 c.sensitive, c.sensitive_reason, c.checked = True, "binary_value", True
                 self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
             elif 0 < filled < min_rows:
