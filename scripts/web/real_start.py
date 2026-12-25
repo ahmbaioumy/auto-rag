@@ -567,14 +567,8 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
     choices = user.locator("#answer article").last.locator(".choices button")
     shown = user.locator("#answer article").last.inner_text()
     pictures(run, user, "92c-do-you-mean")
-    run.step("an unclear question is asked back", "Do you mean" in shown and choices.count() > 0, shown[:300])
-    if choices.count():
-        with user.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=90000):
-            choices.first.click()
-        user.wait_for_timeout(1000)
-        shown = user.locator("#answer article").last.inner_text()
-        pictures(run, user, "92d-do-you-mean-answered")
-        run.step("the click gives the right number", shows(shown, sql(statement)[0][0]), shown[:300])
+    run.step("a word that leaves something out is named and gets no number",
+             "excluding" in shown and "Do you mean" not in shown and choices.count() == 0, shown[:300])
 
     # 2 the daily time, a minute ahead: nobody presses anything
     raise_units(500)
