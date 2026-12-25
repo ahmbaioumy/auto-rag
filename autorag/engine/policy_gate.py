@@ -17,8 +17,9 @@ from typing import Any, Callable, Collection, Mapping, Protocol, Sequence
 from sqlglot import exp
 
 from autorag.engine import knowledge_model as km
+from autorag.engine import formula_ast
 from autorag.engine import refresh_contract as rc
-from autorag.engine.config import get_message
+from autorag.engine.config import ConfigError, get_message
 from autorag.engine.sensitive import SensitivePolicy
 
 MSG_DENIED = "MSG-ACC-01"
@@ -26,8 +27,8 @@ MSG_CHANGED = "MSG-ACC-02"  # permissions changed in flight
 _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 _SEPARATOR = "/"
 _ACTIVE = "active"
-_SECRET, _CONTACT = "secret", "contact_data"
-_KNOWN_TAGS = frozenset({"public", "restricted", _CONTACT, _SECRET})
+_SECRET = "secret"
+_KNOWN_TAGS = frozenset({"public", "restricted", _SECRET})
 
 
 class Effect(enum.Enum):
@@ -141,21 +142,28 @@ def _predicate(rule: RowRule) -> exp.Expression | None:
     return exp.and_(*parts) if parts else None
 
 
-def _case(condition: exp.Expression, branches: tuple[tuple[exp.Expression, int], ...], default: int, expected: int) -> exp.Expression:
+def _branch_predicate(condition: exp.Expression, branches: tuple[tuple[exp.Expression, int], ...], default: int, expected: int) -> exp.Expression:
     ifs = [exp.If(this=when, true=exp.Literal.number(then)) for when, then in ((condition, branches[0][1]), *branches[1:])]
-    node = getattr(exp, "C" + "ase")(ifs=ifs, default=exp.Literal.number(default))
+    node = exp.Case(ifs=ifs, default=exp.Literal.number(default))
     return exp.EQ(this=node, expression=exp.Literal.number(expected))
 
 
 class PolicyGate:
     """Implements the G5 `AccessChecker`."""
 
-    def __init__(self, source: PolicySource, *, sensitive: SensitivePolicy, mask_customer_data: bool | Callable[[], bool]) -> None:
-        """`mask_customer_data` may be a function: then the setting is read for every call, so a saved change applies to the next
-        answer without a restart (the app passes a reader of `privacy.mask_customer_data`)."""
+    def __init__(self, source: PolicySource, *, sensitive: SensitivePolicy, mask_enabled: bool | Callable[[], bool],
+                 masked_tags: Collection[str] | None = None) -> None:
+        """`mask_enabled` may be a function, so a saved change applies to the next answer."""
         self._source = source
         self._sensitive = sensitive
-        self._mask_setting = mask_customer_data
+        self._mask_setting = mask_enabled
+        if masked_tags is None:
+            from autorag.engine.config import ConfigService
+            try:
+                masked_tags = ConfigService().engine_setting("policy_gate", "masked_tags")
+            except ConfigError:
+                masked_tags = ()
+        self._masked_tags = frozenset(str(tag) for tag in masked_tags if str(tag))
 
     def masking(self) -> bool:
         setting = self._mask_setting
@@ -182,7 +190,7 @@ class PolicyGate:
     def _allowed(self, state: PolicyState, principal: Principal, resource: str, surface: Surface) -> bool:
         lineage = _lineage(resource)
         tags = self._tags(state, resource)
-        if any(tag not in _KNOWN_TAGS or tag == _SECRET for tag in tags) or (_CONTACT in tags and surface is not Surface.RESULT_TABLE):
+        if any((tag not in _KNOWN_TAGS and tag not in self._masked_tags) or tag == _SECRET for tag in tags) or (tags & self._masked_tags and surface is not Surface.RESULT_TABLE):
             return False
         matching = [r for r in state.rules if r.role in principal.scope and r.resource in lineage]
         return any(r.effect is Effect.ALLOW for r in matching) and not any(r.effect is Effect.DENY for r in matching)
@@ -216,13 +224,13 @@ class PolicyGate:
         allow_parts = [_predicate(r) for r in allows]
         if all(p is not None for p in allow_parts):
             either = exp.paren(exp.or_(*[exp.paren(p) for p in allow_parts]))
-            clauses.append(_case(either, ((either, 1),), 0, 1))
+            clauses.append(_branch_predicate(either, ((either, 1),), 0, 1))
         if denies:
             deny_parts = [_predicate(r) for r in denies]
             if any(p is None for p in deny_parts):
                 return _never()
             either = exp.paren(exp.or_(*[exp.paren(p) for p in deny_parts]))
-            clauses.append(_case(either, ((either, 1), (exp.Not(this=either.copy()), 0)), 1, 0))
+            clauses.append(_branch_predicate(either, ((either, 1), (exp.Not(this=either.copy()), 0)), 1, 0))
         return exp.and_(*clauses) if clauses else _always()
 
     def mask_output(self, text: str, *, hidden_names: Collection[str] = ()) -> str:
@@ -260,11 +268,11 @@ class PolicyGate:
                 if not self._allowed(state, principal, path, Surface.RESULT_TABLE):
                     continue
                 if isinstance(value, str):
-                    if mask and _CONTACT in self._tags(state, path):
+                    if mask and self._tags(state, path) & self._masked_tags:
                         value = self._sensitive.mask_value(value, whole=True)
                     else:
                         value = self._text(value, mask, hidden_names)
-                elif mask and value is not None and _CONTACT in self._tags(state, path):
+                elif mask and value is not None and self._tags(state, path) & self._masked_tags:
                     value = self._sensitive.mask_value(value, whole=True)
                 out[column] = value
             shown.append(out)
@@ -309,18 +317,47 @@ class Released:
     message_id: str | None = None
 
 
+CurrentIdentity = Callable[[rc.AnswerHandoff], "rc.CacheIdentity | str"]
+# the entrypoint's fresh recomputation of a handoff's cache identity at release time (a message id when it refuses now)
+
+MSG_PRIVACY_CHANGED = "MSG-PRV-04"  # mask setting or hide list changed since the answer was prepared (item_gate.MSG_HIDE_CHANGED)
+
+
 def _refusal(gate: PolicyGate, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], surface: Surface,
-             used_sources: Collection[str] | None) -> Released | None:
-    """None when the handoff may still be used now; otherwise the refusal."""
+             used_sources: Collection[str] | None, current: CurrentIdentity | None = None) -> Released | None:
+    """None when the handoff may still be used now; otherwise the refusal.
+
+    The WHOLE cache identity is compared, every field. With `current` (the entrypoint's fresh recomputation) rights, generation,
+    watermarks, mask setting and hide list are recomputed now, and mode and approved sources are what is allowed now; a changed
+    mask setting or hide list refuses with MSG-PRV-04, any other change with MSG-ACC-02. Without `current` the identity is
+    rebuilt from the fresh rights and the handoff's pin and watermarks with the contract defaults for the other fields, and must
+    equal the handoff's identity exactly (a handoff that carries more than that is refused, never released on a shorter check)."""
     now = gate.check(handoff.principal_id, resource_ids, surface=surface)
     before = handoff.authorization
-    identity = rc.CacheIdentity(
-        handoff.question, handoff.principal_id, now.effective_role_scope, handoff.pin.generation, now.acl_version, handoff.source_watermarks,
-    )
+    expected = handoff.cache_identity
     if before.acl_version != now.acl_version or before.effective_role_scope != now.effective_role_scope:
         return Released(None, MSG_CHANGED)
-    if not (now.allowed and before.principal_id == handoff.principal_id and handoff.cache_identity == identity):
+    if not (now.allowed and before.principal_id == handoff.principal_id and expected.principal_id == handoff.principal_id
+            and expected.question == handoff.question):
         return Released(None, MSG_DENIED)
+    if current is None:
+        rebuilt = rc.CacheIdentity(
+            handoff.question, handoff.principal_id, now.effective_role_scope, handoff.pin.generation, now.acl_version,
+            handoff.source_watermarks,
+        )
+        if expected != rebuilt:
+            return Released(None, MSG_DENIED)
+    else:
+        fresh = current(handoff)
+        if isinstance(fresh, str):
+            return Released(None, fresh or MSG_DENIED)
+        if (fresh.effective_role_scope, fresh.acl_version) != (now.effective_role_scope, now.acl_version):
+            return Released(None, MSG_CHANGED)  # the two rights reads disagree: something changed in between
+        if fresh != expected:
+            privacy = (fresh.mask_enabled, fresh.hidden_names_key) != (expected.mask_enabled, expected.hidden_names_key)
+            return Released(None, MSG_PRIVACY_CHANGED if privacy else MSG_CHANGED)
+        if (expected.knowledge_generation, expected.source_watermarks) != (handoff.pin.generation, handoff.source_watermarks):
+            return Released(None, MSG_DENIED)  # the identity does not describe this handoff
     freshness = dict(handoff.freshness)
     needed = set(used_sources) if used_sources is not None else {s for s, _ in handoff.source_watermarks} | set(freshness)
     if not needed:
@@ -343,9 +380,9 @@ def _bypass(handoff: rc.AnswerHandoff, latest: bool, latest_bypasses: bool) -> b
 
 def cached(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], *,
            surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None, latest: bool = False,
-           latest_bypasses: bool = True) -> Any:
-    """Authorise first, then read (ACCESS_CONTRACT section 3)."""
-    refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
+           latest_bypasses: bool = True, current: CurrentIdentity | None = None) -> Any:
+    """Authorise first, then read (ACCESS_CONTRACT section 3). `current`: see `_refusal`."""
+    refused = _refusal(gate, handoff, resource_ids, surface, used_sources, current)
     cache.evict_stale(gate.epoch())
     if refused is not None or _bypass(handoff, latest, latest_bypasses):
         return None
@@ -354,11 +391,12 @@ def cached(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, reso
 
 def release(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], response: Any, *,
             surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None, latest: bool = False,
-            latest_bypasses: bool = True) -> Released:
-    """The recheck before release: a changed permission, epoch or freshness discards the response and writes no cache entry."""
-    refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
+            latest_bypasses: bool = True, cache_response: bool = True, current: CurrentIdentity | None = None) -> Released:
+    """The recheck before release: a changed permission, epoch, generation, watermark, mask setting, hide list or freshness
+    discards the response and writes no cache entry. `current`: see `_refusal`."""
+    refused = _refusal(gate, handoff, resource_ids, surface, used_sources, current)
     if refused is not None:
         return refused
-    if not _bypass(handoff, latest, latest_bypasses):
+    if cache_response and not _bypass(handoff, latest, latest_bypasses):
         cache.put(handoff.cache_identity, response)
     return Released(response)

@@ -93,7 +93,7 @@ _INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "
 _NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
 _OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
 _SUMMING = frozenset({"SUM", "AVG"})
-_COMPLETE, _SAMPLE = "complete", "sample"
+_COMPLETE, _SAMPLE, _UNKNOWN = "complete", "sample", "unknown"
 MSG_INCOMPLETE = "MSG-SEM-03"
 MSG_UNKNOWN_TYPE = "MSG-SEM-08"
 REASON_COMPLETENESS = "incompatible_completeness"
@@ -128,6 +128,7 @@ class Table:
     time_unit: str | None = None
     label: str = ""
     completeness: str = _COMPLETE  # "complete" or "sample" (SEMANTIC_CONTRACT fact declaration, R7)
+    entity_columns: tuple[str, ...] | None = None  # explicit proof of the stable entity grain for stock-level measures
 
 
 @dataclass(frozen=True)
@@ -181,6 +182,31 @@ class Model:
 class Filter:
     dimension: str
     value: str
+    raw_values: tuple[str, ...] = ()  # exact source spellings for this canonical member, read under the user's current rights
+
+
+class MemberListLimitExceeded(RuntimeError):
+    """The principal-visible distinct member set exceeds its configured query row limit."""
+
+
+def member_filter_predicate(column: exp.Expression, item: Filter) -> exp.Expression:
+    """Match one canonical member through the exact raw spellings found in the source; keep the predicate indexable."""
+    values = tuple(dict.fromkeys(item.raw_values or (item.value,)))
+    return exp.In(this=column.copy(), expressions=[exp.Literal.string(value) for value in values])
+
+
+def group_member_expression(column: exp.Expression, dimension: str,
+                            group_members: Sequence[tuple[str, str, tuple[str, ...]]]) -> exp.Expression:
+    """Merge empty values and known spellings before aggregation; collapse unknown spellings to a message-key label."""
+    if not any(dim == dimension for dim, _, _ in group_members):
+        return column.copy()
+    empty = exp.Or(this=exp.Is(this=column.copy(), expression=exp.Null()),
+                   expression=exp.EQ(this=exp.Trim(this=column.copy()), expression=exp.Literal.string("")))
+    branches = [exp.If(this=empty, true=exp.Literal.string("MSG-SEM-23"))]
+    branches.extend(exp.If(this=member_filter_predicate(column, Filter(dimension, label, spellings)),
+                           true=exp.Literal.string(label))
+                    for dim, label, spellings in group_members if dim == dimension and spellings)
+    return fa.BRANCH_NODE(ifs=branches, default=exp.Literal.string("MSG-SEM-24"))
 
 
 @dataclass(frozen=True)
@@ -196,6 +222,7 @@ class Request:
     sum_across: tuple[str, ...] = ()  # the caller wants to add already-grouped values up across these dimensions
     sum_across_time: bool = False  # ... or across time
     filters: tuple[Filter, ...] = ()
+    group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # dimension, canonical label, exact source spellings
     join_tables: tuple[str, ...] = ()  # tables a view or the planner joined without needing a column from them
     require_column_types: bool = False  # the answer path: an undeclared type is as unknown as an unrecognised one
     parameters: tuple[tuple[str, int | float], ...] = ()  # declared pack parameters with validated numbers
@@ -347,7 +374,7 @@ def _refuse(reason: str, message_id: str, **fields: Any) -> _Refusal:
 class _Names:
     """The one alias allocator of a plan. Every name a generated query projects (and every generated table alias) comes from here:
     it never repeats (case-insensitively, SQL Server is case-insensitive by default) and never equals a physical column or table
-    name of the model, so a generated name can not shadow a real column or collide with another generated one."""
+    name or dimension id of the model, so a generated name can not shadow a real column, output label, or another generated one."""
 
     def __init__(self, model: Model) -> None:
         taken: set[str] = set()
@@ -357,6 +384,7 @@ class _Names:
             if table.time_column:
                 taken.add(table.time_column)
         taken.update(m.column for m in model.measures)
+        taken.update(d.id for d in model.dimensions)
         taken.update(d.column for d in model.dimensions)
         for link in model.links:
             taken.update((link.child_column, link.parent_column))
@@ -758,7 +786,7 @@ class _Compiler:
         if tag == "switch":
             ifs = [exp.If(this=self.sql(w["c"]), true=self.sql(w["v"])) for w in node["w"]]
             default = self.sql(node["e"]) if node.get("e") else None
-            return fa._BRANCH_NODE(ifs=ifs, default=default)
+            return fa.BRANCH_NODE(ifs=ifs, default=default)
         if tag in _COMPARISONS:
             return _COMPARISONS[tag](this=self.sql(args[0]), expression=self.sql(args[1]))
         if tag in {"and", "or"}:
@@ -880,6 +908,8 @@ def _check_completeness(world: _World, request: Request, blocks: list[_Block], a
         return ()
     if kinds == {_SAMPLE} and _is_rate(ast):
         return (_SAMPLE,)
+    if kinds <= {_COMPLETE, _UNKNOWN} and _UNKNOWN in kinds:
+        return ("unknown_completeness",)
     names = [n for n in _names(ast) if n in world.measures]
     fields = (("metric_a", request.metric), ("metric_b", names[-1] if names else request.metric),
               ("table_a", tables[0]), ("table_b", tables[-1]))
@@ -976,13 +1006,15 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     _check_row_filter_reach(world, request, blocks, plan_blocks)
     notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
     notes += tuple(_without_partner_note(k) for k in open_links if not k.private)
+    group_output_names = tuple(world.names.indexed(_GROUP_PREFIX, 1)
+                               if name.casefold() == VALUE_COLUMN.casefold() else name for name in request.group_by)
     if len(blocks) == 1:
-        select = plan_blocks[0].single(lifted)
+        select = plan_blocks[0].single(lifted, group_output_names)
     else:
-        select = _combine(request, lifted, blocks, plan_blocks, world.names)
+        select = _combine(request, lifted, blocks, plan_blocks, world.names, group_output_names)
     select, checks = _result_checks(world, request, blocks, check.ast, select)
     notes += tuple(_link_note(REASON_LINK_FOUND, k) for k in world.joined if k.found and not k.private)
-    return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes, checks=checks)
+    return Decision(True, plan=_quote_reserved(select), columns=(*group_output_names, VALUE_COLUMN), notes=notes, checks=checks)
 
 
 def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: Any,
@@ -1112,13 +1144,28 @@ def _check_grain(world: _World, request: Request, block: _Block) -> None:
         raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
 
 
+def _stock_entity(world: _World, request: Request, table: Table) -> list[str]:
+    """The entity columns of a stock (semi-additive) measure. `entity_columns` given (the answer model's proof, n9 point 7): used
+    as given, and () means NOT proven, so the measure is refused (never guessed from the dimensions). Not given (None, a model
+    built by hand): the dimension columns of the grain besides the time column."""
+    if table.time_column is None or table.time_column not in table.grain:
+        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+    entity_columns = table.entity_columns if table.entity_columns is not None else tuple(dict.fromkeys(
+        dimension.column for dimension in world.dimensions.values()
+        if dimension.table == table.name and dimension.column in table.grain and dimension.column != table.time_column
+    ))
+    if not entity_columns or any(column not in table.grain or column == table.time_column for column in entity_columns):
+        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+    return list(entity_columns)
+
+
 class _Built:
     """One block ready to be put together: it produces its own select, or the final select when it is the only block."""
 
     def __init__(self, world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> None:
         self.world, self.request, self.block, self.where_ast = world, request, block, where_ast
 
-    def _conditions(self, scope: _Scope) -> list[exp.Expression]:
+    def _conditions(self, scope: _Scope, *, include_filters: bool = True) -> list[exp.Expression]:
         table = self.world.tables[self.block.table]
         conditions: list[exp.Expression] = []
         if self.request.period is not None and table.time_column is not None:
@@ -1126,8 +1173,9 @@ class _Built:
             start, end = self.request.period
             conditions.append(exp.GTE(this=column, expression=_day(start)))
             conditions.append(exp.LT(this=column.copy(), expression=_day(end)))
-        for item in self.request.filters:
-            conditions.append(exp.EQ(this=scope.ref(item.dimension), expression=exp.Literal.string(item.value)))
+        if include_filters:
+            for item in self.request.filters:
+                conditions.append(member_filter_predicate(scope.ref(item.dimension), item))
         if self.where_ast is not None:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
         for name, predicate in self.request.row_filters:
@@ -1145,8 +1193,9 @@ class _Built:
         `group_names` are the output names of the group columns (one per `request.group_by`)."""
         block, request, world = self.block, self.request, self.world
         scope = _Scope(world, block.table, request.metric)
-        conditions = self._conditions(scope)
-        group_refs = [scope.ref(name, purpose="group") for name in request.group_by]
+        conditions = self._conditions(scope, include_filters=block.semi is None)
+        group_refs = [group_member_expression(scope.ref(name, purpose="group"), name, request.group_members)
+                      for name in request.group_by]
         needed = sorted({n for term in block.terms for n in _names(term.node) if n in world.dimensions})
         if block.semi is None:
             dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
@@ -1170,8 +1219,10 @@ class _Built:
         table = world.tables[block.table]
         names = world.names
         alias = world.alias_of(table.name)  # what the columns of this table are called inside the plan
-        entity = [c for c in table.grain if c != table.time_column]
-        wanted = [*request.group_by, *(n for n in needed if n not in request.group_by)]
+        entity = _stock_entity(world, request, table)
+        filter_dimensions = [item.dimension for item in request.filters]
+        wanted = [*request.group_by, *filter_dimensions,
+                  *(n for n in needed if n not in request.group_by and n not in filter_dimensions)]
         foreign = {n: names.indexed(_DIM_PREFIX, 1) for n in wanted if world.column_home(n)[0] != block.table}
         foreign_refs = [exp.alias_(scope.ref(n), name) for n, name in foreign.items()]
         used_measures = sorted({n for t in block.terms for n in _names(t.node) if n in world.measures})
@@ -1212,14 +1263,17 @@ class _Built:
             inner = exp.select(*[exp.column(c, table=alias) for c in kept], *[exp.column(a, table=alias) for a in foreign.values()])
             inner = inner.from_(rows.subquery(alias)).join(edge.subquery(edge_alias), on=on)
         outer_scope = _Scope(world, block.table, request.metric, aliased=aliased)
-        group_refs = [outer_scope.ref(name, purpose="group") for name in request.group_by]
+        group_refs = [group_member_expression(outer_scope.ref(name, purpose="group"), name, request.group_members)
+                      for name in request.group_by]
         dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
         outer = exp.select(*dims, *projections(outer_scope.ref)).from_(inner.subquery(alias))
+        for item in request.filters:
+            outer = outer.where(member_filter_predicate(outer_scope.ref(item.dimension), item))
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
-    def single(self, lifted: Any) -> exp.Select:
+    def single(self, lifted: Any, group_names: Sequence[str]) -> exp.Select:
         widen = self.world.widen
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(lifted), VALUE_COLUMN)], self.request.group_by)
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(lifted), VALUE_COLUMN)], group_names)
 
     def blockwise(self, group_names: Sequence[str]) -> exp.Select:
         widen = self.world.widen
@@ -1236,7 +1290,8 @@ def _same_group(left: exp.Expression, right: exp.Expression) -> exp.Expression:
     return exp.Paren(this=exp.or_(exp.EQ(this=left, expression=right), exp.Paren(this=both_null)))
 
 
-def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built], names: _Names) -> exp.Select:
+def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built], names: _Names,
+             output_group_names: Sequence[str]) -> exp.Select:
     """Several facts of different grain: each is aggregated on its own, then the blocks are put side by side per group."""
     aliases = [names.indexed(_BLOCK_PREFIX) for _ in blocks]
     keys_alias = names.take(_KEYS_ALIAS)
@@ -1261,11 +1316,80 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
         part = exp.select(*[exp.column(g, table=keys_alias) for g in group_names]).from_(query.subquery(keys_alias))
         keys = part if keys is None else exp.union(keys, part, distinct=True)
     assert keys is not None
-    select = exp.select(*[exp.alias_(exp.column(g, table=keys_alias), d) for g, d in zip(group_names, dims)], value).from_(keys.subquery(keys_alias))
+    select = exp.select(*[exp.alias_(exp.column(g, table=keys_alias), d) for g, d in zip(group_names, output_group_names)], value).from_(keys.subquery(keys_alias))
     for alias, query in queries:
         on = exp.and_(*[_same_group(exp.column(g, table=keys_alias), exp.column(g, table=alias)) for g in group_names])
         select = select.join(query.subquery(alias), on=on, join_type="left")
     return select
+
+
+# ------------------------------------------------------------------------------------------------ probes of a certified plan
+
+@dataclass(frozen=True)
+class ProbeSource:
+    """The rows ONE block of the plan reads (n9 point 6): the same FROM, joins and WHERE as the plan (period, the question's
+    filters, the metric's own filter and the row rule), without its aggregates. Every check about the number (newest day, rows
+    today, data range, empty rows, entities of a stock) is one probe query over exactly these rows, so it can not see other rows
+    than the number does. `measures` are the block's measure ids with their column inside the frame; `entities` the entity
+    columns of a stock block (else ()). Every generated name comes from the plan's allocator (never a company column's name)."""
+    table: str
+    time: exp.Expression | None
+    measures: tuple[tuple[str, exp.Expression], ...]
+    entities: tuple[exp.Expression, ...]
+    frame: exp.Select
+    names: _Names
+    groups: tuple[exp.Expression, ...] = ()  # n10 point C: the group expressions of a breakdown, as the plan groups them
+
+    def take(self, base: str) -> str:
+        return self.names.take(base)
+
+    def query(self, projections: Sequence[tuple[str, exp.Expression]], *, where: Sequence[exp.Expression] = (),
+              group: Sequence[exp.Expression] = ()) -> tuple[exp.Select, tuple[str, ...]]:
+        """The frame with these projections (base name -> expression), extra conditions and grouping; the output names."""
+        columns = tuple(self.names.take(base) for base, _ in projections)
+        select = self.frame.copy().select(*[exp.alias_(expression.copy(), name) for (_, expression), name in zip(projections, columns)])
+        if where:
+            select = select.where(*[condition.copy() for condition in where])
+        if group:
+            select = select.group_by(*[item.copy() for item in group])
+        return select, columns
+
+
+def probe_decision(select: exp.Select, columns: Sequence[str]) -> Decision:
+    """A probe query as a decision of its own (quoted like every plan, read through the same connector and release)."""
+    return Decision(True, plan=_quote_reserved(select), columns=tuple(columns))
+
+
+def plan_probes(model: Model, request: Request, *, dialect: str | None = None) -> tuple[Decision, tuple[ProbeSource, ...]]:
+    """The plan of `request` and the rows each of its blocks reads. A refused request gives its refusal and no source."""
+    world = _World(model)
+    try:
+        decision = _plan(world, request, dialect)
+        values = dict(request.parameters)
+        check = fa.check_formula(request.formula, measures=world.measures, dimensions=world.dimensions, dialect=dialect,
+                                 where=request.where, parameters=values, parameter_values=values)
+        lifted = _lift(check.ast, world, request.metric, request.group_by)
+        blocks, _ = _blocks(world, request, lifted)
+        sources = tuple(_probe_source(world, request, block, check.where_ast) for block in blocks)
+    except _Refusal as refusal:
+        return refusal.decision, ()
+    return decision, sources
+
+
+def _probe_source(world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> ProbeSource:
+    table = world.tables[block.table]
+    alias = world.alias_of(table.name)
+    scope = _Scope(world, block.table, request.metric)
+    conditions = _Built(world, request, block, where_ast)._conditions(scope)  # filters included: the rows of the asked members
+    measure_ids = sorted({n for term in block.terms for n in _names(term.node) if n in world.measures})
+    measures = tuple((n, exp.column(world.column_home(n)[1], table=alias)) for n in measure_ids)
+    time = exp.column(table.time_column, table=alias) if table.time_column else None
+    entities = tuple(exp.column(c, table=alias) for c in _stock_entity(world, request, table)) if block.semi is not None else ()
+    groups = tuple(group_member_expression(scope.ref(name, purpose="group"), name, request.group_members) for name in request.group_by)
+    frame = scope.attach(exp.Select().from_(world.source(table.name)))
+    if conditions:
+        frame = frame.where(*conditions)
+    return ProbeSource(table.name, time, measures, entities, frame, world.names, groups)
 
 
 # ------------------------------------------------------------------------------------------------ resolver glue

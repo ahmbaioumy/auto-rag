@@ -20,9 +20,10 @@ from autorag.engine.config import ConfigError, ConfigService, get_engine_setting
 LANGUAGE_FILE = "language.en.yaml"
 _VERSION_KEY = "version"
 _LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "filler_signs", "document_words", "magnitude_words", "months",
-          "months_capitalised_only", "month_abbreviations", "weekdays", "relative_words", "relative_prefixes", "relative_units",
-          "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks")
-_MAPS = ("time_units", "currencies")
+          "months_capitalised_only", "month_abbreviations", "day_ordinal_suffixes", "weekdays", "relative_words", "relative_prefixes", "relative_units",
+          "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks",
+          "measure_reference_words", "definition_words", "all_scope_words", "alternative_words", "why_question_words", "running_total_words")
+_MAPS = ("time_units", "currencies", "range_words", "meaning_question_words", "quarter_words")
 _NUMBER_LISTS = ("units", "tens", "scales", "ambiguous")
 _REFUSAL = "refusal_words"
 _NUMBER_WORDS = "number_words"
@@ -47,6 +48,8 @@ class Language:
     months: tuple[str, ...]  # january .. december: the position is the month number
     months_capitalised_only: tuple[str, ...]  # month words that are also ordinary words ("may")
     month_abbreviations: tuple[str, ...]
+    day_ordinal_suffixes: tuple[str, ...]
+    quarter_words: Mapping[str, tuple[str, ...]]
     weekdays: tuple[str, ...]
     relative_words: tuple[str, ...]
     relative_prefixes: tuple[str, ...]
@@ -63,6 +66,14 @@ class Language:
     foreign_marks: tuple[str, ...]
     time_units: Mapping[str, tuple[str, ...]]  # canonical unit -> spellings
     currencies: Mapping[str, tuple[str, ...]]  # currency code -> spellings and symbols
+    range_words: Mapping[str, tuple[str, ...]]  # opening word -> its closing words ("between" -> "and"): the only two-date forms
+    meaning_question_words: Mapping[str, tuple[str, ...]]  # meaning question opener -> closer
+    measure_reference_words: tuple[str, ...]
+    definition_words: tuple[str, ...]
+    all_scope_words: tuple[str, ...]  # "overall", "company-wide": refused beside a number that carries a filter (audit 52)
+    running_total_words: tuple[str, ...]  # words that ask for everything until now; never answered with the newest day alone
+    alternative_words: tuple[str, ...]  # "or": refused in a number question, no either-of join is built
+    why_question_words: tuple[str, ...]
     units: tuple[str, ...]  # zero .. nineteen, in order: the position is the value
     tens: tuple[str, ...]  # twenty .. ninety, in order: (position + 2) * 10
     scales: tuple[str, ...]  # hundred, thousand
@@ -86,8 +97,28 @@ class Language:
     def alternatives(self, words: Iterable[str]) -> str:
         return "|".join(re.escape(w) for w in sorted(set(words), key=lambda w: (-len(w), w))) or r"(?!)"
 
+    @property
+    def today_words(self) -> tuple[str, ...]:
+        relative = {word.casefold() for word in self.relative_words}
+        return tuple(word for word in self.latest_words if word.casefold() in relative)
+
+    @property
+    def latest_only_words(self) -> tuple[str, ...]:
+        today = {word.casefold() for word in self.today_words}
+        return tuple(word for word in self.latest_words if word.casefold() not in today)
+
     def asks_for_latest(self, question: str) -> bool:
-        return re.search(rf"(?<!\w)(?:{self.alternatives(self.latest_words)})(?!\w)", question, re.IGNORECASE) is not None
+        return re.search(rf"(?<!\w)(?:{self.alternatives(self.latest_only_words)})(?!\w)", question, re.IGNORECASE) is not None
+
+    def asks_for_today(self, question: str) -> bool:
+        return re.search(rf"(?<!\w)(?:{self.alternatives(self.today_words)})(?!\w)", question, re.IGNORECASE) is not None
+
+    def asks_for_running_total(self, question: str) -> bool:
+        """"so far", "up to date": everything until now, which the value of the newest day is not."""
+        return re.search(rf"(?<!\w)(?:{self.alternatives(self.running_total_words)})(?!\w)", question, re.IGNORECASE) is not None
+
+    def has_all_scope(self, question: str) -> bool:
+        return re.search(rf"(?<!\w)(?:{self.alternatives(self.all_scope_words)})(?!\w)", question, re.IGNORECASE) is not None
 
     def asks_for_breakdown(self, question: str, dimension_words: Iterable[str] = ()) -> bool:
         """A grouping word followed by a word that is not one of its exceptions ("per cent" is a percentage, not a breakdown).

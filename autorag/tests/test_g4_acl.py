@@ -5,11 +5,13 @@ from __future__ import annotations
 import dataclasses
 import sqlite3
 import unittest
+from unittest import mock
 
 from autorag.engine import policy_gate as pg
+from autorag.engine import answer_factory as af
 from autorag.engine import refresh_contract as rc
 from autorag.engine.sensitive import build_policy
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigError, ConfigService
 from autorag.testsupport import g3_netguard
 
 _GUARD = None
@@ -44,11 +46,11 @@ class Source:
         return self.state
 
 
-def _gate(source: Source, masked: bool | None = None) -> pg.PolicyGate:
+def _gate(source: Source, masked: bool | None = None, masked_tags: tuple[str, ...] | None = None) -> pg.PolicyGate:
     service = ConfigService()
     config = service.load()
     use = config.get("privacy.mask_customer_data") if masked is None else masked
-    return pg.PolicyGate(source, sensitive=build_policy(config, service), mask_customer_data=use)
+    return pg.PolicyGate(source, sensitive=build_policy(config, service), mask_enabled=use, masked_tags=masked_tags)
 
 
 def _handoff(gate: pg.PolicyGate, principal: str, resources: tuple[str, ...], question: str = "q", decision=rc.FreshnessDecision.HISTORICAL,
@@ -61,6 +63,20 @@ def _handoff(gate: pg.PolicyGate, principal: str, resources: tuple[str, ...], qu
 
 
 class DecisionTests(unittest.TestCase):
+    def test_missing_mask_setting_defaults_to_masked(self) -> None:
+        class MissingConfig:
+            def engine_setting(self, section: str, key: str) -> str:
+                return "privacy.mask_customer_data"
+
+            def load(self):
+                class Values:
+                    @staticmethod
+                    def get(key: str):
+                        return None
+                return Values()
+
+        self.assertTrue(af.mask_setting_enabled(MissingConfig()))
+
     def test_default_deny(self) -> None:
         gate = _gate(Source())
         self.assertTrue(gate.check("ann", (_TABLE,)).allowed)
@@ -103,6 +119,31 @@ class DecisionTests(unittest.TestCase):
         self.assertIn("cora@example.test", str(_gate(source, masked=False).result_table("ann", _TABLE, rows)))
         self.assertEqual(_gate(source).result_table("bob", _TABLE, rows), [])
 
+    def test_missing_or_empty_mask_tag_list_denies_the_column(self) -> None:
+        source = Source(sensitivity={_TABLE + "/email": "contact_data"})
+        service = ConfigService()
+        original = ConfigService.engine_setting
+
+        def missing_mask_tags(instance, section: str, key: str):
+            if section == "policy_gate" and key == "masked_tags":
+                raise ConfigError("masked_tags")
+            return original(instance, section, key)
+
+        with mock.patch.object(ConfigService, "engine_setting", missing_mask_tags):
+            missing = pg.PolicyGate(source, sensitive=build_policy(service.load(), service), mask_enabled=True)
+            self.assertFalse(missing.check("ann", (_TABLE + "/email",), surface=pg.Surface.RESULT_TABLE).allowed)
+        for tags in ((), ("contact_data",)):
+            gate = _gate(source, masked_tags=tags)
+            expected = bool(tags)
+            self.assertEqual(gate.check("ann", (_TABLE + "/email",), surface=pg.Surface.RESULT_TABLE).allowed, expected)
+            if not tags:
+                self.assertFalse(gate.check("ann", (_TABLE + "/email",), surface=pg.Surface.CONTEXT).allowed)
+
+    def test_unknown_tag_stays_denied_when_mask_tag_list_is_configured(self) -> None:
+        gate = _gate(Source(sensitivity={_TABLE + "/email": "new_tag"}), masked_tags=("contact_data",))
+        for surface in pg.Surface:
+            self.assertFalse(gate.check("ann", (_TABLE + "/email",), surface=surface).allowed)
+
     def test_d26_tag_on_a_table_or_schema_covers_its_columns(self) -> None:
         """Finding 16: the most restrictive tag on the resource or any ancestor applies."""
         for tagged in (_TABLE, "src/dbo"):
@@ -111,7 +152,8 @@ class DecisionTests(unittest.TestCase):
                 self.assertFalse(gate.check("ann", (_TABLE + "/amount",), surface=surface).allowed, (tagged, surface))
         contact = _gate(Source(sensitivity={_TABLE: "contact_data"}))
         self.assertTrue(contact.check("ann", (_TABLE + "/who",), surface=pg.Surface.RESULT_TABLE).allowed)
-        self.assertFalse(contact.check("ann", (_TABLE + "/who",), surface=pg.Surface.CONTEXT).allowed)
+        for surface in (pg.Surface.CONTEXT, pg.Surface.CARD, pg.Surface.INDEX):
+            self.assertFalse(contact.check("ann", (_TABLE + "/who",), surface=surface).allowed)
         unknown = _gate(Source(sensitivity={"src": "new_tag"}))
         self.assertFalse(unknown.check("ann", (_TABLE + "/x",), surface=pg.Surface.RESULT_TABLE).allowed)
         rows = [{"who": "Cora Nilsen", "cases": 1}]
@@ -134,11 +176,15 @@ class DecisionTests(unittest.TestCase):
         source = Source(sensitivity={_TABLE + "/email": "contact_data"})
         state = {"mask": False}
         service = ConfigService()
-        gate = pg.PolicyGate(source, sensitive=build_policy(service.load(), service), mask_customer_data=lambda: state["mask"])
+        gate = pg.PolicyGate(source, sensitive=build_policy(service.load(), service), mask_enabled=lambda: state["mask"])
         rows = [{"email": "cora@example.test"}]
+        for surface in (pg.Surface.CONTEXT, pg.Surface.CARD, pg.Surface.INDEX):
+            self.assertFalse(gate.check("ann", (_TABLE + "/email",), surface=surface).allowed)
         self.assertIn("cora@example.test", str(gate.result_table("ann", _TABLE, rows)))
         state["mask"] = True
         self.assertNotIn("cora@example.test", str(gate.result_table("ann", _TABLE, rows)))
+        for surface in (pg.Surface.CONTEXT, pg.Surface.CARD, pg.Surface.INDEX):
+            self.assertFalse(gate.check("ann", (_TABLE + "/email",), surface=surface).allowed)
         self.assertTrue(gate.masking())
 
 

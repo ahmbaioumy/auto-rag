@@ -446,21 +446,23 @@ documents:
   ocr_enabled:
     type: bool
     default: false
+    locked: true
     screen: Knowledge > Documents
-    help: Read scanned PDFs with the local text-recognition model. Slower.
+    help: Not available in this version. Scanned and image-only files are refused with a clear message. Text recognition (OCR) is planned for a later version.
     admin_label: Enable scanned PDF text recognition (OCR)
-    description: Read scanned PDFs with the local text-recognition model. Slower.
+    description: Not available in this version. Scanned and image-only files are refused with a clear message. Text recognition (OCR) is planned for a later version.
     recommended: false
     group: documents
     tier: Basic
   extract_rules:
     type: bool
-    default: true
+    default: false
+    locked: true
     screen: Knowledge > Documents
-    help: Turn policy text (targets, thresholds, exclusions) into candidate business rules that are checked against the data.
+    help: Not available in this version. Documents are searched and quoted but are not turned into business rules. Planned for a later version.
     admin_label: Extract policy rules from documents
-    description: Turn policy text (targets, thresholds, exclusions) into candidate business rules that are checked against the data.
-    recommended: true
+    description: Not available in this version. Documents are searched and quoted but are not turned into business rules. Planned for a later version.
+    recommended: false
     group: documents
     tier: Basic
   stale_source_alert_days:
@@ -1263,16 +1265,6 @@ knowledge:
     recommended: 10
     group: knowledge
     tier: Advanced
-  embedding_model_path:
-    type: path
-    default: models/bge-m3
-    screen: Settings > Model
-    help: Local embedding model folder.
-    admin_label: Local embedding model folder
-    description: Folder on this computer where the local text-search embedding model is stored. Change only if you move the model files to a different folder.
-    recommended: models/bge-m3
-    group: knowledge
-    tier: Basic
   arabic_normalisation:
     type: bool
     default: true
@@ -2767,28 +2759,41 @@ answer:
 retrieval:
   chunk_max_tokens:
     type: int
-    default: 512
+    default: 128
     range:
-    - 128
+    - 32
     - 2048
     screen: Knowledge > Documents > Advanced
-    help: Largest document piece. Documents are split at headings and paragraphs first.
+    help: Largest document piece in model tokens (capped by the installed embedding model limit).
     admin_label: Max document chunk size (tokens)
-    description: Largest document piece. Documents are split at headings and paragraphs first.
-    recommended: 512
+    description: Largest document piece in model tokens, capped by the installed embedding model limit shown in status.
+    recommended: 128
     group: retrieval
     tier: Advanced
   chunk_overlap_tokens:
     type: int
-    default: 96
+    default: 16
     range:
     - 0
     - 512
     screen: Knowledge > Documents > Advanced
-    help: Text repeated between neighbouring pieces so meaning is not cut.
+    help: Text repeated between neighbouring pieces so meaning is not cut. Must be smaller than the piece size.
     admin_label: Document chunk overlap (tokens)
-    description: Text repeated between neighbouring pieces so meaning is not cut.
-    recommended: 96
+    description: Text repeated between neighbouring pieces so meaning is not cut. Must stay below the piece size.
+    recommended: 16
+    group: retrieval
+    tier: Advanced
+  parent_max_words:
+    type: int
+    default: 350
+    range:
+    - 100
+    - 2000
+    screen: Knowledge > Documents > Advanced
+    help: Largest parent passage kept for context, counted in words. Never crosses a section or sheet border.
+    admin_label: Max parent passage size (words)
+    description: Largest parent passage kept for context, counted in words, without crossing a section or sheet border.
+    recommended: 350
     group: retrieval
     tier: Advanced
   keyword_top_k:
@@ -2828,6 +2833,16 @@ retrieval:
     admin_label: Rank-fusion constant (RRF k)
     description: Rank-fusion constant used to merge keyword and vector results.
     recommended: 60
+    group: retrieval
+    tier: Advanced
+  embedding_model_path:
+    type: path
+    default: models/embedding
+    screen: Settings > Model
+    help: Folder containing the approved offline embedding model; no download occurs.
+    admin_label: Local embedding model folder
+    description: Folder containing the approved offline embedding model; no download occurs. If the folder or its files are missing, meaning search is refused and keyword search is used alone.
+    recommended: models/embedding
     group: retrieval
     tier: Advanced
   rerank_enabled:
@@ -2917,12 +2932,13 @@ retrieval:
     tier: Advanced
   contextual_prefix:
     type: bool
-    default: true
+    default: false
+    locked: true
     screen: Knowledge > Documents
-    help: Add a short sentence to each document piece saying where it comes from in its document. Improves search; uses the local model during the build.
+    help: Not available in this version. Each document piece already carries its title and heading path, added by fixed rules; no model-written sentence is added. Planned for a later version.
     admin_label: Add document context prefix to chunks
-    description: Add a short sentence to each document piece saying where it comes from in its document. Improves search; uses the local model during the build.
-    recommended: true
+    description: Not available in this version. Each document piece already carries its title and heading path, added by fixed rules; no model-written sentence is added. Planned for a later version.
+    recommended: false
     group: retrieval
     tier: Advanced
 privacy:
@@ -2936,6 +2952,19 @@ privacy:
     recommended: true
     group: privacy
     tier: Basic
+  release_check_min_length:
+    type: int
+    default: 4
+    range:
+    - 1
+    - 4
+    screen: Settings > Privacy
+    help: Values shorter than this are not checked. Hidden values shorter than this many letters or digits are not searched for in answer text (short or numeric codes would block ordinary answers). Their fields are still removed, and each skip is recorded as "not release-checked".
+    admin_label: Shortest hidden value checked before release
+    description: "Values shorter than this are not checked. The last check before an answer is released looks for hidden values as whole words; shorter values are skipped so that small numbers and codes do not block ordinary answers. The highest allowed value is 4. Limit: a hidden date is recognised only in ISO form (YYYY-MM-DD); the same date written another way is not found."
+    recommended: 4
+    group: privacy
+    tier: Advanced
   log_customer_text:
     type: bool
     default: false
@@ -3232,3 +3261,123 @@ discovery:
     recommended: null
     group: discovery
     tier: Advanced
+refresh_capture:
+  default_max_pages:
+    type: int
+    default: 100
+    range:
+    - 1
+    - 10000
+    screen: Refresh > Sources > Advanced
+    help: Maximum number of paginated source pages fetched during a single refresh capture before failing closed as incomplete.
+    admin_label: Max pages per source capture
+    description: Maximum number of pages fetched during a single source refresh capture. Captures exceeding this limit fail closed without publishing or pruning.
+    recommended: 100
+    group: refresh_capture
+    tier: Advanced
+  default_max_records:
+    type: int
+    default: 50000
+    range:
+    - 1
+    - 1000000
+    screen: Refresh > Sources > Advanced
+    help: Maximum number of records fetched during a single refresh capture before failing closed as incomplete.
+    admin_label: Max records per source capture
+    description: Maximum number of records fetched during a single source refresh capture. Captures exceeding this limit fail closed without publishing or pruning.
+    recommended: 50000
+    group: refresh_capture
+    tier: Advanced
+  default_sql_page_size:
+    type: int
+    default: 100
+    range:
+    - 1
+    - 10000
+    screen: Refresh > Sources > Advanced
+    help: Default number of rows requested per keyset SQL page during refresh capture (clamped below sources.max_rows_per_query minus lookahead_rows so completion is never decided on a capped query).
+    admin_label: Default SQL capture page size
+    description: Default number of rows requested per keyset SQL page during a source refresh capture.
+    recommended: 100
+    group: refresh_capture
+    tier: Advanced
+  lookahead_rows:
+    type: int
+    default: 1
+    range:
+    - 1
+    - 100
+    screen: Refresh > Sources > Advanced
+    help: Number of extra lookahead rows requested beyond the page size to detect whether more rows exist without relying on a capped query result.
+    admin_label: SQL capture lookahead rows
+    description: Extra rows fetched per keyset SQL page beyond the page size to prove whether additional pages remain.
+    recommended: 1
+    group: refresh_capture
+    tier: Advanced
+doc_worker:
+  active_process_limit:
+    type: int
+    default: 1
+    recommended: 1
+    locked: true
+    range:
+    - 1
+    - 1
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Isolated worker process limit
+    description: Maximum number of processes allowed inside each isolated document worker Job Object.
+    help: Locked at 1 as a security limit so document and embedding workers cannot spawn child processes.
+  wait_poll_sec:
+    type: float
+    default: 0.05
+    recommended: 0.05
+    range:
+    - 0.01
+    - 5.0
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Worker wait poll interval (seconds)
+    description: Polling interval while waiting for isolated worker output on anonymous pipes.
+    help: Lower values respond faster; higher values reduce idle CPU polling.
+  teardown_wait_sec:
+    type: float
+    default: 5.0
+    recommended: 5.0
+    range:
+    - 1.0
+    - 60.0
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Worker teardown wait (seconds)
+    description: Time to wait for an isolated worker to exit during teardown before cleanup finishes.
+    help: Used after TerminateProcess before revoking temporary ACL grants and deleting the profile.
+  pipe_buffer_bytes:
+    type: int
+    default: 65536
+    recommended: 65536
+    range:
+    - 4096
+    - 1048576
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Worker pipe buffer size (bytes)
+    description: Buffer size requested for anonymous parent-worker communication pipes.
+    help: Larger buffers help when workers return large JSON payloads.
+  icacls_timeout_sec:
+    type: float
+    default: 60.0
+    recommended: 60.0
+    range:
+    - 5.0
+    - 300.0
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Worker ACL command timeout (seconds)
+    description: Maximum time allowed for each icacls grant or revoke command during worker setup and teardown.
+    help: Raise only if the runtime or model directory contains very many files on slow storage.

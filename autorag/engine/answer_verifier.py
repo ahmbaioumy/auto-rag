@@ -130,6 +130,7 @@ class ClaimRecord:
     row_ids: tuple[object, ...] = ()
     plan_certificate_id: str = ""
     filters: tuple[tuple[str, str], ...] = ()  # the filters the query applied
+    latest_day: str | None = None  # set only when the engine selected a latest-data day
 
 
 @dataclass(frozen=True)
@@ -140,7 +141,7 @@ class Citation:
 
 
 @dataclass(frozen=True)
-class Outcome:
+class VerificationResult:
     ok: bool
     message_id: str | None = None
     reason: str | None = None
@@ -153,7 +154,7 @@ def filters_hash(filters: Mapping[str, object]) -> str:
 
 def bind(rows: Sequence[Mapping[str, Any]], *, metric_id: str, unit: str, label_column: str | None = None, label: str = "",
          filters: Mapping[str, object] | None = None, period: tuple[str, str] | None = None, row_ids: tuple[object, ...] = (),
-         certificate_id: str = "") -> list[ClaimRecord]:
+         certificate_id: str = "", latest_day: str | None = None) -> list[ClaimRecord]:
     """One claim per result row, straight from the query result. `label` names the measure when there is no label column."""
     # G5 SEAM: masking. label_column must be an allowed column: the shared G5 function decides, after the merge.
     digest = filters_hash(filters or {})
@@ -162,6 +163,7 @@ def bind(rows: Sequence[Mapping[str, Any]], *, metric_id: str, unit: str, label_
             claim_id=f"{metric_id}:{index}", metric_id=metric_id, raw_value=row[mg.VALUE_COLUMN], unit=unit,
             label=str(row[label_column]) if label_column else label, filters_hash=digest, period=period, row_ids=row_ids,
             plan_certificate_id=certificate_id, filters=tuple(sorted((k, str(v)) for k, v in (filters or {}).items())),
+            latest_day=latest_day,
         )
         for index, row in enumerate(rows)
     ]
@@ -300,9 +302,30 @@ def _calendar_month(period: tuple[str, str]) -> str | None:
     return months[start.month - 1] if start.day == 1 and end == following else None
 
 
-def _period_ok(text: str, period: tuple[str, str] | None) -> bool:
+def _period_ok(text: str, period: tuple[str, str] | None, *, today: str | None = None,
+               latest_day: str | None = None, scope_shown: bool = False) -> bool:
     days, months = _days(text), [m.casefold() for m in _patterns().month.findall(text)]
-    if _patterns().relative.search(text):
+    lang = language.load()
+    today_words = {word.casefold() for word in lang.today_words}
+    today_spans: list[tuple[int, int]] = []
+    latest_spans: list[tuple[int, int]] = []
+    for span in language.phrase_spans(text, lang.latest_words):
+        target = today_spans if text[span[0]:span[1]].casefold() in today_words else latest_spans
+        target.append(span)
+    if today_spans:
+        if today is None or period is None:
+            return False
+        start, end = (_dt.date.fromisoformat(d) for d in period)
+        target = _dt.date.fromisoformat(today)
+        if start != target or end != target + _dt.timedelta(days=1):
+            return False
+    if latest_spans:
+        if latest_day is None or period != (latest_day, (_dt.date.fromisoformat(latest_day) + _dt.timedelta(days=1)).isoformat()):
+            return False
+        if latest_day not in days and not scope_shown:
+            return False
+    relative_text = language.blank(text, [*latest_spans, *today_spans])
+    if _patterns().relative.search(relative_text):
         return False
     if not days and not months:
         return True
@@ -319,19 +342,32 @@ def _word_in(word: str, text: str) -> bool:
 
 
 def qualifiers_ok(text: str, *, period: tuple[str, str] | None, filters: Sequence[tuple[str, str]],
-                  known_values: Collection[str] = (), names: Collection[str] = ()) -> bool:
+                  known_values: Collection[str] = (), names: Collection[str] = (), today: str | None = None,
+                  latest_day: str | None = None, scope_shown: bool = False) -> bool:
     """True when every period and filter the text states is one the query applied. `names` are metric words, not filters.
     The applied values and the names are consumed by position first (fix4b): a member with digits or several words ("Team 2026")
     is one applied value, so neither its digits (a period) nor its first word ("for Team") is read as something else."""
     applied = {str(v).casefold() for _, v in filters}
     allowed = applied | {n.casefold() for n in names}
-    if any(v.casefold() not in allowed and _word_in(v, text) for v in map(str, known_values)):
-        return False
+    fillers = set(language.load().filler_words)
+    for value in map(str, known_values):
+        if value.casefold() in allowed:
+            continue
+        for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", text, re.IGNORECASE):
+            if match.group(0).islower() and match.group(0).casefold() in fillers:
+                lang = language.load()
+                prefix = text[:match.start()]
+                qualifier = lang.alternatives(lang.qualifier_words)
+                articles = lang.alternatives(lang.article_words)
+                if re.search(rf"(?<!\w)(?:{qualifier})\s+(?:(?:{articles})\s+)?$", prefix, re.IGNORECASE):
+                    return False
+                continue
+            return False
     pairs = {(k.casefold(), str(v).casefold()) for k, v in filters}
     if any((k.casefold(), v.casefold()) not in pairs for k, v in _ASSIGNED.findall(text)):
         return False
     bare = language.blank(text, language.phrase_spans(text, [*(str(v) for _, v in filters), *names]))
-    if not _period_ok(bare, period):
+    if not _period_ok(bare, period, today=today, latest_day=latest_day, scope_shown=scope_shown):
         return False
     return all(
         token.casefold() in allowed or is_period_word(token) for token in _patterns().qualifier.findall(bare)
@@ -383,7 +419,18 @@ def _pieces(sentence: str, claims: Sequence[ClaimRecord]) -> list[tuple[str, Cla
     return [(sentence[start:end], claim) for (start, claim), end in zip(starts, ends)]
 
 
-def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierSettings, known_values: Collection[str]) -> bool:
+def _filter_stated(piece: str, claim: ClaimRecord, scope_shown: bool) -> bool:
+    """Audit 52: a number with a filter is never worded as the whole ("overall", "company-wide"), and its filter value stands in the
+    sentence unless the scope line that names it is shown with the answer (`scope_shown`)."""
+    if not claim.filters:
+        return True
+    if language.phrase_spans(piece, language.load().all_scope_words):
+        return False
+    return scope_shown or all(_word_in(str(value), piece) for _, value in claim.filters)
+
+
+def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierSettings, known_values: Collection[str],
+                   scope_shown: bool = False, today: str | None = None) -> bool:
     labels = [c.label or c.metric_id for c in claims]
     if len(claims) > 1 and len({label.casefold() for label in labels}) != len(labels):
         return False
@@ -397,7 +444,10 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
                 if _patterns().number.search(bare) or _patterns().number_words.search(bare):
                     return False
                 continue
-            if not qualifiers_ok(bare, period=claim.period, filters=claim.filters, known_values=known_values, names=labels):
+            if not qualifiers_ok(bare, period=claim.period, filters=claim.filters, known_values=known_values, names=labels,
+                                 today=today, latest_day=claim.latest_day, scope_shown=scope_shown):
+                return False
+            if not _filter_stated(bare, claim, scope_shown):
                 return False
             bare = _DATE.sub(lambda m: " " if _is_day(m.group(0)) else m.group(0), bare)
             for _, value in claim.filters:
@@ -419,20 +469,23 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
 
 def verify(draft: str, claims: Sequence[ClaimRecord], *, settings: VerifierSettings, sensitive: SensitivePolicy,
            citations: Sequence[Citation] = (), sources: Mapping[str, str] | None = None, restricted_values: Collection[str] = (),
-           known_values: Collection[str] = (), clock: Callable[[], float] = time.monotonic) -> Outcome:
-    """`sources` are the retrieved, permitted passages by id."""
+           known_values: Collection[str] = (), clock: Callable[[], float] = time.monotonic, scope_shown: bool = False,
+           today: str | None = None) -> VerificationResult:
+    """`sources` are the retrieved, permitted passages by id. `scope_shown`: the answer is shown with the scope line that names its
+    filters and period (MSG-SEM-11), so a filtered number need not repeat its filter value in the sentence."""
     started = clock()
-    outcome = _check(normalize_digits(draft), claims, settings, sensitive, citations, sources or {}, restricted_values, known_values)
+    result = _check(normalize_digits(draft), claims, settings, sensitive, citations, sources or {}, restricted_values, known_values,
+                    scope_shown, today)
     if (clock() - started) * 1000.0 > settings.timeout_ms:
-        return Outcome(False, MSG_TIMEOUT, "timeout")
-    return outcome
+        return VerificationResult(False, MSG_TIMEOUT, "timeout")
+    return result
 
 
 def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings, sensitive: SensitivePolicy,
            citations: Sequence[Citation], sources: Mapping[str, str], restricted_values: Collection[str],
-           known_values: Collection[str]) -> Outcome:
-    def no(reason: str) -> Outcome:
-        return Outcome(False, MSG_REFUSED, reason)
+           known_values: Collection[str], scope_shown: bool = False, today: str | None = None) -> VerificationResult:
+    def no(reason: str) -> VerificationResult:
+        return VerificationResult(False, MSG_REFUSED, reason)
 
     if km.find_restricted(draft, restricted_values):  # the same finder that redacts every answer surface (policy_gate.redact_names)
         return no("restricted_value")
@@ -447,9 +500,11 @@ def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings
             return no("citation_hash")
         cited.add(citation.source_id)
         rest = rest.replace(span, " ")  # numbers inside a verbatim quote are grounded by the quote
-    if any(marker not in cited for marker in _MARKER.findall(draft)):
+    token = sensitive.mask_token  # the settings' mask is brackets too, but no citation; only this exact text is exempt
+    unmasked = (lambda text: text.replace(token, " ")) if token else (lambda text: text)
+    if any(marker not in cited for marker in _MARKER.findall(unmasked(draft))):
         return no("citation_id")
-    rest = _MARKER.sub(" ", rest)
+    rest = _MARKER.sub(" ", unmasked(rest))
     if any(ch.isnumeric() and not ch.isdecimal() for ch in rest):  # fractions, superscripts, Roman numeral signs
         return no("number_in_words")
     # contact-shaped text outside verified quotes is never released, and a quote must already be masked
@@ -458,7 +513,7 @@ def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings
         shown = _shown(claim, settings)
         bare = bare.replace(shown, " ") if shown else bare
     if sensitive.mask_text(bare) != bare:
-        return no("contact_value")
+        return no("sensitive_value")
     if claims:
-        return Outcome(True) if _assertions_ok(rest, claims, settings, known_values) else no("claim_mismatch")
-    return no("ungrounded_number") if _patterns().number.search(rest) or _patterns().number_words.search(rest) else Outcome(True)
+        return VerificationResult(True) if _assertions_ok(rest, claims, settings, known_values, scope_shown, today) else no("claim_mismatch")
+    return no("ungrounded_number") if _patterns().number.search(rest) or _patterns().number_words.search(rest) else VerificationResult(True)

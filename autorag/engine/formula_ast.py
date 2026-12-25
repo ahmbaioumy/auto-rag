@@ -30,8 +30,8 @@ REASON_PARAMETER_REFERENCE = "PARAMETER_REFERENCE"
 _FORMULA_LABEL_KEY = "MSG-KNW-FORMULA-LABEL"
 _NODE_DISTINCT = "DISTINCT"
 _NODE_BRANCH = "BRANCH"
-_BRANCH_NODE = exp.Case
-_BRANCH_KEYWORD = _BRANCH_NODE.key.upper()
+BRANCH_NODE = exp.Case
+_BRANCH_KEYWORD = BRANCH_NODE.key.upper()
 REASON_QUALIFIED_NAME = "QUALIFIED_NAME"
 REASON_QUOTED_IDENTIFIER = "QUOTED_IDENTIFIER"
 REASON_COMPARISON_OUTSIDE_PREDICATE = "COMPARISON_OUTSIDE_PREDICATE"
@@ -301,7 +301,7 @@ class _Walker:
             if kind not in exp.DataType.NUMERIC_TYPES:
                 raise _Refuse(REASON_CAST_NOT_NUMERIC, str(getattr(kind, "value", kind)))
             return {"t": "fn", "n": _CAST, "a": [self.expr(node.this, **kw)], "to": str(getattr(kind, "value", kind)), "ty": target.sql()}
-        if isinstance(node, _BRANCH_NODE):
+        if isinstance(node, BRANCH_NODE):
             return self.branch(node, **kw)
         if isinstance(node, exp.Func):
             raise _Refuse(REASON_FUNCTION_NOT_ALLOWED, node.sql_name())

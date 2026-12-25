@@ -144,7 +144,7 @@ class AcceptanceTests(unittest.TestCase):
             cls.items = reader.read_items()  # the published generation, as the engine reads it
         cls.audit = AuditStore(root / "audit.sqlite")
         cls.egress = EgressGuard.from_config(cfg, config_service=_SVC, audit_db_path=root / "egress.sqlite", last_block_path=root / "b.json")
-        cls.gate = pg.PolicyGate(_Policy(), sensitive=build_policy(cfg, _SVC), mask_customer_data=bool(cfg.get("privacy.mask_customer_data")))
+        cls.gate = pg.PolicyGate(_Policy(), sensitive=build_policy(cfg, _SVC), mask_enabled=bool(cfg.get("privacy.mask_customer_data")))
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -158,6 +158,7 @@ class AcceptanceTests(unittest.TestCase):
         connector = ReadOnlySqlConnector.for_sqlite(self.g2.main_path, allowed_tables=_TABLES, config_service=_SVC, audit_store=self.audit,
                                                     egress_guard=self.egress)
         self.addCleanup(connector.close)
+        self.assertTrue(connector.test_connection().ok)
         return af.build_engine(config_service=_SVC, pack=_PACK, model=build.model, source_id="src", store=self.store, connector=connector,
                                egress=self.egress, audit=self.audit, gate=self.gate, entrypoint=_Entrypoint(self.gate, self.store),
                                hidden_names=tuple(self.hidden), today=lambda: dt.date(2026, 12, 23))
@@ -178,9 +179,9 @@ class AcceptanceTests(unittest.TestCase):
     def _ask(self, build: am.ModelBuild, metric: str, dimension: str, value: str) -> ae.Answer:
         return self._engine(build).answer(f"What is {metric}?", "ann", filters=(mg.Filter(dimension, value),))
 
-    def _relation(self, child: str, column: str) -> str:
+    def _relation(self, child: str, column: str, parent: str) -> str:
         return next(i.item_id for i in self.items if i.kind == "relationship" and i.content.get("from") == f"main.{child}"
-                    and list(i.content.get("from_cols") or ()) == [column])
+                    and i.content.get("to") == f"main.{parent}" and list(i.content.get("from_cols") or ()) == [column])
 
     def test_case1_two_tables_count_over_a_declared_trusted_key(self) -> None:
         expected = self._sql('SELECT COUNT(*) FROM "group" g JOIN r ON g.r_id = r.r_id WHERE r."zone name" = ?', "West")
@@ -207,9 +208,9 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_case4_unproven_link_is_refused_and_queued_with_evidence(self) -> None:
         build = self._build()
-        rel = self._relation("u", "r_id")
+        rel = self._relation("u", "r_id", "r")
         self.assertEqual(next(i for i in self.items if i.item_id == rel).trust_level, "inferred")
-        entry = next(e for e in build.admin_queue if e.kind == am.Q_LINK and e.subject == rel)
+        entry = next(e for e in build.admin_records if e.kind == am.Q_LINK and e.subject == rel)
         self.assertEqual(entry.reason, am.R_NOT_PROVEN)
         self.assertIn(("orphan_rows", "1"), entry.evidence)
         self.assertEqual(self._ask(build, "U_QTY", "zone_name", "West").message_id, mg.MSG_LINK_UNCONFIRMED)
@@ -222,7 +223,7 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual((refused.allowed, refused.reason), (False, mg.REASON_AMBIGUOUS))
         self.assertIn("first_links", dict(refused.details))  # the admin entry: which links compete (names only)
         self.assertEqual(self._ask(build, "F_QTY", "kind", "K1").message_id, mg.MSG_PATH_AMBIGUOUS)
-        chosen = self._build(am.Confirmation(am.Q_LINK, self._relation("f", "m_id"), am.REJECT))  # the admin keeps f.x_id -> d
+        chosen = self._build(am.Confirmation(am.Q_LINK, self._relation("f", "m_id", "m"), am.REJECT))  # the admin keeps f.x_id -> d
         expected = self._sql("SELECT SUM(f.f_qty) FROM f JOIN d ON f.x_id = d.d_id WHERE d.kind = ?", "K1")
         other = self._sql("SELECT SUM(f.f_qty) FROM f JOIN m ON f.m_id = m.m_id JOIN d ON m.d_id = d.d_id WHERE d.kind = ?", "K1")
         self.assertNotEqual(expected, other)
@@ -235,7 +236,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_case7_sensitive_column_is_nowhere(self) -> None:
         build = self._build()
         self.assertIn("email", self.hidden)
-        shown = repr(dataclasses.asdict(build.model)) + repr(build.admin_queue)  # the model is the fingerprint input
+        shown = repr(dataclasses.asdict(build.model)) + repr(build.admin_records)  # the model is the fingerprint input
         for leak in ("email", "@example.invalid"):
             self.assertNotIn(leak, shown)
         engine = self._engine(build)
@@ -837,7 +838,7 @@ class SecondRulingTests(unittest.TestCase):
                                       evidence=world.evidence)
         _, _, _, notes = world.ask(build.model, "SUM(amount)", filters=(_NORTH,))
         for name, text in {"items": repr([i.model_dump_json() for i in world.imported.items]),
-                           "questions": repr((build.admin_queue, build.found)), "notes": repr(notes),
+                           "questions": repr((build.admin_records, build.found)), "notes": repr(notes),
                            "dimensions": repr(build.model.dimensions)}.items():
             with self.subTest(output=name):
                 self.assertNotIn("zzmark", text)

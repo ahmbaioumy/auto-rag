@@ -21,6 +21,9 @@ from autorag.engine.config import get_message
 
 AUTHORITY_NAMES: tuple[str, ...] = ("verified_admin", "installed_pack", "authoritative_document", "data_evidence", "model_draft")
 TRUST_LEVELS: tuple[str, ...] = ("verified", "inferred", "low", "conflicting", "not_usable")
+# Source kinds of structure items (grain from a scan snapshot, relationship): `source.file` names the SQL source that owns them.
+SOURCE_KIND_SNAPSHOT, SOURCE_KIND_RELATION = "snapshot", "relationship"
+STRUCTURE_SOURCE_KINDS = frozenset({SOURCE_KIND_SNAPSHOT, SOURCE_KIND_RELATION})
 OWNERS: tuple[str, ...] = ("system", "admin")
 DIRECTIONS: tuple[str, ...] = ("higher_better", "lower_better", "target_band", "none")
 _SEMI_FORMS: tuple[str, ...] = ("avg", "first", "last")
@@ -510,7 +513,7 @@ def find_restricted(text: object, hidden_names: Collection[str]) -> list[tuple[i
     """THE one restricted-name finder of the answer path: the source spans of every hidden name in `text`, in any spelling. Used by
     `policy_gate.PolicyGate.redact_names` (every answer surface) and by the answer verifier (a draft that holds one is refused), so
     both always see the same names. It is `redact_hidden`'s matching (Unicode skeleton, identifier edges) plus the joined forms of
-    `_joined_matches`; the length limit is the technical setting `restricted_names.substring_min_length` (g1_config)."""
+    `_joined_matches`; the length limit is the technical setting `restricted_names.substring_min_length` (engine settings file)."""
     shown = str(text)
     names = sorted({str(n) for n in hidden_names if n}, key=len, reverse=True)
     if not names or not shown:

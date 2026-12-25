@@ -4,7 +4,11 @@ CARD 1). Built in memory: discovery.Snapshot + JoinEvidence -> the production im
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any, Sequence
 from unittest import mock
 
@@ -14,6 +18,7 @@ from autorag.engine import knowledge_import as ki
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
 from autorag.engine.join_evidence import JoinEdge, JoinEvidence
+from autorag.tests.test_g2_discovery import _mini_world, _sqlite_scan
 
 _SVC = ConfigService()
 _TEXT, _INT, _NUM, _DATE = "NVARCHAR(40)", "INTEGER", "NUMERIC(12,2)", "DATE"
@@ -53,8 +58,8 @@ _PACK = {"standard_fields": {"amount": {"unit": "currency", "additivity": "addit
 _SUM = mg.Request(metric="AMOUNT", formula="SUM(amount)", filters=(mg.Filter("region", "West"),), require_column_types=True)
 
 
-def _queue(build: am.ModelBuild, kind: str) -> dict[str, am.QueueEntry]:
-    return {e.subject: e for e in build.admin_queue if e.kind == kind}
+def _queue(build: am.ModelBuild, kind: str) -> dict[str, am.AdminRecord]:
+    return {e.subject: e for e in build.admin_records if e.kind == kind}
 
 
 class Rule1ColumnsTests(unittest.TestCase):
@@ -68,7 +73,7 @@ class Rule1ColumnsTests(unittest.TestCase):
         build = _build([table], classes=classes)
         self.assertEqual({d.id for d in build.model.dimensions}, {"kept"})
         # the sensitive column and every name holding it never appear: not in the model, the fingerprint input or the queue
-        self.assertNotIn("mail", repr(dataclasses.asdict(build.model)) + repr(build.admin_queue))
+        self.assertNotIn("mail", repr(dataclasses.asdict(build.model)) + repr(build.admin_records))
 
     def test_a_name_two_tables_share_gets_its_table_name(self) -> None:
         build = _build([_table("p", [_col("p_id", _INT), _col("name")], ["p_id"]), _table("q", [_col("q_id", _INT), _col("name")], ["q_id"])])
@@ -93,7 +98,7 @@ class Rule2AutomaticLinkTests(unittest.TestCase):
         edge = _edge("rel_private", "child", ["parent_id"], "parent", ["id"],
                      unique_parent_key=True, parent_key_origin="declared", orphan_rows=0, checked_rows=5)
         build = _build([parent, child], [edge], pack=_PACK, shares={"R01": 1.0})
-        self.assertEqual(len(build.model.links), 1, build.admin_queue)
+        self.assertEqual(len(build.model.links), 1, build.admin_records)
         self.assertTrue(build.model.links[0].accepted)
         self.assertNotIn("parent_id", build.fingerprint)
         self.assertNotIn("parent.id", {d.id for d in build.model.dimensions})
@@ -110,7 +115,7 @@ class Rule2AutomaticLinkTests(unittest.TestCase):
         build = _build([parent, _CHILD], edges)
         # never joined over; the open ones reach the planner as not accepted (they can block a silent choice)
         self.assertEqual([k for k in build.model.links if k.accepted], [])
-        reasons = {e.subject: e.reason for e in build.admin_queue if e.kind == am.Q_LINK}
+        reasons = {e.subject: e.reason for e in build.admin_records if e.kind == am.Q_LINK}
         self.assertEqual(reasons, {"relationship:rel_two": am.R_SHAPE, "relationship:rel_nokey": am.R_PARENT_KEY,
                                    "relationship:rel_many": am.R_SHAPE})
 
@@ -151,6 +156,62 @@ class Rule4KeylessTableTests(unittest.TestCase):
         upward = _build([_table("p", [_col("p_id", _INT), _col("region")]), _CHILD], [_LINK])
         self.assertEqual([k for k in upward.model.links if k.accepted], [])
 
+    def test_stock_entities_come_from_the_proven_key_and_each_entity_contributes_once(self) -> None:
+        columns = [_col("account_id"), _col("day", _DATE), _col("balance", _NUM)]
+        build = _build([_table("balances", columns, pk=("account_id", "day"))])
+        table = build.model.tables[0]
+        self.assertEqual((table.grain, table.entity_columns), (("account_id", "day"), ("account_id",)))
+        measure = mg.Measure("balance", "balances", "balance", additivity="semi_additive:last")
+        model = dataclasses.replace(build.model, measures=(measure,))
+        request = mg.Request(metric="Balance", formula="SUM(balance)",
+                             period=(dt.date(2026, 2, 1), dt.date(2026, 2, 3)))
+        decision = mg.plan_metric(model, request, dialect="sqlite")
+        self.assertTrue(decision.allowed, decision.message)
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE balances (account_id TEXT, day TEXT, balance REAL, PRIMARY KEY (account_id, day))")
+            connection.executemany("INSERT INTO balances VALUES (?, ?, ?)",
+                                   [("A", "2026-02-01", 10.0), ("A", "2026-02-02", 12.0),
+                                    ("B", "2026-02-02", 20.0)])
+            self.assertEqual(connection.execute(decision.sql("sqlite")).fetchall(), [(32.0,)])
+        tsql = decision.sql("tsql")
+        self.assertIn("account_id", tsql)
+        self.assertIn("MAX(", tsql)
+
+        keyless = _build([_table("balances", columns)])
+        unsafe = dataclasses.replace(keyless.model, measures=(measure,))
+        refused = mg.plan_metric(unsafe, request, dialect="sqlite")
+        self.assertEqual((refused.allowed, refused.message_id), (False, mg.MSG_CANNOT_PLAN))
+
+
+    def test_n9_7_stock_entity_comes_from_the_smallest_key_that_holds_the_time_column(self) -> None:
+        # account A moves from branch N (100) to branch S (120): the primary key (account_id, day, branch_id) holds a column that
+        # changes over time. Before n9 the entity was (account_id, branch_id): both last rows counted, 220 instead of 120.
+        columns = [_col("account_id"), _col("day", _DATE), _col("branch_id"), _col("balance", _NUM)]
+        measure = mg.Measure("balance", "balances", "balance", additivity="semi_additive:last")
+        request = mg.Request(metric="Balance", formula="SUM(balance)", period=(dt.date(2026, 12, 1), dt.date(2026, 12, 3)))
+        rows = [("A", "2026-12-01", "N", 100.0), ("A", "2026-12-02", "S", 120.0)]
+
+        def total(model: mg.Model) -> mg.Decision:
+            return mg.plan_metric(dataclasses.replace(model, measures=(measure,)), request, dialect="sqlite")
+
+        wide = _table("balances", columns, pk=("account_id", "day", "branch_id"))
+        unproven = _build([wide]).model
+        self.assertEqual(unproven.tables[0].entity_columns, ())  # two entity columns, no other table's key, no admin choice
+        refused = total(unproven)
+        self.assertEqual((refused.allowed, refused.message_id), (False, mg.MSG_CANNOT_PLAN))
+        narrow = discovery.TableInfo(schema_name="main", name="balances", columns=list(columns),
+                                     primary_key=("account_id", "day", "branch_id"), unique_keys=[("account_id", "day")])
+        proven = _build([narrow]).model
+        self.assertEqual(proven.tables[0].entity_columns, ("account_id",))
+        decision = total(proven)
+        self.assertTrue(decision.allowed, decision.message)
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE balances (account_id TEXT, day TEXT, branch_id TEXT, balance REAL)")
+            connection.executemany("INSERT INTO balances VALUES (?, ?, ?, ?)", rows)
+            self.assertEqual(connection.execute(decision.sql("sqlite")).fetchall(), [(120.0,)])
+        confirmed = _build([wide], confirmations=[am.Confirmation(am.Q_ENTITY, "balances", choice="account_id,branch_id")]).model
+        self.assertEqual(confirmed.tables[0].entity_columns, ("account_id", "branch_id"))  # the admin's choice is used as given
+
 
 class Rule5TypesTests(unittest.TestCase):
     def test_column_types_come_from_the_snapshot_and_an_unknown_type_is_refused(self) -> None:
@@ -170,6 +231,18 @@ class Rule5TypesTests(unittest.TestCase):
         self.assertEqual(_queue(two, am.Q_TIME)["e"].choices, ("opened", "closed"))
         picked = _build([_table("e", two_cols, ["e_id"])], confirmations=[am.Confirmation(am.Q_TIME, "e", column="closed")])
         self.assertEqual(picked.model.tables[0].time_column, "closed")
+
+    def test_unknown_completeness_is_one_source_question_with_table_exceptions(self) -> None:
+        first = _table("first", [_col("id", _INT), _col("amount", _NUM)], ["id"])
+        second = _table("second", [_col("id", _INT), _col("amount", _NUM)], ["id"])
+        build = _build([first, second])
+        questions = [item for item in build.admin_records if item.kind == am.Q_COMPLETENESS]
+        self.assertEqual(len(questions), 1)
+        self.assertEqual((questions[0].subject, questions[0].choices, questions[0].evidence),
+                         ("source", ("complete_all", "first", "second"), (("table", "first"), ("table", "second"))))
+        confirmed = _build([first, second], confirmations=[am.Confirmation(am.Q_COMPLETENESS, "source", "complete_all",
+                                                                            exceptions=("second",))])
+        self.assertEqual(tuple(table.completeness for table in confirmed.model.tables), ("complete", "sample"))
 
 
 class Rule6AdditivityTests(unittest.TestCase):
@@ -274,6 +347,55 @@ class Rule8SeveralPathsTests(unittest.TestCase):
         self.assertTrue(mg.plan_metric(after.model, request).allowed)
         self.assertNotEqual(build.fingerprint, after.fingerprint)
         self.assertEqual(after.fingerprint, _build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[choice]).fingerprint)
+
+
+class ValueTypeInferenceTests(unittest.TestCase):
+    def test_untyped_values_are_aggregated_once_per_table_and_mixed_values_are_doubted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            world = _mini_world(tmp, ["CREATE TABLE facts (row_id INTEGER PRIMARY KEY, whole, amount, day, label, mixed, codes)"])
+            db = sqlite3.connect(world.main_path)
+            db.executemany(
+                "INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(i, i, i + 0.5, f"2026-12-{i:02d}", f"label-{i}", i if i <= 10 else "kind", "00123" if i % 2 else "2024")
+                 for i in range(1, 21)],
+            )
+            db.commit()
+            db.close()
+            aggregate_queries: list[str] = []
+            original = discovery._Scanner._run  # noqa: SLF001
+
+            def track(scanner: discovery._Scanner, connector: Any, sql: str) -> list[dict[str, Any]]:  # noqa: SLF001
+                if "type_integer_" in sql:
+                    aggregate_queries.append(sql)
+                return original(scanner, connector, sql)
+
+            cfg = _SVC.load()
+            with mock.patch.object(discovery._Scanner, "_run", track):  # noqa: SLF001
+                snapshot = _sqlite_scan(world, cfg)
+            self.assertEqual(len(aggregate_queries), 1)
+            columns = {c.name: c for c in snapshot.tables[0].columns}
+            self.assertEqual({name: columns[name].type_name for name in ("whole", "amount", "day", "label", "mixed", "codes")},
+                             {"whole": "integer", "amount": "numeric", "day": "date", "label": "text", "mixed": "text", "codes": "text"})
+            self.assertTrue(columns["mixed"].type_inferred)
+            self.assertTrue(columns["mixed"].type_inference_mixed)
+            self.assertEqual(columns["whole"].declared_type_name, None)
+            build = _build(snapshot.tables)
+            doubt = _queue(build, am.Q_TYPE)["facts.mixed"]
+            self.assertEqual(doubt.reason, am.R_TYPE_MIXED)
+            self.assertIn(("integer", "0.5000"), doubt.evidence)
+            self.assertIn(("text", "0.5000"), doubt.evidence)
+
+    def test_date_and_number_classification_statements_reject_codes(self) -> None:
+        scanner = object.__new__(discovery._Scanner)  # noqa: SLF001
+        scanner.dialect = "sqlite"
+        sqlite_date = scanner._type_predicate("codes", "date")  # noqa: SLF001
+        self.assertIn("\"codes\" LIKE '____-__-__'", sqlite_date)
+        self.assertIn("\"codes\" LIKE '____-__-__T%'", sqlite_date)
+        scanner.dialect = "tsql"
+        sqlserver_date = scanner._type_predicate("codes", "date")  # noqa: SLF001
+        sqlserver_number = scanner._type_predicate("codes", "number")  # noqa: SLF001
+        self.assertIn("TRY_CONVERT(date, [codes], 23)", sqlserver_date)
+        self.assertIn("NOT LIKE '0[0-9]%'", sqlserver_number)
 
 
 if __name__ == "__main__":
