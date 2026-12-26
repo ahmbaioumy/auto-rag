@@ -249,6 +249,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                '<li><a href="/admin/model">{}</a></li></ul>'.format(
             _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES-PAGE"),
             _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-MODEL"))
+        body = body.replace("<ul><li>", '<ul><li><a href="/admin/understood">{}</a></li><li>'.format(
+            _t(ctx, "UI-UNDERSTOOD-TITLE")), 1)
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")

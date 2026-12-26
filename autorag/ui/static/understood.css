@@ -1,0 +1,14 @@
+/* "This is what I understood": cards side by side on a wide screen, one below the other on a narrow one. */
+.u-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr)); gap: .5rem; align-items: start; }
+.u-grid .card { margin: 0; padding: .6rem .8rem; min-width: 0; }
+.u-grid p, .u-grid ul { margin: .2rem 0; }
+.u-grid ul { padding-left: 1.1rem; }
+.u-grid h3 { margin: 0 0 .2rem; text-transform: capitalize; }
+.u-cause { font-size: .85rem; color: var(--muted); }
+.u-tag { font-size: .8rem; color: var(--muted); border: 1px solid var(--line); border-radius: .4rem; padding: 0 .3rem; }
+.u-doubtful { background: var(--warn-soft); color: var(--text); }
+.u-rejected { text-decoration: line-through; }
+.u-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.u-buttons form { margin: 0; }
+.u-learn { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.u-line { border-top: 1px solid var(--line); }

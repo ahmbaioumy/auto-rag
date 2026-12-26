@@ -35,6 +35,7 @@ AI, LEARNED = "ai", "learned"
 DATABASE, CODE, ADMIN = "database", "code", "admin"  # origin, weakest last but one: database > code > ai > admin (admin wins)
 SURE, DOUBTFUL, CONFIRMED, REJECTED = "sure", "doubtful", "confirmed", "rejected"
 NAME_USE, NAME_REJECT = "use", "reject"
+Q_MEANING, Q_ROW = "meaning", "one_row"  # Confirmation.kind: the admin's sentence (`name`); empty = taken back
 _LOG = logging.getLogger(__name__)
 _TYPES = {c.__name__: c for c in (am.ModelBuild, am.AdminRecord, am.FoundLink, am.LinkState, mg.Model, mg.Table, mg.Measure,
                                   mg.Dimension, mg.Link, gm.GeneratedSpec, gm.Proposal, gm.Entry)}
@@ -295,6 +296,8 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
     columns = {(plan, c.name): c for plan, t in tables.items() for c in t.columns}
     measure = {d.subject: d for d in decisions if getattr(d, "kind", "") == gm.Q_MEASURE and d.choice not in ("", gm.WITHDRAWN)}
     named = {d.subject: d for d in decisions if getattr(d, "kind", "") == am.Q_NAME and "|" in d.subject}
+    said_text = {(d.kind, d.subject): str(d.name).strip() for d in decisions
+                 if getattr(d, "kind", "") in (Q_MEANING, Q_ROW) and str(d.name).strip()}
     suggested: dict[str, list[Any]] = {}
     for item in sorted((i for i in items if i.kind == SUGGESTION_KIND and i.owner == "system"), key=lambda i: i.item_id):
         suggested.setdefault(item.subject, []).append(item.content)
@@ -322,7 +325,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         return tuple(words.found.values())
 
     def meaning_of(subject: str, comment: str | None, fallback: str, personal: bool = False) -> tuple[str, str]:
-        """(sentence, its origin): the database's own description, else the AI's, else the sentence made from the name."""
+        """(sentence, its origin): the admin's, else the database's own description, else the AI's, else from the name."""
+        if (Q_MEANING, subject) in said_text:
+            return clean(said_text[(Q_MEANING, subject)]), ADMIN
         if comment and not personal:
             return clean(comment.strip()), DATABASE
         for content in () if personal else suggested.get(subject, ()):
@@ -357,13 +362,13 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         else:  # the role rests on the name (or on nothing): never sure
             origin, state = CODE, DOUBTFUL
             why = say("LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME", column=entry.column)
-        meaning, _ = meaning_of(entry.id, info.comment, entry.meaning, personal)
+        meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning, personal)
         ops = dict(entry.operations)
         money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
         currency = next((c.name for c in tables[entry.table].columns if money and gm._has(c.name, settings.currency_words)  # noqa: SLF001
                          and (entry.table, c.name) in columns), "")
         base = [(gm.spoken(entry.column), DATABASE, SURE), (entry.name, CODE, SURE)]
-        return finish(entry, meaning=meaning, origin=origin, state=state, evidence=f"{why} {counted}".strip(),
+        return finish(entry, meaning=meaning, meaning_from=meaning_from, origin=origin, state=state, evidence=f"{why} {counted}".strip(),
                       names=names_of(entry.id, base, personal), depends_on=(entry.table,),
                       fingerprint=_digest(info.type_name, declared, info.comment, place in keys,
                                           link.parent_table if link is not None else ""),
@@ -374,8 +379,12 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
 
     def table(entry: Any) -> Any:
         info = tables[entry.table]
-        meaning, _ = meaning_of(entry.id, info.comment, entry.meaning)
-        row = next((c["one"] for c in suggested.get(entry.id, ()) if c.get("one")), "") or entry.one
+        meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning)
+        row, row_from = next(((c["one"], c.get("origin", AI)) for c in suggested.get(entry.id, ()) if c.get("one")),
+                             (entry.one, CODE))
+        own_row = said_text.get((Q_ROW, entry.id))
+        if own_row:
+            row, row_from = own_row, ADMIN
         date = dated.get(entry.table, "")
         outgoing = any(k[0] == entry.table for k in links)
         small = info.row_count is not None and info.row_count < int(config_service.load().get("auto_build.min_value_check_rows"))
@@ -383,8 +392,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         key = ", ".join(info.primary_key)
         base = [(gm.spoken(info.name), DATABASE, SURE),
                 *((form, CODE, SURE) for form in gm.table_forms(info.name, settings))]
-        return finish(entry, meaning=meaning, row=clean(row), shape=shape, origin=DATABASE if key else CODE,
-                      state=SURE if key else DOUBTFUL, names=names_of(entry.id, base),
+        return finish(entry, meaning=meaning, meaning_from=meaning_from, row=clean(row), row_from=row_from, shape=shape,
+                      origin=ADMIN if own_row else DATABASE if key else CODE,
+                      state=CONFIRMED if own_row else SURE if key else DOUBTFUL, names=names_of(entry.id, base),
                       evidence=say("LAYER-EV-TABLE-KEY", column=clean(key)) if key else say("LAYER-EV-NO-KEY"),
                       fingerprint=_digest([(c.name, c.type_name) for c in info.columns], info.primary_key, info.comment),
                       date=f"{entry.table}.{date}" if date in {c.name for c in info.columns} else "")
@@ -415,6 +425,8 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         origin = DATABASE if s.why == am.W_DECLARED else CODE
         if s.state == am.L_CONFIRMED:
             state = CONFIRMED if s.why == am.W_CONFIRMED else SURE
+        elif s.state == am.L_UNCONFIRMED and s.why == am.W_DECLARED and s.share == 1:  # declared, every row has its partner
+            state = SURE
         else:
             state = REJECTED if s.state == am.L_REJECTED else DOUBTFUL
         if s.state == am.L_REJECTED or s.why == am.W_CONFIRMED:

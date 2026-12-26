@@ -61,7 +61,7 @@ class ReadOnlyTest(_Case):
         self.assertIn(f"Please look at: {len(data['doubts'])}", text)
         self.assertTrue(data["doubts"])
         for doubt in data["doubts"]:
-            self.assertIn(f'data-doubt="{html.escape(doubt["key"])}"', text if '&gt;' not in doubt["key"] else self.page())
+            self.assertIn(f'data-doubt="{html.escape(doubt["key"])}"', self.page())
         self.assertNotIn("not used yet", text)
 
     def test_more_doubts_than_the_limit_are_folded_with_their_number(self) -> None:
@@ -117,6 +117,14 @@ class ChangeTest(_Case):
     def test_the_usual_date(self) -> None:
         self.assertEqual(self.change("trips", date="trip_date"), "saved")
         self.assertEqual(self.entry("trips").date, "trips.trip_date")
+
+
+class NamesTest(_Case):
+    def test_a_declared_link_with_every_partner_is_sure_and_spelling_forms_are_not_shown(self) -> None:
+        self.assertEqual(self.entry("link:legs.trip_id>trips.id").state, kl.SURE)
+        page = self.page()
+        self.assertNotIn("tripss", page)
+        self.assertNotIn("UI-UNDERSTOOD", page)
 
 
 class HonestTest(_Case):

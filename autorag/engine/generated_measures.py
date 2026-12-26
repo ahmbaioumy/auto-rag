@@ -191,6 +191,8 @@ class Entry:
     usual: bool = False  # a link: the admin's usual way
     formula: str = ""  # a figure
     per: tuple[str, ...] = ()  # a figure: what it may be split by
+    meaning_from: str = ""  # origin of `meaning`: database | ai | learned | admin | code (made from the name)
+    row_from: str = ""  # a table: origin of `row`
 
     @property
     def ready(self) -> tuple[str, ...]:
