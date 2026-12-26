@@ -322,9 +322,10 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     data (binding_proof.prove_bindings, rule 7c); `rule_shares` (rule id -> measured share) is the older, name-exact form of it.
     `evidence`: the join evidence of the same scan, only to show the admin why a link is unproven."""
     settings = _Settings.read(config_service)
+    names, usable = usable_columns(snapshot, classes, hidden_names)
+    confirmations = gm.expand_names(confirmations, names, gm.Settings.read(config_service))
     chosen = {(c.kind, c.subject): c for c in confirmations}
     admin_items: list[AdminRecord] = list(proof.doubts) if proof is not None else []  # one question per doubt, with its measured shares
-    names, usable = usable_columns(snapshot, classes, hidden_names)
     if snapshot.dialect != "sqlite":  # there a "timestamp" is a row version, not a date: neither date nor number nor measure
         usable = {place: info for place, info in usable.items() if mg._base_type(info.type_name) not in settings.row_version_types}  # noqa: SLF001
     listable = usable  # what the admin page lists, kept-hidden columns included
@@ -345,6 +346,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     links, joined = _links(items, names, usable, keys, chosen, evidence, admin_items, found_links,
                            wait=found_needs_confirmation(config_service), service=config_service, states=link_states,
                            join_only=_join_only(names, classes, hidden_names, kept))
+    links = [*links, *_through_link_tables(links, names, settings)]
     current = proof_current_tables(proof, snapshot, pack) if proof is not None else frozenset()
     entries = proof.bound if proof is not None else ()
     proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in entries if dict(p.evidence).get("table") in current}
@@ -552,6 +554,45 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         if id(link) in kept_open:  # a second target for the same column is a doubt: never confirmed with the clear ones
             states.append(dataclasses.replace(state, clear=state.clear and rivals[(link.child_table, link.child_column)] == 1))
     return out, joined
+
+
+def _through_link_tables(links: Sequence[mg.Link], names: Mapping[str, tuple[str, discovery.TableInfo]],
+                         settings: Any) -> list[mg.Link]:
+    """A pure link table (two links, else only dates of bookkeeping) whose column of one side has a row at most once: from
+    that side the other is reached through it. The planner checks the single row again at every query, as for a measured key."""
+    out = []
+    for plan, info in names.values():
+        own = [k for k in links if k.accepted and not k.private and k.child_table == plan and k.parent_table != plan]
+        columns = {k.child_column for k in own}
+        if len(own) != 2 or len(columns) != 2 or info.row_count is None or any(
+                c.name not in columns and mg._base_type(c.type_name) not in settings.time_types for c in info.columns):  # noqa: SLF001
+            continue
+        for link in own:
+            column = next(c for c in info.columns if c.name == link.child_column)
+            if column.distinct_count == info.row_count:
+                out.append(mg.Link(link.parent_table, link.parent_column, plan, link.child_column, accepted=True, coverage=True,
+                                   evidenced=True, parent_key_origin="measured",
+                                   rel_id=km.sha256_hex(f"link-table:{plan}.{link.child_column}")))
+    return out
+
+
+def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
+    """The links one click may confirm: those nothing speaks against, and every declared one whose values all have a parent."""
+    return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))
+
+
+def accept_recommended(store: Any, build: Any, *, by: str) -> int:
+    """The link half of "use the recommended choices": the links, then the usual way wherever one declared way is the shortest.
+    `build()`: the answer model as it is now. Returns how many links were confirmed."""
+    from autorag.engine import knowledge_build as kb  # late import: the build module imports this one
+
+    links = [Confirmation(Q_LINK, s.subject, ACCEPT, by=by) for s in recommended_links(build().link_states)]
+    if links:
+        kb.save_confirmations(store, links)
+    ways = [Confirmation(Q_WAY, subject, key, by=by) for subject, key in mg.recommended_ways(build().model)]
+    if ways:
+        kb.save_confirmations(store, ways)
+    return len(links)
 
 
 def _share(item: km.KnowledgeItem, edge: JoinEdge | None) -> float | None:

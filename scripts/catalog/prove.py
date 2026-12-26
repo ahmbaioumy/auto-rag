@@ -27,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 DATA = w.ROOT / "catalog-data"
 OUT = w.ROOT / "catalog-output"
 BLOCK = 1 << 20
+MODES = ("recommended", "cards", "admin_confirmed")
 TOLERANCE = 0.005
 AGENT = {"User-Agent": "measurement-program"}
 
@@ -70,7 +71,8 @@ def database(name: str) -> Path:
 
 def request(plan: dict) -> dict:
     return {"operation": plan["o"], "column": plan["c"], "filters": [{"column": c, "value": str(v)} for c, v in plan.get("w", [])],
-            "split": plan.get("s", []), "year": plan.get("y", 0), "month": plan.get("m", 0), "top": plan.get("t", 0)}
+            "split": plan.get("s", []), "year": plan.get("y", 0), "month": plan.get("m", 0), "top": plan.get("t", 0),
+            "per": plan.get("per", "")}
 
 
 def number(value) -> float | str:
@@ -128,8 +130,11 @@ def main(name: str) -> int:
     items = read("plans.yaml")[name]
     world, auth = w.start(db)
     report: dict = {"database": name, "made": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
-    for mode, everything in (("recommended", False), ("admin_confirmed", True)):
-        w.confirm(world, everything=everything)
+    for mode in MODES:  # the recommended choices; then the name cards; then every other figure one by one
+        if mode == "cards":
+            w.say_yes_to_name_cards(world)
+        else:
+            w.confirm(world, everything=mode == "admin_confirmed")
         engine = world.engine(auth)
         report[mode] = [shown(mode, run(engine, db, item)) for item in items if "plan" in item]
     catalogue = engine.catalogue_now()
@@ -145,7 +150,7 @@ def main(name: str) -> int:
     OUT.mkdir(exist_ok=True)
     (OUT / f"{name}.json").write_text(json.dumps(report, indent=1, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
     bad = 0
-    for mode in ("recommended", "admin_confirmed"):
+    for mode in MODES:
         counts = {k: sum(r["outcome"] == k for r in report[mode]) for k in ("right", "refused", "WRONG", "error")}
         counts["questions_right"] = sum(r["outcome"] == "right" and r["q"] is not None for r in report[mode])
         print(name, mode, counts)
