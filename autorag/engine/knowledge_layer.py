@@ -304,7 +304,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
     settings = gm.Settings.read(config_service)
     tables = {am.physical_name(snapshot.dialect, t.schema_name, t.name): t for t in snapshot.tables}
     columns = {(plan, c.name): c for plan, t in tables.items() for c in t.columns}
-    measure = {d.subject: d for d in decisions if getattr(d, "kind", "") == gm.Q_MEASURE and d.choice not in ("", gm.WITHDRAWN)}
+    measure = {d.subject: d for d in decisions if getattr(d, "kind", "") == gm.Q_MEASURE and d.choice not in ("", gm.WITHDRAWN, gm.WAITS)}
     named = {d.subject: d for d in decisions if getattr(d, "kind", "") == am.Q_NAME and "|" in d.subject}
     said_text = {(d.kind, d.subject): str(d.name).strip() for d in decisions
                  if getattr(d, "kind", "") in (Q_MEANING, Q_ROW) and str(d.name).strip()}
@@ -346,7 +346,18 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                 return clean(content["meaning"]), content.get("origin", AI)
         return fallback, CODE
 
+    from autorag.engine import layer_changes as lc  # late import: it imports the answer model
+
+    changes = lc.of(items)
+    stale = {s[1]: c["on"] for c in changes.values() for s in c.get("stale") or () if s[0] == gm.Q_MEASURE}
+    waits = {place: c for place, c in changes.items() if c.get("open")}
+
     def finish(entry: Any, **fields: Any) -> Any:
+        places = [f"{entry.table}.{entry.column}"] if entry.kind == gm.COLUMN else [f"{entry.table}.{c}" for c, _ in entry.parts]
+        on = next((waits[p]["on"] for p in places if p in waits), stale.get(entry.id, ""))
+        if on and entry.kind in (gm.COLUMN, gm.PRODUCT) and entry.role != gm.R_PERSONAL:
+            why = next((waits[p]["why"] for p in places if p in waits), lc.DATE)
+            fields.update(changed=on, state=DOUBTFUL, evidence=say("LAYER-EV-CHANGED-" + why.upper(), date=on))
         return dataclasses.replace(entry, version=version, **fields)
 
     def column(entry: Any) -> Any:

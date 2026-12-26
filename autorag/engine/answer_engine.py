@@ -855,7 +855,7 @@ class AnswerEngine:
     def _refusal(self, refused: cg.Refused, principal_id: str) -> Answer:
         fields = dict(refused.fields)
         if "reason" in fields:
-            fields["reason"] = get_message(fields["reason"])
+            fields["reason"] = get_message(fields["reason"], date=fields.get("date", ""))
         out = Answer(ar.REFUSAL, message_id=refused.message_id,
                      message=get_message(refused.message_id, **{k: self._clean(v) for k, v in fields.items()}))
         self._record(principal_id, out, _Call())

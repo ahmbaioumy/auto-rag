@@ -43,6 +43,7 @@ _NEVER_SUM = frozenset({gm.R_PRICE, gm.R_SCORE, gm.R_ID})
 BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REFUSE-OPERATION"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
+CHANGED = "CAT-REFUSE-CHANGED"  # {date}: the column behind it changed; the admin confirms again
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
 TWO_WAYS = "CAT-REFUSE-TWO-WAYS"  # {table_a} {table_b}: several ways in use; the admin chooses the usual one
 WHICH_DATE = "CAT-REFUSE-WHICH-DATE"  # {name}
@@ -304,6 +305,9 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
 
     if plan.operation == gm.OP_LAST and _several_dates(catalogue, entry.table):
         raise Refused(WHICH_DATE, name=entry.name)  # several dates, none chosen: "last" by which one is the admin's choice
+    wanted = gm.OP_SUM if plan.per or plan.operation == gm.SHARE else plan.operation
+    if entry.changed and entry.kind != gm.TABLE and not ready.get(wanted):  # run-layer L6: the true reason
+        raise Refused(OPERATION, operation=said, name=entry.name, reason=CHANGED, date=entry.changed)
 
     if plan.per:  # the first step adds up, so the column must be one that may be added up
         if not ready.get(gm.OP_SUM):

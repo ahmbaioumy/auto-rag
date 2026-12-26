@@ -323,8 +323,11 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     """`classes`: (schema, table, column) -> tag; a missing column is "unchecked". `proof`: the measured binding proof of the same
     data (binding_proof.prove_bindings, rule 7c); `rule_shares` (rule id -> measured share) is the older, name-exact form of it.
     `evidence`: the join evidence of the same scan, only to show the admin why a link is unproven."""
+    from autorag.engine import layer_changes as lc  # late import: it imports this module
+
     settings = _Settings.read(config_service)
     names, usable = usable_columns(snapshot, classes, hidden_names)
+    confirmations = lc.hold(confirmations, items)  # run-layer L6: what a change made stale is not used until confirmed again
     confirmations = gm.expand_names(confirmations, names, gm.Settings.read(config_service))
     chosen = {(c.kind, c.subject): c for c in confirmations}
     admin_items: list[AdminRecord] = list(proof.doubts) if proof is not None else []  # one question per doubt, with its measured shares
