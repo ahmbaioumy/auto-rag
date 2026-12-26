@@ -949,6 +949,18 @@ answer:
   # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
   # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
   question_plan_ai: "plan"
+  # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
+  # server keeps what it has read; lists are read in advance after the start and after every Build. Default on. Range: on | off.
+  read_stable_beginning: "on"
+  # Topic: answers. Plain name: "Different lists read in advance". People with the same rights share one. Default 3, range 0-8.
+  stable_beginning_people: 3
+  # Topic: answers. Plain name: "Places of the model server that keep a list". Default 4 (what the server has), range 0-4;
+  # 0 = the server chooses, and one reading may then write over another.
+  stable_beginning_slots: 4
+  # Topic: answers. Plain name: "How often to look for a new list to read (seconds)". Default 15, range 5-600.
+  stable_beginning_check_seconds: 15
+  # Topic: answers. Plain name: "Longest time to read one list in advance (seconds)". Default 300, range 10-900.
+  stable_beginning_warm_seconds: 300
   # Topic: answers. Plain name: "Read unknown words of a question". When the question has a word that names nothing, spelling
   # is repaired by the app and the AI is asked which table or figure the word stands for; always confirmed by a click.
   # Default on. Range: on | off.
