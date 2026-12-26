@@ -1,0 +1,138 @@
+# English language data for the answer path (kit step 2). ONE file, versioned; the engine reads it only through
+# autorag/engine/language.py. Every word is written in quotes (a bare on / no / yes would be read as a truth value).
+# Edit only through a kit step. Admins add their own words as synonyms in the pack glossary, never here.
+# A missing or malformed file stops the app at start with a clear message; there is no built-in fallback list.
+version: 1
+
+# Words that ask for the newest data (the answer cache is bypassed).
+latest_words: ["latest", "current", "currently", "now", "newest", "live", "today", "most recent", "up to date",
+  "at the moment", "so far", "latest day", "newest day", "most recent day"]
+# Words that ask for everything until now. Without a period in the question they get no number (not the newest day alone).
+running_total_words: ["so far", "up to date"]
+# A grouping word followed by a word asks for a breakdown, which G4 does not build.
+grouping_words: ["by", "per", "each"]
+# Words after a grouping word that make it NOT a breakdown ("per cent" is a percentage).
+grouping_exceptions: ["cent"]
+# Grammar and question words that carry no filter or meaning of their own. In a measure question every word must be a name the
+# engine knows, a period, a listed value or one of these, else the question is refused. NEVER add a word that changes the meaning
+# (not, except, without, only, over, under, more, than, top, last, compared ...): it would be read past and a number for another
+# scope could be given.
+filler_words: ["a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "from", "with", "is", "are",
+  "was", "were", "be", "been", "do", "does", "did", "what", "which", "who", "how", "when", "where",
+  "why", "many", "much", "show", "give", "list", "tell", "me", "us", "my", "our", "we",
+  "you", "it", "its", "this", "that", "these", "those", "there", "has", "have", "had", "can", "could",
+  "will", "would", "please", "all", "any", "across", "during", "between", "period"]
+# Punctuation that carries no meaning in a measure question: sentence marks, straight and curly quotes, round brackets. An
+# apostrophe inside a listed name stays part of that name. Any other sign left over ("%", "/", ":", "-", "=") is refused.
+filler_signs: ["?", ",", ".", "!", "\"", "“", "”", "'", "‘", "’", "(", ")"]
+# The only forms in which two dates are one range: the opening word before the first date, one of its closing words between the
+# two ("between X and Y", "from X to Y"). Two dates in any other form, or an opening or closing word right before a single date,
+# month or year (the other half missing), are refused.
+range_words:
+  between: ["and"]
+  from: ["to"]
+# Question grammar used by the answer router: asking a second metric "for <metric>" is ambiguous.
+measure_reference_words: ["for"]
+# These words route definition questions to text retrieval, never to a numeric measure plan.
+definition_words: ["definition", "define", "meaning", "means"]
+meaning_question_words:
+  "what does": ["mean"]
+# Words about documents; explained in text and mixed questions.
+document_words: ["guide", "definition", "document", "quote", "policy", "evidence", "approved", "retrieved", "exact",
+  "identifier", "text", "say", "says"]
+# Written after a number they change its size, so a verified number may not carry them.
+magnitude_words: ["k", "m", "mn", "bn", "grand", "hundred", "thousand", "million", "billion"]
+
+# Calendar words. The position of a month is its number.
+months: ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+  "november", "december"]
+# Month words that are also ordinary words: read as a month only when written with a capital letter ("May").
+months_capitalised_only: ["may"]
+# Short month names that make a stated period the engine cannot check.
+month_abbreviations: ["jan", "feb", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"]
+day_ordinal_suffixes: ["st", "nd", "rd", "th"]
+quarter_words:
+  "1": ["q1", "first quarter", "1st quarter"]
+  "2": ["q2", "second quarter", "2nd quarter"]
+  "3": ["q3", "third quarter", "3rd quarter"]
+  "4": ["q4", "fourth quarter", "4th quarter"]
+weekdays: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+# Relative periods: stating one is refused (the engine can only check dates). Also covers the notation q1 to q4 in
+# code.
+relative_words: ["today", "yesterday", "tomorrow", "tonight", "ytd", "mtd"]
+# With a relative unit, e.g. "last month".
+relative_prefixes: ["last", "this", "next", "previous", "past"]
+relative_units: ["week", "month", "quarter", "year", "day", "night"]
+
+# Units written beside a number. A unit word may only stand next to a value that has that unit.
+time_units:
+  milliseconds: ["ms"]
+  seconds: ["s", "sec", "secs", "second", "seconds"]
+  minutes: ["min", "mins", "minute", "minutes"]
+  hours: ["h", "hr", "hrs", "hour", "hours"]
+  days: ["day", "days"]
+  weeks: ["week", "weeks"]
+
+# Currency spellings per currency code. A spelling that is not a letter word (a symbol) may also stand right before a number.
+currencies:
+  usd: ["$", "usd", "dollar", "dollars"]
+  eur: ["€", "eur", "euros"]
+  gbp: ["£", "gbp", "pounds"]
+  aed: ["aed", "dirhams"]
+# Count words: a number beside one needs a count of that thing.
+count_nouns: ["ticket", "call", "contact", "agent", "case", "response", "row"]
+# Words that introduce a stated filter value ("for Tier1"), the article that may follow, the percent word, and the word that
+# joins the parts of a spelled number.
+qualifier_words: ["for", "in", "at"]
+# Words that claim the WHOLE population (audit 52). A number with a filter (one site, one team) never stands beside them.
+# Between two names these ask for either one; no such join is built, so the question is refused (never read as "and").
+alternative_words: ["or"]
+all_scope_words: ["overall", "total", "in total", "all sites", "across all sites", "company-wide", "companywide", "whole company",
+  "altogether"]
+why_question_words: ["why"]
+article_words: ["the", "a", "an"]
+percent_words: ["percent"]
+joiner_words: ["and"]
+# Question grammar the router reads: "set concurrency TO 3", "the definition OF / FOR the AHT".
+assignment_words: ["to"]
+describing_words: ["of", "for"]
+
+number_words:
+  # position = value (zero to nineteen); (position + 2) * 10 for the tens; the scales are the fixed pair hundred, thousand.
+  units: ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+    "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+  tens: ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+  scales: ["hundred", "thousand"]
+  # Number words with no single exact value: always refused.
+  ambiguous: ["hundreds", "thousands", "million", "millions", "billion", "billions", "trillion", "trillions",
+    "dozen", "dozens", "half", "quarter", "third", "double", "triple", "twice", "thrice", "couple", "pair",
+    "none", "nil", "single"]
+
+# Language check (a question must be English). Function words only, never business terms.
+english_words: ["the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "is", "are", "was", "were", "be", "do",
+  "does", "did", "what", "which", "who", "how", "when", "where", "why", "many", "much", "for", "from",
+  "by", "with", "per", "my", "our", "me", "we", "you", "it", "its", "this", "that", "these", "those",
+  "there", "has", "have", "had", "show", "give", "list", "count", "tell", "can", "will", "all", "any",
+  "most", "each"]
+# French, Spanish, German, Italian, Portuguese and Dutch function words, and common question words of those languages (measure,
+# time and request words) that are never English words, so a foreign question without any function word ("Ventas totales") is
+# still found. Never add a word that is also English (e.g. "canal", "dame", "media", "taxa", "tempo", "temps", "total").
+foreign_words: ["le", "la", "les", "des", "du", "de", "d", "l", "qu", "un", "une", "est", "sont", "avec", "pour",
+  "dans", "sur", "combien", "quel", "quelle", "quels", "quelles", "nous", "avons", "moi", "et", "au",
+  "aux", "ce", "cette", "el", "los", "las", "del", "es", "que", "por", "para", "con", "cuál", "cuánto",
+  "cuántos", "cuántas", "hubo", "y", "una", "der", "die", "das", "den", "ist", "wie", "viele", "gab",
+  "und", "ein", "eine", "mit", "im", "welche", "il", "gli", "che", "sono", "di", "quante", "quanti",
+  "abbiamo", "o", "os", "qual", "é", "em", "hoeveel", "waren", "er", "het", "een",
+  "moyen", "moyenne", "nombre", "appel", "appels", "taux", "durée", "ventes", "ouverts", "semaine", "hier", "traitement",
+  "qualité", "liste", "donnez", "montrez", "ventas", "totales", "promedio", "llamadas", "tasa", "tiempo", "nivel", "servicio",
+  "medio", "ayer", "equipo", "abandono", "atención", "muestra", "mostrar", "anrufe", "durchschnittliche", "durchschnitt",
+  "gesamt", "zeit", "gestern", "verkäufe", "zeigen", "chiamate", "vendite", "totale", "totali", "ieri", "chamadas", "vendas",
+  "médio", "ontem", "atendimento", "gesprekken", "verkoop", "gemiddeld", "gemiddelde", "totaal", "gisteren"]
+# Punctuation that only non-English questions use.
+foreign_marks: ["¿", "¡"]
+
+# How the refusal that names unknown words is shown (MSG-SEM-09).
+refusal_words:
+  max_shown: 5
+  max_length: 24
+  cut_mark: "..."
