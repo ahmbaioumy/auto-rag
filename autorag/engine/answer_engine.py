@@ -1050,6 +1050,8 @@ class AnswerEngine:
                 raise _Stop(self._nothing_found(route.kind, question, principal_id))
         if builds and (stale := self._stale(handoff)) is not None:  # before any probe reads the data of a stale source
             raise _Stop(Answer(route.kind, message_id=stale))
+        if builds and plan is not None and getattr(self._tls, "trial", False):  # run-ask-plan: rights, links and the
+            raise _Stop(Answer(route.kind))  # formula passed; no data is read for a reading that is only offered
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
             raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
         if builds and period is None and language.load().asks_for_latest(question):

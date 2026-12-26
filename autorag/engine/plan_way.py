@@ -267,10 +267,12 @@ class PlanWay:
             ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
 
     def _computes(self, form: Mapping[str, Any], principal_id: str) -> bool:
-        """The guarded calculation, tried without showing, keeping or recording anything: only its yes or no leaves here."""
+        """The guarded path up to the query (rights, links, formula), tried with nothing read, shown or recorded."""
         e = self.engine
         e._tls.trial = True  # noqa: SLF001
-        try:
+        try:  # a split by year or month reads the data for its days: the rest of the reading is what is tried
+            form = {**form, "split": [s for s in form["split"] if s not in (cg.YEAR, cg.MONTH)]}
+            form["top"] = form["top"] if form["split"] else 0
             return e.calculate(form, principal_id).answer.message_id is None
         finally:
             e._tls.trial = False  # noqa: SLF001
