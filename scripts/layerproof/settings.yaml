@@ -1,0 +1,15 @@
+# Layer proof: where the outside databases come from and how long the runner waits.
+# Licence: CC BY-SA 4.0 (bird-bench.github.io, news of 27 April 2024). Loaded on the runner only, never stored in the repository.
+source:
+  address: https://bird-bench.oss-cn-beijing.aliyuncs.com/dev.zip
+  # places in the name-ordered list of the databases that have description files (no names here)
+  chosen: [0, 2, 3, 5, 6, 7, 9, 10]
+download:
+  download_timeout_seconds: 600
+  download_chunk_bytes: 1048576
+  download_attempts: 5
+  download_retry_wait_seconds: 30
+app:
+  build_timeout_seconds: 5400
+  http_get_timeout_seconds: 900
+  http_post_timeout_seconds: 900
