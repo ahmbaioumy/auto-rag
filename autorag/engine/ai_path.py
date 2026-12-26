@@ -195,6 +195,8 @@ class AiRunner:
         self._places: collections.OrderedDict[str, int] = collections.OrderedDict()  # beginning read ahead -> server slot
         self._closing = False  # the app is closing: nothing more is read in advance
         self._warm: CancelToken | None = None  # the advance reading of a list, stopped by the first real question
+        self._warm_ticket: object | None = None
+        self.before_learning: Callable[[], None] | None = None  # set by the app: a list still to be read in advance goes first
 
     # ---- state ----------------------------------------------------------------------------------------------------------
 
@@ -376,11 +378,14 @@ class AiRunner:
     def idle(self) -> bool:
         """Nobody is waiting for the model."""
         with self._turn:
-            return not self._line
+            return all(ticket is self._warm_ticket for ticket in self._line)  # an advance reading is nobody waiting
 
     def learn_form(self, text: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool, seconds: float,
                    max_tokens: int) -> dict[str, Any] | None:
-        """run-layer L3: one call of the background learning, in the same line; also while the AI answers no questions."""
+        """run-layer L3: one call of the background learning, in the same line; also while the AI answers no questions.
+        The learning gives way: what the next question starts with is read first."""
+        if self.before_learning is not None:
+            self.before_learning()
         return self.plan_form(text, "", system_prompt=system_prompt, schema=schema, think=think, seconds=seconds,
                               max_tokens=max_tokens, schema_name="table_words", answering=False)
 
@@ -416,7 +421,7 @@ class AiRunner:
             reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
                                          schema_name=schema_name, schema=schema, deadline=time.monotonic() + seconds,
                                          cancel=token, call_timeout_sec=seconds, max_tokens=max_tokens, trace=trace,
-                                         **self._place(system_prompt),
+                                         **(self._place(system_prompt) if answering else self._spare_place()),
                                          retry_limit=int(self._service.engine_setting("answer", "question_plan_retries")),
                                          template_args={"enable_thinking": think})
             return None if token.is_cancelled() else reply["parsed"]
@@ -452,6 +457,12 @@ class AiRunner:
             self._places.move_to_end(mark)
             return {"id_slot": self._places[mark]}
 
+    def _spare_place(self) -> dict[str, int]:
+        """The last server slot while no list is kept in it."""
+        slots = int(self._service.engine_setting("answer", "stable_beginning_slots"))
+        with self._turn:
+            return {"id_slot": slots - 1} if self._places and len(self._places) < slots else {}
+
     def _stop_warm(self) -> None:
         """Called with the line held: a question never waits for an advance reading."""
         if self._warm is not None:
@@ -482,7 +493,7 @@ class AiRunner:
             if self._line or self._closing:
                 return False
             self._line.append(ticket)
-            self._warm = token
+            self._warm, self._warm_ticket = token, ticket
         began, trace = time.monotonic(), []
         try:
             adapter.complete_json(".", set(), system_prompt=system_prompt, schema_name="warm",
@@ -502,7 +513,7 @@ class AiRunner:
                          " ".join(f"{k}={v}" for k, v in sorted(times.items()) if isinstance(v, (int, float))))
             with self._turn:
                 self._line.remove(ticket)
-                self._warm = None
+                self._warm = self._warm_ticket = None
                 self._turn.notify_all()
 
     def _stopped_why(self, token: CancelToken) -> str:

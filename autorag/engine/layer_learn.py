@@ -459,7 +459,16 @@ class Learner:
                 for item in items if going else ():
                     if not self._figures(knowledge, checks, item, pending, shared):
                         break
+            if not self._ai.idle() and self._ready() is not None and self._unfinished(items, learned, pending) \
+                    and sum(bool(v.get("items")) for v in pending.values()) < int(self._setting("publish_tables")):
+                return 0  # a question came: a few words would change the list every time; kept for a whole batch
             return self._publish(knowledge, checks, pending, shared)
+
+    def _unfinished(self, items: Sequence[Mapping[str, Any]], learned: Mapping[str, str],
+                    pending: Mapping[str, Any]) -> bool:
+        """A table still to ask or a figure still to choose."""
+        return any(v.get("figures") for v in pending.values()) or any(
+            i["mark"] not in self._failed and i["table"] not in pending and learned.get(i["id"]) != i["mark"] for i in items)
 
     def _call(self, text: str, system: str, schema: Mapping[str, Any], tokens: int) -> tuple[bool, Any]:
         """One call. (False, None): stop this round (no model, closing, or people are waiting for it)."""

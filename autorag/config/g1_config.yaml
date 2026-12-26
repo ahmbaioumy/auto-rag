@@ -1937,6 +1937,9 @@ value_store:
 layer_learn:
   check_seconds: 30      # how often the app looks for a table that is not learned yet
   think: false           # the model's thinking while it learns
+  # Plain name: "Tables learned before their words are shown, while people ask". Each showing makes the model read the list
+  # of tables again. Default 8, recommended 8, range 1-200; all the rest is shown when the learning ends.
+  publish_tables: 8
   seconds: 900           # longest time for one table
   tokens_base: 600
   tokens_per_column: 110

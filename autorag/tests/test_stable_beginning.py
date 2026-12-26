@@ -141,6 +141,46 @@ class StableBeginning(unittest.TestCase):
         self.assertEqual([text for _, text in self.ai.systems][:1], ahead)
 
 
+class TheLearningGivesWay(unittest.TestCase):
+    """In the started app the background learning calls the model back to back; the lists are read all the same."""
+
+    def test_the_lists_are_read_before_the_learning_goes_on(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.settings["stable_beginning_check_seconds"] = 60  # the loop never gets there
+        self.ai.server_starts, self.ai.forget_read = lambda: 1, lambda: None  # type: ignore[attr-defined]
+        self.ai.close_reading = lambda: None  # type: ignore[attr-defined]
+        answers = app_main.Answers(self.world.engine(self.auth), None, None, max_records=10)
+        answers.attach_ai(self.ai)
+        answers.model_state = lambda: ("ready", "m", True)  # type: ignore[method-assign]
+        stop = app_main.start_advance_reading(answers, self.auth, SimpleNamespace(active_generation=lambda: 1), self.world.svc)
+        self.addCleanup(stop)
+        self.ai.before_learning()  # type: ignore[attr-defined]
+        self.assertEqual(len(self.ai.warmed), 3)
+        self.ai.before_learning()  # type: ignore[attr-defined]
+        self.assertEqual(len(self.ai.warmed), 3)
+
+    def test_an_advance_reading_is_nobody_waiting_and_the_learning_keeps_out_of_its_slot(self) -> None:
+        world, _auth = trm._ready(self)  # noqa: SLF001
+        seen: list[tuple[str, Any]] = []
+        idle: list[bool] = []
+
+        class Model:
+            def complete_json(self, question: str, keys: set[str], **more: Any) -> dict[str, Any]:
+                if more["schema_name"] == "warm":
+                    idle.append(runner.idle())
+                seen.append((more["schema_name"], more.get("id_slot")))
+                return {"parsed": {}}
+
+        adapter = Model()
+        runner = AiRunner(SimpleNamespace(get_adapter=lambda: adapter), world.svc)
+        runner.enabled = lambda: True  # type: ignore[method-assign]
+        order: list[int] = []
+        runner.before_learning = lambda: order.append(len(seen))
+        self.assertTrue(runner.warm("list", 30))
+        runner.learn_form("table", system_prompt="learn", schema={"required": []}, think=False, seconds=5, max_tokens=8)
+        self.assertEqual((idle, order, seen), ([True], [1], [("warm", 0), ("table_words", 3)]))
+
+
 class AQuestionNeverWaits(unittest.TestCase):
     def test_a_question_stops_the_advance_reading(self) -> None:
         world, _auth = trm._ready(self)  # noqa: SLF001
