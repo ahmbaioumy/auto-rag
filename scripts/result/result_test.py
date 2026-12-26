@@ -1018,12 +1018,14 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
                 for place in range(1, min(len(offered), 3)):
                     if verdict in right:
                         break
-                    again = _chat(client, question, settings, {}, place)
+                    second: dict[str, Any] = {}
+                    again = _chat(client, question, settings, second, place)
                     other = [grade(question, again[0], own_rows) for own_rows in own_alternatives]
                     better = next((item for item in other if item["verdict"] in right), None)
                     if better:
                         verdict, picked = better["verdict"], place + 1
                         reply, _, answer, seconds, message_id = again
+                        trail = {**trail, **second}
                 print(f"CHOICE q={number} asked_back={asked_back} offered={len(offered)} right_choice={picked} "
                       f"first={first_verdict} best={verdict}", flush=True)
                 records.append(public_record(number, question, verdict, seconds, answer, asked_back=asked_back,
@@ -1031,7 +1033,7 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
                 private_rows.append({"question_number": number, "question": question["question"],
                                      "class": verdict, "shown_answer": answer, "shown_card": reply.get("card", ""),
                                      "message_id": message_id, "seconds": seconds, **trail, "own_sql": question["sql"],
-                                     "own_values": own_alternatives})
+                                     "own_values": own_alternatives, "judged": judged})
                 if number == 1:
                     latest = urllib.parse.urlsplit(client.last_url)
                     latest_path = latest.path + ("?" + latest.query if latest.query else "")
