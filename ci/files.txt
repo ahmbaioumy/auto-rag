@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-ownwords-one (from one-diag-target 02bfabdf9316865787dffbbf5d9fc33aea811784)
+ALL

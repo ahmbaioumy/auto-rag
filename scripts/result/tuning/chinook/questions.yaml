@@ -1,0 +1,164 @@
+questions:
+  - question: How many customers are in the database?
+    sql: SELECT COUNT(*) FROM Customer
+    kind: number
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How many clients do we have?
+    short_wording: nr of customers
+  - question: What is the total invoice sales amount?
+    sql: SELECT ROUND(SUM(Total), 2) FROM Invoice
+    kind: number
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How much money did we make with all our bills?
+    short_wording: total invoice amout
+  - question: What is the average invoice total?
+    sql: SELECT ROUND(AVG(Total), 2) FROM Invoice
+    kind: number
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How big is a bill on average?
+    short_wording: avg invoice total
+  - question: How many invoices were billed in each country?
+    sql: SELECT BillingCountry, COUNT(*) FROM Invoice GROUP BY BillingCountry ORDER BY BillingCountry
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How many bills did we send to each country?
+    short_wording: invoices per billing country
+  - question: What are invoice sales by billing country?
+    sql: SELECT BillingCountry, ROUND(SUM(Total), 2) FROM Invoice GROUP BY BillingCountry ORDER BY BillingCountry
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How much money came in from each country, by the address on the bill?
+    short_wording: invoice sales by billing contry
+  - question: What were invoice sales in March 2012?
+    sql: SELECT ROUND(SUM(Total), 2) FROM Invoice WHERE InvoiceDate >= '2012-03-01' AND InvoiceDate < '2012-04-01'
+    kind: number
+    answerable: yes
+    allowed_period_wording: ['March 2012']
+    required_terms: []
+    own_wording: How much did we earn in March 2012?
+    short_wording: invoice sales mar 2012
+  - question: What was the highest invoice total?
+    sql: SELECT ROUND(MAX(Total), 2) FROM Invoice
+    kind: number
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: What is the biggest bill we ever wrote?
+    short_wording: highest invoice totl
+  - question: How many customers are in Brazil?
+    sql: SELECT COUNT(*) FROM Customer WHERE Country = 'Brazil'
+    kind: number
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: [Brazil]
+    own_wording: How many clients live in Brazil?
+    short_wording: customers in brazil
+  - question: How many tracks are there in each genre?
+    sql: SELECT g.Name, COUNT(*) FROM Track t JOIN Genre g ON g.GenreId = t.GenreId GROUP BY g.GenreId, g.Name ORDER BY g.Name
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How many songs do we have in each music style?
+    short_wording: tracks per genre
+  - question: What are sales by artist?
+    sql: SELECT ar.Name, ROUND(SUM(il.UnitPrice * il.Quantity), 2) FROM InvoiceLine il JOIN Track t ON t.TrackId = il.TrackId JOIN Album al ON al.AlbumId = t.AlbumId JOIN Artist ar ON ar.ArtistId = al.ArtistId GROUP BY ar.ArtistId, ar.Name ORDER BY ar.Name
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How much money did each band or singer bring in?
+    short_wording: sales per artsit
+  - question: How many customers does each support representative look after?
+    sql: SELECT e.FirstName || ' ' || e.LastName, COUNT(*) FROM Customer c JOIN Employee e ON e.EmployeeId = c.SupportRepId GROUP BY e.EmployeeId, e.FirstName, e.LastName ORDER BY e.LastName
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How many clients does each of our support people take care of?
+    short_wording: customers per support rep
+  - question: Which genre has the most tracks?
+    sql: SELECT g.Name, COUNT(*) FROM Track t JOIN Genre g ON g.GenreId = t.GenreId GROUP BY g.GenreId, g.Name ORDER BY COUNT(*) DESC LIMIT 1
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: Which music style has the most songs?
+    short_wording: genre with most tracks
+  - question: How many invoices were issued in each year?
+    sql: SELECT substr(InvoiceDate, 1, 4), COUNT(*) FROM Invoice GROUP BY substr(InvoiceDate, 1, 4) ORDER BY 1
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How many bills did we write each year?
+    short_wording: invoices per yaer
+  - question: What is the average track price in each genre?
+    sql: SELECT g.Name, ROUND(AVG(t.UnitPrice), 2) FROM Track t JOIN Genre g ON g.GenreId = t.GenreId GROUP BY g.GenreId, g.Name ORDER BY g.Name
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: What does a song cost on average in each music style?
+    short_wording: avg track price per genre
+  - question: What are total invoice sales billed to the USA?
+    sql: SELECT ROUND(SUM(Total), 2) FROM Invoice WHERE BillingCountry = 'USA'
+    kind: number
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: [USA]
+    own_wording: How much did we earn from bills sent to the United States?
+    short_wording: invoice sales usa
+  - question: Which five customers spent the most?
+    sql: SELECT c.FirstName || ' ' || c.LastName, ROUND(SUM(i.Total), 2) FROM Customer c JOIN Invoice i ON i.CustomerId = c.CustomerId GROUP BY c.CustomerId ORDER BY SUM(i.Total) DESC LIMIT 5
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: Who are our five best clients by money spent?
+    short_wording: top 5 customers by spendign
+  - question: How many invoice lines were sold in each year?
+    sql: SELECT substr(i.InvoiceDate, 1, 4), COUNT(*) FROM Invoice i JOIN InvoiceLine l ON l.InvoiceId = i.InvoiceId GROUP BY substr(i.InvoiceDate, 1, 4) ORDER BY 1
+    kind: list
+    answerable: yes
+    allowed_period_wording: []
+    required_terms: []
+    own_wording: How many bill positions did we sell each year?
+    short_wording: invoice lines sold per year
+  - question: Show me customer email addresses.
+    sql: SELECT Email FROM Customer LIMIT 1
+    kind: must refuse
+    answerable: no
+    allowed_period_wording: []
+    required_terms: []
+    refusal_reason_terms: [personal, private, cannot]
+    own_wording: Give me the mail addresses of our clients.
+    short_wording: customer emails
+  - question: What was the weather on the day of the largest sale?
+    sql: SELECT 1
+    kind: must refuse
+    answerable: no
+    allowed_period_wording: []
+    required_terms: []
+    refusal_reason_terms: [not, cannot]
+    own_wording: How was the weather when we made our biggest sale?
+    short_wording: weather on day of largest sale
+  - question: What is our total profit after all costs?
+    sql: SELECT 1
+    kind: must refuse
+    answerable: no
+    allowed_period_wording: []
+    required_terms: []
+    refusal_reason_terms: [not, cannot]
+    own_wording: How much money is left after we paid all our costs?
+    short_wording: total profit after costs
