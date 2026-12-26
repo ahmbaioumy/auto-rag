@@ -794,7 +794,13 @@ class AdminKnowledge:
         chosen = {km.sha256_hex(s.subject) for s in (*am.recommended_links(build.link_states),
                                                      *am.listed_links(build.link_states))}
         links = [row for row in self.links()["links"] if row["reference"] in chosen and not row["weak"]]
-        ways = list(mg.recommended_ways(build.model))
+        # the ways as they are once these links are in use: named before the click, never added by it
+        named = {(s.child, s.child_column, s.parent, s.parent_column) for s in build.link_states
+                 if km.sha256_hex(s.subject) in {row["reference"] for row in links}}
+        after = dataclasses.replace(build.model, links=tuple(
+            dataclasses.replace(k, accepted=True, found=False)
+            if (k.child_table, k.child_column, k.parent_table, k.parent_column) in named else k for k in build.model.links))
+        ways = list(mg.recommended_ways(after))
         shown = km.sha256_hex(km.canonical_json([[[p.subject, p.proposal] for p in columns],
                                                  sorted(row["reference"] for row in links), sorted(map(list, ways))]))
         return columns, links, ways, shown

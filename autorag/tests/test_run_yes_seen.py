@@ -62,6 +62,13 @@ class Links(unittest.TestCase):
             ready.admin.accept_all(str(ready.data()["generation"]), named["shown"], by="ada")
             self.assertEqual({r["reference"]: r["state"] for r in ready.data()["links"]}, before)
 
+    def test_one_press_leaves_no_way_behind_that_the_links_bring(self) -> None:
+        ready = tl._Ready(self)  # noqa: SLF001 - two declared ways from orders to lands
+        named = ready.admin.recommendation()
+        self.assertTrue(named["ways"])
+        self.assertIsInstance(ready.admin.accept_all(str(ready.data()["generation"]), named["shown"], by="ada"), int)
+        self.assertEqual(ready.admin.recommendation()["ways"], [])
+
     def test_a_list_other_than_the_one_shown_stores_nothing(self) -> None:
         ready = self._ready()
         generation = str(ready.data()["generation"])
