@@ -53,7 +53,7 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.engine.value_kind import is_amount
 
 MSG_NOTHING_FOUND = "MSG-SEM-31"
-MSG_NO_RIGHT = "MSG-ACL-01"  # the question needs data this person has no right to: said so, naming nothing
+_MSG_ACL_DENIED = "MSG-ACL-01"  # the question needs data this person has no right to: said so, naming nothing
 MSG_MEASURE_SUGGESTIONS = "MSG-SEM-30"
 MSG_TODAY_EMPTY = "MSG-SEM-29"  # no data today; the note beside it names the latest day
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
@@ -652,7 +652,7 @@ class AnswerEngine:
                 # n12 F1: a refusal with notes from the data keeps EVERY checked path (tables and columns), so a right
                 # taken away later hides it on every display (history and reload included)
                 out = replace(out, resources=tuple(dict.fromkeys([*out.resources, *call.resources, *call.checked])))
-            elif not out.resources and call.resources and out.message_id not in (MSG_NOTHING_FOUND, MSG_NO_RIGHT):  # B1: otherwise a refusal carries them
+            elif not out.resources and call.resources and out.message_id not in (MSG_NOTHING_FOUND, _MSG_ACL_DENIED):  # B1: otherwise a refusal carries them
                 out = replace(out, resources=call.resources)
         return self._hidden_now_pass(self._worded(self._latest_guard(question, out))), call
 
@@ -1447,6 +1447,8 @@ class AnswerEngine:
                 continue
             resources += mb.dependency_paths(found, cat.model, cat.source_id)
         allowed = not resources or self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed
+        if not allowed and self._service.engine_setting("answer", "missing_right_reason"):
+            raise _Stop(Answer(route.kind, message_id=_MSG_ACL_DENIED))  # the true reason, naming nothing
         if unplannable or not allowed:
             raise _Stop(self._nothing_found(route.kind, question, principal_id))
         if call is not None:
@@ -2022,7 +2024,7 @@ class AnswerEngine:
             tables = set(self._dependencies(spec, filters, route.kind, group_by=call.group_by))
             if tables and not self._gate.check(principal_id, self._table_paths(tables)).allowed:
                 if self._service.engine_setting("answer", "missing_right_reason"):
-                    raise _Stop(Answer(route.kind, message_id=MSG_NO_RIGHT))
+                    raise _Stop(Answer(route.kind, message_id=_MSG_ACL_DENIED))
                 raise _Stop(self._nothing_found(route.kind, question, principal_id))
             referenced |= tables
         for spec in specs:  # after the rights check: only a user who may read the measure learns why it is not answered

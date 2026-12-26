@@ -156,7 +156,7 @@ class ForbiddenLikeNotExistingTests(unittest.TestCase):
             missing.engine._catalogue = dataclasses.replace(catalogue, metrics=tuple(m for m in catalogue.metrics if m.metric_id != "AHT"))
             answers = [self._shape(w.engine.answer(question, "eve")) for w in (forbidden, empty, missing)]
             self.assertEqual(answers[0], answers[1], question)  # whether rows exist is never told
-            self.assertEqual((answers[0][1], answers[2][1]), (ae.MSG_NO_RIGHT, ae.MSG_NOTHING_FOUND), question)
+            self.assertEqual((answers[0][1], answers[2][1]), (ae._MSG_ACL_DENIED, ae.MSG_NOTHING_FOUND), question)
             self.assertNotIn("AHT", answers[0][2], question)  # the missing right is said, no name with it
             self.assertEqual((forbidden.sql, empty.sql), ([], []), question)
             # setting off: the earlier ruling T7, forbidden reads like a figure that does not exist
