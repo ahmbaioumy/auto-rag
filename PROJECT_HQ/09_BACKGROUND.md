@@ -6,7 +6,7 @@ The Auto-RAG build kit (`auto_rag_v6_4_agent_kit`, handoff `OPUS-20261214-R1`) w
 
 ## What the Product Is (and Is Not Yet)
 
-- **Target product:** An offline (NO internet ever; admin-approved company LAN services allowed per `OWN-14`), domain-agnostic local connector (`127.0.0.1` only, NO LAN web hosting per `OWN-15`) bridging (1) existing company SQL Server databases and documents, (2) an independently versioned company knowledge layer with scheduled per-source refresh, and (3) interchangeable user-supplied local models on `127.0.0.1` (or optional approved LAN company model API over TLS), with a simple English UI.
+- **Target product:** An offline (NO internet ever; admin-approved company LAN services allowed per `OWN-14`), domain-agnostic local connector (`127.0.0.1` only, NO LAN web hosting per `OWN-15`) bridging (1) existing company SQL Server databases and documents, (2) an independently versioned company knowledge layer with scheduled per-source refresh, and (3) interchangeable local models on `127.0.0.1` (built-in runner as the default from the S1-N build on, `OWN-24`; the admin can switch to a user-supplied local program; today's code still defaults to the user-supplied server) (or optional approved LAN company model API over TLS), with a simple English UI.
 - **Current state:** **No product runtime code, UI, SQL Server integration, live model runner, or executing scheduler exists yet.** The workspace contains specifications, ADRs, configuration schemas, 3 WFM pack-local calculation plugins (`erlang_c`, `driver_decomposition`, `backlog_flow`), and synthetic SQLite/golden fixtures (`124` unit tests after `stamp-fix`).
 
 ## Main Known Gaps

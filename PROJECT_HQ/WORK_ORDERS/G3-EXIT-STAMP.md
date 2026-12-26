@@ -1,5 +1,8 @@
 # G3 EXIT STAMP — PASS (2026-12-22)
-Status: **G3 EXIT PASS - closes on the green CI, at the first attempt, of commit `wo-g3-waitfix-evidence-15-stamp`**.
+Status: **G3 CLOSED 2026-12-22.** CI run `51026100229` (job `g1-synthetic`, attempt 1, no rerun) was green on commit `769022d` (`wo-g3-waitfix-evidence-15-stamp`): `Ran 1105 tests ... OK (skipped=3)`, then pytest 7 passed, kit tests 124 OK, `KIT_CHECK_OK`.
+The 3 skipped CI tests (the CI log prints only the count `skipped=3`, not the names; names below are derived from the skip conditions in the test code for the CI unittest list and the CI environment, not read from the log): (1) `test_c3_company_api.TestC3Group2TruststoreWiring.test_standard_user_not_admin` (GitHub runners run as Administrator; the standard-user proof comes from this PC); (2) `test_live_sql_proof.TestLiveSqlProofAndIsolation.test_prove_g1_live_sql_not_configured_exits_zero_and_skips` (`AUTORAG_LIVE_SQL` not set on CI: no live SQL Server); (3) `test_g2_fixture_static.TestG2LiveReadOnly.test_autorag_ro_is_read_only_on_g2_db` (class needs `AUTORAG_LIVE_SQL=1`). `test_native_tools` (sqlcmd) would also skip if sqlcmd is missing on the runner; the log does not show which of these three-or-four applied. All are live-DB or standard-user checks that this PC covers (G1/G2/G3 evidence).
+(Original stamp text follows; the "closes on" wording below is now fulfilled.)
+Previous status line: G3 EXIT PASS - closes on the green CI, at the first attempt, of commit `wo-g3-waitfix-evidence-15-stamp`.
 The `2b0e2ac` stamp was not effective: CI `50957616683` failed (intermittent live-reader lock wait). G3 closes on the green CI, at the first attempt, of the new final commit. A green rerun does not count.
 Judge: Opus (PM), pre-approved by top PM on the conditions below. Plan + start stamp: WO-G3-KNOW-STAMP.md.
 Evidence commit: `wo-g3-waitfix-evidence-15-stamp` (this commit), on top of `9677e57` and `c5e288f` (both test-only). Code changes since `848899b`: only `autorag/tests/test_g3_store.py` (`b5caf36`, `9677e57`, `c5e288f`). CI of this commit is not known at stamp time. Earlier run `50948770317` for `0ea8a52` (`success`) and the failed run `50957616683` for `2b0e2ac` are history, not closing evidence (cancelled run `50921878454` is NOT evidence).
@@ -77,3 +80,11 @@ Diff `848899b..0ea8a52 --stat` (54 files changed, 4822 insertions(+), 18 deletio
  autorag/tests/test_g3_store.py                     |  23 +-
 ```
 Next: G5 merge after Astra result challenge; G4/G6/G9 in their worktrees.
+
+## Addendum 2026-12-22 (top PM rulings after the closing CI)
+- CI history: the rerun (attempt 2) of `50957616683` was CANCELLED and is "rerun, not used"; the first failure stays in the evidence (2 of the last 4 runs failed on the same cause). Closing evidence = run `51026100229`, attempt 1, on `769022d`.
+- Mutation M4 (mixed generations) was added; a surviving mutation means no push. Test file frozen at `c5e288f`. M4 and both named limits are in the evidence; the information-only pointer variant is accepted.
+- Named limits (also G9 S-B items): writer waits grow with readers (worst 10.3 s, tight loop, 8 readers); `recover()` lets a raw "database is locked" escape on timeout (G9: plain refusal message on commit-lock timeout); no writer-fairness guarantee (G9: bounded fair writer access at C+Q load).
+- BINDING G9 S-B1 tests-first: the step-5 hold (after commit) mixed-generation test comes before any `knowledge_store.py` change. S-B1 exit also runs the full G3 proof set with the held pin (G3 evidence untouched).
+- G3 lock-test follow-up (agy worker): `G3-EVIDENCE.md` hash table for `test_g3_store.py` + the lock diagnosis numbers; order inventory -> finalize -> verify -> final_scan last; no proof-part rerun unless a bound file changed; a non-Sonnet auditor (Neon/Hydrogen) confirms no engine file changed.
+- G3 proofs ran on the python staging as it was; G3 proofs are not reopened (staging `__pycache__` clean-up only after the G3 push, between test slots, list first).
