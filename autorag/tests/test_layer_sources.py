@@ -27,6 +27,7 @@ from autorag.engine import pdf_library as pl
 from autorag.engine.app_sources import propose_workbook
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.source_stores import SourceStores
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
 from autorag.tests.fixtures.g6 import builders
@@ -119,36 +120,39 @@ class ExcelSheetsTest(_Case):
         self.assertIn(_TITLE, page)
 
 
-class ReplacedDatabaseTest(unittest.TestCase):
-    def test_a_workbook_in_place_of_a_database_is_understood(self) -> None:
-        """Through the sources controller, as the admin clicks: the database's table ticks do not stay with the workbook."""
+class AddedWorkbookTest(unittest.TestCase):
+    def test_a_workbook_beside_a_database_is_understood(self) -> None:
+        """Through the sources controller, as the admin clicks: the workbook is added, each source has its own table ticks."""
         world = trm._World(self)  # noqa: SLF001
         (world.root / "settings.yaml").write_text("{}\n", encoding="utf-8")
         world.svc = ConfigService(user_config_path=world.root / "settings.yaml")
         egress = EgressGuard.from_config(world.svc.load(), config_service=world.svc, audit_db_path=world.root / "e.sqlite",
                                          last_block_path=world.root / "block.json")
-        sources = SourcesController(world.svc, store=world.store, audit=world.audit, egress=egress,
+        stores = SourceStores(world.store)
+        sources = SourcesController(world.svc, store=world.store, stores=stores, audit=world.audit, egress=egress,
                                     data_root=world.root / "appdata")
 
-        def tick_all_and_build() -> list[str]:
-            ident = sources.active_id()
+        def tick_all_and_build(ident: str) -> list[str]:
             names = [str(row["name"]) for row in sources.list_tables(ident)]
             sources.save_visible_choice(ident, names, names)  # the "tables" form of the sources page
             sources.start_build("admin")
             deadline = time.monotonic() + 300
             while sources.state().get("state") == "running" and time.monotonic() < deadline:
                 time.sleep(0.2)
-            found = up.collect(app_main.AdminKnowledge(world.store, ident, world.svc), "admin")
+            found = up.collect(app_main.AdminKnowledge(stores.for_source(ident), ident, world.svc), "admin")
             return sorted(e.table.split(".")[-1] for e in found["tables"])
 
         sources.test_and_save({"id": "", "name": "shop", "dialect": "sqlite", "database": str(world.db)})
-        self.assertEqual(tick_all_and_build(), ["customers", "orders", "payments", "stock"])
+        shop = sources.active_id()
+        self.assertEqual(tick_all_and_build(shop), ["customers", "orders", "payments", "stock"])
         proposal = sources.preview_excel_path("admin", str(_workbook(world.root / "orchard.xlsx")))
         data = {"pending_id": proposal["pending_id"]}
         for number, table in enumerate(proposal["tables"]):
             data.update({f"include_{number}": "1", f"table_name_{number}": table["name"]})
-        sources.confirm_excel("admin", data)
-        self.assertEqual(tick_all_and_build(), ["Harvests", "Plots"])
+        added = sources.confirm_excel("admin", data)
+        self.assertEqual(sources.active_id(), shop)  # added, not put in the database's place
+        self.assertEqual(tick_all_and_build(added["id"]), ["Harvests", "Plots"])
+        self.assertEqual(sorted(sources.selected_for(shop)), ["customers", "orders", "payments", "stock"])
 
 
 class ChatDocumentRightsTest(_Case):
