@@ -759,7 +759,7 @@ answer:
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
     # words that carry no part of a calculation
-    harmless: ["single", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
+    harmless: ["single", "place", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
       "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
