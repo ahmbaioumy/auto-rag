@@ -16,7 +16,7 @@ _NUMBER_FORMAT_LABELS = {
     "month_first": "UI-SOURCE-EXCEL-DATE-FORMAT-month_first",
 }
 
-
+from autorag.engine.pdf_library import update_notice
 
 def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str]) -> str:
     proposal = state.get("excel_preview")
@@ -314,6 +314,10 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
         lines.append(t("UI-SOURCE-PDF-INDEXED", count=len(indexed)))
         lines.extend(escape(name) for name in indexed)
     lines.extend(escape(str(warning)) for warning in state.get("pdf_warnings", ()))
+    lines.extend(t("UI-PDF-CHANGED-ADMIN", file=str(name)) for name in state.get("pdf_changed", ()))
+    notice = update_notice(state, messages)
+    if notice:
+        lines.append(escape(notice))
     lines.append(t("UI-SOURCE-PROGRESS-STARTED-BY", admin=state.get("started_by") or messages("UI-UNKNOWN")))
     if state.get("elapsed_seconds"):
         lines.append(t("UI-SOURCE-PROGRESS-ELAPSED", seconds=state["elapsed_seconds"]))

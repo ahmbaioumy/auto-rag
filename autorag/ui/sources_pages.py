@@ -696,7 +696,14 @@ class SourcesController:
         """List only direct PDF children of the administrator-selected local folder."""
         from autorag.engine.doc_ingest import _setting as doc_setting
 
-        candidate = Path(folder).expanduser().resolve(strict=True)
+        from autorag.engine.pdf_library import is_linked
+
+        typed = Path(folder.strip().strip('"')).expanduser()
+        if not typed.is_absolute():
+            raise SourceOperationError("UI-SOURCE-PDF-FOLDER-INVALID")
+        if is_linked(typed, self.svc):
+            raise SourceOperationError("UI-SOURCE-PDF-FOLDER-LINKED")
+        candidate = typed.resolve(strict=True)
         if not candidate.is_dir():
             raise SourceOperationError("UI-SOURCE-PDF-FOLDER-INVALID")
         extensions = {str(ext).casefold() for ext in doc_setting(self.svc, "office_extensions")}
@@ -727,6 +734,7 @@ class SourcesController:
         state_guard = self.store.coordination_lock() if self.store is not None else contextlib.nullcontext()
         with state_guard:
             with self._lock:
+                self._merge_saved_pdf_state()
                 self._state["pdf_folder"] = preview["folder"]
                 self._state["pdf_files"] = chosen
                 self._write_state()
@@ -738,12 +746,43 @@ class SourcesController:
         found = pdf_selection(Path(self.store.root), self.svc) if self.store is not None else None
         return [(found.resource, found.label)] if found is not None else []
 
+    def _merge_saved_pdf_state(self) -> None:
+        """The daily update writes what it found about the PDF files into the saved state; it wins over the memory."""
+        from autorag.engine.pdf_library import STATE_KEYS
+
+        saved = self._read_state()
+        if not saved:
+            return
+        for key in STATE_KEYS:
+            if key in saved:
+                self._state[key] = saved[key]
+            else:
+                self._state.pop(key, None)
+
+    def _changed_pdfs(self) -> list[str]:
+        """Names of chosen files that are no longer what was read."""
+        from autorag.engine.pdf_library import changed_files, pdf_index_path, pdf_selection
+
+        if self.store is None or not self._state.get("pdf_built_at"):
+            return []
+        try:
+            chosen = pdf_selection(Path(self.store.root), self.svc)
+            index_path = pdf_index_path(self.data_root, self.svc)
+            if chosen is None or not index_path.is_file():
+                return []
+            indexed = set(str(name) for name in self._state.get("pdf_indexed", ()))
+            return sorted(path.name for path in changed_files(index_path, sorted(chosen.paths)) if path.name in indexed)
+        except OSError:
+            return []
+
     def state(self) -> dict[str, Any]:
         with self._lock:
-            if self._state.get("state") != "running":  # the daily update writes what it found about the PDF files
-                saved = self._read_state()
-                self._state.update({key: saved[key] for key in ("pdf_indexed", "pdf_warnings") if key in saved})
+            if self._state.get("state") != "running":
+                self._merge_saved_pdf_state()
             result = dict(self._state)
+        changed = self._changed_pdfs()
+        if changed:
+            result["pdf_changed"] = changed
         if result.get("state") == "running" and result.get("started_at"):
             result["elapsed_seconds"] = self._elapsed(result)
         return result
@@ -797,7 +836,9 @@ class SourcesController:
         try:
             self._stop.clear()
             with self._lock:
-                kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files")
+                self._merge_saved_pdf_state()
+                kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files",
+                                                          "pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed")
                         if key in self._state}
                 self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
                                "done": 0, "total": len(kb.STEPS), "tables_done": 0, "tables_total": 0, "figures": 0,
@@ -897,7 +938,7 @@ class SourcesController:
                 with self._lock:
                     self._state.update({"step": "pdf", "step_text": "UI-SOURCE-PDF-BUILD", "reason": ""})
                     self._write_state()
-                from autorag.engine.pdf_library import pdf_index_path, run_pdf_worker
+                from autorag.engine.pdf_library import now_text, pdf_index_path, run_pdf_worker
 
                 try:
                     pdf_result = run_pdf_worker(
@@ -906,7 +947,13 @@ class SourcesController:
                         svc=self.svc,
                         folder=Path(pdf_folder).name,
                     )
+                    with self._lock:
+                        self._state["pdf_built_at"] = now_text()
+                        self._state.pop("pdf_update_failed", None)
                 except Exception as exc:  # noqa: BLE001 - named on the page; the database stays built
+                    with self._lock:
+                        self._state["pdf_update_failed"] = now_text()
+                        self._write_state()
                     if last_source is None:
                         raise
                     _LOG.error("pdf_build_failed error_type=%s", type(exc).__name__)

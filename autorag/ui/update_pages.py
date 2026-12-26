@@ -194,9 +194,20 @@ def _schedule_values(data: dict[str, str]) -> dict[str, Any] | None:
     return values
 
 
+def _pdf_notice(ctx: AdminContext) -> str:
+    """The PDF files are updated beside the data source: a failed reading is said here too."""
+    state = getattr(ctx.sources, "state", None)
+    if not callable(state):
+        return ""
+    from autorag.engine.pdf_library import update_notice
+
+    notice = update_notice(state(), lambda key, **values: _text(ctx.config, key, **values))
+    return '<p class="error-card">{}</p>'.format(_escape(notice)) if notice else ""
+
+
 async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> str:
     if ctx.update is None or ctx.update.source is None:
-        return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
+        return "<h1>{}</h1>{}<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _pdf_notice(ctx), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)
     time_form = _schedule_form(ctx, request, snapshot["schedule"])
     action = '<form method="post" action="/admin/update/run"><input type="hidden" name="csrf_token" value="{}">' \
@@ -232,6 +243,7 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
     new_columns = '<p class="notice"><a href="/admin/data">{}</a></p>'.format(
         _t(ctx, "UI-ADMIN-UPDATE-NEW-COLUMNS", count=waiting)) if waiting else ""
     panel = panel.replace('</section>', new_columns + '</section>') if new_columns else panel
+    panel = _pdf_notice(ctx) + panel
     return ('<script src="/static/refresh.js" defer></script><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p><p>{}</p>{}'
             '<h2>{}</h2>{}{}').format(_t(ctx, "UI-ADMIN-BACK"),
         _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-HELP"),

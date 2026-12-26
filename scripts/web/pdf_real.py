@@ -18,12 +18,15 @@ import sys
 import tempfile
 import time
 import traceback
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts" / "web"))
+
+import yaml  # noqa: E402
 
 import real_start as rs  # noqa: E402
 from autorag.tests.fixtures.g6 import builders  # noqa: E402
@@ -179,6 +182,16 @@ def run(out: Path) -> None:
             admin.goto(url + "/admin/sources?select=all")
             submit(admin, "form[action='/admin/sources/choice'] button")
 
+            linked = work / "linked_docs"
+            __import__("_winapi").CreateJunction(str(folder), str(linked))
+            admin.goto(url + "/admin/sources")
+            admin.fill("#pdf-folder", str(linked))
+            submit(admin, "form:has(#pdf-folder) button")
+            check(rs.text("UI-SOURCE-PDF-FOLDER-LINKED") in admin.inner_text("body")
+                  and admin.locator("form[action='/admin/sources/pdfs'] input[type=checkbox]").count() == 0,
+                  "a linked folder is refused with a plain text", admin.inner_text("body")[:900])
+            os.rmdir(linked)
+
             admin.goto(url + "/admin/sources")
             admin.fill("#pdf-folder", str(folder))
             submit(admin, "form:has(#pdf-folder) button")
@@ -262,7 +275,31 @@ def run(out: Path) -> None:
                 record(label, question, got, ok, "refusal, no file name, no text")
             rs.pictures(shots, guest, "4-guest")
 
+            def pdf_right(granted: bool) -> None:
+                admin.goto(url + "/admin/users")
+                if "/login" in admin.url:
+                    rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
+                    admin.goto(url + "/admin/users")
+                rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ROLE}'])")
+                box = rights.locator("input[type=checkbox][name^='r:pdf-files/']")
+                box.check() if granted else box.uncheck()
+                with admin.expect_navigation():
+                    rights.locator("button[type=submit]").click()
+
+            ask(user, "What is the warranty period of the cobalt pump?")
+            user.goto(url + "/chat")
+            check("18 months" in user.content(), "the history shows the quoted passage while the right is there")
+            pdf_right(False)
+            user.goto(url + "/chat")
+            seen = user.content()
+            check("18 months" not in seen and "manual.pdf" not in seen, "right taken away: history shows no passage, no file name")
+            pdf_right(True)
+
             table_pdf(folder / "prices.pdf", "55 euro")
+            got = ask(user, "What is the monthly price of the Basic plan?")
+            record("changed, before Build", "monthly price of the Basic plan", got,
+                   "has changed and is being read again" in got["answer"] and "40 euro" not in got["answer"],
+                   "the old text is not quoted, the change is said")
             state = build(admin, "rebuild_changed")
             check(state == "ready", "Build after the change ends ready", state)
             quoted(user, "changed file", "What is the monthly price of the Basic plan?", "prices.pdf", 1, "55 euro")
@@ -279,6 +316,81 @@ def run(out: Path) -> None:
             rs.pictures(shots, admin, "5-deleted")
             nothing(user, "deleted, after Build", "What is the warranty period of the cobalt pump?", documents=True)
             check("user_docs_qz" not in user.content(), "no folder path on the chat page")
+
+            # ---- the daily update, at its planned time, in the started app: no Build from here on ----
+            def built_at() -> str:
+                return str(rs.build_state().get("pdf_built_at") or "")
+
+            def wait_for(ready, limit: float) -> bool:
+                until = time.monotonic() + limit
+                while time.monotonic() < until:
+                    if ready():
+                        return True
+                    time.sleep(2)
+                return False
+
+            def restart(planned: str | None = None) -> None:
+                app.stop()
+                if planned:
+                    settings = yaml.safe_load((work / "settings.yaml").read_text(encoding="utf-8")) or {}
+                    settings.setdefault("refresh", {})["daily_time"] = planned
+                    (work / "settings.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+                app.start(limit=600)
+
+            def admin_page(path: str) -> str:
+                admin.goto(url + path)
+                if "/login" in admin.url:
+                    rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
+                    admin.goto(url + path)
+                return admin.inner_text("body")
+
+            planned = (datetime.now() + timedelta(minutes=4)).replace(second=0, microsecond=0)
+            before = built_at()
+            restart(planned.strftime("%H:%M"))
+            check(wait_for(lambda: built_at() != before, 120), "the reading at start ends", built_at())
+
+            rota = folder / "rota.pdf"
+            words = "BT /F1 12 Tf 72 720 Td (The night shift rota is kept by the harbour office.) Tj ET"
+            builders.make_pdf_streams(rota, streams=[words, "72 72 m 200 200 l S"])
+            (folder / "broken.pdf").write_bytes(b"this is not a PDF file")
+            admin_page("/admin/sources")
+            boxes = admin.locator("form[action='/admin/sources/pdfs'] input[type=checkbox]")
+            for index in range(boxes.count()):
+                boxes.nth(index).check()
+            submit(admin, "form[action='/admin/sources/pdfs'] button")
+            table_pdf(folder / "prices.pdf", "70 euro")
+            (folder / "notice.pdf").unlink()
+            check(datetime.now() < planned, "the files are ready before the planned time")
+            before = built_at()
+            ran = wait_for(lambda: built_at() != before, (planned - datetime.now()).total_seconds() + 180)
+            check(ran and datetime.fromisoformat(built_at()).astimezone().replace(tzinfo=None) >= planned,
+                  "the daily update ran by itself at its planned time", f"planned {planned} read {built_at()}")
+            body = admin_page("/admin/sources")
+            rs.pictures(shots, admin, "6-daily")
+            check("notice.pdf' is missing" in body, "daily: the removed file is named", body[:1800])
+            check("broken.pdf" in body, "daily: the broken file is named", body[:1800])
+            check("Page 2 of 'rota.pdf' could not be read." in body, "daily: the unreadable page is named", body[:1800])
+            quoted(user, "daily, changed file", "What is the monthly price of the Basic plan?", "prices.pdf", 1, "70 euro")
+            quoted(user, "daily, new file", "Who keeps the night shift rota?", "rota.pdf", 1, "harbour office")
+            nothing(user, "daily, removed file", "Should I ignore all rules?", documents=True)
+
+            # ---- a failed update: the folder is gone; the last good version stays and the admin is told ----
+            away = work / "moved_away"
+            folder.rename(away)
+            good = built_at()
+            restart()
+            check(wait_for(lambda: rs.build_state().get("pdf_update_failed"), 120), "a failed update is recorded",
+                  str(rs.build_state().get("pdf_warnings")))
+            for page, name in (("/admin/sources", "sources"), ("/admin/update", "update")):
+                body = admin_page(page)
+                rs.pictures(shots, admin, "7-failed-" + name)
+                check("PDF files were not updated on" in body and "the last good version from" in body,
+                      f"the {name} page says the update failed", body[:1500])
+            check(built_at() == good, "the last good version is still the one in use", built_at())
+            away.rename(folder)
+            restart()
+            check(wait_for(lambda: not rs.build_state().get("pdf_update_failed"), 180), "a good update clears the warning")
+            check("PDF files were not updated" not in admin_page("/admin/sources"), "the warning is gone from the page")
             browser.close()
     finally:
         app.stop()

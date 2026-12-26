@@ -194,13 +194,14 @@ class Answers:
 
     def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
                  max_records: int | None = None, config_service: ConfigService | None = None,
-                 documents_index_path: Path | None = None, pdf_selection: Callable[[], Any] | None = None) -> None:
+                 documents_index_path: Path | None = None, pdf_selection: Callable[[], Any] | None = None, pdf_changed: Callable[[], Any] | None = None) -> None:
         """`entrypoint`: the app's AnswerOrchestrator (fresh release identity, hide list in force, the store). Without it an answer
         that carries a handoff is never shown again (nothing to compare it with). `max_records`: release records kept (default:
         engine setting app_main.release_records_max); the oldest is dropped first and its answer is then no longer shown."""
         self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
         self._config_service = config_service
         self._pdf_selection = pdf_selection
+        self._pdf_changed = pdf_changed
         self._documents_index_path = Path(documents_index_path) if documents_index_path is not None else None
         self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
         self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
@@ -358,16 +359,33 @@ class Answers:
                 # the same words for every question: nothing about the files can be probed
                 return None if fallback else ae.Answer(ar.REFUSAL, message_id="MSG-ACL-01",
                                                        message=service.get_message("MSG-ACL-01"))
-            hits = pdf_library.search_pdf_passages(self._documents_index_path, question, svc=service,
+            index_path = self._documents_index_path
+            stale: dict[Path, bool] = {}
+
+            def current(hit: Any) -> bool:
+                """Ticked, still there and still the file that was read. A changed one is remembered and never quoted."""
+                if not hit.source_path:
+                    return False
+                path = Path(hit.source_path).resolve(strict=False)
+                if path not in chosen.paths or not path.is_file():
+                    return False
+                if path not in stale:
+                    stale[path] = bool(pdf_library.changed_files(index_path, [path]))
+                return not stale[path]
+
+            hits = pdf_library.search_pdf_passages(index_path, question, svc=service, keep=current,
                                                    principal=doc_index.Principal(principal_id, frozenset(), True))
+            notes = [service.get_message("UI-PDF-CHANGED", file=path.name) for path, old in stale.items() if old]
+            if notes and self._pdf_changed is not None:
+                self._pdf_changed()
             lines = [service.get_message("UI-PDF-PASSAGE", file=Path(hit.source_path).name, page=hit.section_label,
                                          passage=hit.text)
-                     for hit in hits
-                     if hit.source_path and Path(hit.source_path).resolve(strict=False) in chosen.paths
-                     and Path(hit.source_path).is_file()]  # unticked or deleted since the last Build: not quoted
-            if not lines:
+                     for hit in hits]
+            if not lines and not notes:
                 return nothing
-            return ae.Answer(ar.TEXT, text="\n\n".join([service.get_message("UI-PDF-FOUND-IN-DOCUMENTS"), *lines]))
+            found = [service.get_message("UI-PDF-FOUND-IN-DOCUMENTS"), *lines] if lines else []
+            # the right travels with the answer: checked again before the first display and at every later one
+            return ae.Answer(ar.TEXT, text="\n\n".join(found + notes), resources=(chosen.resource,))
         except Exception as exc:  # noqa: BLE001 - said as a fault, never as "nothing found"
             _LOG.warning("pdf_search_failed error_type=%s", type(exc).__name__)
             return None if fallback else ae.Answer(ar.REFUSAL, message_id="UI-PDF-SEARCH-FAILED",
@@ -1135,7 +1153,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
                               max_records=int(svc.engine_setting(_APP, "release_records_max")),
                               config_service=svc, documents_index_path=pdf_library.pdf_index_path(root, svc),
-                              pdf_selection=lambda: pdf_library.pdf_selection(Path(store.root), svc))
+                              pdf_selection=lambda: pdf_library.pdf_selection(Path(store.root), svc),
+                              pdf_changed=lambda: pdf_updater.request())
             update_service = create_update_service(store=store, source=source, pack=pack or None,
                                                    config_service=svc, audit=audit)
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,

@@ -208,6 +208,7 @@ class SourcesControllerTests(unittest.TestCase):
             (root / "guide.pdf").write_bytes(b"pdf")
             (root / "notes.txt").write_text("skip", encoding="utf-8")
             service = Mock()
+            service._path_allow_rules = None
             service.engine_setting.side_effect = lambda _group, key: (
                 {"office_extensions": [".docx", ".pdf", ".xlsx"], "pdf_extension": ".pdf"}.get(key, 10)
             )
