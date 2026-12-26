@@ -79,6 +79,13 @@ class TheReviewRulings(unittest.TestCase):
         self.assertEqual(why[0][0], "PLAN-SAY-PER-WHOLE")
 
 
+class WordsAlone(unittest.TestCase):
+    def test_units_on_order_are_not_units_sold(self) -> None:
+        entries = [_entry("products", "unknown", ["rows"], kind="table", date=""),
+                   dict(_entry("products.UnitsOnOrder", "quantity", ["sum"], date=""), name="units on order")]
+        self.assertEqual(plan_way.candidates("How many units were sold?", entries, [], WORDS), [])
+
+
 class _Offer(unittest.TestCase):
     def setUp(self) -> None:
         self.entries = [dict(e) for e in ENTRIES]

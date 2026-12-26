@@ -196,7 +196,9 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             own = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1].replace("*", " ")))))
             of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
             mine = {_stem(w) for w in own - of_table}  # one shared word of a long name ("order") names nothing
-            if not (explained or len(mine & asked_stems) * 2 > len(mine)):
+            named_itself = len(mine & asked_stems) * 2 > len(mine)
+            # "units on order", "units in stock": a state, never what a word like "sold" means by itself
+            if not named_itself and (not explained or {"on", "in"} & own):
                 continue
         score = _score(asked_words, e, tables.get(e["table"], e["table"]), explained)
         if score > 0:
@@ -256,7 +258,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     # word reached ("replacement cost" of films) is no second reading
     def in_named(form: Mapping[str, Any]) -> bool:
         table = tables.get(form["column"].rsplit(".", 1)[0], form["column"])
-        return bool(set(_tokens(table)) & asked_words)
+        groups = {t for s in form["split"] for t in _tokens(tables.get(s.rsplit(".", 1)[0], ""))}  # "for each product"
+        return bool(set(_tokens(table)) & (asked_words - groups))
 
     if any(in_named(form) for _, form, _ in out):
         out = [item for item in out if in_named(item[1]) or not item[2]]
