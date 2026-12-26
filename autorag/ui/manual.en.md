@@ -63,7 +63,7 @@ Open “Confirm data”. The app shows what it understood. Check it before anyon
 
 - If you see “Confirm this proposal”, read the list and select it when it is right.
 - Under “How your tables belong together”, select “Yes” only when the link is true. Otherwise select “No”.
-- Under “Columns: use or keep hidden”, select “Use the recommended choices” for the clear ones.
+- Under “Columns: use or keep hidden”, select “Accept all recommended” for the clear ones.
 - Decide the other columns one by one, then select “Save”. “Keep hidden” means nobody can ask about that column.
 
 ## Users and rights
@@ -73,7 +73,7 @@ Open “Users and rights”.
 - To add a role, fill in the name and select “Create a role”.
 - To add a person, select “Create a user”. Give a role and a temporary password. The person changes it at the first sign-in.
 - To add many people, use “Add users from a CSV list”.
-- Under “What each role may see (tick a data source or a table)”, tick what each role may see. Then select “Save”.
+- Under “What each role may see (tick a table)”, tick what each role may see. Then select “Save”.
 
 Do this for your own role too. Nobody sees a table without a tick.
 
