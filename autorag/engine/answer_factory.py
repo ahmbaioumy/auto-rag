@@ -238,7 +238,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
     over_limit = False
     over_ids: set[str] = set()
     # The generation value store covers source text columns that did not make the answer layer too. Keep those values
-    # available for disambiguation, but never let their synthetic ids turn into executable layer filters.
+    # available for disambiguation, but never let their made-up ids turn into executable layer filters.
     for table, column in value_columns:
         identifier = f"{table}.{column}"
         if (table, column) not in dimension_columns:
