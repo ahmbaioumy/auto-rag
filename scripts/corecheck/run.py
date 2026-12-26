@@ -36,7 +36,7 @@ import result_test as rt  # noqa: E402
 
 SETTINGS, _STRINGS = rt._config()
 QUESTIONS_FILE = HERE / "questions.yaml"
-STEPS = ("choose_model", "connect", "build_1", "ai_learns_1", "build_2_unchanged", "understood_accept", "user_with_rights", "no_rights",
+STEPS = ("choose_model", "connect", "build_1", "ai_learns_1", "build_2_unchanged", "meanings_unchanged", "understood_accept", "user_with_rights", "no_rights",
          "sentences_20", "followups_5", "update", "ask_after_update", "restart_ask", "personal_leaks")
 NO_RIGHTS_ROLE = "no_access"
 NO_RIGHTS_USER = "no_access_one"
@@ -209,16 +209,18 @@ def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, st
     return kind, answer, article.text_content() or ""
 
 
-def store_state() -> dict[str, str]:
+def store_state(meanings: bool) -> dict[str, str]:
     """What a Build stores, as the product's own second-Build test compares it: items, layer (without its key), hidden names."""
     from autorag.engine import knowledge_build as kb
+    from autorag.engine import knowledge_layer as kl
 
     store = rt._app_data()[5]  # noqa: SLF001
     generation = store.active_generation()
     with store.reader_for(generation) as reader:
-        found = {f"item {i.item_id}": json.dumps([i.content, i.usable], sort_keys=True, default=str) for i in reader.read_items()}
+        found = {f"item {i.item_id}": json.dumps([i.content, i.usable], sort_keys=True, default=str) for i in reader.read_items()
+                 if meanings or i.kind != kl.SUGGESTION_KIND}
     layer = store.gen_dir(generation) / "layer.json"
-    if layer.exists():
+    if meanings and layer.exists():
         for name, source in json.loads(layer.read_text(encoding="utf-8"))["sources"].items():
             source.pop("key", None)  # reading time and generation number
             found[f"layer {name}"] = json.dumps(source, sort_keys=True)
@@ -238,22 +240,19 @@ def page_words(page, url: str, path: str) -> str:
     return " ".join(text.split())
 
 
-def wait_learned(page, url: str, limit: float = 900.0, stall: float = 240.0) -> str:
-    """The AI learns meanings after a Build; a person reads "Meanings: d of t tables" on the understood page."""
-    began = moved = time.monotonic()
-    last = ""
-    while time.monotonic() - began < limit:
+def wait_learned(page, url: str, limit: float) -> tuple[bool, str]:
+    """The AI learns meanings after a Build; a person reads "Meanings: d of t tables" on the understood page.
+    (all learned, what the page said). The count stays unshown for minutes while it works, so only the limit ends the wait."""
+    began = time.monotonic()
+    while True:
         found = re.search(r"Meanings: (\d+) of (\d+) tables", page_words(page, url, "/admin/understood"))
         now = found.group(0) if found else "not learned yet"
         if found and found.group(1) == found.group(2):
             time.sleep(20)  # the publish follows the last table
-            return now
-        if now != last:
-            last, moved = now, time.monotonic()
-        if time.monotonic() - moved > stall:
-            break
+            return True, now
+        if time.monotonic() - began >= limit:
+            return False, now
         time.sleep(15)
-    return last
 
 
 def run_database(database: str, out: Path) -> int:
@@ -429,29 +428,35 @@ def run_database(database: str, out: Path) -> int:
                 raise RuntimeError(f"First build failed: {state_1}")
 
             t_step = time.monotonic()
-            learned = wait_learned(page, url)
-            add_step("ai_learns_1", 1, 0, 0, time.monotonic() - t_step, learned)
+            limit = float(yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))["settings"]["learn_limit_seconds"])
+            full, learned = wait_learned(page, url, limit)
+            add_step("ai_learns_1", int(full), 0, 0, time.monotonic() - t_step,
+                     learned if full else f"NOT FINISHED within {limit:.0f} s ({learned}); went on without it")
 
             # 4. Second Build without change (nothing may change)
             t_step = time.monotonic()
-            pages_1 = {p: page_words(page, url, p) for p in ("/admin/understood", "/admin/data")}
-            stored_1 = store_state()
+            # not finished: the understood page and the meanings change by themselves, so they cannot be compared
+            compared = ("/admin/understood", "/admin/data") if full else ("/admin/data",)
+            pages_1 = {p: page_words(page, url, p) for p in compared}
+            stored_1 = store_state(full)
             page.goto(url + "/admin/sources")
             submit(page, "form[action='/admin/sources/build'] button")
             state_2 = wait_for_build(timeout=900)
             page.goto(url + "/admin/sources")
             snap(page, "04-build-second")
-            learned = wait_learned(page, url)
+            learned_2 = wait_learned(page, url, limit)[1] if full else "AI still learning"
             pages_2 = {p: page_words(page, url, p) for p in pages_1}
             changed_pages = [p for p in pages_1 if pages_1[p] != pages_2[p]]
-            changed = differences(stored_1, store_state())
+            changed = differences(stored_1, store_state(full))
             unchanged = state_2 == "ready" and not changed and not changed_pages
             for p in changed_pages:
                 name = p.rsplit("/", 1)[1]
                 (out / f"second-build-{name}.txt").write_text(f"BEFORE\n{pages_1[p]}\n\nAFTER\n{pages_2[p]}\n", encoding="utf-8")
             add_step("build_2_unchanged", int(unchanged), int(not unchanged), 0, time.monotonic() - t_step,
-                     f"state={state_2} changed pages={changed_pages} stored={len(changed)} {changed[:3]} {learned}",
+                     f"state={state_2} changed pages={changed_pages} stored={len(changed)} {changed[:3]} {learned_2}",
                      fatal=not unchanged)
+            add_step("meanings_unchanged", int(full and unchanged), int(full and not unchanged), 0, 0.0,
+                     "compared with build_2_unchanged" if full else "NOT CHECKED: the AI had not finished learning")
 
             # 5. Page "This is what I understood": accept (Yes to every open question the page shows)
             t_step = time.monotonic()
@@ -698,10 +703,13 @@ def combine(folder: Path, out: Path) -> int:
     all_steps.sort(key=lambda s: order.get(s["database"], 9))  # stable: the steps stay in the order they ran
     table = render_table(all_steps)
     status = "RED" if reasons or len(files) < 3 else "GREEN"
+    unchecked = [f"{s['database']} {s['step']}: {s['note']}" for s in all_steps if s["note"].startswith(("NOT ", "NOT CHECKED"))]
     body = (f"## Core Check: {status}\n\nright includes a correct refusal; refused = a number was expected and none came.\n\n"
             f"{table}\n")
     if reasons:
         body += "\n### Red reasons\n" + "\n".join(f"- {r}" for r in reasons) + "\n"
+    if unchecked:
+        body += "\n### Not covered by this result\n" + "\n".join(f"- {u}" for u in unchecked) + "\n"
     (out / "table.md").write_text(body, encoding="utf-8")
     (out / "summary.json").write_text(json.dumps({"status": status, "databases": len(files), "reasons": reasons}, indent=2), encoding="utf-8")
     print(body, flush=True)

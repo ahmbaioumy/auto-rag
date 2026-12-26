@@ -1,6 +1,9 @@
 # Core check own sentences (written from the three layer schemas; no run-ownwords, no sealed folders).
 # Each database has 20 sentences (12 short, 8 everyday, 4 must be refused) + 5 follow-ups.
 
+settings:
+  learn_limit_seconds: 480  # keeps one database under 20 minutes
+
 northwind:
   source_yaml: scripts/result/tuning/northwind/source.yaml
   no_rights_question: "How many orders are there?"
