@@ -512,6 +512,7 @@ class PlanWay:
         entry = known.get(form["column"])
         if entry is None or not form["filters"]:
             return True, []
+        e._tls.catalogue = catalogue  # noqa: SLF001 - the trial of the reading before this one let it go
         counted = entry["table"]
         layer = {d.id for d in catalogue.model.dimensions}
         unlisted = [(dim, value) for dim, value in e._ask_back._members(principal_id) if dim not in layer]  # noqa: SLF001
@@ -787,8 +788,6 @@ class PlanWay:
         """The reply to a sentence that continues the last confirmed reading; None: a question of its own."""
         from autorag.engine.answer_engine import Answer, _Call
 
-        if last is None:
-            return None
         e = self.engine
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
@@ -800,11 +799,15 @@ class PlanWay:
         entries = self._listing(catalogue, principal_id)
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
         asked = dated(question, e._wall().date(), first=False)  # noqa: SLF001
+        values = self._values(catalogue, entries, asked, principal_id)
         got = followup.read(last, asked, principal_id=principal_id, conversation_id=conversation_id, mark=mark,
-                            now=e._wall(), entries=entries, values=self._values(catalogue, entries, asked, principal_id),
+                            now=e._wall(), entries=entries, values=values,
                             words=words, settings=self._set("followup"))  # noqa: SLF001
         e._tls.catalogue = None  # noqa: SLF001
-        if got.kind == followup.NEW or (got.said and km.find_restricted(got.said, e._hidden())):  # noqa: SLF001
+        if got.said and km.find_restricted(got.said, e._hidden()):  # noqa: SLF001
+            return None
+        # a continuation with nothing confirmed to continue is never read on its own: it would take another figure
+        if got.kind == followup.NEW and not followup.fragment(question, entries, values, words, self._set("followup")):
             return None
 
         def said(message_id: str, text: str, **more: Any) -> Any:
@@ -813,6 +816,8 @@ class PlanWay:
             e._record(principal_id, out, _Call(), {"follow_up": True})  # noqa: SLF001
             return out
 
+        if got.kind == followup.NEW:
+            return said("FOLLOW-SAY-NOTHING-BEFORE", get_message("FOLLOW-SAY-NOTHING-BEFORE"))
         if got.kind == followup.UNCLEAR:
             why = _cannot(question, words)
             return said(why or "FOLLOW-SAY-UNCLEAR", get_message(why) if why else got.said)
@@ -825,7 +830,9 @@ class PlanWay:
             got = replace(got, said=f"{got.said} " + get_message("PLAN-SAY-OWN-CLOSED",
                                                                 **{k: e._clean(v) for k, v in fields.items()}))  # noqa: SLF001
         counted = known.get(form["column"], {}).get("table", "")
+        e._tls.catalogue = catalogue  # noqa: SLF001 - the links of this generation
         near = e._hops(counted) if form["filters"] else {}  # noqa: SLF001
+        e._tls.catalogue = None  # noqa: SLF001
         far = any(f["column"].rsplit(".", 1)[0] not in near for f in form["filters"])  # a detour is asked, not taken
         if not far and not not_looked and _letter_for_letter(question, last.form, form, entries):
             out = self._confirm(form, principal_id, conversation_id)

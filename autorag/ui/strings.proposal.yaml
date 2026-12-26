@@ -662,6 +662,7 @@ PLAN-SAY-WHICH: "I can read your question in more than one way. Which one is rig
 PLAN-SAY-TOOK: "I took \"{words}\" to mean {column}."
 PLAN-SAY-READ-AS: "I read your question as: {plan}."
 PLAN-SAY-NONE: "None of these"
+FOLLOW-SAY-NOTHING-BEFORE: "There is no answered question I can continue, so I give no number. Please ask the whole question."
 FOLLOW-SAY-KEPT: "Kept from before: {parts}."
 FOLLOW-SAY-UNCLEAR: "I could not apply this to your last question: {words}. Please ask the whole question."
 PLAN-SAY-NOT-IN-LAYER: "{column} is not in the answer layer, so I cannot use it as a filter. Your admin can add or confirm it."

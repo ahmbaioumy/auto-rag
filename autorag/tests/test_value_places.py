@@ -122,5 +122,46 @@ class ValuePlaces(unittest.TestCase):
                 self.assertIn("I did not look in town of", answer.message, answer)
 
 
+class FollowUps(unittest.TestCase):
+    """"And in 2024?" keeps figure and filter of the last CONFIRMED reading; with none it says so and offers nothing."""
+
+    def setUp(self) -> None:
+        self.world = _Town(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        self.world.build()
+        self.engine = self.world.engine(auth)
+
+    def _ask(self, question: str) -> Any:
+        return self.engine.answer(question, "ann", conversation_id="c")
+
+    def _confirmed(self) -> None:
+        card = self._ask("How many visits were in Boston?")
+        button = next(c.value for c in card.choices if "town of breweries" in c.value.casefold())
+        self.assertIsNone(self._ask(button).message_id)
+
+    def _nothing(self) -> None:
+        answer = self._ask("And in 2024?")
+        self.assertEqual(answer.message_id, "FOLLOW-SAY-NOTHING-BEFORE", answer)
+        self.assertEqual(tuple(answer.choices), ())
+
+    def test_after_a_confirmed_one_figure_and_filter_are_kept(self) -> None:
+        self._confirmed()
+        answer = self._ask("And in 2024?")
+        self.assertIsNone(answer.message_id, answer)
+        self.assertEqual(trm._number(self, answer), self.world.sql(  # noqa: SLF001
+            "SELECT COUNT(*) FROM visits v JOIN breweries b ON b.id = v.brewery_id "
+            "WHERE b.town = 'Boston' AND v.visit_date LIKE '2024%'"))
+
+    def test_after_a_refused_one_nothing_is_offered(self) -> None:
+        self._confirmed()
+        self.assertIsNotNone(self._ask("How many unicorns are there?").message_id)
+        self._nothing()
+
+    def test_after_a_protected_one_nothing_is_offered(self) -> None:
+        self.assertIsNotNone(self._ask("What is the address of the people?").message_id)
+        self._nothing()
+
+
 if __name__ == "__main__":
     unittest.main()
