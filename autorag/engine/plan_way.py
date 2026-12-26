@@ -717,49 +717,14 @@ class PlanWay:
         finally:
             self.engine._tls.catalogue = None  # noqa: SLF001
 
-    def _for_model(self, entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        """This person's entries as the model may see them: no hidden name."""
-        hidden = self.engine._hidden()  # noqa: SLF001
-        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
-        return [{**x, "names": [n for n in x.get("names", ()) if not km.find_restricted(n[0], hidden)]} for x in seen]
-
-    def _stable(self) -> bool:
-        return str(self._set("read_stable_beginning")) == "on"
-
-    def beginnings(self, principal_id: str, planner: Any) -> list[str]:
-        """The system texts this person's next questions will start with, when they do not depend on the question (the whole
-        list fits). Made only from this person's own entries. Switch off: none, nothing is read in advance."""
-        e = self.engine
-        if not self._stable():
-            return []
-        e._tls.catalogue = None  # noqa: SLF001
-        try:
-            catalogue = e.catalogue_now()
-            if not catalogue.entries:
-                return []
-            e._tls.catalogue = catalogue  # noqa: SLF001
-            e._tls.ask_members = None  # noqa: SLF001
-            seen = self._for_model(self._listing(catalogue, principal_id))
-        finally:
-            e._tls.catalogue = None  # noqa: SLF001
-        whole = {x["id"] for x in qp.listed(seen)}
-        if not whole:
-            return []
-        load = e._service.load_prompt  # noqa: SLF001
-        out: list[str] = []
-        if str(self._set("read_words")) == "on":  # the word step reads its list in both orders
-            out += read_words.systems(seen, load("read_words_prompt"), int(self._set("read_words_asks")))
-        fitted = plan_list.fit("", seen, planner.count_tokens, int(self._set("question_plan_list_tokens")))
-        if fitted is not None and {x["id"] for x in fitted[1]} == whole:  # a list chosen per question is never read ahead
-            out.append(load("question_plan_prompt") + "\n" + fitted[0])
-        return out
-
     def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],
                     words: Mapping[str, Any], planner: Any, again: bool) -> ModelRead:
         """The model's reading, checked. It gets this person's part of the layer, the part that fits the question first, and a
         form that can not take a wrong column or split. Thinking `automatic`: never on the first reading."""
         e = self.engine
-        seen = self._for_model(entries)
+        hidden = e._hidden()  # noqa: SLF001
+        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
+        seen = [{**x, "names": [n for n in x.get("names", ()) if not km.find_restricted(n[0], hidden)]} for x in seen]
         if not qp.listed(seen):
             return ModelRead()
         began = time.monotonic()

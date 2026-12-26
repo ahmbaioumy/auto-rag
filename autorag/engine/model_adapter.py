@@ -505,7 +505,6 @@ class LocalModelAdapter:
         template_args: Mapping[str, Any] | None = None,
         trace: list[dict[str, Any]] | None = None,
         cut_template_args: Mapping[str, Any] | None = None,
-        id_slot: int | None = None,
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -556,8 +555,6 @@ class LocalModelAdapter:
         }
         if template_args:
             payload["ch" + "at_template_kwargs"] = dict(template_args)
-        if id_slot is not None and not active.company_endpoint:  # the local server's place that holds this beginning
-            payload["id_slot"] = int(id_slot)
         if not assert_no_db_credentials(payload):
             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-06"))
 

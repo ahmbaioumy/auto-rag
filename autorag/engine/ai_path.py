@@ -16,7 +16,6 @@ No operating value stands in this file: settings are in ui/settings.proposal.yam
 from __future__ import annotations
 
 import collections
-import hashlib
 import logging
 import os
 import threading
@@ -192,8 +191,6 @@ class AiRunner:
         self._why_stopped: dict[int, str] = {}
         self._pending: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}  # the loop's own question back, per conversation
         self._pending_lock = threading.Lock()
-        self._places: collections.OrderedDict[str, int] = collections.OrderedDict()  # beginning read ahead -> server slot
-        self._warm: CancelToken | None = None  # the advance reading of a list, stopped by the first real question
 
     # ---- state ----------------------------------------------------------------------------------------------------------
 
@@ -326,7 +323,6 @@ class AiRunner:
         with self._turn:
             if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
                 return None, WHY_BUSY
-            self._stop_warm()
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
         try:
@@ -402,20 +398,14 @@ class AiRunner:
         with self._turn:
             if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
                 return None
-            self._stop_warm()
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
         trace: list[dict[str, Any]] = []
-        kinds = schema.get("properties", {})
-        call = ("rewrite" if "question" in kinds else "word" if "number" in kinds
-                else "direct" if "words_not_understood" in schema["required"] else "way1")
-        began = time.monotonic()
         try:
             self._wait_turn(ticket, token)
             reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
                                          schema_name=schema_name, schema=schema, deadline=time.monotonic() + seconds,
                                          cancel=token, call_timeout_sec=seconds, max_tokens=max_tokens, trace=trace,
-                                         **self._place(system_prompt),
                                          retry_limit=int(self._service.engine_setting("answer", "question_plan_retries")),
                                          template_args={"enable_thinking": think})
             return None if token.is_cancelled() else reply["parsed"]
@@ -426,67 +416,14 @@ class AiRunner:
                 self._stopped_why(token)  # leaving the page or signing out ends the question (AiStopped)
             return None
         finally:
-            for record in trace:  # where the seconds went: figures only, no words
+            for record in trace:  # where the seconds went: numbers only, no words
                 times = record.get("timings") or {}
-                raw = str(record.get("raw") or "")
-                _LOG.warning("PLAN-MODEL time call=%s seconds=%.1f reply_chars=%d blank_chars=%d %s", call,
-                             time.monotonic() - began, len(raw), sum(c.isspace() for c in raw), " ".join(f"{k}={v}" for k, v in sorted(times.items()) if isinstance(v, (int, float))))
+                _LOG.warning("PLAN-MODEL time %s", " ".join(f"{k}={v}" for k, v in sorted(times.items())
+                                                            if isinstance(v, (int, float))))
             with self._turn:
                 self._line.remove(ticket)
                 self._tokens.get(principal_id, set()).discard(token)
                 self._why_stopped.pop(id(token), None)
-                self._turn.notify_all()
-
-    def _place(self, system_prompt: str, *, take: bool = False) -> dict[str, int]:
-        """The server slot of a beginning that was read ahead, so that no other reading writes over it. A text that was not
-        read ahead gets none: the server then picks the slot that holds most of it."""
-        slots = int(self._service.engine_setting("answer", "stable_beginning_slots"))
-        mark = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
-        with self._turn:
-            if mark not in self._places:
-                if not take or slots <= 0:
-                    return {}
-                self._places[mark] = (len(self._places) if len(self._places) < slots
-                                      else self._places.popitem(last=False)[1])
-            self._places.move_to_end(mark)
-            return {"id_slot": self._places[mark]}
-
-    def _stop_warm(self) -> None:
-        """Called with the line held: a question never waits for an advance reading."""
-        if self._warm is not None:
-            self._warm.cancel()
-
-    def warm(self, system_prompt: str, seconds: float) -> bool:
-        """The model reads the beginning of later questions now, while nobody waits; the server keeps what it has read.
-        False: not done (no local model, somebody waits, stopped by a question or too slow)."""
-        adapter = self.ready_adapter() if self.enabled() else None
-        if adapter is None or getattr(getattr(adapter, "_slot", None), "company_endpoint", False):
-            return False  # nothing is sent to a company server that nobody asked for
-        token, ticket = CancelToken(), object()
-        with self._turn:
-            if self._line:
-                return False
-            self._line.append(ticket)
-            self._warm = token
-        began, trace = time.monotonic(), []
-        try:
-            adapter.complete_json(".", set(), system_prompt=system_prompt, schema_name="warm",
-                                  schema={"type": "object", "properties": {}, "additionalProperties": False},
-                                  deadline=began + seconds, cancel=token, call_timeout_sec=seconds, max_tokens=8,
-                                  trace=trace, retry_limit=0, template_args={"enable_thinking": False},
-                                  **self._place(system_prompt, take=True))
-            return not token.is_cancelled()
-        except EgressBlockedError:
-            raise
-        except Exception:
-            return False
-        finally:
-            times = (trace[0].get("timings") or {}) if trace else {}
-            _LOG.warning("PLAN-MODEL time call=warm seconds=%.1f %s", time.monotonic() - began,
-                         " ".join(f"{k}={v}" for k, v in sorted(times.items()) if isinstance(v, (int, float))))
-            with self._turn:
-                self._line.remove(ticket)
-                self._warm = None
                 self._turn.notify_all()
 
     def _stopped_why(self, token: CancelToken) -> str:
