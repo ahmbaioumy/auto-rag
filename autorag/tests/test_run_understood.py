@@ -7,6 +7,7 @@ what one row is, or which date is usual, and nothing shows which parts of the la
 from __future__ import annotations
 
 import html
+import sqlite3
 import unittest
 from typing import Any
 from unittest import mock
@@ -18,6 +19,7 @@ from autorag.engine import knowledge_layer as kl
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
 from autorag.tests import test_run_measures as trm
+from autorag.tests import test_run_speed as rs
 from autorag.ui import understood_pages as up
 from autorag.ui import understood_view as uv
 
@@ -325,3 +327,77 @@ class TakeBackAndNewTest(_Case):
         entries = [entry(gm.P_PERSONAL, gm.CLEAR), entry(gm.P_GROUP, gm.CLEAR, gm.USE), entry(gm.P_OTHER, "doubtful"),
                    entry(gm.P_GROUP, gm.CLEAR, gm.USE, choice=gm.USE)]
         self.assertEqual(cv.counts(entries), (1, 1, 1))
+
+
+class TakeBackAndStoredValuesTest(unittest.TestCase):
+    """run-layer L6d: closing works at once; what comes back is read live until the next Build stores it again."""
+
+    def setUp(self) -> None:
+        self.world, self.auth = rs._ready(self)  # noqa: SLF001 - customers.region with stored values
+
+    def admin(self) -> Any:
+        return app_main.AdminKnowledge(self.world.store, rs.SRC, self.world.svc)
+
+    def take_back(self, subject: str) -> None:
+        generation = str(self.world.store.active_generation())
+        with mock.patch.object(app_main.AdminKnowledge, "_may_see", return_value=True):
+            self.assertEqual(up.take_back(self.admin(), "admin", gm.Q_MEASURE, subject, generation), "saved")
+
+    def choose(self, subject: str, choice: str) -> None:
+        self.assertEqual(self.admin().choose(subject, choice, by="admin", name="", words=(), time_column=""), "saved")
+
+    def members(self) -> set[str]:
+        return self.world.members(self.world.engine(self.auth), "ann")
+
+    def answer(self, question: str) -> Any:
+        return self.world.engine(self.auth).answer(question, "ann")
+
+    def west(self) -> Any:
+        return self.answer("What is the total amount in orders for region West?")
+
+    def test_a_column_kept_hidden_and_taken_back(self) -> None:
+        gm.confirm_one(self.world.store, self.world.model(), "orders.amount", gm.SUM, by="admin", audit=self.world.audit,
+                       config_service=self.world.svc)
+        expected = trm._number(self, self.west())  # noqa: SLF001
+        self.choose("customers.region", gm.HIDDEN)
+        self.assertNotIn(b"West", self.world.every_value_file())
+        self.assertIsNotNone(self.west().message_id)
+        self.take_back("customers.region")
+        self.assertEqual(trm._number(self, self.west()), expected)  # noqa: SLF001 - at once, read from the source
+        self.world.build()
+        self.assertIn(b"West", self.world.every_value_file())  # and stored again
+        self.assertEqual(trm._number(self, self.west()), expected)  # noqa: SLF001
+
+    def test_an_opened_column_taken_back_is_closed_at_once(self) -> None:
+        with sqlite3.connect(self.world.db) as conn:  # "weight" is a word for one person: protected until the admin opens it
+            conn.execute("ALTER TABLE customers ADD COLUMN weight_class TEXT")
+            conn.execute("UPDATE customers SET weight_class = CASE WHEN id % 2 = 0 THEN 'Zulufeather' ELSE 'Zuluheavy' END")
+        self.world.build()
+        self.assertNotIn(b"Zulufeather", self.world.every_value_file())
+        question = "What is the total amount in orders for weight class Zulufeather?"
+        gm.confirm_one(self.world.store, self.world.model(), "orders.amount", gm.SUM, by="admin", audit=self.world.audit,
+                       config_service=self.world.svc)
+        self.assertIsNotNone(self.answer(question).message_id)
+        self.choose("customers.weight_class", gm.USE)
+        self.world.build()
+        expected = trm._number(self, self.answer(question))  # noqa: SLF001
+        self.assertIn("weight", self.catalogue())
+        answers = app_main.Answers(None, "UI-SOURCE-NOT-CONNECTED")
+        entry = mock.Mock(store=self.world.store)
+        shown = app_main._Release((), (f"{rs.SRC}/customers/weight_class",), None, (None, None), None,  # noqa: SLF001
+                                  kept=answers._kept(entry))  # noqa: SLF001 - a reply of the history that read the column
+        self.assertFalse(answers._uses_hidden(shown, entry))  # noqa: SLF001
+        self.take_back("customers.weight_class")
+        self.assertTrue(answers._uses_hidden(shown, entry))  # noqa: SLF001 - the stored history
+        self.assertNotIn(b"Zulufeather", self.world.every_value_file())  # the stored values, at once
+        out = self.answer(question)
+        self.assertIsNotNone(out.message_id, out)  # answers
+        self.assertNotIn(str(int(expected)), f"{out.text}{out.message}")
+        self.assertNotIn("Zulufeather", self.members())  # choices
+        self.assertNotIn("weight", self.catalogue())  # the list the AI gets
+        self.world.build()
+        self.assertNotIn(b"Zulufeather", self.world.every_value_file())
+
+    def catalogue(self) -> str:
+        found = self.world.engine(self.auth)._catalogue_for(self.world.store.active_generation())  # noqa: SLF001
+        return repr((found.metrics, getattr(found, "model", None) and found.model.dimensions))

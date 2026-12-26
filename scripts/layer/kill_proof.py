@@ -68,6 +68,8 @@ def main() -> None:
         rt._save_all_tables(client)  # noqa: SLF001
         _page, _seconds, state = rt._build(client, SETTINGS, STRINGS)  # noqa: SLF001
         assert state == "ready", state
+        rt._grant_all_rights(client)  # noqa: SLF001 - nobody may see a table before this
+        rt._own_measures(user, True, False)  # noqa: SLF001 - the admin's Yes to the clear figures, so that a sum is answered
     finally:
         app.stop()
     _svc, _cfg, _r, _l, _a, store, _s = rt._app_data()  # noqa: SLF001

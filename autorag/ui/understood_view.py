@@ -35,7 +35,7 @@ def may_accept(state: Any) -> bool:
 
 
 def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, open_id: str = "", saved: bool = False,
-         learn: bool = False) -> str:
+         learn: bool = False, took: bool = False) -> str:
     say = lambda key, **values: escape(t(key, **values))  # noqa: E731
     head = '<link rel="stylesheet" href="/static/understood.css"><h1>{}</h1>'.format(say("UI-UNDERSTOOD-TITLE"))
     if data is None:
@@ -45,7 +45,7 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     view = _View(data, say, hidden, open_id)
     out = [head, '<p><a href="/admin/understood?open=help#help">{}</a></p>'.format(say("UI-UNDERSTOOD-HELP-LINK"))]
     if saved:
-        out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-SAVED")))
+        out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-TAKEN" if took else "UI-UNDERSTOOD-SAVED")))
     out.append('<p><strong>{}</strong> {}</p>'.format(
         say("UI-UNDERSTOOD-FOUND", tables=len(data["tables"]), links=data["links"], figures=data["figures"]),
         say("UI-UNDERSTOOD-SURE", sure=data["sure"], doubts=len(data["doubts"]))))

@@ -250,7 +250,8 @@ class ProductTest(unittest.TestCase):
         world = trc._Haulage(self)  # noqa: SLF001
         world.build()
         product = next(e for e in world.model().entries if e.kind == gm.PRODUCT)
-        self.assertTrue(product.automatic)
+        gm.confirm_one(world.store, world.model(), product.id, gm.SUM, by="admin", config_service=world.svc)
+        self.assertTrue(next(e for e in world.model().entries if e.id == product.id).ready)
         column = product.parts[0][0]
         with closing(sqlite3.connect(world.db)) as conn, conn:
             (create,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (product.table,)).fetchone()

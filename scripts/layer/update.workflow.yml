@@ -75,6 +75,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.pw-browsers
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"
     steps:

@@ -106,7 +106,7 @@ def _taken(data: dict[str, Any], hidden: Any, seen: Any) -> list[dict[str, Any]]
     links = {s.subject: data["entries"].get(ident) for ident, s in data["states"].items()}
     out = []
     for (kind, subject), c in sorted(data["decisions"].items()):
-        if kind not in _DECIDED or c.choice == gm.WITHDRAWN:
+        if kind not in _DECIDED or c.choice == gm.WITHDRAWN:  # "taken back" is not read at all
             continue
         ident = subject.split("|", 1)[0] if kind == am.Q_NAME else subject
         entry = links.get(subject) if kind == am.Q_LINK else data["entries"].get(ident)
@@ -138,7 +138,7 @@ def _new(data: dict[str, Any], found: list[dict[str, Any]], visible: Any) -> lis
 
 
 def take_back(knowledge: Any, admin: str, kind: str, subject: str, generation: str) -> str:
-    """Back to the automatic state: the decision is stored as withdrawn (nothing is deleted); a column the admin had opened
+    """Back to the automatic state: the decision is stored as taken back (nothing is deleted); a column the admin had opened
     is closed FIRST, so it is never more open in between."""
     data = collect(knowledge, admin)
     if data is None or generation != str(data["generation"]):
@@ -150,8 +150,7 @@ def take_back(knowledge: Any, admin: str, kind: str, subject: str, generation: s
             knowledge.close_column(subject)
     except StoreRefusedError as exc:
         return exc.message_id
-    record = gm.decision(subject, gm.WITHDRAWN, by=admin) if kind == gm.Q_MEASURE \
-        else am.Confirmation(kind, subject, gm.WITHDRAWN, by=admin)
+    record = am.Confirmation(kind, subject, gm.TAKEN, by=admin)
     return _save(knowledge, [record])
 
 
@@ -283,7 +282,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         query = request.query_params
         return understood_view.page(data, lambda key, **values: _text(ctx.config, key, **values),
                                     request.cookies.get("csrf", ""), open_id=query.get("open", ""),
-                                    saved=query.get("saved") == "1", learn=query.get("learn") == "1")
+                                    saved=query.get("saved") == "1", learn=query.get("learn") == "1",
+                                    took=query.get("taken") == "1")
 
     @app.get(PATH)
     async def understood(request: Request) -> Response:
@@ -321,7 +321,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post(PATH + "/take-back")
     async def understood_take_back(request: Request) -> Response:
         return await post(request, "understood_take_back", lambda admin, data: take_back(
-            ctx.knowledge, admin, data.get("kind", ""), data.get("subject", ""), data.get("generation", "")), PATH + "?saved=1")
+            ctx.knowledge, admin, data.get("kind", ""), data.get("subject", ""), data.get("generation", "")), PATH + "?saved=1&taken=1")
 
     @app.post(PATH + "/learn")
     async def understood_learn(request: Request) -> Response:

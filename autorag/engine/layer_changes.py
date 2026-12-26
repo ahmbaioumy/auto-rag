@@ -174,7 +174,7 @@ def new_since(items: Sequence[km.KnowledgeItem], hidden: Sequence[str] = ()) -> 
     decided. Hidden names are left out. Newest first."""
     hidden = tuple(hidden)
     decided = {i.content.get("subject") for i in items if i.owner == "admin" and i.content.get("kind") == gm.Q_MEASURE
-               and i.content.get("choice") not in ("", gm.WITHDRAWN)}
+               and i.content.get("choice") not in ("", gm.WITHDRAWN, gm.TAKEN)}
     out = [{"id": place, "on": c["on"], "why": c["why"]} for place, c in of(items).items()
            if (c["why"] == NEW or c.get("stale") or (c.get("open") and place not in decided))
            and not (hidden and km.redact_hidden(place, hidden) != place)]
