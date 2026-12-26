@@ -2521,6 +2521,8 @@ class AnswerEngine:
 
     def _record(self, principal_id: str, out: Answer, call: _Call, extra: Mapping[str, object] | None = None) -> None:
         """An audit failure raises, so nothing is returned unrecorded. Names typed by the user were cleaned before they got here."""
+        if getattr(self._tls, "trial", False):  # run-ask-plan: a reading tried before it is offered; nothing is released
+            return
         notices = {"admin_notices": list(self._catalogue.admin_notices)} if self._catalogue.admin_notices else {}
         self._write(_REFUSED if out.message_id else _RELEASED,
                     {"principal": principal_id, "route": out.kind, "message_id": out.message_id,

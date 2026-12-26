@@ -109,6 +109,11 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     ranked = []
     for e in listed:
         explained = tuple(_said(text, words["roles"].get(e["role"], ())))
+        if e["kind"] != gm.TABLE:  # the table's name alone names no column of it
+            own = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1].replace("*", " ")))))
+            of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
+            if not (explained or {_stem(w) for w in own - of_table} & asked_stems):
+                continue
         score = _score(asked_words, e, tables.get(e["table"], e["table"]), explained)
         if score > 0:
             ranked.append((score, e, explained))
@@ -224,8 +229,9 @@ class PlanWay:
         resources: list[str] = []
         sentences: list[str] = []
         known = {x["id"]: x for x in entries}
-        for form, explained in candidates(question, entries, values, words):
-            if len(offered) >= int(self._set("question_plan_choices")):
+        most = int(self._set("question_plan_choices"))
+        for form, explained in candidates(question, entries, values, words)[: most * most]:
+            if len(offered) >= most:
                 break
             try:
                 plan = cg.read_plan(form)
@@ -235,6 +241,8 @@ class PlanWay:
             columns = [(table, column) for table, column in prepared.columns]
             sentence = qp.sentence(form, entries)
             value = qp.plan_words(form, entries)
+            if not self._computes(form, principal_id):
+                continue  # a reading the core would refuse is no button
             if explained:
                 took = get_message("PLAN-SAY-TOOK", words=", ".join(explained), column=known[form["column"]]["name"])
                 sentence, value = f"{sentence} {took}", f"{value} ({', '.join(explained)})"
@@ -257,6 +265,16 @@ class PlanWay:
                 else get_message(ASK))
         return e._hidden_now_pass(Answer(  # noqa: SLF001
             ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
+
+    def _computes(self, form: Mapping[str, Any], principal_id: str) -> bool:
+        """The guarded calculation, tried without showing, keeping or recording anything: only its yes or no leaves here."""
+        e = self.engine
+        e._tls.trial = True  # noqa: SLF001
+        try:
+            return e.calculate(form, principal_id).answer.message_id is None
+        finally:
+            e._tls.trial = False  # noqa: SLF001
+            e._tls.catalogue = None  # noqa: SLF001
 
     # ---- click -------------------------------------------------------------------------------------------------------------
 
