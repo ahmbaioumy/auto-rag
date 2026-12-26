@@ -31,7 +31,6 @@ class _Model:
         self.ready: Any = object()
         self.asked: list[dict[str, Any]] = []  # the tables of the first prompt
         self.calls: list[tuple[str, str]] = []  # (kind, table or entry)
-        self.inputs: list[str] = []
         self.stop_after: int | None = None
         self.bad: set[str] = set()
 
@@ -42,7 +41,6 @@ class _Model:
         return True
 
     def learn_form(self, text: str, *, schema: Any, **_: Any) -> Any:
-        self.inputs.append(text)
         if self.stop_after is not None and len(self.calls) >= self.stop_after:
             self.ready = None
             return None
@@ -53,10 +51,6 @@ class _Model:
             found = [line.split(". ", 1) for line in lines if line.split(". ", 1)[0].isdigit()]
             return {"numbers": [int(n) for n, word in found if "silly" not in word]}
         sent = json.loads(text)
-        if isinstance(sent, list):
-            self.calls.append(("table_batch", ",".join(item["table"] for item in sent)))
-            self.asked.extend(sent)
-            return {item["table"]: self._table_reply(item) for item in sent}
         if "one" in properties:  # the second prompt
             table = sent["thing"]
             self.calls.append(("thing", table))
@@ -67,10 +61,6 @@ class _Model:
         table = sent["table"]
         self.asked.append(sent)
         self.calls.append(("table", table))
-        return self._table_reply(sent)
-
-    def _table_reply(self, sent: dict[str, Any]) -> dict[str, Any]:
-        table = sent["table"]
         if table in self.bad:
             return {"table_is": "x", "columns": []}
         extra = ["carriage", "[waybill']"] if table == "trips" else []  # brackets and quotes a reply may leave
@@ -104,20 +94,6 @@ class _Case(unittest.TestCase):
 
 
 class LearnTest(_Case):
-    def test_small_tables_share_one_compact_call_in_link_order_and_a_large_one_goes_alone(self) -> None:
-        learner = self.learner()
-        learner.step()
-        most = int(self.world.svc.engine_setting("layer_learn", "batch_columns"))
-        batches = [json.loads(text) for text in self.model.inputs if text.startswith("[")]
-        self.assertTrue(batches)
-        for batch in batches:
-            self.assertGreater(len(batch), 1)
-            self.assertLessEqual(sum(len(table["columns"]) for table in batch), most)
-        _knowledge, _generation, snapshot, build, hidden = learner._source()  # noqa: SLF001
-        expected = [item["table"] for item in sorted(ll.table_inputs(build, snapshot, hidden), key=lambda item: -item["links"])]
-        self.assertEqual([item["table"] for item in self.model.asked], expected)  # each once, most linked first
-        self.assertTrue(all("\n" not in text for text in self.model.inputs if text[:1] in "[{"))
-
     def test_a_waiting_question_goes_before_the_next_call(self) -> None:
         self.model.idle = lambda: len(self.model.calls) < 1  # a question arrives during the first call
         self.learner().step()

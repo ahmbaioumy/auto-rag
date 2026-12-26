@@ -1801,9 +1801,6 @@ layer_learn:
   tokens_base: 600
   tokens_per_column: 110
   tokens_max: 6000
-  # Topic: answers. Plain name: "Columns of small tables asked about together". Default 12, recommended 12, range 0-60:
-  # small neighbouring tables share one call up to this many columns; 0 = one call per table.
-  batch_columns: 12
   max_words: 3           # of one name
   max_length: 40         # characters of one name
   max_meaning: 240       # characters of one sentence

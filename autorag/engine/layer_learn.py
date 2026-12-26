@@ -37,10 +37,6 @@ _LOG = logging.getLogger(__name__)
 
 # ------------------------------------------------------------------------------------------------ what is sent
 
-def _compact(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
 def table_inputs(build: Any, snapshot: Any, hidden: Sequence[str] = ()) -> list[dict[str, Any]]:
     """One input per table of the catalogue: what is sent (`sent`), the column ids by name and the columns without a role."""
     infos = {am.physical_name(snapshot.dialect, t.schema_name, t.name): t for t in snapshot.tables}
@@ -122,7 +118,7 @@ def thing_input(item: Mapping[str, Any]) -> tuple[str, list[str]]:
     body: dict[str, Any] = {"thing": sent["table"], "fields": fields(sent["columns"])}
     if sent.get("linked_tables"):
         body["linked"] = [{"by": x["link"], "thing": x["table"], "fields": fields(x["columns"])} for x in sent["linked_tables"]]
-    return (_compact(body),
+    return (json.dumps(body, ensure_ascii=False),
             [n for n, e in item["columns"].items() if e.role in _FIGURE_ROLES])
 
 
@@ -144,12 +140,6 @@ def choice_schema(count: int) -> dict[str, Any]:
     number = {"type": "integer", "enum": list(range(1, count + 1))}
     return {"type": "object", "properties": {"numbers": {"type": "array", "maxItems": count, "items": number}},
             "required": ["numbers"], "additionalProperties": False}
-
-
-def table_batch_schema(items: Sequence[Mapping[str, Any]], limits: Mapping[str, Any]) -> dict[str, Any]:
-    """A compact map keyed by table name; each value keeps the original per-table reply grammar."""
-    return {"type": "object", "properties": {str(item["table"]): reply_schema(item, limits) for item in items},
-            "required": [str(item["table"]) for item in items], "additionalProperties": False}
 
 
 # ------------------------------------------------------------------------------------------------ the checks
@@ -465,7 +455,7 @@ class Learner:
             checks = Checks(build, config_service=self._svc, hidden=hidden,
                             stored=stored_values(knowledge.store, generation, knowledge.source_id))
             if (todo or any(v.get("figures") for v in pending.values())) and self._ready() is not None:
-                going = all(self._group(knowledge, checks, group, pending, shared) for group in self._groups(todo))
+                going = all(self._table(knowledge, checks, item, pending, shared) for item in todo)
                 for item in items if going else ():
                     if not self._figures(knowledge, checks, item, pending, shared):
                         break
@@ -500,47 +490,15 @@ class Learner:
         return going, [mixed[n - 1] for n in dict.fromkeys(numbers if isinstance(numbers, list) else ())
                        if isinstance(n, int) and 0 < n <= len(mixed)]
 
-    def _groups(self, todo: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
-        """Neighbours in the order that are small enough together share one first call; a larger table goes alone. The
-        limit keeps one call short, so that a waiting question does not stand behind a long one."""
-        most = int(self._setting("batch_columns"))
-        groups: list[list[Mapping[str, Any]]] = []
-        held = 0
-        for item in todo:
-            size = len(item["columns"])
-            if groups and held + size <= most:
-                groups[-1].append(item)
-                held += size
-            else:
-                groups.append([item])
-                held = size
-        return groups
-
-    def _group(self, knowledge: Any, checks: Checks, group: Sequence[Mapping[str, Any]], pending: dict[str, Any],
-               shared: Sequence[str]) -> bool:
-        """The first call of several small tables at once, then each table as always. A table the reply lacks is asked alone."""
-        replies: Any = None
-        if len(group) > 1:
-            tokens = min(int(self._setting("tokens_base")) * len(group) + int(self._setting("tokens_per_column")) *
-                         sum(len(item["columns"]) for item in group), int(self._setting("tokens_max")))
-            going, replies = self._call(_compact([item["sent"] for item in group]),
-                                        self._svc.load_prompt("layer_words_prompt"),
-                                        table_batch_schema(group, checks.limits), tokens)
-            if not going:
-                return False
-        replies = replies if isinstance(replies, Mapping) else {}
-        return all(self._table(knowledge, checks, item, pending, shared, replies.get(item["table"])) for item in group)
-
     def _table(self, knowledge: Any, checks: Checks, item: Mapping[str, Any], pending: dict[str, Any],
-               shared: Sequence[str], reply: Any = None) -> bool:
+               shared: Sequence[str]) -> bool:
         """Both prompts for one table and the choice of its names; its figures wait for their turn."""
         tokens = min(int(self._setting("tokens_base")) + int(self._setting("tokens_per_column")) * len(item["columns"]),
                      int(self._setting("tokens_max")))
-        if reply is None:
-            going, reply = self._call(_compact(item["sent"]),
-                                      self._svc.load_prompt("layer_words_prompt"), reply_schema(item, checks.limits), tokens)
-            if not going:
-                return False
+        going, reply = self._call(json.dumps(item["sent"], ensure_ascii=False),
+                                  self._svc.load_prompt("layer_words_prompt"), reply_schema(item, checks.limits), tokens)
+        if not going:
+            return False
         suggestions = checks.reply(reply, item)
         if suggestions is None:
             _LOG.warning("layer_learn_bad_reply")
