@@ -528,6 +528,21 @@ def cmd_ask(args: argparse.Namespace) -> int:
         payload: dict[str, Any] = {"database": database, "shard": args.shard, "records": []}
         try:
             for row in rows:
+                if cfg.get("walk"):
+                    import walk
+
+                    key_rows, doubt = _key(db_path, row)
+                    try:
+                        record = walk.one(bench.engine, bench.engine._plan_way, bench.user, row, key_rows,  # noqa: SLF001
+                                          _sql_kind(row) == "answer" and not doubt)
+                    except Exception as exc:  # noqa: BLE001
+                        traceback.print_exc()
+                        record = {"id": row["id"], "fault": f"{type(exc).__name__}: {exc}"}
+                    payload["records"].append(record)
+                    print(f"WALK {row['id']} {record.get('code_verdict')} right={len(record.get('right_forms', []))} "
+                          f"{record.get('fault', '')}", flush=True)
+                    (out_dir / f"SHARD-{database}-walk.json").write_text(json.dumps(payload, default=str), encoding="utf-8")
+                    continue
                 if _sql_kind(row) != "answer":
                     continue
                 key_rows, doubt = _key(db_path, row)
@@ -694,6 +709,9 @@ def cmd_report(args: argparse.Namespace) -> int:
         import offered
 
         records = sorted((r for s in shards for r in s["records"]), key=lambda r: r["id"])
+        if cfg.get("walk"):
+            (out_dir / "REPORT.txt").write_text(f"WALK records={len(records)}\n", encoding="utf-8")
+            return 0
         text = f"OFFERED product={str(cfg.get('product_commit', ''))[:8]}\n{offered.figures(records)}\n"
         (out_dir / "REPORT.txt").write_text(text, encoding="utf-8")
         (out_dir / "REPORT.json").write_text(json.dumps({"config": cfg, "shards": shards}, indent=1) + "\n", encoding="utf-8")

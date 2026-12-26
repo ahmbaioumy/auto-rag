@@ -101,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
         config["diagnose"] = True
     if args.offered:
         config["offered"] = True
+        if args.name == "walk":
+            config["walk"] = True
     if args.variants:
         def one(pairs: str) -> dict:
             read = dict(p.split("=", 1) for p in pairs.split(",") if p)

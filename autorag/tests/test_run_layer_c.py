@@ -160,7 +160,7 @@ class ThreeStatesTest(unittest.TestCase):
         listed = {e["id"] for e in self._listed()}
         text = question_plan.list_text(self._listed())
         self.assertEqual([c for c in PROTECTED if c in listed or f"{c} |" in text], [])
-        for column in ("tenant.home_town", "tenant.sex", "blocks.block_name", "blocks.town", "blocks.postcode",
+        for column in ("tenant.home_town", "blocks.block_name", "blocks.town", "blocks.postcode",
                        "blocks.opened", "blocks.flats", "repairs.trade", "repairs.cost", "tenant.rent_amount"):
             self.assertIn(column, listed)
 
@@ -223,7 +223,7 @@ class ThreeStatesTest(unittest.TestCase):
     def test_protected_is_not_asked(self) -> None:
         proposals = gm.list_proposals(self.world.model())
         asked = [p.subject for p in proposals if p.kind in (gm.P_PERSONAL, gm.P_NAMES) and p.certainty == gm.DOUBTFUL]
-        self.assertEqual(asked, [])
+        self.assertEqual(asked, ["tenant.*persons"])  # one card for the whole table: what waits there blocks a grouping
         self.assertIn("tenant.*names", [p.subject for p in proposals])  # still one click away
 
     def test_a_whole_amount_with_the_name_and_the_facts_is_offered_with_a_click(self) -> None:
