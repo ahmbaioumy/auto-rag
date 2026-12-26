@@ -648,7 +648,28 @@ class AdminKnowledge:
             accepted = src_review.accepted(reader.read_items(), self.source_id)
         review = {**accepted, "source_id": self.source_id,
                   "columns": {**(accepted.get("columns") or {}), path: kref.TAG_PUBLIC}}
-        kb.republish(self.store, generation, add_items=[src_review.review_item(review)])
+        opened = am.Confirmation(am.Q_OPENED, subject, str((accepted.get("columns") or {}).get(path, "-")), name=path)
+        kb.republish(self.store, generation, add_items=[src_review.review_item(review), kb.confirmation_item(opened)])
+
+    def close_column(self, subject: str) -> None:
+        """Undo `_accept_column`: the review tag the column had before the admin opened it. Nothing happens when he never did."""
+        generation = self.store.active_generation()
+        with self.store.reader_for(generation) as reader:
+            items = reader.read_items()
+        opened = next((c for c in kb.confirmations_from_items(items) if (c.kind, c.subject) == (am.Q_OPENED, subject)), None)
+        if opened is None:
+            return
+        accepted = src_review.accepted(items, self.source_id)
+        columns = dict(accepted.get("columns") or {})
+        if opened.choice == "-":
+            columns.pop(opened.name, None)
+        else:
+            columns[opened.name] = opened.choice
+        kb.republish(self.store, generation, add_items=[
+            src_review.review_item({**accepted, "source_id": self.source_id, "columns": columns}),
+            kb.confirmation_item(am.Confirmation(am.Q_OPENED, subject, gm.WITHDRAWN))])
+        table, _, column = subject.rpartition(".")
+        value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, column)])
 
     def links(self) -> dict[str, Any]:
         """The "How your tables belong together" list: every link with the one state the answer model itself gives it, and the

@@ -60,8 +60,10 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
                        hidden, say("UI-UNDERSTOOD-NOT-LEARNED"), say("UI-UNDERSTOOD-LEARN")))
     if learn:
         out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-LEARN-LATER")))
+    out.append(view.new_since())
     out.append(view.doubts())
     out.append(view.unlikely())
+    out.append(view.taken())
     out.append(view.cards())
     out.append('<p><a href="/admin/data">{}</a></p><details id="help"{}><summary>{}</summary><p>{}</p></details>'.format(
         say("UI-UNDERSTOOD-OTHER"), " open" if open_id == "help" else "", say("UI-UNDERSTOOD-HELP-LINK"),
@@ -131,6 +133,50 @@ class _View:
         return ('<form method="post" action="/admin/understood/change">{}<input type="hidden" name="subject" value="{}">{}'
                 '<p><button type="submit">{}</button></p></form>').format(
                     self.hidden, escape(subject), inner, self.say("UI-UNDERSTOOD-SAVE"))
+
+    # ---------------------------------------------------------------------------------------------- new, and taken back
+
+    def new_since(self) -> str:
+        found = self.data["new"]
+        if not found:
+            return ""
+        lines = []
+        for one in found:
+            table = self.table_name(one["table"])
+            if one["id"]:
+                what = '<a href="/admin/understood?open={}#{}">{} ({})</a>'.format(
+                    quote(one["id"]), _anchor(one["id"]), escape(gm.spoken(one["column"])), table)
+            else:
+                what = self.say("UI-UNDERSTOOD-NEW-GONE", table=gm.spoken(one["table"].split(".")[-1]))
+            lines.append("<li>{}: {} <span class=\"muted\">{}</span></li>".format(
+                what, self.say("UI-UNDERSTOOD-NEW-WHY-" + one["why"]), escape(one["on"])))
+        return '<details class="u-new"><summary>{}</summary><ul>{}</ul></details>'.format(
+            self.say("UI-UNDERSTOOD-NEW-SINCE", date=min(e["on"] for e in found), number=len(found)), "".join(lines))
+
+    def taken(self) -> str:
+        found = self.data["taken"]
+        if not found:
+            return ""
+        lines = []
+        for one in found:
+            kind, table = one["kind"], self.table_name(one["table"])
+            what = escape(gm.spoken(one["column"])) + " ({})".format(table) if one["column"] else table
+            if kind == gm.Q_MEASURE:
+                said_ = self.say("UI-UNDERSTOOD-SAID-" + one["choice"])
+                if one["text"]:
+                    said_ += ", " + self.say("UI-UNDERSTOOD-SAID-name", word=one["text"])
+            elif kind == am.Q_LINK:
+                what = "{} \u2192 {}".format(what, self.table_name(one["to"].rsplit(".", 1)[0]))
+                said_ = self.say("UI-UNDERSTOOD-YES" if one["choice"] == am.ACCEPT else "UI-UNDERSTOOD-NO")
+            elif kind == am.Q_NAME:
+                said_ = self.say("UI-UNDERSTOOD-SAID-" + ("added" if one["choice"] == kl.NAME_USE else "removed"),
+                                 word=one["text"])
+            else:
+                said_ = self.say("UI-UNDERSTOOD-SAID-" + kind, word=gm.spoken(one["text"]) if kind == am.Q_TIME else one["text"])
+            lines.append('<div class="u-line u-taken"><p>{}: {}</p>{}</div>'.format(what, said_, self.button(
+                "take-back", {"kind": kind, "subject": one["subject"]}, "UI-UNDERSTOOD-TAKE-BACK", True)))
+        return "<details><summary>{}</summary>{}</details>".format(
+            self.say("UI-UNDERSTOOD-DECISIONS", number=len(found)), "".join(lines))
 
     # ---------------------------------------------------------------------------------------------- the doubts
 

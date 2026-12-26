@@ -71,18 +71,18 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
             if wanted and not any(wanted in text.casefold() for text in (proposal.subject, proposal.name, *entry["words"])):
                 continue
             # protected is not asked: the lines of a table's protected columns are folded, one click opens a column
-            folded = proposal.kind == gm.P_PERSONAL and proposal.certainty == gm.CLEAR and not entry["choice"] and not wanted
+            folded = _protected(entry) and not wanted
             (hidden if folded else cards).append(_card(number, entry, say, form_guard, time_types, group_types))
         if hidden:
             cards.append("<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-HIDDEN", n=len(hidden)), "".join(hidden)))
         if cards:
             decided = sum(1 for e in entries if e["choice"])
-            recommended = sum(1 for e in entries if not e["choice"] and _recommended(e["proposal"]))
+            recommended, waiting, kept = counts(entries)
             holds = any(saved and e["proposal"].subject == saved for e in entries)  # the table just saved stays open
             out.append('<details{}{}><summary>{} <span class="muted">{}</span></summary>{}</details>'.format(
                 ' id="saved"' if holds else "", " open" if holds or wanted else "",
                 say("UI-COLUMNS-TABLE-SUMMARY", table=gm.spoken(table.split(".")[-1]), total=len(entries),
-                    recommended=recommended, waiting=len(entries) - decided - recommended, decided=decided),
+                    recommended=recommended, waiting=waiting, decided=decided, hidden=kept),
                 say("UI-COLUMNS-RAW", name=table), "".join(cards)))
     if data["protected"]:
         items = "".join("<li>{}</li>".format(escape(name) if name else say("UI-ADMIN-PROTECTED-COLUMN", number=n))
@@ -90,6 +90,19 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
         out.append("<details><summary>{} ({})</summary><ul>{}</ul></details>".format(
             say("UI-COLUMNS-PROTECTED"), len(data["protected"]), items))
     return "".join(out)
+
+
+def _protected(entry: Mapping[str, Any]) -> bool:
+    """A column hidden as surely personal that nobody decided: it is not asked, so it is not "waiting"."""
+    return entry["proposal"].kind == gm.P_PERSONAL and entry["proposal"].certainty == gm.CLEAR and not entry["choice"]
+
+
+def counts(entries: Any) -> tuple[int, int, int]:
+    """(recommended, waiting for you, hidden) of the undecided columns: the one count of the whole page."""
+    open_ = [e for e in entries if not e["choice"]]
+    hidden = sum(_protected(e) for e in open_)
+    recommended = sum(1 for e in open_ if not _protected(e) and _recommended(e["proposal"]))
+    return recommended, len(open_) - hidden - recommended, hidden
 
 
 def _recommended(proposal: Any) -> bool:

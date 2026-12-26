@@ -250,3 +250,78 @@ class JoinedTest(_Case):
         page = uv.page(data, lambda key, **values: _text(self.world.svc, key, **values), "")
         self.assertIn("2 personal columns, protected", page)
         self.assertIn("One row is one trip", page)
+
+
+class TakeBackAndNewTest(_Case):
+    """run-layer L6c: every decision can be taken back, and what an update brought is listed."""
+
+    def take_back(self, kind: str, subject: str) -> str:
+        return up.take_back(self.admin, "admin", kind, subject, str(self.data()["generation"]))
+
+    def shape(self) -> dict[str, Any]:
+        return {e.id: (e.state, tuple(e.ready), tuple(e.click), tuple(e.needs_yes), e.row, e.meaning, sorted(e.names), e.date)
+                for e in self.data()["entries"].values()}
+
+    def test_every_decision_of_the_page_returns_to_the_automatic_state(self) -> None:
+        before, doubts = self.shape(), [d["key"] for d in self.data()["doubts"]]
+        self.assertEqual(self.data()["taken"], [])
+        product = next(d for d in self.data()["doubts"] if d["cause"] == "sums" and "*" in d["subject"])
+        self.assertEqual(self.answer(product["key"], "yes"), "saved")
+        self.assertEqual(self.change("link:legs.trip_id>trips.id", choice="reject"), "saved")
+        self.assertEqual(self.change("trips", meaning="Every run.", row="run", names="runs", date="trip_date"), "saved")
+        self.assertEqual(self.change("trips.freight", choice="hidden"), "saved")
+        found = self.data()["taken"]
+        self.assertEqual({d["kind"] for d in found},
+                         {gm.Q_MEASURE, am.Q_LINK, kl.Q_ROW, kl.Q_MEANING, am.Q_NAME, am.Q_TIME})
+        self.assertIn("Take back", self.page())
+        self.assertNotIn("UI-UNDERSTOOD", self.page())
+        for one in found:
+            self.assertEqual(self.take_back(one["kind"], one["subject"]), "saved", one)
+        self.assertEqual(self.data()["taken"], [])
+        self.assertEqual(self.shape(), before)
+        self.assertEqual([d["key"] for d in self.data()["doubts"]], doubts)
+        self.assertEqual(self.take_back(am.Q_LINK, "nothing"), "UI-LINKS-CHANGED")
+
+    def test_a_column_the_admin_had_opened_is_closed_again(self) -> None:
+        from autorag.engine import source_review as sr
+
+        def columns() -> dict[str, str]:
+            with self.world.store.reader_for(self.world.store.active_generation()) as reader:
+                return dict(sr.accepted(reader.read_items(), trm.SRC).get("columns") or {})
+
+        before = columns()
+        self.admin._accept_column("tolls.currency")  # noqa: SLF001 - what "use" does for a column hidden for few values
+        self.assertNotEqual(columns(), before)
+        self.assertEqual(self.change("tolls.currency", choice="hidden"), "saved")
+        self.assertEqual(self.take_back(gm.Q_MEASURE, "tolls.currency"), "saved")
+        self.assertEqual(columns(), before)
+
+    def test_new_since_lists_what_an_update_brought_and_nothing_else(self) -> None:
+        from autorag.engine import knowledge_build as kb
+        from autorag.engine import layer_changes as lc
+
+        self.assertNotIn("New since", self.page())
+        kb.republish(self.world.store, self.world.store.active_generation(), add_items=[
+            lc._item(place, {"on": on, "why": why, "stale": [["measure", place]], "open": False})  # noqa: SLF001
+            for place, on, why in (("trips.freight", "2026-12-20", lc.TYPE), ("trips.old_one", "2026-12-21", lc.GONE),
+                                   ("nowhere.x", "2026-12-21", lc.NEW))])
+        self.assertEqual([(e["why"], e["column"]) for e in self.data()["new"]], [("gone", ""), ("type", "freight")])
+        page = self.page()
+        self.assertIn("New since 2026-12-20 (2)", page)
+        self.assertIn('href="/admin/understood?open=trips.freight#e-trips-freight"', page)
+        self.assertIn("a column of trips", page)
+        self.assertNotIn("old_one", page)
+        self.assertLess(page.index("New since"), page.index('data-doubt="'))
+
+    def test_protected_columns_are_hidden_and_not_waiting(self) -> None:
+        import types
+
+        from autorag.ui import columns_view as cv
+
+        def entry(kind: str, certainty: str, proposal: str = "", choice: str = "") -> dict[str, Any]:
+            return {"choice": choice, "proposal": types.SimpleNamespace(
+                kind=kind, certainty=certainty, proposal=proposal, decision="")}
+
+        entries = [entry(gm.P_PERSONAL, gm.CLEAR), entry(gm.P_GROUP, gm.CLEAR, gm.USE), entry(gm.P_OTHER, "doubtful"),
+                   entry(gm.P_GROUP, gm.CLEAR, gm.USE, choice=gm.USE)]
+        self.assertEqual(cv.counts(entries), (1, 1, 1))

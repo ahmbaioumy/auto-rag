@@ -375,7 +375,9 @@ def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Conf
         for listed in ("exceptions", "words"):  # stored as JSON lists; the record holds tuples
             if listed in values:
                 values[listed] = tuple(values[listed] or ())
-        restored.append(am.Confirmation(**values))
+        # taken back = no decision at all; a column's own "withdrawn" stays, the catalogue knows it (run-layer L6c)
+        if values.get("choice") != am.gm.WITHDRAWN or values.get("kind") == am.gm.Q_MEASURE:
+            restored.append(am.Confirmation(**values))
     return tuple(restored)
 
 
