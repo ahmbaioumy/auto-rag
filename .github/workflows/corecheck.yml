@@ -67,6 +67,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           path: artifacts
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
       - name: Combine core check table
         shell: pwsh
         run: |
