@@ -301,6 +301,84 @@ sources_admin:
     recommended: 3
     range: [1, 30]
     topic: source_admin
+  pdf_file_limit:
+    default: 100
+    recommended: 100
+    range: [1, 1000]
+    topic: source_admin
+  pdf_page_limit:
+    default: 1000
+    recommended: 1000
+    range: [1, 10000]
+    topic: source_admin
+  pdf_worker_timeout_sec:
+    default: 300
+    recommended: 300
+    range: [10, 3600]
+    topic: source_admin
+  pdf_index_file_name:
+    default: "pdf-documents.sqlite3"
+    recommended: "pdf-documents.sqlite3"
+    range: "one local filename under the application data folder"
+    topic: source_admin
+  pdf_index_folder_name:
+    default: "pdf-index"
+    recommended: "pdf-index"
+    range: "one local folder name under the application data folder"
+    topic: source_admin
+  pdf_passage_limit:
+    default: 3
+    recommended: 3
+    range: [1, 3]
+    topic: source_admin
+  excel_max_rows:
+    default: 200000
+    recommended: 200000
+    range: [1, 1000000]
+    topic: source_admin
+  excel_preview_rows:
+    default: 3
+    recommended: 3
+    range: [1, 20]
+    topic: source_admin
+  excel_max_columns:
+    default: 512
+    recommended: 512
+    range: [1, 16384]
+    topic: source_admin
+  excel_max_file_bytes:
+    default: 52428800
+    recommended: 52428800
+    range: [1, 524288000]
+    topic: source_admin
+  excel_upload_body_bytes:
+    default: 75000000
+    recommended: 75000000
+    range: [65536, 524353536]
+    topic: source_admin
+  excel_managed_folder:
+    default: excel_sources
+    recommended: excel_sources
+    range: one folder name
+    topic: source_admin
+  # Plain name: "Wait for a workbook read before using the last saved data".
+  excel_question_wait_seconds:
+    default: 3
+    recommended: 3
+    range: [0.1, 30]
+    topic: source_admin
+  # Plain name: "Time allowed to choose a workbook".
+  excel_picker_timeout_seconds:
+    default: 60
+    recommended: 60
+    range: [1, 300]
+    topic: source_admin
+  # Plain name: "Windows file path buffer".
+  excel_picker_buffer_chars:
+    default: 32768
+    recommended: 32768
+    range: [260, 32768]
+    topic: source_admin
 
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
 # (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
@@ -1040,6 +1118,7 @@ doc_ingest:
   nested_table_cell_separator: " / "
   nested_table_row_separator: " ; "
   pdf_page_label_prefix: "Page "
+  pdf_extension: ".pdf"
   pdf_unreadable_marker: "[This page has no readable text. It may be an image or a scan and was not read.]"
   markdown_extensions: [".md", ".markdown"]
   markdown_fence_pattern: "^ {0,3}(`{3,}|~{3,})"
@@ -1112,6 +1191,16 @@ doc_retrieval:
   table_regions_definition: "TEXT NOT NULL DEFAULT '[]'"
   embedding_manifest_name: "manifest.json"
   unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
+  pdf_search_min_word_share:
+    default: 0.6
+    recommended: 0.6
+    range: [0.1, 1.0]
+    topic: document_retrieval
+  pdf_search_pool: 200
+  pdf_search_ignore_words: [a, about, all, an, and, any, are, as, at, be, been, by, can, could, do, does, document, documents, file,
+    files, find, for, from, give, has, have, how, i, in, is, it, its, long, many, manual, may, me, much, my, must, of, "on", or,
+    our, pdf, please, say, says, should, show, tell, than, that, the, their, them, there, these, they, this, to, us, was, we,
+    what, when, where, which, who, why, will, with, would, you, your]
 path_allow:
   drive_fixed_type: 3
   reparse_point_attr: 1024

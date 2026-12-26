@@ -121,7 +121,7 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
     csv_form = form(ctx, request, "/admin/users/import", '<label for="admin-csv">{}</label><textarea id="admin-csv" name="csv" '
                     'required></textarea>'.format(_t(ctx, "UI-CSV-HEADER")), "UI-ADMIN-IMPORT")
     new_role = form(ctx, request, "/admin/roles/create", field(ctx, "role", "UI-ROLE"), "UI-ADMIN-CREATE-ROLE")
-    resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
+    resources = _resources(ctx)
     allowed = {(role, res) for role, res, effect in rules if effect == "allow"}
     rights = []
     for index, role in enumerate(roles):
@@ -135,6 +135,13 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
         _t(ctx, "UI-ADMIN-USERS"), table, _t(ctx, "UI-ADMIN-CREATE-USER"), create, _t(ctx, "UI-ADMIN-RESET"), reset,
         _t(ctx, "UI-ADMIN-BLOCK"), block, _t(ctx, "UI-ADMIN-IMPORT"), csv_form, _t(ctx, "UI-ADMIN-CREATE-ROLE"), new_role,
         _t(ctx, "UI-ADMIN-RIGHTS"), no_data, "".join(rights))
+
+
+def _resources(ctx: AdminContext) -> list[tuple[str, str]]:
+    """Everything a role can be given: the tables of the data source, then the PDF source."""
+    tables = ctx.knowledge.resources() if ctx.knowledge is not None else []
+    pdfs = getattr(ctx.sources, "pdf_resources", None)
+    return list(tables) + (list(pdfs()) if callable(pdfs) else [])
 
 
 def rights_notice(ctx: AdminContext) -> str:
@@ -355,7 +362,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         role = data.get("role", "")
         if role not in ctx.auth.role_names():
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
-        offered = {path for path, _label in (ctx.knowledge.resources() if ctx.knowledge is not None else [])}
+        offered = {path for path, _label in _resources(ctx)}
         wanted = {key[len(_BOX):] for key in data if key.startswith(_BOX)} & offered  # a box outside the knowledge layer: ignored
         current = {res for r, res, effect in ctx.auth.policy_snapshot()[2] if r == role and effect == "allow"} & offered
         try:

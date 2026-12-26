@@ -99,12 +99,19 @@ MSG_UNDATED_PART = "MSG-SEM-58"  # {part}: a part without a date column, read in
 MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every shown group
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
+MSG_KEY_REPEATS = "MSG-SEM-130"  # a measured key repeats now: the link stops
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_GROUPS_OVERLAP = "CAT-NOTE-OVERLAP"  # a thing in several groups is counted in each
 MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and without capitals and blanks
 MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed by the admin
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
+_SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_missing": "UI-SOURCE-EXCEL-MISSING",
+                 "source_locked": "UI-SOURCE-EXCEL-LOCKED",
+                 "source_structure_changed": "UI-SOURCE-EXCEL-STRUCTURE-CHANGED",
+                 "source_path_refused": "UI-SOURCE-EXCEL-PATH-REFUSED",
+                 "source_changed_during_read": "UI-SOURCE-EXCEL-CHANGED-DURING-READ",
+                 "source_unavailable": "UI-SOURCE-EXCEL-UNAVAILABLE"}
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
@@ -121,6 +128,7 @@ _NOTE_IDS = {
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
     "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
+    **_SOURCE_NOTES,  # the workbook could not be read now: the number is from the last reading, and why
     "stock_by_date_refused": MSG_STOCK_BY_DATE,  # AI loop: the split was refused, the answer says so
     **ai_reasons.NOTE_IDS,  # ai-wire W1: the AI was not used, and why (one line)
 }
@@ -267,6 +275,42 @@ class SourceLine:
     period: str
     filters: str
     read_at: str
+
+
+def _source_refresh_notes(connector: Any) -> tuple[AnswerNote, ...]:
+    consume = getattr(connector, "consume_refresh_notice", None)
+    state = consume() if callable(consume) else ""
+    if state:
+        kind = "source_" + str(state)
+        kind = kind if kind in _SOURCE_NOTES else "source_unavailable"
+        return (AnswerNote(kind, (), _SOURCE_NOTES[kind]),)
+    return ()
+
+
+def _excel_source_details(service: ConfigService, source_id: str,
+                          table_names: Sequence[str]) -> tuple[str, tuple[str, ...], str] | None:
+    """Resolve a managed spreadsheet source to its private workbook metadata for answer citations."""
+    try:
+        configured = service.load().get("sources.sql_connections") or ()
+        entry = next((item for item in configured if isinstance(item, Mapping) and
+                      str(item.get("id") or item.get("name") or item.get("database") or "") == source_id), None)
+        if entry is None or str(entry.get("dialect") or "") != "sqlite":
+            return None
+        database = Path(str(entry.get("database") or ""))
+        metadata = json.loads(database.with_suffix(".source.json").read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict) or not metadata.get("file_name"):
+            return None
+        choices = metadata.get("choices") or {}
+        structure = metadata.get("structure") or {}
+        output_to_sheet: dict[str, str] = {}
+        for table in structure.get("tables", ()):
+            key = str(table.get("name") or "")
+            choice = choices.get(key) or {}
+            output_to_sheet[str(choice.get("name") or key)] = str(table.get("sheet") or key)
+        sheets = tuple(dict.fromkeys(output_to_sheet[name] for name in table_names if name in output_to_sheet))
+        return str(metadata["file_name"]), sheets, str(metadata.get("read_at") or "")
+    except (AttributeError, OSError, TypeError, ValueError, StopIteration):
+        return None
 
 
 def _filters_text(out: Answer) -> str:
@@ -1158,6 +1202,9 @@ class AnswerEngine:
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
         self._tls.probe_rows = {}  # n9: probe rows of THIS answer attempt only
+        consume_refresh_notice = getattr(self._connector, "consume_refresh_notice", None)
+        if callable(consume_refresh_notice):
+            consume_refresh_notice()
         plan = call.plan
         # a measure that waits for the admin's source review (WO-APP5 2): never routed (it is not in the measure list); told only
         # to a user with rights on its tables. A plan was checked against the catalogue already.
@@ -1353,6 +1400,7 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
         answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
         answer_notes = (*answer_notes, *call.probe_notes)
+        answer_notes = (*answer_notes, *_source_refresh_notes(self._connector))
         all_empty = any(note.kind == "inputs_all_empty" for note in answer_notes)
         answer_notes = tuple(note for note in answer_notes if note.kind != "inputs_all_empty")
         if all_empty:  # n10 point B / n11 K5: every entry of every input empty is no data, never 0
@@ -1460,7 +1508,17 @@ class AnswerEngine:
         for spec, built in builds:
             plan = built.decision.plan
             tables = sorted({self._clean(t.name) for t in plan.find_all(exp.Table)}) if plan is not None else []
-            lines.append(SourceLine(self._clean(spec.name or spec.metric_id), self._catalogue.source_id, tuple(tables), "", "", read_at))
+            source_id = self._catalogue.source_id
+            excel_details = _excel_source_details(self._service, source_id, tables)
+            if excel_details is not None:
+                file_name, sheets, source_read_at = excel_details
+                source_name = self._clean(file_name)
+                source_tables = tuple(self._clean(sheet) for sheet in sheets) or tuple(tables)
+                lines.append(SourceLine(self._clean(spec.name or spec.metric_id), source_name,
+                                        source_tables, "", "", source_read_at or read_at))
+            else:
+                lines.append(SourceLine(self._clean(spec.name or spec.metric_id), source_id,
+                                        tuple(tables), "", "", read_at))
         return tuple(lines)
 
     def _prepare(self, keyed: str, principal_id: str, sources: tuple[str, ...], tables: tuple[str, ...], kind: str) -> rc.AnswerHandoff:
@@ -2724,14 +2782,16 @@ class AnswerEngine:
                 link = failed.link
                 child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
                 missing = "" if link.private else f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+                # a key that was unique when measured and repeats now says exactly that; "not confirmed" would be untrue
+                stopped = MSG_KEY_REPEATS if failed.kind == mg.CHECK_DUPLICATE else mg.MSG_LINK_UNCONFIRMED
                 text = get_message(
-                    mg.MSG_LINK_UNCONFIRMED, metric=spec.name or spec.metric_id, other=parent_table,
+                    stopped, metric=spec.name or spec.metric_id, other=parent_table,
                     table_a=child_table, table_b=parent_table,
                 )
                 raise _Stop(Answer(
-                    ar.REFUSAL, message_id=mg.MSG_LINK_UNCONFIRMED, message=text,
+                    ar.REFUSAL, message_id=stopped, message=text,
                     admin_record={
-                        _ADMIN_KEY: mg.MSG_LINK_UNCONFIRMED, "metric": spec.name or spec.metric_id,
+                        _ADMIN_KEY: stopped, "metric": spec.name or spec.metric_id,
                         "other": parent_table, "table_a": child_table, "table_b": parent_table,
                         "missing_link": missing,
                     },

@@ -244,6 +244,19 @@ class UpdateSupervisor:
         worker.start()
         return True
 
+    def request_within_limits(self, trigger: str) -> bool:
+        """`request_update` for a run nobody ordered by hand: never past the wait after a failed try or the daily limit of
+        tries. True = a run is going on or was started."""
+        if self._run_lock.locked():
+            return True
+        now = self._clock()
+        self._new_slot(self._slot(now))
+        if self._auto_blocked or self._attempts_today >= self.max_attempts_per_day:
+            return False
+        if self._attempts_today and (self._retry_due is None or now < self._retry_due):
+            return False
+        return self.request_update(trigger) or self._run_lock.locked()
+
     def run_startup(self, now: datetime | None = None) -> bool:
         if now is not None:
             self._clock = lambda: now
@@ -357,6 +370,8 @@ class UpdateSupervisor:
 
 class AppUpdateService:
     """The app-owned scheduler facade shared by the update page and the background worker."""
+
+    also: Any = None  # the PDF files' updater: "Update now" and a changed schedule reach it too
 
     def __init__(self, *, store: KnowledgeStore, scheduler: RefreshScheduler, source: kb.KnowledgeSource | None,
                  runner: Callable[[str], Any] | None, config_service: ConfigService, audit: AuditStore,
@@ -487,6 +502,8 @@ class AppUpdateService:
     def request_update(self) -> bool:
         if self.source is None:
             return False
+        if self.also is not None:
+            self.also.request_now()
         return self.supervisor.request_update("by_hand")
 
     def set_schedule(self, values: Mapping[str, Any]) -> bool:
@@ -495,7 +512,10 @@ class AppUpdateService:
             saved = self.config_service.save({"refresh": dict(values)})
         except Exception:
             return False
-        self.supervisor.set_schedule(Schedule.from_config(saved))
+        schedule = Schedule.from_config(saved)
+        self.supervisor.set_schedule(schedule)
+        if self.also is not None:
+            self.also.set_schedule(schedule)
         return True
 
     def set_daily_time(self, daily_time: str) -> bool:

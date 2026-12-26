@@ -843,6 +843,49 @@ class TestStep1PureExtractors(unittest.TestCase):
         self.assertEqual(ctx_docx.exception.message_id, "MSG-DOC-05")
 
 
+class TestPdfIndexProvenance(unittest.TestCase):
+    def test_pdf_page_limit_refuses_before_indexing_extra_pages(self) -> None:
+        from autorag.tests.fixtures.g6 import builders
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            svc, cfg = _config(root)
+            path = builders.make_text_pdf(root / "many-pages.pdf", pages=["page one", "page two"])
+            original = svc.engine_setting
+            with mock.patch.object(
+                svc, "engine_setting",
+                side_effect=lambda section, key: 1 if (section, key) == ("sources_admin", "pdf_page_limit")
+                else original(section, key),
+            ):
+                with self.assertRaises(doc_ingest.DocRefusal) as refused:
+                    doc_ingest.extract_document(path, config=cfg, svc=svc)
+            self.assertEqual(refused.exception.message_id, "MSG-DOC-17")
+
+    def test_pdf_search_hit_keeps_its_file_and_exact_page(self) -> None:
+        from autorag.tests.fixtures.g6 import builders
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            svc, cfg = _config(root, documents={"folder_scopes": [{"folder": "pub", "roles": ["reader"]}]})
+            path = builders.make_text_pdf(root / "guide.pdf", pages=["first page ordinary", "second page cedar marker"])
+            doc = doc_ingest.extract_document(path, config=cfg, svc=svc)
+            cut = doc_ingest.cut_passages_and_pieces(
+                _gate_doc(doc, svc=svc), doc_id="guide", folder="pub", config=cfg, svc=svc
+            )
+            index = doc_index.DocIndex(":memory:", svc=svc)
+            try:
+                index.add_passages_and_pieces(
+                    cut, config=cfg, source_path=str(path), content_hash=doc.raw_sha256
+                )
+                principal = doc_index.Principal(user="reader", roles=frozenset({"reader"}), is_admin=False)
+                hit = index.grouped_search("cedar marker", principal, limit=1)[0]
+                self.assertEqual(hit.source_path, str(path))
+                self.assertEqual(hit.section_label, "Page 2")
+                self.assertIn("second page cedar marker", hit.text)
+            finally:
+                index.close()
+
+
 class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()

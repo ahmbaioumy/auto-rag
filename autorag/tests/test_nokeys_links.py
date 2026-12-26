@@ -12,6 +12,7 @@ from unittest import mock
 
 from autorag import app_main
 from autorag.engine import answer_model as am
+from autorag.engine import join_evidence as je
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
 from autorag.ui import links_view
@@ -25,7 +26,7 @@ _THINGS = "anvil bucket chisel drill easel funnel grater hammer inkpad jigsaw".s
 
 def _database(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
-        conn.execute("CREATE TABLE clients (client_no SMALLINT NOT NULL, client_name TEXT NOT NULL)")
+        conn.execute("CREATE TABLE clients (client_no SMALLINT NOT NULL, client_label TEXT NOT NULL)")
         conn.execute("CREATE TABLE goods (goods_code TINYINT NOT NULL, goods_title TEXT NOT NULL)")
         conn.execute("CREATE TABLE orders (order_no INT NOT NULL, cust_ref INTEGER NOT NULL, amount DECIMAL(10,2))")
         conn.execute("CREATE TABLE order_lines (line_id BIGINT NOT NULL, ord_ref BIGINT NOT NULL, "
@@ -58,7 +59,7 @@ class NoDeclaredKeys(unittest.TestCase):
         return found[0]
 
     def test_links_are_offered_wait_and_answer_right_after_yes(self) -> None:
-        question = "What is the number of orders per client name?"
+        question = "What is the number of orders per client label?"
         for child, column, parent in (("orders", "cust_ref", "clients"), ("order_lines", "article_ref", "goods"),
                                       ("order_lines", "ord_ref", "orders")):
             row = self._row(child, column, parent)
@@ -66,6 +67,7 @@ class NoDeclaredKeys(unittest.TestCase):
             self.assertTrue(row["can_accept"])
             self.assertFalse(row["clear"])
         self.assertNotEqual(self.world.engine(self.auth).answer(question, "ann").kind, "result")
+        app_main.confirm_source_review(self.world.svc, store=self.world.store, source_id=trm.SRC)  # the page's Confirm button
         self.admin.recommended(by="ada")  # the one click never takes a link that only the values show
         row = self._row("orders", "cust_ref", "clients")
         self.assertEqual(row["state"], "waiting")
@@ -78,7 +80,7 @@ class NoDeclaredKeys(unittest.TestCase):
         answer = self.world.engine(self.auth).answer(question, "ann")
         self.assertNotEqual(answer.kind, "refusal", f"{answer.message_id} {answer.message} {answer.text}")
         with sqlite3.connect(self.world.db) as conn:
-            own = conn.execute("SELECT c.client_name, COUNT(*) FROM orders o JOIN clients c ON c.client_no = o.cust_ref "
+            own = conn.execute("SELECT c.client_label, COUNT(*) FROM orders o JOIN clients c ON c.client_no = o.cust_ref "
                                "GROUP BY 1").fetchall()
         lines = answer.text.splitlines()
         for name, value in own:
@@ -128,6 +130,106 @@ class FoundLinkGetsItsYes(unittest.TestCase):
         for name, value in own:
             line = next(line for line in lines if name in line)
             self.assertEqual(Decimal(line.split()[-1].replace(",", "")), Decimal(value), f"{name}: {answer.text}")
+
+
+_KINDS = ("plain loaf", "rye loaf", "seed loaf", "sour loaf", "milk loaf")
+
+
+def _bakery(path: Path) -> Path:
+    """Invented, nothing declared: 2000 sales and a parent of only 5 rows."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE loaf_kind (loaf_kind_id INTEGER, kind_label TEXT)")
+        conn.execute("CREATE TABLE crumb_sale (crumb_sale_id INTEGER, crumb_sale_date DATE, loaf_kind_id INTEGER, "
+                     "oven_branch_id INTEGER, loaves INTEGER, sale_amount DECIMAL(10,2), paid_date DATE, rating INTEGER, "
+                     "batch_code TEXT, served_by TEXT)")
+        conn.executemany("INSERT INTO loaf_kind VALUES (?,?)", list(enumerate(_KINDS, 1)))
+        conn.executemany("INSERT INTO crumb_sale VALUES (?,?,?,?,?,?,?,?,?,?)", [
+            (i, f"{2024 + i % 2}-{1 + i % 12:02d}-{1 + i % 27:02d}", 1 + (i * i + i // 3) % 5, 1 + i % 7, 1 + i % 9,
+             5 + (i * 37) % 90 + 0.25, f"{2024 + i % 2}-{1 + i % 12:02d}-28", 1 + i % 5, f"B{i % 40}", _NAMES[i % 12])
+            for i in range(1, 2001)])
+    return path
+
+
+class SmallParentNothingDeclared(unittest.TestCase):
+    QUESTION = "What is total sale amount by kind label in 2025?"
+    OWN = ("SELECT k.kind_label, SUM(s.sale_amount) FROM crumb_sale s JOIN loaf_kind k ON k.loaf_kind_id = s.loaf_kind_id "
+           "WHERE s.crumb_sale_date LIKE '2025%' GROUP BY 1")
+
+    def _ready(self, doubled_first: bool = False) -> None:
+        def database(path: Path) -> Path:
+            _bakery(path)
+            if doubled_first:
+                _double(path)
+            return path
+
+        with mock.patch.object(trm, "_db", database):
+            self.world = trm._World(self)  # noqa: SLF001
+        self.world.hidden = ()
+        self.auth = tr._auth(self)  # noqa: SLF001
+        self.auth.grant_resource("analyst", [trm.SRC])
+        self.world.build()
+        self.admin = app_main.AdminKnowledge(self.world.store, trm.SRC, self.world.svc)
+        self.admin.recommended(by="ada")  # the admin's order: figures first, then the links
+
+    def _link(self) -> dict[str, Any]:
+        return next(r for r in self.admin.links()["links"]
+                    if r["child_column"] == "loaf_kind_id" and r["parent_column"] == "loaf_kind_id")
+
+    def _ask(self) -> Any:
+        return self.world.engine(self.auth).answer(self.QUESTION, "ann")
+
+    def _yes(self) -> None:
+        row = self._link()
+        self.assertTrue(row["can_accept"], row)
+        self.assertEqual(self.admin.choose_link(row["reference"], am.ACCEPT, str(self.admin.links()["generation"])), "saved")
+
+    def _assert_own_numbers(self, answer: Any) -> None:
+        with sqlite3.connect(self.world.db) as conn:
+            own = conn.execute(self.OWN).fetchall()
+        lines = answer.text.splitlines()
+        for name, value in own:
+            at = next((i for i, line in enumerate(lines) if name in line), None)
+            self.assertIsNotNone(at, f"{name} is missing: {answer.message_id} {answer.text}")
+            shown = lines[at].split()[-1].replace(",", "")
+            self.assertEqual(Decimal(shown), Decimal(str(value)).quantize(Decimal("0.01")), f"{name}: {answer.text}")
+
+    def test_offered_with_yes_refused_before_right_after(self) -> None:
+        self._ready()
+        row = self._link()
+        self.assertNotEqual(row["why"], "parent_not_unique", row)
+        self.assertEqual(row["state"], "waiting", row)
+        self.assertIsNotNone(self._ask().message_id)
+        self._yes()
+        self._assert_own_numbers(self._ask())
+
+    def test_a_doubled_parent_row_gets_no_yes(self) -> None:
+        self._ready(doubled_first=True)
+        row = self._link()
+        self.assertEqual((row["why"], row["can_accept"]), ("parent_not_unique", False), row)
+        self.assertIsNotNone(self._ask().message_id)
+
+    def test_parent_doubled_later_stops_the_link_with_the_true_reason(self) -> None:
+        self._ready()
+        self._yes()
+        _double(Path(self.world.db))
+        answer = self._ask()
+        self.assertIsNotNone(answer.message_id, answer.text)
+        self.assertIn("repeat", f"{answer.message} {answer.text}".lower(), answer.message_id)
+        self.world.build()  # the update
+        row = self._link()
+        self.assertEqual((row["why"], row["can_accept"]), ("parent_not_unique", False), row)
+        self.assertIsNotNone(self._ask().message_id)
+
+    def test_not_measured_in_time_says_so_and_is_not_called_repeating(self) -> None:
+        with mock.patch.object(je._Joiner, "measure", side_effect=je._PairOverTime):  # noqa: SLF001
+            self._ready()
+        row = self._link()
+        self.assertEqual((row["why"], row["can_accept"]), ("not_checked", True), row)
+
+
+def _double(path: Path) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("INSERT INTO loaf_kind VALUES (3, 'seed loaf again')")
 
 
 if __name__ == "__main__":

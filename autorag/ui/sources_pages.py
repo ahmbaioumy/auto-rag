@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import ctypes
 import contextlib
 import hashlib
 import json
@@ -24,12 +26,51 @@ from autorag.engine import app_sources, answer_model, discovery, knowledge_build
 from autorag.engine.sql_connector import ReadOnlySqlConnector, SqliteCatalogReader
 from autorag.ui import sources_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused, rights_notice
-from autorag.ui.server import _local_time, _text
+from autorag.ui.server import _form, _local_time, _post_is_same_origin, _text
 
 
 _SERVICE_SEPARATOR = ":"
 _WINDOWS_STUB_DATA_ERROR = 1783  # what CredWrite answers when the password is longer than Windows stores; a fixed Windows error code, not a setting
 _LOG = logging.getLogger("autorag.ui.sources")
+_WINDOWS_OPEN_FLAGS = 0x1000 | 0x800 | 0x8  # GetOpenFileNameW protocol flags: existing file, existing path, no cwd change
+
+
+def _windows_open_excel_file(filter_text: str, buffer_chars: int) -> str | None:
+    if os.name != "nt":
+        raise OSError("Windows file picker is unavailable")
+    from ctypes import wintypes
+
+    class OpenFileNameW(ctypes.Structure):
+        _fields_ = [("lStructSize", wintypes.DWORD), ("hwndOwner", wintypes.HWND),
+                    ("hInstance", wintypes.HINSTANCE), ("lpstrFilter", wintypes.LPCWSTR),
+                    ("lpstrCustomFilter", wintypes.LPWSTR), ("nMaxCustFilter", wintypes.DWORD),
+                    ("nFilterIndex", wintypes.DWORD), ("lpstrFile", wintypes.LPWSTR),
+                    ("nMaxFile", wintypes.DWORD), ("lpstrFileTitle", wintypes.LPWSTR),
+                    ("nMaxFileTitle", wintypes.DWORD), ("lpstrInitialDir", wintypes.LPCWSTR),
+                    ("lpstrTitle", wintypes.LPCWSTR), ("Flags", wintypes.DWORD),
+                    ("nFileOffset", wintypes.WORD), ("nFileExtension", wintypes.WORD),
+                    ("lpstrDefExt", wintypes.LPCWSTR), ("lCustData", wintypes.LPARAM),
+                    ("lpfnHook", wintypes.LPVOID), ("lpTemplateName", wintypes.LPCWSTR),
+                    ("pvReserved", wintypes.LPVOID), ("dwReserved", wintypes.DWORD),
+                    ("FlagsEx", wintypes.DWORD)]
+
+    buffer = ctypes.create_unicode_buffer(buffer_chars)
+    options = OpenFileNameW()
+    options.lStructSize = ctypes.sizeof(OpenFileNameW)
+    options.lpstrFilter = filter_text
+    options.lpstrFile = buffer
+    options.nMaxFile = buffer_chars
+    options.Flags = _WINDOWS_OPEN_FLAGS
+    ctypes.set_last_error(0)
+    get_open_file_name = ctypes.WinDLL("comdlg32", use_last_error=True).GetOpenFileNameW
+    get_open_file_name.argtypes = [ctypes.POINTER(OpenFileNameW)]
+    get_open_file_name.restype = wintypes.BOOL
+    if get_open_file_name(ctypes.byref(options)):
+        return buffer.value
+    error = ctypes.get_last_error()
+    if not error:
+        return None
+    raise OSError(error, "Windows file picker failed")
 
 
 class SourceOperationError(ValueError):
@@ -54,7 +95,8 @@ class SourcesController:
     def __init__(self, config_service: Any, *, vault: Any = None, probe: Any = None, egress: Any = None,
                  audit: Any = None, store: Any = None, pack: Mapping[str, Any] | None = None,
                  on_published: Any = None, on_unavailable: Any = None, auth_store: Any = None,
-                 data_root: Path | None = None, protected_roots: Sequence[Path] = ()) -> None:
+                 data_root: Path | None = None, protected_roots: Sequence[Path] = (),
+                 open_file_dialog: Any = None) -> None:
         self.svc, self.vault, self.probe = config_service, vault, probe
         self.egress, self.audit, self.store, self.pack = egress, audit, store, pack
         self.on_published, self.on_unavailable, self.auth_store = on_published, on_unavailable, auth_store
@@ -65,9 +107,170 @@ class SourcesController:
         self._run_lock = threading.Lock()
         self._stop = threading.Event()
         self._tables: list[dict[str, Any]] = []
+        self._excel_pending: dict[str, dict[str, Any]] = {}
+        self._picker_lock = threading.Lock()
+        self.open_file_dialog = open_file_dialog
         if self.store is not None:
             kb.recover_interrupted_build(self.store)
         self._state = self._read_state()
+
+    def preview_excel(self, admin_id: str, filename: str, content: bytes) -> dict[str, Any]:
+        with self._lock:
+            self._excel_pending.clear()
+            self._state.pop("excel_preview", None)
+        allowed = int(self.svc.engine_setting("sources_admin", "excel_max_file_bytes"))
+        if len(content) > allowed:
+            raise SourceOperationError("UI-SOURCE-EXCEL-TOO-LARGE")
+        suffix = Path(filename).suffix.casefold()
+        if suffix not in {".xlsx", ".csv"}:
+            raise SourceOperationError("UI-SOURCE-EXCEL-FORMAT-UNSUPPORTED")
+        safe_name = Path(filename).name
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / safe_name
+            source.write_bytes(content)
+            try:
+                proposal = app_sources.propose_workbook(source, self.svc)
+            except app_sources.WorkbookReadError as exc:
+                raise SourceOperationError(str(exc), exc) from exc
+        pending_id = secrets.token_urlsafe()
+        proposal["pending_id"] = pending_id
+        with self._lock:
+            self._excel_pending.clear()
+            self._excel_pending[pending_id] = {"admin": admin_id, "filename": safe_name,
+                                               "content": bytes(content), "original_path": None, "proposal": proposal}
+            self._state["excel_preview"] = proposal
+        return proposal
+
+    def preview_excel_path(self, admin_id: str, raw_path: str) -> dict[str, Any]:
+        try:
+            source = app_sources.validate_excel_source_path(raw_path, self.svc, self.data_root)
+            proposal = app_sources.propose_workbook(source, self.svc)
+        except app_sources.WorkbookReadError as exc:
+            raise SourceOperationError(str(exc), exc) from exc
+        except app_sources.SourceRefused as exc:
+            raise SourceOperationError(exc.message_id, exc) from exc
+        proposal["pending_id"] = secrets.token_urlsafe()
+        with self._lock:
+            self._excel_pending.clear()
+            self._excel_pending[proposal["pending_id"]] = {
+                "admin": admin_id, "filename": source.name, "content": None,
+                "original_path": str(source), "proposal": proposal,
+            }
+            self._state["excel_preview"] = proposal
+        return proposal
+
+    def choose_excel_file(self, admin_id: str) -> dict[str, Any] | None:
+        if not self._picker_lock.acquire(blocking=False):
+            raise SourceOperationError("UI-SOURCE-EXCEL-PICKER-BUSY")
+        try:
+            filter_text = "{}\0*.xlsx;*.csv\0{}\0*.*\0\0".format(
+                _text(self.svc, "UI-SOURCE-EXCEL-PICKER-FILTER"), _text(self.svc, "UI-SOURCE-EXCEL-PICKER-ALL"))
+            buffer_chars = int(self.svc.engine_setting("sources_admin", "excel_picker_buffer_chars"))
+            dialog = self.open_file_dialog or (lambda: _windows_open_excel_file(filter_text, buffer_chars))
+            timeout = float(self.svc.engine_setting("sources_admin", "excel_picker_timeout_seconds"))
+        except Exception:
+            self._picker_lock.release()
+            raise
+        completed = threading.Event()
+        result: dict[str, Any] = {}
+
+        def show_dialog() -> None:
+            try:
+                result["path"] = dialog()
+            except Exception as exc:
+                result["error"] = exc
+            finally:
+                self._picker_lock.release()
+                completed.set()
+
+        try:
+            threading.Thread(target=show_dialog, daemon=True).start()
+        except Exception:
+            self._picker_lock.release()
+            raise
+        if not completed.wait(timeout):
+            raise SourceOperationError("UI-SOURCE-EXCEL-PICKER-TIMEOUT")
+        if "error" in result:
+            raise SourceOperationError("UI-SOURCE-EXCEL-UNAVAILABLE", result["error"])
+        if not result.get("path"):
+            return None
+        return self.preview_excel_path(admin_id, str(result["path"]))
+
+    def _publish_excel_source(self, pending: Mapping[str, Any], proposal: Mapping[str, Any],
+                              choices: Mapping[str, Mapping[str, Any]], source: Path,
+                              original_path: str | None) -> dict[str, Any]:
+        managed = app_sources.managed_excel_root(self.svc, self.data_root)
+        managed.mkdir(parents=True, exist_ok=True)
+        identity = {"source": str(Path(original_path).resolve()) if original_path else str(pending["filename"]),
+                    "choices": choices}
+        fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        destination = managed / (fingerprint + ".sqlite")
+        app_sources.publish_workbook(source, destination, proposal, choices, original_path=original_path)
+        previous = self._configured_connections()
+        values = {"id": str(previous[0].get("id") or "") if previous else "",
+                  "name": Path(str(pending["filename"])).stem, "dialect": "sqlite", "database": str(destination)}
+        return self.test_and_save(values)
+
+    def confirm_excel(self, admin_id: str, data: Mapping[str, str]) -> dict[str, Any]:
+        pending_id = str(data.get("pending_id") or "")
+        with self._lock:
+            pending = self._excel_pending.get(pending_id)
+        if pending is None or pending["admin"] != admin_id:
+            raise SourceOperationError("UI-SOURCE-EXCEL-REVIEW-EXPIRED")
+        proposal = pending["proposal"]
+        choices: dict[str, dict[str, Any]] = {}
+        for table_index, table in enumerate(proposal["tables"]):
+            if data.get("include_" + str(table_index)) != "1":
+                continue
+            try:
+                header = int(data.get("header_" + str(table_index)) or table["header_row"])
+            except ValueError as exc:
+                raise SourceOperationError("UI-SOURCE-EXCEL-HEADER-INVALID", exc) from exc
+            columns = []
+            for column_index, column in enumerate(table["columns"]):
+                kind = str(data.get("type_{}_{}".format(table_index, column_index)) or column["type"])
+                if kind not in {"text", "number", "date"}:
+                    raise SourceOperationError("UI-SOURCE-EXCEL-TYPE-INVALID")
+                number_format = str(data.get("format_{}_{}".format(table_index, column_index)) or "")
+                if column.get("format_review") and kind == "number" and number_format not in {
+                        "period_decimal", "comma_decimal"}:
+                    raise SourceOperationError("UI-SOURCE-EXCEL-NUMBER-FORMAT-REQUIRED")
+                if kind != "text" and column.get("reason") in {"UI-SOURCE-EXCEL-MIXED-TYPES",
+                                                               "UI-SOURCE-EXCEL-FORMULA-NO-RESULT"}:
+                    raise SourceOperationError(str(column["reason"]))
+                columns.append({**column, "type": kind, "number_format": number_format})
+            exclude_total = data.get("total_" + str(table_index)) == "1"
+            total_rows: list[int] = []
+            if exclude_total:
+                try:
+                    total_rows = [int(part) for part in str(data.get("total_row_" + str(table_index)) or "").split(",")]
+                except ValueError as exc:
+                    raise SourceOperationError("UI-SOURCE-EXCEL-TOTAL-ROW-INVALID", exc) from exc
+            table_name = str(data.get("table_name_" + str(table_index)) or table["name"]).strip()
+            choices[str(table["name"])] = {"name": table_name, "header_row": header, "columns": columns,
+                "exclude_total": exclude_total, "total_rows": total_rows}
+        if not choices:
+            raise SourceOperationError("UI-SOURCE-EXCEL-SELECT-SHEET")
+        try:
+            original_path = pending.get("original_path")
+            if original_path:
+                source = app_sources.validate_excel_source_path(str(original_path), self.svc, self.data_root)
+                entry = self._publish_excel_source(pending, proposal, choices, source, str(source))
+            else:
+                with tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / str(pending["filename"])
+                    source.write_bytes(pending["content"])
+                    entry = self._publish_excel_source(pending, proposal, choices, source, None)
+        except app_sources.WorkbookReadError as exc:
+            raise SourceOperationError(str(exc), exc) from exc
+        except app_sources.SourceRefused as exc:
+            raise SourceOperationError(exc.message_id, exc) from exc
+        except Exception as exc:
+            raise SourceOperationError("UI-SOURCE-EXCEL-PUBLISH-FAILED", exc) from exc
+        with self._lock:
+            self._excel_pending.pop(pending_id, None)
+            self._state.pop("excel_preview", None)
+        return entry
 
     def _restore_previous(self, previous: Any) -> bool:
         if self.store is None or previous is None:
@@ -100,6 +303,26 @@ class SourcesController:
                                   "UI-SOURCE-TEST-FAILED" if check else "UI-SOURCE-NOT-TESTED")
             row["active"] = str(row.get("id") or "") == primary_id
             row["needs_password_again"] = bool(getattr(self.svc, "legacy_connection_password_seen", False))
+            if row.get("dialect") == "sqlite":
+                try:
+                    managed_root = app_sources.managed_excel_root(self.svc, self.data_root).resolve()
+                    database = Path(str(row.get("database") or "")).resolve()
+                    if database.parent == managed_root:
+                        excel = app_sources.managed_workbook_status(database)
+                        if excel:
+                            row["excel_file_name"] = str(excel.get("file_name") or "")
+                            row["excel_read_at"] = str(excel.get("read_at") or "")
+                            row["excel_status_text"] = {"current": "UI-SOURCE-EXCEL-CURRENT",
+                                "refreshing": "UI-SOURCE-EXCEL-REFRESHING",
+                                "structure_changed": "UI-SOURCE-EXCEL-STRUCTURE-CHANGED",
+                                "missing": "UI-SOURCE-EXCEL-MISSING", "locked": "UI-SOURCE-EXCEL-LOCKED",
+                                "path_refused": "UI-SOURCE-EXCEL-PATH-REFUSED",
+                                "changed_during_read": "UI-SOURCE-EXCEL-CHANGED-DURING-READ",
+                                "one_time": "UI-SOURCE-EXCEL-ONE-TIME-STATUS",
+                                "unavailable": "UI-SOURCE-EXCEL-UNAVAILABLE"}.get(
+                                    str(excel.get("status") or ""), "UI-SOURCE-EXCEL-UNAVAILABLE")
+                except Exception:
+                    row["excel_status_text"] = "UI-SOURCE-EXCEL-UNAVAILABLE"
             output.append(row)
         return output
 
@@ -304,7 +527,7 @@ class SourcesController:
         same_database = bool(previous is not None and self.same_database(previous, entry))
         try:
             selected = list(self.svc.load().get("sources.selected_tables") or [])
-            if not had_connections and not selected:
+            if (not had_connections and not selected) or (previous is not None and not same_database):
                 selected = [app_sources.NO_TABLES_SELECTED]
             self.svc.save({"sources": {"sql_connections": connections, "selected_tables": selected}})
         except Exception as exc:
@@ -469,9 +692,97 @@ class SourcesController:
             return [str(name) for name in (self.svc.load().get("sources.selected_tables") or [])]
         return []
 
+    def preview_pdf_folder(self, folder: str) -> dict[str, Any]:
+        """List only direct PDF children of the administrator-selected local folder."""
+        from autorag.engine.doc_ingest import _setting as doc_setting
+
+        from autorag.engine.pdf_library import is_linked
+
+        typed = Path(folder.strip().strip('"')).expanduser()
+        if not typed.is_absolute():
+            raise SourceOperationError("UI-SOURCE-PDF-FOLDER-INVALID")
+        if is_linked(typed, self.svc):
+            raise SourceOperationError("UI-SOURCE-PDF-FOLDER-LINKED")
+        candidate = typed.resolve(strict=True)
+        if not candidate.is_dir():
+            raise SourceOperationError("UI-SOURCE-PDF-FOLDER-INVALID")
+        extensions = {str(ext).casefold() for ext in doc_setting(self.svc, "office_extensions")}
+        pdf_ext = str(doc_setting(self.svc, "pdf_extension")).casefold()
+        max_files = int(self.svc.engine_setting("sources_admin", "pdf_file_limit"))
+        entries = []
+        for path in sorted(candidate.iterdir(), key=lambda item: item.name.casefold()):
+            if path.suffix.casefold() != pdf_ext or path.suffix.casefold() not in extensions:
+                continue
+            if path.is_file() and path.resolve(strict=True).parent == candidate:
+                entries.append({"name": path.name, "size_bytes": path.stat().st_size})
+        if len(entries) > max_files:
+            raise SourceOperationError("UI-SOURCE-PDF-TOO-MANY")
+        selected = self._state.get("pdf_files", []) if self._state.get("pdf_folder") == str(candidate) else []
+        allowed = {str(item["name"]) for item in entries}
+        return {"folder": str(candidate), "files": entries,
+                "selected": [str(name) for name in selected if str(name) in allowed]}
+
+    def save_pdf_selection(self, folder: str, selected: Sequence[str]) -> None:
+        preview = self.preview_pdf_folder(folder)
+        names = {str(item["name"]) for item in preview["files"]}
+        chosen = list(dict.fromkeys(str(name) for name in selected))
+        if any(Path(name).name != name or name not in names for name in chosen):
+            raise SourceOperationError("UI-SOURCE-PDF-CHOICE")
+        max_files = int(self.svc.engine_setting("sources_admin", "pdf_file_limit"))
+        if len(chosen) > max_files:
+            raise SourceOperationError("UI-SOURCE-PDF-TOO-MANY")
+        state_guard = self.store.coordination_lock() if self.store is not None else contextlib.nullcontext()
+        with state_guard:
+            with self._lock:
+                self._merge_saved_pdf_state()
+                self._state["pdf_folder"] = preview["folder"]
+                self._state["pdf_files"] = chosen
+                self._write_state()
+
+    def pdf_resources(self) -> list[tuple[str, str]]:
+        """The PDF source as one line of the rights page, like a table."""
+        from autorag.engine.pdf_library import pdf_selection
+
+        found = pdf_selection(Path(self.store.root), self.svc) if self.store is not None else None
+        return [(found.resource, found.label)] if found is not None else []
+
+    def _merge_saved_pdf_state(self) -> None:
+        """The daily update writes what it found about the PDF files into the saved state; it wins over the memory."""
+        from autorag.engine.pdf_library import STATE_KEYS
+
+        saved = self._read_state()
+        if not saved:
+            return
+        for key in STATE_KEYS:
+            if key in saved:
+                self._state[key] = saved[key]
+            else:
+                self._state.pop(key, None)
+
+    def _changed_pdfs(self) -> list[str]:
+        """Names of chosen files that are no longer what was read."""
+        from autorag.engine.pdf_library import changed_files, pdf_index_path, pdf_selection
+
+        if self.store is None or not self._state.get("pdf_built_at"):
+            return []
+        try:
+            chosen = pdf_selection(Path(self.store.root), self.svc)
+            index_path = pdf_index_path(self.data_root, self.svc)
+            if chosen is None or not index_path.is_file():
+                return []
+            indexed = set(str(name) for name in self._state.get("pdf_indexed", ()))
+            return sorted(path.name for path in changed_files(index_path, sorted(chosen.paths)) if path.name in indexed)
+        except OSError:
+            return []
+
     def state(self) -> dict[str, Any]:
         with self._lock:
+            if self._state.get("state") != "running":
+                self._merge_saved_pdf_state()
             result = dict(self._state)
+        changed = self._changed_pdfs()
+        if changed:
+            result["pdf_changed"] = changed
         if result.get("state") == "running" and result.get("started_at"):
             result["elapsed_seconds"] = self._elapsed(result)
         return result
@@ -499,15 +810,20 @@ class SourcesController:
         except (OSError, ValueError):
             return {}
 
-    def _write_state(self) -> None:
+    def _write_state(self, *, pdf: bool = False) -> None:
+        """`pdf`: this write carries what a Build just read of the PDF files (under the coordination lock). Every other write
+        keeps what is saved about them, so memory that is older never wins."""
         if self.store is None:
             return
+        if not pdf:
+            self._merge_saved_pdf_state()
         path = self._state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, temp_name = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=str(path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(self._state, ensure_ascii=False))
+                handle.write(json.dumps({key: value for key, value in self._state.items() if key != "excel_preview"},
+                                        ensure_ascii=False))  # rows of a file are never written to disk here
             os.replace(temp_name, path)
         except Exception:
             with contextlib.suppress(OSError):
@@ -524,7 +840,10 @@ class SourcesController:
         try:
             self._stop.clear()
             with self._lock:
-                kept = {key: self._state[key] for key in ("connection_checks", "table_choices") if key in self._state}
+                self._merge_saved_pdf_state()
+                kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files",
+                                                          "pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed")
+                        if key in self._state}
                 self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
                                "done": 0, "total": len(kb.STEPS), "tables_done": 0, "tables_total": 0, "figures": 0,
                                "started_at": datetime.now(timezone.utc).isoformat(),
@@ -616,18 +935,52 @@ class SourcesController:
                     checks[ident] = check
                     self._state["connection_checks"] = checks
                     self._write_state()
+            pdf_result: dict[str, list[str]] = {"indexed": [], "warnings": []}
+            pdf_folder = str(self._state.get("pdf_folder") or "")
+            pdf_names = [str(name) for name in self._state.get("pdf_files", [])]
+            if pdf_folder and pdf_names and not self._stop.is_set():
+                with self._lock:
+                    self._state.update({"step": "pdf", "step_text": "UI-SOURCE-PDF-BUILD", "reason": ""})
+                    self._write_state()
+                from autorag.engine.pdf_library import now_text, pdf_index_path, run_pdf_worker
+
+                try:
+                    pdf_result = run_pdf_worker(
+                        [Path(pdf_folder) / name for name in pdf_names],
+                        index_path=pdf_index_path(self.data_root, self.svc),
+                        svc=self.svc,
+                        folder=Path(pdf_folder).name,
+                    )
+                    with self._lock:
+                        self._state["pdf_built_at"] = now_text()
+                        self._state.pop("pdf_update_failed", None)
+                except Exception as exc:  # noqa: BLE001 - named on the page; the database stays built
+                    with self._lock:
+                        self._state["pdf_update_failed"] = now_text()
+                        self._write_state(pdf=True)
+                    if last_source is None:
+                        raise
+                    _LOG.error("pdf_build_failed error_type=%s", type(exc).__name__)
+                    pdf_result = {"indexed": [], "warnings": [str(exc)]}
+                with self._lock:
+                    self._state["pdf_indexed"] = pdf_result["indexed"]
+                    self._state["pdf_warnings"] = pdf_result["warnings"]
+                    self._write_state(pdf=True)
             if last_source is not None and self.on_published is not None:
                 self.on_published(last_source)
             with self._lock:
-                terminal = "failed" if not entries else "ready" if last_source is not None else "stopped"
+                has_pdf_source = bool(pdf_folder and pdf_names and not self._stop.is_set())
+                terminal = ("ready" if last_source is not None or has_pdf_source else
+                            "failed" if not entries and not pdf_names else "stopped")
                 self._state.update({"state": terminal, "step": terminal,
-                                    "step_text": ("UI-SOURCE-BUILD-FAILED" if not entries else
+                                    "step_text": ("UI-SOURCE-BUILD-FAILED" if terminal == "failed" else
                                                   "UI-SOURCE-BUILD-READY" if terminal == "ready" else "UI-SOURCE-BUILD-STOPPED"),
                                     "connections": completed_connections, "tables": table_count, "figures": figure_count,
+                                    "pdf_indexed": pdf_result["indexed"], "pdf_warnings": pdf_result["warnings"],
                                     "elapsed_seconds": self._elapsed(self._state),
-                                    "reason": "UI-SOURCE-BUILD-NO-CONNECTIONS" if not entries else ""})
+                                    "reason": "UI-SOURCE-BUILD-NO-CONNECTIONS" if terminal == "failed" else ""})
                 self._write_state()
-            if not entries:
+            if terminal == "failed":
                 self._record_build_failure(SourceOperationError("UI-SOURCE-BUILD-NO-CONNECTIONS"),
                                            reason="UI-SOURCE-BUILD-NO-CONNECTIONS")
         except Exception as exc:
@@ -666,6 +1019,30 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
     if controller is None:
         return
 
+    async def excel_form_data(request: Request) -> tuple[str, str, dict[str, str], Any] | Response:
+        checked = await guard(ctx, request, post=False)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _unused = checked
+        try:
+            length = int(request.headers.get("content-length") or "0")
+        except ValueError:
+            return refused(ctx, request, token, "UI-REQUEST-REFUSED", 400)
+        limit = int(ctx.config.engine_setting("sources_admin", "excel_upload_body_bytes"))
+        if length <= 0 or length > limit:
+            return refused(ctx, request, token, "UI-REQUEST-TOO-LARGE", 413)
+        if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/x-www-form-urlencoded":
+            return refused(ctx, request, token, "UI-REQUEST-REFUSED", 400)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                return refused(ctx, request, token, "UI-REQUEST-TOO-LARGE", 413)
+            body.extend(chunk)
+        values = _form(bytes(body))
+        if not _post_is_same_origin(request, values, ctx.sessions):
+            return refused(ctx, request, token, "UI-REQUEST-REFUSED", 403)
+        return admin, token, values, values
+
     def failure(request: Request, token: str, admin: str, action: str, exc: Exception,
                 fallback: str = "UI-SOURCE-CHANGE-REFUSED", *, values: Mapping[str, Any] | None = None) -> Response:
         record = safe_failure_log_record(exc, getattr(exc, "message_id", fallback))
@@ -685,6 +1062,14 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             state["test_result"] = test_result
         active_id = controller.active_id()
         query = request.query_params
+        pdf_folder = str(query.get("pdf_folder") or state.get("pdf_folder") or "")
+        pdf_preview: dict[str, Any] = {"folder": pdf_folder, "files": [], "selected": []}
+        pdf_error = ""
+        if pdf_folder:
+            try:
+                pdf_preview = controller.preview_pdf_folder(pdf_folder)
+            except Exception as exc:
+                pdf_error = str(getattr(exc, "message_id", "UI-SOURCE-PDF-FOLDER-INVALID"))
         ident = str(query.get("connection") or active_id)
         search = str(query.get("search") or "")
         try:
@@ -708,8 +1093,9 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll"))
         connections = controller._connections()
         for row in connections:  # this computer's local date and time, as everywhere in the pages
-            for key in ("last_reading", "last_tested"):
-                row[key] = _local_time(ctx.config, row[key])
+            for key in ("last_reading", "last_tested", "excel_read_at"):
+                if key in row:
+                    row[key] = _local_time(ctx.config, row[key])
         state["pack_name"] = str(cfg.get("knowledge.active_domain_pack") or "")
         state["notice"] = rights_notice(ctx)
         html = sources_view.build_page(
@@ -718,7 +1104,9 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             active_id=active_id, chosen_count=preview["chosen_count"], total_count=preview["total"],
             form_values=form_values, form_error=form_error, page=preview["page"], page_count=preview["page_count"],
             search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds,
-            kind=str(query.get("kind") or ""), add=bool(query.get("add")))
+            kind=str(query.get("kind") or ""), add=bool(query.get("add")),
+            pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
+            pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
         result = ctx.page(html, 200)
         ctx.keep_session(result, token)
         return result
@@ -746,6 +1134,69 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
                                              **({} if state.get("state") == "running" else {"HX-Refresh": "true"})})
         ctx.keep_session(result, token)
         return result
+
+    @app.post("/admin/sources/excel/preview")
+    async def sources_excel_preview(request: Request) -> Response:
+        checked = await excel_form_data(request)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data, form = checked
+        filename = str(form.get("workbook_name") or "")
+        encoded = str(form.get("workbook_data") or "")
+        if not filename or not encoded:
+            return failure(request, token, admin, "source_excel_preview_failed",
+                           SourceOperationError("UI-SOURCE-EXCEL-FILE-REQUIRED"))
+        try:
+            content = base64.b64decode(encoded, validate=True)
+            await run_in_threadpool(controller.preview_excel, admin, filename, content)
+        except Exception as exc:
+            return failure(request, token, admin, "source_excel_preview_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_excel_preview", Path(filename).name)
+        return await run_in_threadpool(render, request, token, admin_id=admin)
+
+    @app.post("/admin/sources/excel/path-preview")
+    async def sources_excel_path_preview(request: Request) -> Response:
+        checked = await excel_form_data(request)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data, form = checked
+        try:
+            raw_path = form.get("workbook_path", "").strip()
+            if not raw_path:
+                raise SourceOperationError("UI-SOURCE-EXCEL-PATH-REQUIRED")
+            await run_in_threadpool(controller.preview_excel_path, admin, raw_path)
+        except Exception as exc:
+            return failure(request, token, admin, "source_excel_preview_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_excel_preview", "original_file")
+        return await run_in_threadpool(render, request, token, admin_id=admin)
+
+    @app.post("/admin/sources/excel/pick")
+    async def sources_excel_pick(request: Request) -> Response:
+        checked = await excel_form_data(request)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data, _form = checked
+        try:
+            proposal = await run_in_threadpool(controller.choose_excel_file, admin)
+        except Exception as exc:
+            return failure(request, token, admin, "source_excel_picker_failed", exc)
+        if proposal is None:
+            return done(ctx, token, "/admin/sources")
+        ctx.auth.audit_admin_action(admin, "source_excel_preview", "original_file")
+        return await run_in_threadpool(render, request, token, admin_id=admin)
+
+    @app.post("/admin/sources/excel/confirm")
+    async def sources_excel_confirm(request: Request) -> Response:
+        checked = await excel_form_data(request)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data, _form = checked
+        try:
+            entry = await run_in_threadpool(controller.confirm_excel, admin, data)
+        except Exception as exc:
+            return failure(request, token, admin, "source_excel_confirm_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_excel_publish", str(entry.get("id") or ""))
+        return done(ctx, token, "/admin/sources")
 
     @app.post("/admin/sources/connect")
     async def sources_connect(request: Request) -> Response:
@@ -802,6 +1253,21 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_choice_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_tables", str(data.get("id") or ""))
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/pdfs")
+    async def sources_pdfs(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        selected = [key.removeprefix("pdf_chosen:") for key, value in data.items()
+                    if key.startswith("pdf_chosen:") and value == "1"]
+        try:
+            await run_in_threadpool(controller.save_pdf_selection, data.get("folder", ""), selected)
+        except Exception as exc:
+            return failure(request, token, admin, "source_pdf_selection_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_pdfs", str(len(selected)))
         return done(ctx, token, "/admin/sources")
 
     @app.post("/admin/sources/pack")
