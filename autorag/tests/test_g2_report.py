@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import hashlib
 import io
 import json
@@ -429,6 +431,33 @@ class _VersionChecks:
                 )
             self.assertEqual(files.html_path.parent, root / "set")
             self.assertEqual(seen, [None], "the scan must not write its own single-file copy next to the versions")
+
+
+class ProtectedFolderTests(unittest.TestCase):
+    """The structure files name every column: written outside the app's own data folder, the caller is told."""
+
+    def test_a_freely_chosen_folder_is_said_and_the_apps_own_is_not(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty = discovery.Snapshot.model_construct(tables=[], views=[], procedures=[], blind_spots=[])
+            with mock.patch.dict("os.environ", {"LOCALAPPDATA": str(root / "data")}), \
+                    mock.patch.object(rep, "scan", return_value=empty), \
+                    mock.patch.object(rep, "propose_joins", return_value=je.JoinEvidence()), \
+                    mock.patch.object(rep, "build_document", return_value="{}"), \
+                    mock.patch.object(rep, "render_html", return_value=""):
+                flags = [rep.discover_and_report(types.SimpleNamespace(dialect="sqlite"), data_connector_factory=lambda a: None,
+                                                 output_dir=folder, config_service=_SVC, config=_SVC.load())
+                         for folder in (rep.protected_folder(_SVC) / "scan", root / "elsewhere")]
+            self.assertEqual([f.outside_protected_folder for f in flags], [False, True])
+            said = []
+            for files in flags:
+                out, warned = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stderr(warned):  # ruling R6: the warning goes to stderr, never into the result
+                    cli._done(out, _SVC, dataclasses.replace(files, counts=dict.fromkeys(
+                        ("tables", "views", "relationships", "blind_spots"), 0)))
+                self.assertNotIn("also hidden ones", out.getvalue())
+                said.append("also hidden ones" in warned.getvalue())
+            self.assertEqual(said, [False, True])
 
 
 class BaseMaskedTests(_ShapeChecks, _LeakChecks, _AuditChecks, _VersionChecks, _World):

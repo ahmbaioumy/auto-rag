@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-one-1 (from one adb5706a754954b3143d64a30d87796308ea274e)
+ALL
