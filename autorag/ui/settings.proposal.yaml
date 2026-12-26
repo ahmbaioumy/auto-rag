@@ -295,6 +295,41 @@ answer:
     range: ["on", "off"]
     topic: "Answers"
     help: "Spelling is repaired and the AI says which table or figure an unknown word stands for. Always confirmed by a click."
+  read_stable_beginning:
+    name: "Read the list of tables once, not with every question"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "The list is read in advance after the start and after every Build, so questions are answered faster."
+  stable_beginning_people:
+    name: "Different lists read in advance"
+    default: 3
+    recommended: 3
+    range: [0, 8]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_slots:
+    name: "Places of the model server that keep a list"
+    default: 4
+    recommended: 4
+    range: [0, 4]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_check_seconds:
+    name: "How often to look for a new list to read (seconds)"
+    default: 15
+    recommended: 15
+    range: [5, 600]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_warm_seconds:
+    name: "Longest time to read one list in advance (seconds)"
+    default: 300
+    recommended: 300
+    range: [10, 900]
+    topic: "Answers"
+    advanced: true
   read_words_asks:
     name: "Times the AI is asked about an unknown word"
     default: 2
