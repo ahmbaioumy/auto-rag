@@ -48,6 +48,8 @@ _METRICS_KEY = "answer.metric_ids"
 _KPI_KIND = "kpi"
 _DIMENSION_KIND = "dimension"
 _MEMBER_ALIAS = "member_value"
+_BLANKS = ("\t", "\n", "\r", "\xa0")  # what strip() drops and SQL TRIM keeps
+_LOWER_ASCII = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _MEMBER_COUNT_ALIAS = "member_count"
 _SEPARATOR = "/"  # resource paths: source/schema/table/column
 _HIDDEN_UNREADABLE = "hidden_names_unreadable"  # internal reason code, never shown as text
@@ -162,16 +164,46 @@ def _floor_release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return ae.release_result(rows, {}, policy=build_policy(ConfigService().load()), audit=None)
 
 
-def _lookup(connector: ReadOnlySqlConnector, dim: mg.Dimension, phrases: Sequence[str],
+def _normal_column(column: str, params: dict[str, Any]) -> exp.Expression:
+    """The column in the normal form the answers compare in (`strip().casefold()`): outer blanks of any kind and letter case
+    do not count."""
+    normal: exp.Expression = exp.column(exp.to_identifier(column))
+    for index, blank in enumerate(_BLANKS):
+        params[f"b{index}"], params[f"s{index}"] = blank, " "
+        normal = exp.Replace(this=normal, expression=exp.Placeholder(this=f"b{index}"),
+                             replacement=exp.Placeholder(this=f"s{index}"))
+    return exp.Lower(this=exp.Trim(this=normal))
+
+
+def _normal_words(terms: Sequence[str]) -> tuple[str, ...]:
+    """What `_normal_column` can give for these words: SQL Server lowers every letter, SQLite only a-z."""
+    found: dict[str, None] = {}
+    for term in terms:
+        word = term.strip()
+        for spelled in (word, word.lower(), word.upper(), word.title(), word.capitalize()):
+            found.setdefault(spelled.translate(_LOWER_ASCII))
+        found.setdefault(word.lower())
+    return tuple(found)
+
+
+def _lookup(connector: ReadOnlySqlConnector, dim: mg.Dimension, terms: Sequence[str],
             rows: exp.Expression | None) -> list[dict[str, Any]]:
-    """S4: which of these exact words the column holds now. The words are bound parameters, never text of the query."""
-    member = exp.column(exp.to_identifier(dim.column))  # compared under the column's own collation: the guard
-    # allows COLLATE only on a selected item, where _member_query puts it, so the spellings returned stay raw
-    names = [f"w{index}" for index in range(len(phrases))]
+    """S4: every spelling the column holds NOW of these words. The words are bound parameters, never text of the query."""
+    params: dict[str, Any] = {}
+    member = _normal_column(dim.column, params)
+    words = _normal_words(terms)
+    params.update({f"w{index}": word for index, word in enumerate(words)})
     query = _member_query(dim.table, dim.column, connector.dialect, rows).where(
-        exp.In(this=member, expressions=[exp.Placeholder(this=name) for name in names]))
+        exp.In(this=member, expressions=[exp.Placeholder(this=f"w{index}") for index in range(len(words))]))
     plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
-    return connector.execute_query(plan.sql(connector.dialect), dict(zip(names, phrases)))
+    return connector.execute_query(plan.sql(connector.dialect), params)
+
+
+def _named(values: Sequence[str], question: str) -> list[str]:
+    """The stored values the question names, found the way `AnswerEngine._members_in` finds them."""
+    lowered = question.lower()
+    return [value.strip() for value in values if language.may_stand(value.strip(), question, lowered)
+            and re.search(rf"(?<![\w-]){re.escape(value.strip())}(?![\w-])", question, re.IGNORECASE)]
 
 
 def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.PolicyGate, principal_id: str, source_id: str,
@@ -207,6 +239,8 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         if pg.lets_no_row(rows):
             continue
         entry = stored.get(vs.column_key(dim.table, dim.column)) if stored is not None else None
+        if dim.id in vs.GROUPED.get():
+            entry = None  # a breakdown puts every spelling into its group: that column is read live
         if entry is not None and (rows is None or pg.lets_every_row(rows)):
             values = () if entry.get("over") else tuple(entry.get("values") or ())
             prepared.append((dim, rows, values))
@@ -229,19 +263,30 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         known = set(known_words) | vs.words_of(value for _, value in found if value.casefold() in lowered)
         phrases = vs.phrases(question, known, max_words=vs.setting(service, "lookup_max_words"),
                              max_phrases=vs.setting(service, "lookup_max_phrases"))
-        for dim, rows, values in prepared[:vs.setting(service, "lookup_max_columns")] if phrases else ():
-            raw = _lookup(connector, dim, phrases, rows)
+        # a value the store knows is completed with every spelling the source holds now (never a part of its rows)
+        named = tuple(dict.fromkeys(_named([value for _, value in found], question)))
+        most = vs.setting(service, "lookup_max_columns")
+        for index, (dim, rows, values) in enumerate(prepared):
+            terms = tuple(dict.fromkeys((*named, *(phrases if index < most else ()))))
+            if not terms:
+                continue
+            # a hidden name is dropped HERE, so a question with one takes the same path as one with an invented word
+            raw = [row for row in _lookup(connector, dim, terms, rows)
+                   if redact(str(row.get(_MEMBER_ALIAS))) == str(row.get(_MEMBER_ALIAS))]
             if raw:
                 found += [(dim.id, value) for value in _visible_members(dim.column, raw, release, redact) if value not in values]
     return tuple(found)
 
 
 def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
-                   hidden_names: Collection[str], config_service: ConfigService) -> dict[str, Any]:
+                   hidden_names: Collection[str], config_service: ConfigService, *, source_id: str = "",
+                   denied: Collection[str] = ()) -> dict[str, Any]:
     """run-speed: the value store of one source for the generation being made (value_store.document). Only text columns the
     answer model may use: public or restricted and no hidden name, so no hidden, secret or customer-data column is ever stored.
     Each value passes THE release and the hidden-name removal first. A column over the limit, or past the total limit, is
-    marked "over" and looked up live. No rights are applied here: the store belongs to no user."""
+    marked "over" and looked up live. No rights are applied here: the store belongs to no user. But a column some role is
+    DENIED (`denied`: resource ids) is never stored either: it is marked "over", so who may read it finds its values live."""
+    refused = tuple(tuple(part.casefold() for part in resource.split(_SEPARATOR)) for resource in denied)
     names, usable = am.usable_columns(snapshot, classes, tuple(hidden_names))
     types = am._Settings.read(config_service).dimension_types  # noqa: SLF001 - the model's own text types
     wanted = [(table, column) for (table, column), info in usable.items()
@@ -262,6 +307,10 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
             if not status.ok:
                 raise ConnectorSecurityError(status.message)
             for table, column in wanted:
+                path = tuple(part.casefold() for part in (*((source_id,) if source_id else ()), *table.split("."), column))
+                if any(path[:len(parts)] == parts for parts in refused):
+                    columns[vs.column_key(table, column)] = {"over": True}
+                    continue
                 count_query = _member_count_query(table, column, connector.dialect)
                 count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
                 count_rows = connector.execute_query(count_plan.sql(connector.dialect))
@@ -306,7 +355,8 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
                     fingerprint: str | None = None, pending_fields: Collection[str] | Mapping[str, str] = (),
                     proof_checked_at: str = "", generated: Sequence[Any] = (),
                     group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
-                    waiting_groups: Sequence[tuple[str, str]] = (), stored_values: Mapping[str, Any] | None = None) -> ae.Catalogue:
+                    waiting_groups: Sequence[tuple[str, str]] = (), stored_values: Mapping[str, Any] | None = None,
+                    values_withheld: Callable[[], bool] = lambda: False) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
     proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
@@ -365,7 +415,8 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
     def reader(principal_id: str) -> tuple[tuple[str, str], ...]:
         return list_members(connector, model, gate=gate, principal_id=principal_id, source_id=source_id, hidden_names=hidden,
                             release=release, max_members=int(config_service.load().get("sources.max_rows_per_query")),
-                            stored=vs.usable_columns(stored_values, service=config_service, hidden_names=hidden),
+                            stored=None if values_withheld() else vs.usable_columns(stored_values, service=config_service,
+                                                                                     hidden_names=hidden),
                             question=vs.QUESTION.get(), known_words=known_words, service=config_service)
 
     return ae.Catalogue(
@@ -461,14 +512,26 @@ class GenerationModels:
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
                                members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
                                proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths,
-                               waiting_groups=waiting_groups, stored_values=stored_values)
+                               waiting_groups=waiting_groups, stored_values=stored_values,
+                               values_withheld=lambda: vs.waiting(self._store))
+
+    def _read_at(self, generation: int, reader: Any) -> str:
+        """When this source was last read for the generation (ISO); "" when the generation does not say."""
+        from autorag.engine import knowledge_build as kb  # late import, see __call__
+
+        try:
+            if not (self._store.gen_dir(generation) / kb.READ_TIMES_FILE).exists():
+                return ""
+            return str(json.loads(reader.read_file(kb.READ_TIMES_FILE).decode("utf-8")).get(self._source_id) or "")
+        except Exception:
+            return ""
 
     def _values(self, generation: int, reader: Any) -> Mapping[str, Any] | None:
         """This source's value store of the generation; none, or unreadable: every column is read live."""
         try:
             if not (self._store.gen_dir(generation) / vs.VALUES_FILE).exists():
                 return None
-            return vs.decode(reader.read_file(vs.VALUES_FILE)).get(self._source_id)
+            return vs.load(self._store, reader.read_file(vs.VALUES_FILE)).get(self._source_id)
         except Exception:
             return None
 
@@ -513,6 +576,7 @@ class GenerationModels:
             items = reader.read_items()
             snapshot, structured = self._snapshot(generation, reader)
             stored_values = self._values(generation, reader)
+            read_at = self._read_at(generation, reader)
         if snapshot is None:
             catalogue = self.empty(hidden)
         else:
@@ -535,6 +599,7 @@ class GenerationModels:
                                         checked_at=str(measured.get("at", "") or ""), generated=build.generated,
                                         group_words=build.group_words, kept_paths=build.kept_paths,
                                         waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values)
+        catalogue = dataclasses.replace(catalogue, read_at=read_at)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue

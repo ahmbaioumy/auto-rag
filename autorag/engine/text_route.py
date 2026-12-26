@@ -15,6 +15,7 @@ class Passage:
     passage_id: str
     resource: str  # ACL path: folder/document
     text: str
+    title: str = ""
 
 
 def _permitted(passages: Sequence[Passage], gate: pg.PolicyGate, principal_id: str, hidden_names: Collection[str]) -> list[Passage]:
