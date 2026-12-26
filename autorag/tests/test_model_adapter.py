@@ -20,6 +20,7 @@ from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.model_adapter import (
+    LlamaServerProcess,
     LocalModelAdapter,
     ModelAdapterError,
     ModelSlotConfig,
@@ -54,6 +55,22 @@ def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, Au
 
 
 class TestModelAdapter(unittest.TestCase):
+    def test_server_listener_must_belong_to_our_child_process(self) -> None:
+        from types import SimpleNamespace
+
+        server = LlamaServerProcess.__new__(LlamaServerProcess)
+        server.proc = SimpleNamespace(pid=731, poll=lambda: None)
+        server.port = 8123
+        listener = SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(port=8123), pid=944)
+        with patch("autorag.engine.model_adapter.psutil.net_connections", return_value=[listener]):
+            self.assertFalse(server.listener_is_ours())
+        stranger = SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(port=8123), pid=944)
+        listener.pid = 731
+        with patch("autorag.engine.model_adapter.psutil.net_connections", return_value=[listener]):
+            self.assertTrue(server.listener_is_ours())
+        with patch("autorag.engine.model_adapter.psutil.net_connections", return_value=[listener, stranger]):
+            self.assertFalse(server.listener_is_ours())
+
     def test_deadline_closes_request_before_headers_and_releases_waiting_call(self) -> None:
         import http.server
 

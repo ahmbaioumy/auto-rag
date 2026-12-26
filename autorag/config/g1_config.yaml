@@ -164,6 +164,26 @@ app_model:
     recommended: 0.5
     range: [0.1, 10]
     topic: "model"
+  health_freshness_sec:
+    default: 300
+    recommended: 300
+    range: [1, 3600]
+    topic: "model"
+  health_check_every_sec:
+    default: 120
+    recommended: 120
+    range: [1, 3600]
+    topic: "model"
+  fingerprint_file_name:
+    default: "model-test-fingerprint.json"
+    recommended: "model-test-fingerprint.json"
+    range: "one local file name under the application data folder"
+    topic: "model"
+  win32_create_suspended_flag:
+    default: 4
+    recommended: 4
+    range: [4, 4]
+    topic: "model"
   shutdown_timeout_sec:
     default: 10
     recommended: 10
@@ -217,6 +237,11 @@ app_model:
   job_assign_error:
     default: "AssignProcessToJobObject failed"
     recommended: "AssignProcessToJobObject failed"
+    range: "plain operating system error"
+    topic: "model"
+  job_resume_error:
+    default: "NtResumeProcess failed"
+    recommended: "NtResumeProcess failed"
     range: "plain operating system error"
     topic: "model"
 

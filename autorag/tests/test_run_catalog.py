@@ -16,7 +16,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from autorag.engine import value_store as vs
 from autorag.engine import answer_verifier as av
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
@@ -70,6 +69,18 @@ class ClearDateTest(unittest.TestCase):
         self.assertEqual(gm.clear_date("orders", ["order_date"], settings), "order_date")
         self.assertEqual(gm.clear_date("orders", ["order_date", "ship_date"], settings), "order_date")
         self.assertIsNone(gm.clear_date("shipments", ["order_date", "due_date"], settings))
+
+
+class ReadableNamesTest(unittest.TestCase):
+    def test_counts_of_link_columns_and_totals_are_named_by_rule(self) -> None:
+        world = _Shop(self)
+        world.build()
+        gm.confirm_all_clear(world.store, world.model(), by="admin")
+        names = {s.name: s.aliases for s in world.model().generated}
+        self.assertIn("number of customers in order lines", names)
+        self.assertIn("number of different customer id", " ".join(names["number of customers in order lines"]))
+        self.assertIn("total amount of order lines", names)
+        self.assertIn("total amount", names["total amount of order lines"])
 
 
 class VerifierReadsRightNumbersTest(unittest.TestCase):
@@ -163,6 +174,13 @@ class CalculateTest(unittest.TestCase):
             self.assertEqual(result.answer.message_id, message, result.answer.message)
         self.assertEqual(result.rows, ())
 
+    def test_different_values_do_not_count_a_second_spelling(self) -> None:
+        with sqlite3.connect(self.world.db) as conn:
+            conn.execute("UPDATE order_lines SET status='Paid ' WHERE id=1")
+        self.world.build()
+        self._close(self._rows(_plan("different", "order_lines.status")),
+                    self._sql("SELECT COUNT(DISTINCT LOWER(TRIM(status))) FROM order_lines"))
+
     def test_sum_and_product_only_after_the_confirmation(self) -> None:
         for column, name in (("order_lines.amount", "order_lines.amount"),
                              ("order_lines.unit_price*quantity", "order_lines.unit_price*quantity")):
@@ -200,10 +218,8 @@ class CalculateTest(unittest.TestCase):
         self.assertIn("customers.region", listed)
         self.assertNotIn("customers.first_name", listed)
 
-    def test_no_value_of_a_personal_column_is_stored_anywhere_in_the_generation(self) -> None:
-        generation = self.world.store.active_generation()
-        folders = (Path(self.world.store.gen_dir(generation)), Path(self.world.store.root) / vs.FOLDER)  # run-speed: values apart
-        stored = b"".join(p.read_bytes() for folder in folders for p in folder.rglob("*") if p.is_file())
+    def test_no_value_of_a_personal_column_is_stored_anywhere_in_the_knowledge_folder(self) -> None:
+        stored = b"".join(p.read_bytes() for p in Path(self.world.store.root).rglob("*") if p.is_file())
         self.assertIn(b"West", stored)  # a group's values are kept for the word search
         for name in (b"Ann", b"Ben"):
             self.assertIsNone(re.search(rb"\b" + name + rb"\b", stored), name)

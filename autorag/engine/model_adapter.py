@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ctypes
 import logging
 import os
 import re
@@ -20,8 +21,10 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from ctypes import wintypes
 
 import httpx
+import psutil
 
 from autorag.engine.stop_errors import ModelAdapterError, ModelCancelledError, ModelDeadlineError, ModelEmptyAnswerError, ModelStoppedError  # noqa: F401 (re-exported: same class objects)
 from autorag.engine.audit import AuditStore, mask_released, scrub_text
@@ -792,6 +795,14 @@ class LocalModelAdapter:
                 self._release_slot()
 
 
+def resume_suspended_process(handle: int, error: str) -> None:
+    """Let a process created suspended run, after it is in its job (a crash of the app then takes it along)."""
+    resume = ctypes.WinDLL("ntdll").NtResumeProcess
+    resume.argtypes, resume.restype = [wintypes.HANDLE], ctypes.c_long
+    if resume(handle) != 0:
+        raise OSError(error)
+
+
 class LlamaServerProcess:
     """Managed loopback llama-server subprocess with pre-load SHA-256 verification and cleanup."""
 
@@ -842,6 +853,17 @@ class LlamaServerProcess:
         self.job_handle: int | None = None
         self._log_thread: threading.Thread | None = None
         self._log_lock = threading.Lock()
+
+    def listener_is_ours(self) -> bool:
+        """True only when the port has a listener and every listener on it is the process we started."""
+        if self.proc is None or self.proc.poll() is not None:
+            return False
+        try:
+            owners = {conn.pid for conn in psutil.net_connections(kind="tcp")
+                      if conn.status == psutil.CONN_LISTEN and conn.laddr and int(conn.laddr.port) == self.port}
+            return owners == {self.proc.pid}
+        except (psutil.AccessDenied, psutil.Error, OSError):
+            return False
 
     def _drain_output(self) -> None:
         if self.proc is None or self.proc.stdout is None:
@@ -924,12 +946,16 @@ class LlamaServerProcess:
         )
         if self.egress_guard is not None:
             self.egress_guard.ensure_healthy()
+        suspended = os.name == "nt"
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        if suspended:
+            flags |= int(self.config_service.engine_setting("app_model", "win32_create_suspended_flag"))
         self.proc = subprocess.Popen(
             cmd,
             env=build_llama_env(config_service=self.config_service),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            creationflags=flags,
         )
         self._log_thread = threading.Thread(target=self._drain_output, daemon=True)
         self._log_thread.start()
@@ -945,6 +971,7 @@ class LlamaServerProcess:
                         "configure": str(cfg.engine_setting("app_model", "job_configure_error")),
                         "assign": str(cfg.engine_setting("app_model", "job_assign_error"))},
             )
+            resume_suspended_process(int(self.proc._handle), str(cfg.engine_setting("app_model", "job_resume_error")))
         if self.egress_guard is not None:
             self.egress_guard.register_managed_process(self)
 
@@ -971,6 +998,9 @@ class LlamaServerProcess:
                     if resp.status_code == HTTPStatus.OK:
                         if self.egress_guard is not None:
                             self.egress_guard.ensure_healthy()
+                        if not self.listener_is_ours():
+                            self.stop()
+                            raise ModelAdapterError(self.config_service.get_message("MSG-MOD-10", health_url=self.base_url))
                         return self.base_url
                 except httpx.HTTPError:
                     pass
@@ -985,6 +1015,8 @@ class LlamaServerProcess:
         """Terminate llama-server cleanly, falling back to kill."""
         if self.egress_guard is not None:
             self.egress_guard.unregister_managed_process(self)
+            if self.port:
+                self.egress_guard.revoke_loopback_port(self.port)
         if self.proc is None:
             close_job_object(self.job_handle)
             self.job_handle = None

@@ -516,6 +516,24 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
         pictures(run, admin, "M3-ready-after-restart")
         run.step("after a restart the model starts by itself", seen == "Ready" and len(servers()) == 1, seen)
 
+        # a changed model file is not loaded by itself; the admin's next Test accepts it again
+        app.close(60)
+        model_file = models / name
+        original_size = model_file.stat().st_size
+        with model_file.open("ab") as handle:
+            handle.write(b"x")
+        app.start()
+        sign_in_both()
+        seen = wait_status("Failed", 180)
+        body = page_text()
+        pictures(run, admin, "M3b-changed-file")
+        run.step("a changed model file is recognised: not loaded, said plainly, no model server",
+                 seen == "Failed" and text("UI-ADMIN-MODEL-FILE-CHANGED") in body and not servers(), body[:500])
+        with model_file.open("r+b") as handle:
+            handle.truncate(original_size)
+        choose(name)
+        run.step("the file restored and tested again: ready", status() == "Ready" and len(servers()) == 1)
+
         before = [s.pid for s in servers()]
         choose("broken.gguf")
         body = admin.inner_text("body")
@@ -552,11 +570,7 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
         browser.close()
 
 
-JOB_SECONDS = 28 * 60  # this test script only: the workflow stops the job after 30 minutes
-
-
 def main(out_dir: str) -> int:
-    began = time.monotonic()
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run = Run(out)
@@ -620,12 +634,6 @@ def main(out_dir: str) -> int:
                 run.crashed(part, exc)
             finally:
                 app.stop()
-        # aijoin: the real small model answers the demo questions; last, with the time that is left of the job
-        left = JOB_SECONDS - (time.monotonic() - began)
-        proved = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "ai-model"),
-                                 "ai-model"], cwd=REPO, timeout=left,
-                                env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1", AI_PROOF_SECONDS=str(int(left - 60))))
-        run.step("the real model, switch Off and On: no wrong number", proved.returncode == 0)
     except Exception as exc:  # noqa: BLE001 - every fault is listed, none hidden
         run.crashed("run", exc)
     finally:

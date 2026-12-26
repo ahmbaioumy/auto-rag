@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +32,9 @@ class _Config:
                 "restart_limit": 2, "port_attempts": 3, "log_limit_bytes": 256,
                 "cpu_threads": 2, "health_timeout_sec": 3,
                 "health_poll_sec": 0.01, "shutdown_timeout_sec": 1,
+                "health_freshness_sec": 30, "health_check_every_sec": 10,
+                "fingerprint_file_name": "model-test-fingerprint.json",
+                "win32_create_suspended_flag": 4,
                 "kill_wait_sec": 1, "log_file_name": "model-server.log",
                 "llama_executable_relpath": "llama_cpp/llama-server.exe",
                 "test_prompt_id": "UI-ADMIN-MODEL-TEST-PROMPT", "monitor_poll_seconds": 0.01,
@@ -82,8 +86,10 @@ class _Server:
 class _Adapter:
     def __init__(self, *, fail=False, **_kwargs):
         self.fail = fail
+        self.calls = 0
 
     def complete_json(self, prompt, required_keys, schema_name):
+        self.calls += 1
         if self.fail:
             raise RuntimeError("connection test failed")
         if not prompt or required_keys != {"status"} or not schema_name:
@@ -92,6 +98,17 @@ class _Adapter:
 
 
 class AppModelTests(unittest.TestCase):
+    def test_model_fingerprint_store_round_trips_hash_size_and_date(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
+                                      vault=_Vault(), data_dir=Path(folder), server_factory=_Server,
+                                      adapter_factory=_Adapter)
+            model = Path(folder) / "model.gguf"
+            fingerprint = {"model_sha256": "pinned-hash", "model_size_bytes": 123,
+                           "model_modified_ns": 456}
+            service._store_fingerprint(model, fingerprint)  # noqa: SLF001
+            self.assertEqual(service._stored_fingerprint(model), fingerprint)  # noqa: SLF001
+
     def test_no_model_is_a_normal_not_chosen_state(self):
         service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
                                   vault=_Vault(), data_dir=Path("/app"),
@@ -134,6 +151,63 @@ class AppModelTests(unittest.TestCase):
         self.assertEqual(service.snapshot()["state"], "ready")
         self.assertTrue(service.snapshot()["reason_id"])
 
+    def test_failed_replacement_rechecks_old_adapter_before_reporting_ready(self):
+        cfg = _Config({"model.context_tokens": 512, "model.temperature": 0.1,
+                       "model.engine_type": "bundled_llama_cpp", "model.max_concurrent_requests": 1,
+                       "model.pending_queue_max": 1, "model.request_timeout_sec": 2,
+                       "model.malformed_output_retries": 1})
+        old = _Adapter()
+        bad_candidate = _Adapter(fail=True)
+        candidates = iter(((_Server(), old), (_Server(), bad_candidate)))
+        service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"), server_factory=_Server,
+                                  adapter_factory=_Adapter, local_candidate_factory=lambda **_kw: next(candidates))
+        self.addCleanup(service.stop)
+        self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
+        old.calls = 0
+        old.fail = True
+        self.assertFalse(service.test_choice(source="local", model_file=Path("other.gguf")))
+        self.assertGreater(old.calls, 0)
+        self.assertEqual(service.snapshot()["state"], "failed")
+        self.assertIsNone(service.answering_adapter())
+
+    def test_stale_health_check_is_repeated_before_an_adapter_answers(self):
+        cfg = _Config({"model.context_tokens": 512, "model.temperature": 0.1,
+                       "model.engine_type": "bundled_llama_cpp", "model.max_concurrent_requests": 1,
+                       "model.pending_queue_max": 1, "model.request_timeout_sec": 2,
+                       "model.malformed_output_retries": 1})
+        adapter = _Adapter()
+        service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"), server_factory=_Server,
+                                  adapter_factory=_Adapter,
+                                  local_candidate_factory=lambda **_kw: (_Server(), adapter))
+        self.addCleanup(service.stop)
+        self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
+        adapter.fail = True
+        service._healthy_at = 0  # noqa: SLF001 - make the saved check stale without waiting
+        self.assertIsNone(service.answering_adapter())
+        self.assertEqual(service.snapshot()["state"], "failed")
+        self.assertEqual(service.snapshot()["reason_id"], "UI-ADMIN-MODEL-NOT-ANSWERING")
+
+    def test_local_model_start_refuses_when_file_differs_from_saved_test_fingerprint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder) / "model.gguf"
+            model.write_bytes(b"a complete model")
+            cfg = _Config({"model.source": "local", "model.model_file": str(model),
+                           "model.context_tokens": 512})
+            (Path(folder) / "model-test-fingerprint.json").write_text(json.dumps({
+                "model_path": str(model), "model_sha256": "stored-test-hash", "model_size_bytes": 12,
+                "model_modified_ns": 1,
+            }), encoding="utf-8")
+            server = mock.Mock()
+            service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
+                                      vault=_Vault(), data_dir=Path(folder), server_factory=server,
+                                      adapter_factory=_Adapter, memory_probe=lambda: 10**12)
+            service._initialize("local", str(model), None)  # noqa: SLF001
+            self.assertEqual(service.snapshot()["state"], "failed")
+            self.assertEqual(service.snapshot()["reason_id"], "UI-ADMIN-MODEL-FILE-CHANGED")
+            server.assert_not_called()
+
     def test_company_key_is_saved_only_in_vault_and_model_state_hides_it(self):
         service = AppModelService(config_service=_Config({"model.company_api_enabled": True}),
                                   egress_guard=mock.Mock(), audit_store=None,
@@ -145,6 +219,18 @@ class AppModelTests(unittest.TestCase):
         self.assertTrue(service.test_choice(source="company", endpoint="https://company.example/v1", api_key=typed))
         self.assertEqual(service.vault.get(service.api_key_slot), typed)
         self.assertNotIn(typed, repr(service.snapshot()))
+
+    def test_the_company_server_lock_holds_for_a_hand_made_choice(self):
+        """Sol r9s point 4 (PM ruling): off as delivered, and a choice sent without the page's field is still refused."""
+        self.assertIs(ConfigService().load().get("model.company_api_enabled"), False)
+        guard, asked = mock.Mock(), []
+        service = AppModelService(config_service=_Config({"model.company_api_enabled": False}), egress_guard=guard,
+                                  audit_store=None, vault=_Vault(), data_dir=Path("/app"), server_factory=_Server,
+                                  adapter_factory=_Adapter, company_candidate_factory=lambda **kw: asked.append(kw))
+        self.addCleanup(service.stop)
+        self.assertFalse(service.test_choice(source="company", endpoint="https://10.0.0.5:443",
+                                             api_key=secrets.token_urlsafe()))
+        self.assertEqual((asked, guard.resolve_host_ipv4.call_count, service.vault.values), ([], 0, {}))
 
     def test_restart_limit_and_zero_context_are_rejected(self):
         service = AppModelService(config_service=_Config({"model.context_tokens": 0}),
@@ -213,11 +299,13 @@ class AppModelTests(unittest.TestCase):
                                   adapter_factory=_Adapter, memory_probe=lambda: 100)
         with unittest.mock.patch.object(service, "_local_candidate", wraps=service._local_candidate):
             real_stat = Path.stat
+            fake_stat = mock.Mock(st_size=100, st_mtime_ns=1)
 
             def model_size(path, *args, **kwargs):  # only the model file is faked: the settings files stay readable
-                return mock.Mock(st_size=100) if path.name == "model.gguf" else real_stat(path, *args, **kwargs)
+                return fake_stat if path.name == "model.gguf" else real_stat(path, *args, **kwargs)
 
-            with unittest.mock.patch.object(Path, "stat", autospec=True, side_effect=model_size):
+            with (unittest.mock.patch.object(Path, "stat", autospec=True, side_effect=model_size),
+                  mock.patch("autorag.engine.app_model.sha256_file", return_value="model-hash")):
                 self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
         server.assert_not_called()
         seen = service.snapshot()
@@ -329,6 +417,8 @@ class LoadingServerTests(unittest.TestCase):
                 kill_wait_sec=1, log_path=Path(folder) / "server.log")
             with mock.patch.object(ma.subprocess, "Popen", return_value=child), \
                     mock.patch.object(ma, "assign_job_object", return_value=0), \
+                    mock.patch.object(ma, "resume_suspended_process"), \
+                    mock.patch.object(ma.LlamaServerProcess, "listener_is_ours", return_value=True), \
                     mock.patch.object(ma.httpx, "Client", Client):
                 self.assertTrue(server.start().startswith("http://127.0.0.1:"))
                 self.assertEqual(answers, [])

@@ -331,7 +331,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             definition = (_text(config_service, "MEA-DEF-ROWS-STATUS", table=table, status=status) if status
                           else _text(config_service, "MEA-DEF-ROWS", table=table)) + date_words
             measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name,
-                                       generated=True))
+                                       generated=True, aggregate=mg.ROW_COUNT))
             names_of = [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
             specs.append(GeneratedSpec(ident, names_of[0], f"COUNT({ident})", tuple(dict.fromkeys(names_of[1:])), definition, READY,
                                        plan, row_column, RANK_COUNT))
@@ -340,6 +340,9 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             measures.append(mg.Measure(ident, plan, column, additivity=_NON_ADDITIVE, column_type=usable[(plan, column)].type_name,
                                        generated=True))
             shown = _shown(config_service, "MEA-NAME-KEYS", column, forms, shared)
+            counted = _counted_table(plan, column, proven, labels, settings)
+            if counted:  # run-catalog: "number of media types in track", not "number of different media type id"
+                shown = (_text(config_service, "MEA-NAME-LINKED", parents=counted, table=forms[0]), *shown)
             specs.append(GeneratedSpec(ident, shown[0], f"COUNT(DISTINCT {ident})", shown[1:],
                                        _text(config_service, "MEA-DEF-KEYS", column=column, table=table) + date_words, READY, plan,
                                        column, RANK_COUNT))
@@ -389,6 +392,8 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                                                generated=True))
                 measure_name = ident if choice == LAST else base
                 shown = _shown(config_service, key, c.name, forms, shared, own)
+                if choice == SUM and not getattr(own, "name", ""):  # run-catalog: "total <column> of <table>"
+                    shown = (_text(config_service, "MEA-NAME-SUM-OF", column=spoken(c.name), table=forms[0]), *shown)
                 definition = (_text(config_service, f"MEA-DEF-{choice.upper()}", column=c.name, table=table)
                               + status_words + date_words)
                 specs.append(GeneratedSpec(f"{base}_{choice}", shown[0], formula_of.format(measure_name), shown[1:], definition,
@@ -704,6 +709,22 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
                     stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
                     info.type_name or "")
+
+
+def _counted_table(plan: str, column: str, links: Sequence[Any], labels: Mapping[str, str], settings: Settings) -> str:
+    """The rows a link column points at, named in the plural ("media types"), when that is clear: the column is the child side
+    of links to one other table, and no second column of this table points there."""
+    parents = {l.parent_table for l in links if (l.child_table, l.child_column) == (plan, column)}
+    if len(parents) != 1 or plan in parents:
+        return ""
+    parent = next(iter(parents))
+    if len({l.child_column for l in links if l.child_table == plan and l.parent_table == parent}) > 1:
+        return ""
+    head, _, last = spoken(labels[parent]).rpartition(" ")
+    forms = _other_number(last, settings.plural_endings)
+    plural = any(len(w) < len(last) for w in forms)  # "customers" stays; "customer" gets its plural
+    many = last if plural else next((w for w in forms if len(w) > len(last)), last)
+    return f"{head} {many}".strip()
 
 
 def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],

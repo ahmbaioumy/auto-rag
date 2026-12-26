@@ -99,6 +99,7 @@ MSG_UNDATED_PART = "MSG-SEM-58"  # {part}: a part without a date column, read in
 MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every shown group
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
+MSG_KEY_REPEATS = "MSG-SEM-130"  # a measured key repeats now: the link stops
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
@@ -2706,14 +2707,16 @@ class AnswerEngine:
                 link = failed.link
                 child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
                 missing = "" if link.private else f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+                # a key that was unique when measured and repeats now says exactly that; "not confirmed" would be untrue
+                stopped = MSG_KEY_REPEATS if failed.kind == mg.CHECK_DUPLICATE else mg.MSG_LINK_UNCONFIRMED
                 text = get_message(
-                    mg.MSG_LINK_UNCONFIRMED, metric=spec.name or spec.metric_id, other=parent_table,
+                    stopped, metric=spec.name or spec.metric_id, other=parent_table,
                     table_a=child_table, table_b=parent_table,
                 )
                 raise _Stop(Answer(
-                    ar.REFUSAL, message_id=mg.MSG_LINK_UNCONFIRMED, message=text,
+                    ar.REFUSAL, message_id=stopped, message=text,
                     admin_record={
-                        _ADMIN_KEY: mg.MSG_LINK_UNCONFIRMED, "metric": spec.name or spec.metric_id,
+                        _ADMIN_KEY: stopped, "metric": spec.name or spec.metric_id,
                         "other": parent_table, "table_a": child_table, "table_b": parent_table,
                         "missing_link": missing,
                     },
