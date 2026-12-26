@@ -1491,6 +1491,13 @@ class RefreshCoordinator:
             )
             for source_id in updated_ids:
                 self._record_hidden(classification_rows[source_id], captured[source_id], min_length_now)
+            # a change entry carries a column name: a hidden column's name is written nowhere but in the hidden-names list
+            unwritable = {km.normalize_hidden_name(n) for n in (*hide_now, *also_hidden, *(
+                name for row in classification_rows.values() for name in row.get("excluded_fields") or ()), *(
+                column.name for cap in captures if cap.structure is not None for table in cap.structure.tables
+                for column in table.columns if column.sensitive))}
+            merged_items = [item for item in merged_items if item.kind != lc.KIND
+                            or km.normalize_hidden_name(item.subject.rsplit(".", 1)[-1]) not in unwritable]
             payload: dict[str, list[km.KnowledgeItem] | bytes] = {
                 ks.ITEMS_FILE_NAME: merged_items,
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),

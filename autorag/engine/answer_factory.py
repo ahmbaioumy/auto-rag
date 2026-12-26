@@ -591,14 +591,14 @@ class GenerationModels:
                          if e.role == gm.R_PERSONAL and not any(ready for _, ready in e.operations)]
             listed = {(e.table, e.column) for e in build.entries}
             snapshot = kb.read_structure(self._store, generation, self._source_id)
-            contact = {str(r) for r in self._service.engine_setting("column_tags", "contact_data")}
+            reach_tags = {str(r) for r in self._service.engine_setting("column_tags", "contact_data")}
             secrets = tuple(str(t) for key in ("secret_name_tokens", "secret_whole_tokens")
                             for t in self._service.engine_setting("sensitive_floor", key))
             for table in snapshot.tables:
                 plan = am.physical_name(snapshot.dialect, table.schema_name, table.name)
                 # of the columns hidden at the scan, only those about a person are "protected information"; a secret stays unknown
                 protected += [(plan, c.name, ()) for c in table.columns if c.sensitive and (plan, c.name) not in listed
-                              and (re.sub(r"_\d+$", "", c.sensitive_reason or "") in contact
+                              and (re.sub(r"_\d+$", "", c.sensitive_reason or "") in reach_tags
                                    or (c.sensitive_reason == "name" and not any(
                                        w.casefold().startswith(secrets) for w in gm.words_of(c.name))))]
             # an amount about persons the admin opened: its totals only over groups of enough persons

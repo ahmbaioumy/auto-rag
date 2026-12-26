@@ -504,11 +504,11 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     entries = _catalogue(config_service, settings, names, usable, listable, keys, keyed, linked, chosen, shared)
     found_alone = {e.id for e in entries if e.automatic}
     for entry in [e for e in entries if e.kind == PRODUCT]:
-        offered = _product_proposal(config_service, settings, entry, chosen.get(entry.id))
+        price_times_count = _product_proposal(config_service, settings, entry, chosen.get(entry.id))
         if _product_agrees(entry, usable, entries, _mixed(next(i for p, i in names.values() if p == entry.table), settings),
                            settings):
-            offered = replace(offered, certainty=CLEAR)
-        proposals.append(offered)
+            price_times_count = replace(price_times_count, certainty=CLEAR)
+        proposals.append(price_times_count)
         found = _product_figures(entry, chosen.get(entry.id))
         measures += found[0]
         specs += found[1]
