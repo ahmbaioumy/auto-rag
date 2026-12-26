@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import threading
 import json
@@ -15,10 +16,20 @@ from autorag.engine import doc_index
 from autorag.engine.config import ConfigService
 from autorag.engine.pdf_library import PdfDailyUpdater, build_pdf_index, run_pdf_worker, search_pdf_passages
 from autorag.engine import knowledge_build
+from autorag.engine import pdf_library
 from autorag.engine import answer_engine
 from autorag.engine import answer_router
 from autorag import app_main
 from autorag.tests.fixtures.g6 import builders
+
+
+class _Gate:
+    def check(self, principal_id, resources):
+        return SimpleNamespace(allowed=principal_id == "reader")
+
+
+def _selection(pdf: Path):
+    return SimpleNamespace(resource="pdf-files/x", label="PDF files", paths=frozenset({pdf.resolve()}))
 
 
 class PdfBuildTests(unittest.TestCase):
@@ -81,13 +92,6 @@ class PdfBuildTests(unittest.TestCase):
             index_path = root / "documents.sqlite3"
             build_pdf_index([pdf], index_path=index_path, config=svc.load(), svc=svc, folder="pub")
 
-            class Auth:
-                def trusted_roles(self, principal_id: str) -> list[str]:
-                    return ["reader"] if principal_id == "reader" else []
-
-                def is_admin(self, principal_id: str) -> bool:
-                    return False
-
             class Engine:
                 def __init__(self, answer: answer_engine.Answer) -> None:
                     self.out = answer
@@ -95,11 +99,12 @@ class PdfBuildTests(unittest.TestCase):
                 def answer(self, question: str, principal_id: str) -> answer_engine.Answer:
                     return self.out
 
-            numeric = app_main.Answers(
-                Engine(answer_engine.Answer(answer_router.METRIC, text="Total: 17")), None,
-                config_service=svc, auth_store=Auth(), documents_index_path=index_path)
-            pdf_only = app_main.Answers(None, "source unavailable", config_service=svc,
-                                        auth_store=Auth(), documents_index_path=index_path)
+            def answers(engine, refusal=None):
+                return app_main.Answers(engine, refusal, _Gate(), config_service=svc, documents_index_path=index_path,
+                                        pdf_selection=lambda: _selection(pdf))
+
+            numeric = answers(Engine(answer_engine.Answer(answer_router.METRIC, text="Total: 17")))
+            pdf_only = answers(None, "source unavailable")
             self.assertTrue(pdf_only.connected)
             self.assertIn("Found in your documents", pdf_only.ask("reader", "conversation", "amber protocol").text)
             self.assertEqual(numeric.ask("reader", "conversation", "amber protocol total?").text, "Total: 17")
@@ -108,15 +113,92 @@ class PdfBuildTests(unittest.TestCase):
             self.assertIn('File "manual.pdf", Page 1', selected.text)
             self.assertIn('"amber protocol states 17 items"', selected.text)
 
-            text_question = app_main.Answers(
-                Engine(answer_engine.Answer(answer_router.TEXT, message_id="MSG-SEM-15")), None,
-                config_service=svc, auth_store=Auth(), documents_index_path=index_path)
+            text_question = answers(Engine(answer_engine.Answer(answer_router.TEXT, message_id="MSG-SEM-31")))
             self.assertIn("Found in your documents", text_question.ask("reader", "conversation", "amber protocol").text)
+            nothing = text_question.ask("reader", "conversation", "what is the capital of France?")
+            self.assertEqual(nothing.message_id, "MSG-SEM-31")
 
+            # without the right: the refusal of a table, the same for every question, and nothing of the file
             denied = numeric.ask("visitor", "conversation", "amber protocol", search_documents=True)
-            self.assertEqual(denied.message_id, "LOOP-ACCESS-DENIED")
-            self.assertNotIn("manual.pdf", denied.text)
-            self.assertNotIn("amber protocol states 17 items", denied.text)
+            other = numeric.ask("visitor", "conversation", "zebra", search_documents=True)
+            self.assertEqual((denied.message_id, other.message_id), ("MSG-ACL-01", "MSG-ACL-01"))
+            self.assertEqual(denied.message, other.message)
+            self.assertNotIn("manual.pdf", denied.text + denied.message)
+            self.assertNotIn("17 items", denied.text + denied.message)
+            unticked = app_main.Answers(None, "x", _Gate(), config_service=svc, documents_index_path=index_path,
+                                        pdf_selection=lambda: None)
+            self.assertNotIn("17 items", unticked.ask("reader", "conversation", "amber protocol").text)
+            pdf.unlink()
+            self.assertNotIn("17 items", pdf_only.ask("reader", "conversation", "amber protocol").text)
+
+    def test_right_page_of_sixty_and_common_words_find_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            svc = ConfigService()
+            pages = [f"page {n} of the manual is about the pump and what it does" for n in range(1, 61)]
+            pages[36] = "the warranty period of the cobalt pump is eighteen months"
+            pdf = builders.make_text_pdf(root / "big.pdf", pages=pages)
+            index_path = root / "documents.sqlite3"
+            build_pdf_index([pdf], index_path=index_path, config=svc.load(), svc=svc, folder="pub")
+            admin = doc_index.Principal("admin", frozenset(), True)
+            hits = search_pdf_passages(index_path, "What is the warranty period of the cobalt pump?", svc=svc, principal=admin)
+            self.assertEqual([hit.section_label for hit in hits], ["Page 37"])
+            self.assertEqual(search_pdf_passages(index_path, "What is the capital of France?", svc=svc, principal=admin), [])
+            self.assertEqual(search_pdf_passages(index_path, "What is the of?", svc=svc, principal=admin), [])
+
+    def test_saved_selection_is_one_resource_with_the_folder_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            svc = ConfigService()
+            self.assertIsNone(pdf_library.pdf_selection(root, svc))
+            (root / knowledge_build.BUILD_STATE_FILE).write_text(
+                json.dumps({"pdf_folder": str(root / "manuals"), "pdf_files": ["guide.pdf"]}), encoding="utf-8")
+            found = pdf_library.pdf_selection(root, svc)
+            self.assertTrue(found.resource.startswith("pdf-files/"))
+            self.assertIn("manuals", found.label)
+            self.assertNotIn(str(root), found.label)
+            self.assertEqual(found.paths, frozenset({(root / "manuals" / "guide.pdf").resolve()}))
+
+    def test_sources_page_shows_what_the_daily_update_found(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            class Store:
+                def __init__(self) -> None:
+                    self.root = root
+
+                def coordination_lock(self):
+                    return threading.RLock()
+
+            state_path = root / knowledge_build.BUILD_STATE_FILE
+            state_path.write_text(json.dumps({"state": "ready", "pdf_indexed": ["a.pdf"]}), encoding="utf-8")
+            controller = SourcesController(ConfigService(), store=Store())
+            state_path.write_text(json.dumps({"state": "ready", "pdf_indexed": [], "pdf_warnings": ["a.pdf missing"]}),
+                                  encoding="utf-8")
+            self.assertEqual(controller.state()["pdf_warnings"], ["a.pdf missing"])
+            self.assertEqual(controller.state()["pdf_indexed"], [])
+
+    def test_worker_may_write_only_the_index_folder_and_not_read_the_app_data(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp) / "data"
+            docs = Path(temp) / "docs"
+            data.mkdir()
+            docs.mkdir()
+            (docs / "guide.pdf").touch()
+            (data / "settings.yaml").write_text("{}\n", encoding="utf-8")
+            svc = ConfigService(user_config_path=data / "settings.yaml")
+            target = pdf_library.pdf_index_path(data, svc)
+            self.assertNotEqual(target.parent, data)
+            worker = Mock()
+            worker.read_line.return_value = '{"ok":true,"indexed":[],"warnings":[]}'
+            worker.wait.return_value = 0
+            worker.teardown.return_value = {"relaunch_blocked": False, "remaining_acl_sids": [], "cleanup_errors": []}
+            with patch("autorag.engine.appcontainer_worker.launch_worker", return_value=worker) as launch:
+                run_pdf_worker([docs / "guide.pdf"], index_path=target, svc=svc, folder="pub")
+            self.assertEqual(launch.call_args.kwargs["input_dirs"], [docs.resolve()])
+            self.assertEqual(launch.call_args.kwargs["work_dir"], target.parent)
 
     def test_worker_receives_selected_paths_and_returns_only_build_summary(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
