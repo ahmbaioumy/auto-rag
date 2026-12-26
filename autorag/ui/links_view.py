@@ -40,8 +40,8 @@ def _item(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]
     if row["percent"] is not None:
         share = " " + say("UI-LINKS-SHARE", percent=row["percent"])
     buttons = []
-    if row["state"] == "waiting":  # nothing to ask where the link is simply not used: it cannot be, or only values overlap
-        buttons = ["accept", "reject"] if row["can_accept"] and not row["weak"] else []
+    if row["state"] == "waiting":  # an unlikely one is no question: it stands in its fold, and can still be switched on there
+        buttons = (["accept"] if row["can_accept"] else []) + ["reject"]
     elif row["state"] == "unconfirmed":  # found by the search: the app's own figures wait for a yes; else it can be switched off
         buttons = (["accept"] if row["can_accept"] else []) + ["reject"]
     elif row["state"] == "confirmed":
