@@ -43,14 +43,14 @@ settings:
     topic: app_runtime
   http_get_timeout_seconds:
     name: HTTP page timeout
-    default: 120
-    recommended: 120
+    default: 300
+    recommended: 300
     range: 5 to 300 seconds
     topic: http_runtime
   http_post_timeout_seconds:
     name: HTTP form timeout
-    default: 120
-    recommended: 120
+    default: 300
+    recommended: 300
     range: 10 to 900 seconds
     topic: http_runtime
   download_timeout_seconds:
@@ -67,14 +67,14 @@ settings:
     topic: data_transfer
   download_attempts:
     name: Dataset download attempts
-    default: 4
-    recommended: 4
+    default: 8
+    recommended: 8
     range: Whole number from one through ten
     topic: data_transfer
   download_retry_wait_seconds:
     name: Dataset retry wait
-    default: 5
-    recommended: 5
+    default: 20
+    recommended: 20
     range: Zero through thirty seconds
     topic: data_transfer
   seconds_precision_digits:
@@ -97,8 +97,8 @@ settings:
     topic: question_coverage
   job_timeout_minutes:
     name: Result job time limit
-    default: 150
-    recommended: 150
+    default: 300
+    recommended: 300
     range: Whole number from one through 360
     topic: workflow_runtime
   log_tail_chars:

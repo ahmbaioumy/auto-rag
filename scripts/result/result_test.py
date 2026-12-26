@@ -691,12 +691,23 @@ def _own_measures(admin: str, confirm: bool, reveal: bool) -> dict[str, Any] | N
     build = gm.current_build(store, src.source_id_of(entry), config_service=svc) if entry else None
     if build is None:
         return None
+    found = tuple(getattr(build, "found", ()) or ())
+    linked = ()
+    if confirm and found:  # the links the build found by itself, confirmed by function (there is no page for it yet)
+        from autorag.engine import answer_model as am
+        from autorag.engine import knowledge_build as kb
+
+        linked = tuple(am.Confirmation(am.Q_LINK, link.subject, am.ACCEPT) for link in found)
+        kb.save_confirmations(store, linked)
+        build = gm.current_build(store, src.source_id_of(entry), config_service=svc)
     proposals = gm.list_proposals(build)
     done = gm.confirm_all_clear(store, build, by=admin, audit=audit, config_service=svc) if confirm else ()
     if reveal:
         for item in proposals:
             print(f"proposal {item.subject}: {item.kind} {item.proposal or '-'} {item.certainty}")
-    return {"proposals": len(proposals), "confirmed": len(done)}
+        for link in found:
+            print(f"found link {link.subject}")
+    return {"proposals": len(proposals), "confirmed": len(done), "links_found": len(found), "links_confirmed": len(linked)}
 
 
 def _explain_build_failure(scratch: Path) -> None:
@@ -858,7 +869,7 @@ def _summary(records: list[dict[str, Any]], strings: dict[str, str], build_secon
     times = [record["seconds"] for record in records]
     answerable = sum(record.get("answerable") == "yes" for record in records)
     after_click = sum(record["verdict"] == strings["verdict_right"] and record["asked_back"] for record in records)
-    return {"counts": counts, "answerable": answerable, "after_click": after_click,
+    return {"counts": counts, "answerable": answerable, "after_click": after_click, "links": 0,
             "same_message": sum(bool(record.get("same_message")) for record in records),
             "percentage": round(100 * counts[strings["verdict_right"]] / answerable, precision) if answerable else 0,
             "asked_back": sum(record["asked_back"] for record in records),
@@ -1002,6 +1013,7 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
         summary = _summary(records, strings, build_seconds, client.clicks, decisions, offers, policy, recommended_action,
                            len(shots.failures), int(settings["seconds_precision_digits"]), tables_selected,
                            decisions_not_there, connection_succeeded, build_state)
+        summary["links"] = measures["links_confirmed"] if measures else 0
         _write_database_report(out, dataset.name, summary, records, strings)
         (private / "full-result.json").write_text(json.dumps(private_rows, indent=2, default=str), encoding="utf-8")
         if reveal and dataset.resolve().is_relative_to((RESULT_DIR / "tuning").resolve()):
@@ -1049,7 +1061,7 @@ def aggregate(folder: Path, out: Path, strings: dict[str, str], settings: dict[s
                       all(item.get("connection_succeeded", False) for item in results), "aggregate")
     out.mkdir(parents=True, exist_ok=True)
     payload = {"databases": [{"database": item["database"], **{key: item[key] for key in
-                ("counts", "after_click", "same_message", "asked_back", "seconds", "build_seconds", "clicks", "decisions", "page_offers",
+                ("counts", "links", "after_click", "same_message", "asked_back", "seconds", "build_seconds", "clicks", "decisions", "page_offers",
                  "policy", "recommended_action", "screenshot_faults", "tables_selected",
                  "decisions_not_there", "connection_succeeded", "build_state")}}
                 for item in results], "total": total, "privacy": strings["privacy_note"]}
@@ -1066,7 +1078,7 @@ def aggregate(folder: Path, out: Path, strings: dict[str, str], settings: dict[s
                ("Asked back", lambda s: s["asked_back"]), ("Median s", lambda s: s["seconds"]["median"]),
                ("Slowest s", lambda s: s["seconds"]["longest"]), ("Build s", lambda s: s["build_seconds"]),
                ("Build", lambda s: s["build_state"]), ("Clicks", lambda s: s["clicks"]),
-               ("Recommended", lambda s: s["recommended_action"]), ("Confirmed", lambda s: s["decisions"])]
+               ("Recommended", lambda s: s["recommended_action"]), ("Figures confirmed", lambda s: s["decisions"]), ("Links confirmed", lambda s: s.get("links", 0))]
     lines = [f"# {strings['result_title']}", "",
              "| Database / policy | " + " | ".join(name for name, _ in columns) + " |",
              "| --- |" + " ---: |" * len(columns)]

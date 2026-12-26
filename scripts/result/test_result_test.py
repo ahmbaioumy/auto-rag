@@ -263,7 +263,8 @@ def test_message_id_and_short_month_are_read_from_the_card() -> None:
 def test_total_report_is_written_and_green_without_wrong_or_fault() -> None:
     settings, strings = rt._config()
     records = [{"question_number": 1, "verdict": strings["verdict_refused_answerable"], "answerable": "yes",
-                "asked_back": False, "seconds": 1, "message_id": "M-1"}]
+                "asked_back": False, "seconds": 1, "message_id": "M-1",
+                "refusal_reason": ""}]
     summary = rt._summary(records, strings, 2, 3, 0, {"measures": "-", "links": "-"}, "no_confirm", "-", 0, 2, 1, 0,
                           True, "ready")
     with tempfile.TemporaryDirectory() as temporary:
