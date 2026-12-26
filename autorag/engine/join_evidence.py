@@ -44,8 +44,9 @@ _IDENT_STRIP = '[]"`'
 _NOT_NULL = " ".join(("IS", "NOT", "NULL"))
 _DIGITS = "0123456789"  # the characters of a number written as text
 _DECLARED_EVIDENCE = "declared"
-_HIDDEN_BY_VALUES = ("digit_run", "too_few_values")  # hidden for how the values look, not for what the column is named
+_HIDDEN_BY_VALUES = ("digit_run", "too_few_values", "opaque_id")  # hidden for how the values look, not for what the column is named
 _KEY_SUFFIXES = ("_id", "_key")
+_OWN_KEY = re.compile(r"^(.+?)_(?:id|key|code|no)$")  # a key that carries the name of its thing
 _TOLERATED = "orphans_tolerated"
 DENSE_OVERLAP = "dense_key_overlap"  # unnamed, unconfirmed and explainable by running numbers in one range
 _NOT_ASKED = "not_asked_no_name_evidence"
@@ -116,6 +117,7 @@ class JoinEvidence(BaseModel):
     queries_used: int = 0
     candidates_total: int = 0
     candidates_checked: int = 0
+    candidate_counts: dict[str, dict[str, int]] = Field(default_factory=dict)  # {place: {reason: count}}, no names
     _hidden: set[str] = PrivateAttr(default_factory=set)  # rel ids of links with a hidden column: used, never written out
     # columns that point at a table with no decided link (never measured or never a candidate); not part of the written report
     _undecided: list[JoinEdge] = PrivateAttr(default_factory=list)
@@ -446,6 +448,8 @@ def name_score(child_column: str, parent_table: str, parent_key: str) -> int | N
     table_score = table_name_score(child_column, table)
     if table_score is not None:
         return table_score
+    if key == "code" and child in {f"{form}_code" for form in table_forms}:
+        return _Naming.TABLE_WITH_ID.value  # "parcel_code" says: the code of parcel
     if child == key:
         return _Naming.SAME_KEY.value
     if child.endswith("_id") and child.removesuffix("_id") == key:
@@ -536,6 +540,14 @@ class _Joiner:
         self.partial: set[tuple[str, str, str]] = set()
         self.over_time: list[_Pair] = []  # pairs stopped by their time budget
         self.failed: list[_Pair] = []  # pairs whose measurement failed
+        self.counts: dict[str, dict[str, int]] = {}
+
+    def _count(self, place: str, reason: str, n: int = 1) -> None:
+        """Record how many candidates ended at a filter place and why (counts only, never names)."""
+        if n <= 0:
+            return
+        bucket = self.counts.setdefault(place, {})
+        bucket[reason] = bucket.get(reason, 0) + n
 
     # ---- small helpers ---------------------------------------------------------------------------
     def j(self, key: str) -> Any:
@@ -746,7 +758,14 @@ class _Joiner:
                 fam = self.family(c.type_name)
                 st = self.stats.get((schema, table, c.name))
                 hidden = not self.candidate_usable(c, t)
-                if fam is None or st is None or (hidden and not self.countable_hidden(c)):
+                if fam is None:
+                    self._count("build_columns", "unsupported_type")
+                    continue
+                if hidden and not self.countable_hidden(c):
+                    self._count("build_columns", "privacy_filtered")
+                    continue
+                if st is None:
+                    self._count("build_columns", "missing_stats")
                     continue
                 if st.nonnull > 0:
                     children.append((schema, table, c.name, fam))
@@ -756,6 +775,10 @@ class _Joiner:
                         counted_only.add((schema, table, c.name))
                     if origin is not None or (not hidden and c.name not in composite_key_cols):
                         parents.append((schema, table, c.name, origin))
+                    else:
+                        self._count("build_columns", "parent_hidden_or_composite")
+                else:
+                    self._count("build_columns", "empty_column")
         families = {(s, t, c): f for s, t, c, f in children}
         for cs, ct, cc, cf in children:
             for ps, pt, pc, pk in parents:
@@ -764,19 +787,25 @@ class _Joiner:
                 if pf != cf:
                     probe = _Pair(cs, ct, (cc,), ps, pt, (pc,))
                     if self.numeric_text_child_side(probe) is None:
+                        self._count("build_pairs", "type_mismatch")
                         continue
                 if self_reference:
                     own_keys = self.single_keys(self.tables[(ps, pt)])
                     own = pc in own_keys or (pk is not None and (_norm(pc) == "id" or table_name_score(pc, pt) is not None))
                     if cc == pc or cc in own_keys or not own:
+                        self._count("build_pairs", "self_ref_own_key_or_not_own")
                         continue
                     if not (_norm(cc).endswith(_KEY_SUFFIXES) or self.may_point_upwards((cs, ct, cc), (ps, pt, pc))):
+                        self._count("build_pairs", "self_ref_name_or_upwards")
                         continue
                 if ((cs, ct, cc) in counted_only or (ps, pt, pc) in counted_only) and name_score(cc, pt, pc) is None:
+                    self._count("build_pairs", "hidden_id_no_name_match")
                     continue
                 if pk is None and (self_reference or table_name_score(cc, pt) not in _TABLE_NAMED):
+                    self._count("build_pairs", "non_key_parent_unnamed")
                     continue
                 if (cs, ct, cc, ps, pt, pc) in composite_pairs:
+                    self._count("build_pairs", "composite_fk_member")
                     continue
                 key = (cs, ct, (cc,), ps, pt, (pc,))
                 pair = pairs.setdefault(key, _Pair(*key))
@@ -1061,9 +1090,17 @@ class _Joiner:
             if not total:
                 flags.append("empty_table")
                 evidence.append(Evidence(kind="empty_table", ok=False))
+                self._count("build_edge_threshold", "declared_empty_table")
+            elif not tolerated:
+                self._count("build_edge_threshold", "declared_orphans_exceeded")
+            if disabled:
+                self._count("build_edge_threshold", "declared_disabled")
+            if untrusted:
+                self._count("build_edge_threshold", "declared_not_trusted")
             if not type_match:
                 flags.append("type_mismatch")
                 evidence.append(Evidence(kind="type_match", ok=False))
+                self._count("build_edge_threshold", "declared_type_mismatch")
         else:
             limits = [INFERRED]
             if not enough_domain:
@@ -1072,6 +1109,15 @@ class _Joiner:
                 limits.append(CORROBORATION)
             label = REJECTED if inclusion <= self.reject_max else min(limits, key=_LABEL_ORDER.index)
             sources.append("inference")
+            if inclusion <= self.reject_max:
+                self._count("build_edge_threshold", "undeclared_rejected_low_inclusion")
+            else:
+                if not enough_domain:
+                    self._count("build_edge_threshold", "undeclared_small_key_domain")
+                if not chance_ok:
+                    self._count("build_edge_threshold", "undeclared_chance_overlap")
+                if enough_domain and chance_ok and not p.view_names:
+                    self._count("build_edge_threshold", "undeclared_no_view_sql")
         if p.view_names:
             sources.append("view_sql")
             flags.append("view_sql")
@@ -1129,6 +1175,27 @@ class _Joiner:
             evidence=evidence,
         )
 
+    def names_own_key(self, edge: JoinEdge) -> bool:
+        """The child column is named like the parent's key, that name carries a word of the parent table (a prefixed or longer
+        table name), and no other table holds the same name once per row. Every value must have its partner."""
+        key = _norm(edge.to_cols[0])
+        match = _OWN_KEY.match(key)
+        if match is None or _norm(edge.from_cols[0]) != key or edge.orphan_rows != 0:
+            return False
+        table = f"_{_norm(edge.to_table)}_"
+        if not any(f"_{form}_" in table for form in _table_forms(match.group(1))):
+            return False
+        holders: set[tuple[str, str]] = set()
+        for (schema, name), info in self.tables.items():
+            for column in info.columns:
+                if _norm(column.name) != key:
+                    continue
+                stat = self.stats.get((schema, name, column.name))
+                # never measured counts as a possible holder: unknown is never "no"
+                if column.name in self.single_keys(info) or stat is None or stat.nonnull == stat.rows == stat.distinct:
+                    holders.add((schema, name))
+        return holders == {(edge.to_schema, edge.to_table)}
+
     def resolve_columns(self, edges: list[JoinEdge]) -> tuple[list[JoinEdge], int]:
         """Resolve undeclared single-column candidates once per child column across the full graph."""
         all_edges = edges
@@ -1145,7 +1212,9 @@ class _Joiner:
                 for edge in declared_edges:
                     self.make_ambiguous(edge, len(declared_edges))
                     kept.append(edge)
-                dropped += self.mark_dropped([edge for edge in candidates if "declared_fk" not in edge.sources], kept)
+                suppressed = [edge for edge in candidates if "declared_fk" not in edge.sources]
+                self._count("resolve_columns", "declared_suppressed_other", len(suppressed))
+                dropped += self.mark_dropped(suppressed, kept)
                 continue
             if declared_edges:
                 edge = declared_edges[0]
@@ -1158,7 +1227,9 @@ class _Joiner:
                 same_type = same_type or "canonical_digit_comparison" in edge.corroboration_flags
                 if self.orphans_allowed(edge.orphan_rows, edge.checked_rows) and same_type:
                     kept.append(edge)
-                    dropped += self.mark_dropped([candidate for candidate in candidates if candidate is not edge], kept)
+                    suppressed = [candidate for candidate in candidates if candidate is not edge]
+                    self._count("resolve_columns", "declared_suppressed_other", len(suppressed))
+                    dropped += self.mark_dropped(suppressed, kept)
                     continue
                 kept.append(edge)
 
@@ -1185,6 +1256,7 @@ class _Joiner:
                     if _norm(edge.from_cols[0]).endswith(_KEY_SUFFIXES) or self.points_upwards(edge):
                         keep_as_question.append(edge)
                     else:
+                        self._count("resolve_columns", "self_ref_not_asked")
                         not_asked_count += self.mark_not_asked([edge], kept)
                     continue
                 if "canonical_digit_comparison" in edge.corroboration_flags and (named or view_match):
@@ -1227,6 +1299,14 @@ class _Joiner:
                 mostly_found = (edge.inclusion or 0) >= float(asked_share["default"] if isinstance(asked_share, dict) else asked_share)
                 worth_asking = passes or (type_ok and (child_family == "text" or mostly_found))
                 if not named and (generic_own_key or not domain_ok or not chance_ok or not worth_asking):
+                    if generic_own_key:
+                        self._count("resolve_columns", "unnamed_generic_own_key")
+                    if not domain_ok:
+                        self._count("resolve_columns", "unnamed_small_domain")
+                    if not chance_ok:
+                        self._count("resolve_columns", "unnamed_chance_overlap")
+                    if not worth_asking:
+                        self._count("resolve_columns", "unnamed_low_inclusion")
                     not_asked_count += self.mark_not_asked([edge], kept)
                     continue
                 if type_ok and named and passes and edge.checked_rows > 0 and enough_child_values:
@@ -1259,6 +1339,7 @@ class _Joiner:
                             edge.evidence.append(Evidence(kind="home_table", ok=False, detail=self.msg("MSG-JOIN-HOME-TABLE", table=home.to_table)))
                             kept.append(edge)
                             dropped += 1
+                            self._count("resolve_columns", "home_table")
                         plausible = [home]
             strong_table_parents = [
                 edge for edge in plausible
@@ -1273,6 +1354,7 @@ class _Joiner:
                     and "view_sql" not in edge.sources
                 ]
                 if unnamed_alternatives:
+                    self._count("resolve_columns", "strong_parent_dropped_unnamed", len(unnamed_alternatives))
                     dropped += self.mark_dropped(unnamed_alternatives, kept)
                     keep_as_question = [edge for edge in keep_as_question if edge not in unnamed_alternatives]
             unnamed_candidates = [
@@ -1292,17 +1374,22 @@ class _Joiner:
                 for edge in plausible:
                     self.make_ambiguous(edge, len(plausible))
                     kept.append(edge)
+                self._count("resolve_columns", "ambiguous", len(plausible))
             elif len(plausible) == 1:
                 edge = plausible[0]
                 score = name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0])
                 view_match = "view_sql" in edge.sources
-                strong_name = score in _TABLE_NAMED
+                table_named_key = score in _TABLE_NAMED
                 domain_ok = edge.key_domain is not None and edge.key_domain >= self.min_domain
                 chance_ok = edge.chance_p is not None and edge.chance_p <= self.alpha
+                strong_name = table_named_key or (domain_ok and chance_ok and self.names_own_key(edge))
                 parent_stat = self.stats.get((edge.to_schema, edge.to_table, edge.to_cols[0]))
                 measured_parent = edge.parent_key_origin == "measured"
                 enough_parent_rows = parent_stat is not None and parent_stat.rows >= self.min_parent_rows
-                direction_clear = edge.cardinality != "one_to_one"
+                # one row each: only a name that says the parent table, and not the child table, tells which way it points
+                direction_clear = edge.cardinality != "one_to_one" or (
+                    strong_name and edge.orphan_rows == 0 and table_name_score(edge.from_cols[0], edge.from_table) is None
+                )
                 base_proof = (
                     edge.unique_parent_key and edge.inclusion is not None and edge.inclusion >= self.min_share
                     and self.orphans_allowed(edge.orphan_rows, edge.checked_rows) and edge.checked_rows > 0
@@ -1316,16 +1403,32 @@ class _Joiner:
                 )
                 if declared_edges:
                     self.make_ambiguous(edge, len(plausible) + 1)
+                    self._count("resolve_columns", "ambiguous_with_declared")
                 elif edge.trust_level == VERIFIED and not full_proof:
                     edge.trust_level = INFERRED
                     edge.accepted = False
                     edge.status_text = self.msg(f"MSG-JOIN-STATUS-{INFERRED}")
+                    self._count("resolve_columns", "demoted_full_proof")
                 elif full_proof:
                     edge.trust_level = VERIFIED
                     edge.accepted = True
                     edge.status_text = self.msg(f"MSG-JOIN-STATUS-{VERIFIED}")
+                else:
+                    if measured_parent and not strong_name:
+                        self._count("resolve_columns", "not_verified_measured_parent_no_strong_name")
+                    elif measured_parent and not enough_parent_rows:
+                        self._count("resolve_columns", "not_verified_measured_parent_few_rows")
+                    elif measured_parent and not direction_clear:
+                        self._count("resolve_columns", "not_verified_measured_parent_one_to_one")
+                    elif not edge.unique_parent_key:
+                        self._count("resolve_columns", "not_verified_parent_not_unique")
+                    elif not name_and_chance:
+                        self._count("resolve_columns", "not_verified_name_or_chance")
+                    else:
+                        self._count("resolve_columns", "not_verified_other")
                 kept.append(edge)
             kept.extend(keep_as_question)
+            self._count("resolve_columns", "dropped_no_qualifying_parent", len(to_drop))
             dropped += self.mark_dropped(to_drop, kept, preserve_label=True)
         if not_asked_count:
             dropped += not_asked_count
@@ -1463,12 +1566,15 @@ class _Joiner:
                 self.profile_tables(wanted)
                 pairs = self.build_candidates(fks)
                 self.mark_views(pairs)
+                before_never = len(pairs)
                 pairs = {key: pair for key, pair in pairs.items() if not self.never_usable(pair)}
+                self._count("pre_measure_filter", "numeric_text_unnamed", before_never - len(pairs))
                 ordered = sorted(pairs.values(), key=self.pair_priority)
                 total = len(ordered)
                 chosen = ordered[: self.cap]
                 cut = ordered[self.cap :]
                 if cut:  # never examined: said with their number and their tables, never as "no connection"
+                    self._count("pre_measure_filter", "candidate_cap", len(cut))
                     self.spot("limit_reached", count=len(cut))
                     left = Counter((pair.child_schema, pair.child_table) for pair in cut)
                     for (schema, table), count in sorted(left.items()):
@@ -1498,6 +1604,8 @@ class _Joiner:
                 finally:
                     edges = [found[i] for i in sorted(found) if found[i] is not None]  # type: ignore[misc]
                     unmeasured = [*self.over_time, *self.failed, *(p for i, p in enumerate(chosen) if i not in reached)]
+                    self._count("pre_measure_filter", "over_time", len(self.over_time))
+                    self._count("pre_measure_filter", "measure_failed", len(self.failed))
             except _BudgetExhausted:
                 # during profiling nothing is chosen yet: what was not checked are the declared links (and the undeclared candidates
                 # that were never built)
@@ -1544,6 +1652,7 @@ class _Joiner:
             queries_used=self.used,
             candidates_total=total,
             candidates_checked=checked,
+            candidate_counts=self.counts,
         )
         evidence.hide(hidden)
         evidence.keep_undecided(undecided)
