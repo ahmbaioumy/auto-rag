@@ -36,6 +36,36 @@ class PlansByWords(unittest.TestCase):
         self.assertEqual(first["filters"], [{"column": "Invoice.Country", "value": "Canada"}])
         self.assertEqual(_plans("What is the total of invoices for each planet?"), [])
 
+    def test_same_town_in_other_tables_produces_distinct_named_readings(self) -> None:
+        entries = [
+            _entry("visits", "unknown", ["rows"], kind="table"),
+            _entry("people", "unknown", ["rows"], kind="table"),
+            _entry("breweries", "unknown", ["rows"], kind="table"),
+            _entry("people.town", "group", ["different"], group=True),
+            _entry("breweries.town", "group", ["different"], group=True),
+        ]
+        readings = [form for form, _ in plan_way.candidates(
+            "How many visits were in Boston?", entries,
+            [("people.town", "Boston"), ("breweries.town", "Boston")], WORDS)]
+
+        named = {qp.sentence(form, entries) for form in readings if form["column"] == "visits"}
+        self.assertTrue(any("people" in sentence.casefold() for sentence in named), named)
+        self.assertTrue(any("breweries" in sentence.casefold() for sentence in named), named)
+
+    def test_every_filter_is_named_in_the_reading_sentence(self) -> None:
+        form = {"operation": "rows", "column": "visits", "filters": [
+            {"column": "people.town", "value": "Boston"},
+            {"column": "breweries.town", "value": "Boston"}],
+            "split": [], "year": 0, "month": 0, "top": 0}
+        entries = [_entry("visits", "unknown", ["rows"], kind="table"),
+                   _entry("people.town", "group", ["different"], group=True),
+                   _entry("breweries.town", "group", ["different"], group=True)]
+
+        sentence = qp.sentence(form, entries).casefold()
+        self.assertIn("people", sentence)
+        self.assertIn("breweries", sentence)
+        self.assertEqual(sentence.count("boston"), 2)
+
     def test_a_column_cut_by_rights_is_never_offered(self) -> None:
         seen = [e for e in ENTRIES if e["id"] != "Invoice.Total"]
         self.assertNotIn("Invoice.Total", [f["column"] for f in _plans("What is the total invoice sales amount?", seen)])

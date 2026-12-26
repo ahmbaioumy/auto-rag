@@ -108,6 +108,9 @@ class Language:
         return tuple(word for word in self.latest_words if word.casefold() not in today)
 
     def asks_for_latest(self, question: str) -> bool:
+        verb = get_engine_setting("answer", "latest_word_is_a_verb")  # "customers live in Boston": a place, not the newest day
+        question = re.sub(rf"(?<!\w)(?:{self.alternatives(verb['words'])})(?=\s+(?:{self.alternatives(verb['followed_by'])})(?!\w))",
+                          " ", question, flags=re.IGNORECASE)
         return re.search(rf"(?<!\w)(?:{self.alternatives(self.latest_only_words)})(?!\w)", question, re.IGNORECASE) is not None
 
     def asks_for_today(self, question: str) -> bool:

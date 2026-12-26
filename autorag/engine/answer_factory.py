@@ -211,6 +211,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
                  hidden_names: Collection[str] = (),
                  release: Callable[[Sequence[Mapping[str, Any]]], list[dict[str, Any]]] | None = None,
                  max_members: int | None = None, stored: Mapping[str, Mapping[str, Any]] | None = None,
+                 value_columns: Sequence[tuple[str, str]] = (),
                  question: str = "", known_words: Collection[str] = (),
                  service: ConfigService | None = None) -> tuple[tuple[str, str], ...]:
     """(dimension id, member value) that ONE principal may see (top PM ruling, major 3):
@@ -231,8 +232,19 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
     limit = int(max_members if max_members is not None else ConfigService().load().get("sources.max_rows_per_query"))
     release = release or _floor_release
     redact = pg.PolicyGate.redactor(hidden_names)
+    dimensions = list(model.dimensions)
+    dimension_columns = {(dim.table, dim.column) for dim in dimensions}
+    searchable_ids: set[str] = set()
+    # The generation value store covers source text columns that did not make the answer layer too. Keep those values
+    # available for disambiguation, but never let their synthetic ids turn into executable layer filters.
+    for table, column in value_columns:
+        identifier = f"{table}.{column}"
+        if (table, column) not in dimension_columns:
+            dimensions.append(mg.Dimension(identifier, table, column))
+            searchable_ids.add(identifier)
+            dimension_columns.add((table, column))
     prepared: list[tuple[mg.Dimension, exp.Expression | None, Sequence[str]]] = []  # served from the store
-    for dim in model.dimensions:
+    for dim in dimensions:
         table_path = _SEPARATOR.join((*((source_id,) if source_id else ()), *dim.table.split(".")))
         if not gate.check(principal_id, (table_path + _SEPARATOR + dim.column,)).allowed:
             continue  # hidden or denied column: not read at all
@@ -242,6 +254,12 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         entry = stored.get(vs.column_key(dim.table, dim.column)) if stored is not None else None
         if dim.id in vs.GROUPED.get():
             entry = None  # a breakdown puts every spelling into its group: that column is read live
+        if dim.id in searchable_ids:
+            values = tuple(entry.get("values") or ()) if entry is not None and not entry.get("over") \
+                and (rows is None or pg.lets_every_row(rows)) else ()  # a row rule: looked up live, never the kept copy
+            prepared.append((dim, rows, values))
+            found += [(dim.id, value) for value in values]
+            continue
         if entry is not None and (rows is None or pg.lets_every_row(rows)):
             values = () if entry.get("over") else tuple(entry.get("values") or ())
             prepared.append((dim, rows, values))
@@ -268,7 +286,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         named = tuple(dict.fromkeys(_named([value for _, value in found], question)))
         most = vs.setting(service, "lookup_max_columns")
         for index, (dim, rows, values) in enumerate(prepared):
-            terms = tuple(dict.fromkeys((*named, *(phrases if index < most else ()))))
+            terms = tuple(dict.fromkeys((*named, *(phrases if index < most or dim.id in searchable_ids else ()))))
             if not terms:
                 continue
             # a hidden name is dropped HERE, so a question with one takes the same path as one with an invented word
@@ -361,7 +379,8 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
                     proof_checked_at: str = "", generated: Sequence[Any] = (),
                     group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
                     waiting_groups: Sequence[tuple[str, str]] = (), stored_values: Mapping[str, Any] | None = None,
-                    entries: Sequence[Any] = (), values_withheld: Callable[[], bool] = lambda: False) -> ae.Catalogue:
+                    entries: Sequence[Any] = (), values_withheld: Callable[[], bool] = lambda: False,
+                    source_columns: Sequence[tuple[str, str]] = ()) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
     proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
@@ -416,12 +435,20 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
 
     head = pack.get("pack", {}) or {}
     known_words = _known_words(metrics, model, glossary_terms(pack, metric_ids), dimension_terms(pack))
+    value_types = {str(value).casefold() for value in config_service.engine_setting("answer_model", "dimension_types")}
+    waiting_columns = {tuple(place) for place in waiting_groups}
+    value_columns = tuple(dict.fromkeys((entry.table, entry.column) for entry in entries
+                                        if entry.kind == gm.COLUMN and entry.role != gm.R_PERSONAL
+                                        and (entry.table, entry.column) not in waiting_columns
+                                        and mg._base_type(entry.column_type).casefold() in value_types))  # noqa: SLF001
+    searched = {(d.table, d.column) for d in model.dimensions} | set(value_columns)
 
     def reader(principal_id: str) -> tuple[tuple[str, str], ...]:
         return list_members(connector, model, gate=gate, principal_id=principal_id, source_id=source_id, hidden_names=hidden,
                             release=release, max_members=int(config_service.load().get("sources.max_rows_per_query")),
                             stored=None if values_withheld() else vs.usable_columns(stored_values, service=config_service,
                                                                                      hidden_names=hidden),
+                            value_columns=value_columns,
                             question=vs.QUESTION.get(), known_words=known_words, service=config_service)
 
     return ae.Catalogue(
@@ -434,6 +461,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
         pending_terms=pending_terms, proof_checked_at=proof_checked_at, entries=tuple(entries),
+        closed_columns=tuple(place for place in source_columns if place not in searched),
         kept_paths=tuple(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."), column))
                          for table, column in kept_paths),
     )
@@ -512,8 +540,9 @@ class GenerationModels:
                    hidden: Sequence[str] | None = None, checked_at: str = "", generated: Sequence[Any] = (),
                    group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
                    pack: Mapping[str, Any] | None = None, waiting_groups: Sequence[tuple[str, str]] = (),
-                   stored_values: Mapping[str, Any] | None = None, entries: Sequence[Any] = ()) -> ae.Catalogue:
-        return build_catalogue(config_service=self._service, pack=self._pack if pack is None else pack, model=model, source_id=self._source_id,
+                   stored_values: Mapping[str, Any] | None = None, entries: Sequence[Any] = (),
+                   source_columns: Sequence[tuple[str, str]] = ()) -> ae.Catalogue:
+        return build_catalogue(source_columns=source_columns, config_service=self._service, pack=self._pack if pack is None else pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
                                members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
                                proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths,
@@ -585,6 +614,8 @@ class GenerationModels:
         if snapshot is None:
             catalogue = self.empty(hidden)
         else:
+            columns = tuple((am.physical_name(snapshot.dialect, t.schema_name, t.name), c.name)
+                            for t in snapshot.tables for c in t.columns)
             accepted = sr.accepted(items, self._source_id)  # the admin's confirmed review of this source (carried across builds)
             review = sr.read_reviews(self._store, generation).get(self._source_id) or {}
             if structured:  # the G5 per-column tags, `unchecked` replaced only by the admin's accepted tags
@@ -604,7 +635,7 @@ class GenerationModels:
                                         checked_at=str(measured.get("at", "") or ""), generated=build.generated,
                                         group_words=build.group_words, kept_paths=build.kept_paths,
                                         waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values,
-                                        entries=build.entries)
+                                        entries=build.entries, source_columns=columns)
             catalogue = dataclasses.replace(catalogue, confirmable=frozenset(
                 frozenset((s.child, s.parent)) for s in build.link_states if s.state == am.L_WAITING and s.can_accept))
         catalogue = dataclasses.replace(catalogue, read_at=read_at)

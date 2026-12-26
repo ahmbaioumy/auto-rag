@@ -42,14 +42,19 @@ SAKILA = [_table("payment", "payment", "payment_date"), _column("payment.amount"
           _table("country", "country"), _column("country.country", "country", "group"),
           _table("category", "category"), _column("category.name", "name", "group")]
 DATABASES = {"chinook": CHINOOK, "northwind": NORTHWIND, "sakila": SAKILA}
+INVENTED = [_table("visits", "visits"), _column("visits.person_id", "person id", "quantity"),
+            _table("people", "people"), _column("people.town", "town", "group"),
+            _table("breweries", "breweries"), _column("breweries.town", "town", "group")]
+DATABASES["invented"] = INVENTED
 VALUES = {
     "chinook": [("Invoice.BillingCountry", "USA"), ("Customer.Country", "USA"), ("Invoice.BillingCountry", "Canada"),
                 ("Customer.Country", "Canada"), ("Invoice.BillingCountry", "Brazil"), ("Invoice.BillingCity", "Paris"),
-                ("Genre.Name", "Rock"), ("Genre.Name", "Jazz")],
+                ("Genre.Name", "Rock"), ("Genre.Name", "Jazz"), ("Invoice.BillingCity", "Boston")],
     "northwind": [("Orders.ShipCountry", "Germany"), ("Customers.Country", "Germany"), ("Orders.ShipCountry", "France"),
                   ("Categories.CategoryName", "Beverages")],
     "sakila": [("film.rating", "PG"), ("country.country", "Canada"), ("country.country", "India"),
                ("category.name", "Action")],
+    "invented": [("people.town", "Sacramento"), ("people.town", "Boston"), ("breweries.town", "Boston")],
 }
 
 
@@ -96,6 +101,10 @@ FOLLOW_UPS = [
      plan("sum", "Invoice.Total", (("Invoice.BillingCountry", "Canada"),), year=2013, month=3)),
     ("chinook", SALES_USA, "only Paris", plan(
         "sum", "Invoice.Total", (("Invoice.BillingCountry", "USA"), ("Invoice.BillingCity", "Paris")), year=2013, month=3)),
+    ("chinook", SALES_USA, "and in Boston?", plan(
+        "sum", "Invoice.Total", (("Invoice.BillingCountry", "USA"), ("Invoice.BillingCity", "Boston")), year=2013, month=3)),
+    ("invented", plan("rows", "visits", (("people.town", "Sacramento"),)), "and in Boston?",
+     plan("rows", "visits", (("people.town", "Boston"),))),
     ("chinook", SALES, "per month", dict(SALES, split=["month"])),
     ("chinook", SALES, "and per month?", dict(SALES, split=["month"])),
     ("chinook", SALES, "by billing city", dict(SALES, split=["Invoice.BillingCity"])),

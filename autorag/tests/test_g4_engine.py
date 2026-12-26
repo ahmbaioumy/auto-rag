@@ -72,6 +72,29 @@ class Policy:
         self.state = dataclasses.replace(self.state, **more)
 
 
+class MemberValueScope(unittest.TestCase):
+    """Member spellings in a count question must stay attached to their source column."""
+
+    def test_fast_answer_path_does_not_apply_a_value_from_another_table(self) -> None:
+        world = World(self, extra_sql=("CREATE TABLE brewery (city TEXT)",), extra_tables=("brewery",))
+        catalogue = world.engine._catalogue  # noqa: SLF001
+        model = dataclasses.replace(catalogue.model, tables=(*catalogue.model.tables, mg.Table("brewery", ("city",))),
+                                    dimensions=(*catalogue.model.dimensions,
+                                                mg.Dimension("brewery.city", "brewery", "city", "text")))
+        world.engine._catalogue = dataclasses.replace(catalogue, model=model,
+                                                       members=(*catalogue.members, ("brewery.city", "Sacramento")))
+
+        out = world.ask("What was AHT in Sacramento?")
+
+        self.assertEqual(out.message_id, "PLAN-SAY-VALUE-AMBIGUOUS")
+        self.assertEqual(world.sql, [])
+
+    def test_answer_scope_names_the_filter_it_used(self) -> None:
+        out = World(self).ask("What was AHT for Tier1?")
+
+        self.assertIn("Tier1", out.scope)
+
+
 class Entrypoint:
     """G5 SEAM test double."""
 
