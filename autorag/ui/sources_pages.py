@@ -96,7 +96,9 @@ class SourcesController:
                  audit: Any = None, store: Any = None, pack: Mapping[str, Any] | None = None,
                  on_published: Any = None, on_unavailable: Any = None, auth_store: Any = None,
                  data_root: Path | None = None, protected_roots: Sequence[Path] = (),
-                 open_file_dialog: Any = None) -> None:
+                 open_file_dialog: Any = None, stores: Any = None) -> None:
+        """`store`: the app's home store (build state, PDF selection); `stores`: one knowledge store per source."""
+        self.stores = stores
         self.svc, self.vault, self.probe = config_service, vault, probe
         self.egress, self.audit, self.store, self.pack = egress, audit, store, pack
         self.on_published, self.on_unavailable, self.auth_store = on_published, on_unavailable, auth_store
@@ -111,7 +113,7 @@ class SourcesController:
         self._picker_lock = threading.Lock()
         self.open_file_dialog = open_file_dialog
         if self.store is not None:
-            kb.recover_interrupted_build(self.store)
+            kb.recover_interrupted_build(self.store, self.stores)
         self._state = self._read_state()
 
     def preview_excel(self, admin_id: str, filename: str, content: bytes) -> dict[str, Any]:
@@ -201,15 +203,48 @@ class SourcesController:
                               original_path: str | None) -> dict[str, Any]:
         managed = app_sources.managed_excel_root(self.svc, self.data_root)
         managed.mkdir(parents=True, exist_ok=True)
+        connections = self._configured_connections()
+        same = self._excel_connection(connections, managed, str(pending["filename"]), original_path)
+        if same is None and len(connections) >= int(self.svc.engine_setting("sources_admin", "connection_limit")):
+            raise SourceOperationError("UI-SOURCE-LIMIT")  # before anything is written
         identity = {"source": str(Path(original_path).resolve()) if original_path else str(pending["filename"]),
                     "choices": choices}
         fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         destination = managed / (fingerprint + ".sqlite")
         app_sources.publish_workbook(source, destination, proposal, choices, original_path=original_path)
-        previous = self._configured_connections()
-        values = {"id": str(previous[0].get("id") or "") if previous else "",
-                  "name": Path(str(pending["filename"])).stem, "dialect": "sqlite", "database": str(destination)}
+        stem = Path(str(pending["filename"])).stem
+        name, number = stem, 1
+        taken = {str(item.get("id") or "") for item in connections}
+        while same is None and self._ident(name) in taken:  # another file or a database already has this name
+            number += 1
+            name = "{} {}".format(stem, number)
+        values = {"id": str(same.get("id") or "") if same else "", "name": str(same.get("name") or stem) if same else name,
+                  "dialect": "sqlite", "database": str(destination)}
         return self.test_and_save(values)
+
+    @staticmethod
+    def _ident(name: str) -> str:
+        return re.sub(r"[^a-z0-9_-]+", "-", name.strip().casefold()).strip("-")
+
+    @staticmethod
+    def _excel_connection(connections: Sequence[Mapping[str, Any]], managed: Path, filename: str,
+                          original_path: str | None) -> Mapping[str, Any] | None:
+        """The configured Excel source this file is already: the same original file, or an uploaded file of the same name."""
+        def same_path(left: str, right: str) -> bool:
+            return os.path.normcase(str(Path(left).resolve())) == os.path.normcase(str(Path(right).resolve()))
+
+        for item in connections:
+            database = Path(str(item.get("database") or ""))
+            if item.get("dialect") != "sqlite" or database.resolve().parent != managed.resolve():
+                continue
+            known = app_sources.managed_workbook_status(database)
+            before = str(known.get("original_path") or "")
+            if original_path:
+                if before and same_path(before, original_path):
+                    return item
+            elif not before and str(known.get("file_name") or "").casefold() == filename.casefold():
+                return item
+        return None
 
     def confirm_excel(self, admin_id: str, data: Mapping[str, str]) -> dict[str, Any]:
         pending_id = str(data.get("pending_id") or "")
@@ -266,19 +301,26 @@ class SourcesController:
         except app_sources.SourceRefused as exc:
             raise SourceOperationError(exc.message_id, exc) from exc
         except Exception as exc:
+            if getattr(exc, "message_id", "") == "UI-SOURCE-LIMIT":
+                raise
             raise SourceOperationError("UI-SOURCE-EXCEL-PUBLISH-FAILED", exc) from exc
         with self._lock:
             self._excel_pending.pop(pending_id, None)
             self._state.pop("excel_preview", None)
         return entry
 
-    def _restore_previous(self, previous: Any) -> bool:
-        if self.store is None or previous is None:
+    def _store_for(self, source_id: str) -> Any:
+        """The knowledge store of one source (one store for all where no factory was given)."""
+        return self.stores.for_source(source_id) if self.stores is not None and source_id else self.store
+
+    def _restore_previous(self, previous: Any, store: Any = None) -> bool:
+        store = store or self.store
+        if store is None or previous is None:
             return True
         try:
             old_generation = int(previous)
-            if self.store.active_generation() != old_generation:
-                self.store.activate(old_generation)
+            if store.active_generation() != old_generation:
+                store.activate(old_generation)
             return True
         except Exception:
             return False
@@ -484,7 +526,7 @@ class SourcesController:
             if not self._verified.get(fingerprint):
                 raise SourceTestRequired()
         name = str(values.get("name") or "").strip()
-        ident = str(values.get("id") or re.sub(r"[^a-z0-9_-]+", "-", name.casefold()).strip("-"))
+        ident = str(values.get("id") or self._ident(name))
         if not ident or not name:
             raise ValueError("connection_name_required")
         entry: dict[str, Any] = {"id": ident, "name": name, "dialect": str(values.get("dialect") or ""),
@@ -504,7 +546,8 @@ class SourcesController:
             entry["domain_pack"] = previous["domain_pack"]  # the pack stays with its database, never with another one
         connection_limit = int(self.svc.engine_setting("sources_admin", "connection_limit"))
         if previous is None and len(connections) >= connection_limit:
-            raise SourceOperationError("UI-SOURCE-ONE-DATABASE")
+            raise SourceOperationError("UI-SOURCE-LIMIT")
+        place = next((n for n, item in enumerate(connections) if item is previous), len(connections))
         if previous is not None:
             connections.remove(previous)
         secret = str(values.get("password") or "")
@@ -522,13 +565,18 @@ class SourcesController:
             except Exception as exc:  # nothing is saved yet: the old connection stays as it was
                 too_long = getattr(exc, "winerror", None) == _WINDOWS_STUB_DATA_ERROR
                 raise SourceOperationError("UI-SOURCE-PW-TOO-LONG" if too_long else "UI-SOURCE-PW-STORE-FAILED", exc) from exc
-        connections.append(entry)
+        connections.insert(place, entry)  # an edit never changes which source is the first one
         was_active = bool(previous is not None and str(previous.get("id") or "") == active_before)
         same_database = bool(previous is not None and self.same_database(previous, entry))
         try:
             selected = list(self.svc.load().get("sources.selected_tables") or [])
-            if (not had_connections and not selected) or (previous is not None and not same_database):
-                selected = [app_sources.NO_TABLES_SELECTED]
+            none = [app_sources.NO_TABLES_SELECTED]
+            if previous is None and had_connections:
+                entry["selected_tables"] = none  # an added source has its own ticks; the others keep theirs
+            elif previous is not None and (previous.get("selected_tables") is not None or place):
+                entry["selected_tables"] = list(previous.get("selected_tables") or none) if same_database else none
+            elif (not had_connections and not selected) or (previous is not None and not same_database):
+                selected = none
             self.svc.save({"sources": {"sql_connections": connections, "selected_tables": selected}})
             if previous is not None and not same_database:  # another database under this connection: the old ticks are not its
                 with self._lock:
@@ -574,7 +622,7 @@ class SourcesController:
         if name:
             entry["domain_pack"] = name
         self.svc.save({"sources": {"sql_connections": connections}})
-        if ident == str(connections[0].get("id") or "") and self.on_published:
+        if ident == str(connections[0].get("id") or "") and self.on_published:  # another source: taken up by its next Build
             self.on_published(app_sources.knowledge_source(self.svc.load(), self.svc, audit=self.audit, egress=self.egress,
                                                            entry=entry, data_root=self.data_root,
                                                            protected_roots=self.protected_roots))
@@ -592,8 +640,9 @@ class SourcesController:
             raise ValueError("connection_not_found")
         connections = [item for item in connections if str(item.get("id") or "") != ident]
         try:
-            self.svc.save({"sources": {"sql_connections": connections,
-                                       "selected_tables": [app_sources.NO_TABLES_SELECTED]}})
+            flat = ([app_sources.NO_TABLES_SELECTED] if was_active or not connections
+                    else list(self.svc.load().get("sources.selected_tables") or []))  # the first source's ticks stay
+            self.svc.save({"sources": {"sql_connections": connections, "selected_tables": flat}})
         except Exception as exc:
             raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
         if was_active and self.on_unavailable:
@@ -665,10 +714,16 @@ class SourcesController:
     def save_tables(self, names: Sequence[str], source_id: str = "") -> None:
         with self._lock:
             chosen = [str(name) for name in names]
-            active = self.active_id()
-            if source_id and source_id == active:
+            connections = self._configured_connections() if source_id else []
+            place = next((n for n, item in enumerate(connections) if str(item.get("id") or "") == source_id), None)
+            if place is not None:
+                ticks = chosen or [app_sources.NO_TABLES_SELECTED]
                 try:
-                    self.svc.save({"sources": {"selected_tables": chosen or [app_sources.NO_TABLES_SELECTED]}})
+                    if place or connections[place].get("selected_tables") is not None:
+                        connections[place]["selected_tables"] = ticks
+                        self.svc.save({"sources": {"sql_connections": connections}})
+                    else:
+                        self.svc.save({"sources": {"selected_tables": ticks}})
                 except Exception as exc:
                     raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
             choices = dict(self._state.get("table_choices") or {})
@@ -694,8 +749,8 @@ class SourcesController:
         choices = self._state.get("table_choices") or {}
         if source_id in choices:
             return [str(name) for name in choices[source_id]]
-        if source_id == self.active_id():
-            return [str(name) for name in (self.svc.load().get("sources.selected_tables") or [])]
+        if any(str(item.get("id") or "") == source_id for item in self._configured_connections()):
+            return kb.selected_tables(self.svc.load(), source_id)
         return []
 
     def preview_pdf_folder(self, folder: str) -> dict[str, Any]:
@@ -751,7 +806,7 @@ class SourcesController:
         from autorag.engine.pdf_library import publish_documents
 
         try:
-            publish_documents(self.store, self.svc, folder, names, read)
+            publish_documents(self._store_for(self.active_id()), self.svc, folder, names, read)
         except Exception as exc:  # noqa: BLE001 - the database and the PDF text stay; the next reading writes the list again
             _LOG.warning("pdf_layer_not_written error_type=%s", type(exc).__name__)
 
@@ -860,10 +915,12 @@ class SourcesController:
                 kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files",
                                                           "pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed")
                         if key in self._state}
-                self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
+                first = self.active_id() if self.stores is not None else ""
+                self._state = {**kept, "building_source": first, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
                                "done": 0, "total": len(kb.STEPS), "tables_done": 0, "tables_total": 0, "figures": 0,
                                "started_at": datetime.now(timezone.utc).isoformat(),
-                               "previous_generation": self.store.active_generation() if self.store is not None else None,
+                               "previous_generation": (self._store_for(first).active_generation()
+                                                       if self.store is not None else None),
                                "started_by": admin_id}
                 self._write_state()
             threading.Thread(target=self._run_build, daemon=True).start()
@@ -900,17 +957,27 @@ class SourcesController:
 
     def _run_build_locked(self) -> None:
         previous_generation = None
+        building, served, served_source = self.store, "", None
         try:
-            previous_generation = self.store.active_generation() if self.store is not None else None
+            served = self.active_id() if self.stores is not None else ""
+            building = self._store_for(served)
+            previous_generation = building.active_generation() if building is not None else None
             cfg = self.svc.load()
             entries = self._configured_connections()
             table_count = figure_count = 0
             completed_connections = 0
             last_source = None
-            chosen = list(cfg.get("sources.selected_tables") or [])
-            table_total = 0 if chosen == [app_sources.NO_TABLES_SELECTED] else len(chosen)
-            if not chosen and entries:
-                table_total = len(self.list_tables(str(entries[0].get("id") or "")))
+            table_total = 0
+            for number, entry in enumerate(entries):
+                chosen = kb.selected_tables(cfg, app_sources.source_id_of(entry))
+                if chosen:
+                    table_total += 0 if chosen == [app_sources.NO_TABLES_SELECTED] else len(chosen)
+                    continue
+                try:
+                    table_total += len(self.list_tables(str(entry.get("id") or "")))
+                except Exception:
+                    if not number:
+                        raise
             with self._lock:
                 self._state.update({"tables_done": 0, "tables_total": table_total})
                 self._write_state()
@@ -919,6 +986,12 @@ class SourcesController:
                     break
                 source = app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
                                                      data_root=self.data_root, protected_roots=self.protected_roots)
+                if self.stores is not None:
+                    building = self.stores.for_source(source.source_id)
+                    previous_generation = building.active_generation()
+                    with self._lock:
+                        self._state.update({"building_source": source.source_id, "previous_generation": previous_generation})
+                        self._write_state()
 
                 def progress(step: str, _done: int, _total: int) -> None:
                     if self._stop.is_set():
@@ -934,10 +1007,13 @@ class SourcesController:
                             self._state["tables_done"] = table_total
                         self._write_state()
 
-                result = kb.build_knowledge(source, store=self.store, config_service=self.svc, config=cfg,
+                result = kb.build_knowledge(source, store=building, config_service=self.svc, config=cfg,
                                             audit_store=self.audit, progress=progress,
-                                            pack=app_sources.assigned_pack(self.svc.load(), self.svc, self.pack) or None)
+                                            pack=app_sources.assigned_pack(self.svc.load(), self.svc, self.pack,
+                                                                           source.source_id) or None)
                 last_source = source
+                if source.source_id == served:
+                    served_source = source
                 completed_connections += 1
                 table_count += len(result.snapshot.tables)
                 figure_count += len({record.subject for record in result.proof.bound}) if result.proof is not None else 0
@@ -985,7 +1061,7 @@ class SourcesController:
             if not self._stop.is_set():
                 self._publish_documents(pdf_folder, pdf_names, pdf_result.get("documents", ()))
             if last_source is not None and self.on_published is not None:
-                self.on_published(last_source)
+                self.on_published(served_source or last_source)
             with self._lock:
                 has_pdf_source = bool(pdf_folder and pdf_names and not self._stop.is_set())
                 terminal = ("ready" if last_source is not None or has_pdf_source else
@@ -1002,7 +1078,10 @@ class SourcesController:
                 self._record_build_failure(SourceOperationError("UI-SOURCE-BUILD-NO-CONNECTIONS"),
                                            reason="UI-SOURCE-BUILD-NO-CONNECTIONS")
         except Exception as exc:
-            restore_ok = self._restore_previous(previous_generation)
+            restore_ok = self._restore_previous(previous_generation, building)
+            if served_source is not None and building is not self._store_for(served) and self.on_published is not None:
+                with contextlib.suppress(Exception):  # another source failed: the served one's new build is still taken up
+                    self.on_published(served_source)
             stopped = self._stop.is_set() and restore_ok and previous_generation is not None
             with self._lock:
                 self._state.update({"state": "stopped" if stopped else "failed", "step": "stopped" if stopped else "failed",
