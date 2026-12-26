@@ -244,6 +244,59 @@ class PlainCalculationsTest(unittest.TestCase):
         self.assertEqual(self._calculate(_plan("sum", "trips.unit_price*quantity")).rows, ())
 
 
+def _billing(path: Path, extra: str) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute(f"CREATE TABLE invoices (id INTEGER PRIMARY KEY, billing_country TEXT, {extra}total REAL NOT NULL, "
+                     "invoice_date DATE NOT NULL)")
+        marks = ",".join("?" * (4 + extra.count(",")))
+        conn.executemany(f"INSERT INTO invoices VALUES ({marks})",
+                         [(i, ("Canada", "Norway", "Peru")[i % 3], *([f"p{i}@example.org"] * extra.count(",")), i * 1.5,
+                           f"2025-0{i % 4 + 1}-1{i % 9}") for i in range(1, 61)])
+    return path
+
+
+class CardAndClickTest(unittest.TestCase):
+    """A card offers only what its click can answer, and the click still asks the rules of that moment."""
+
+    QUESTION = "How many invoices were billed in Canada?"
+
+    def engine(self, extra: str) -> Any:
+        world = trm._World(self)  # noqa: SLF001
+        world.db = _billing(world.root / "billing.sqlite", extra)
+        world.svc = trm._service(world.db)  # noqa: SLF001
+        world.cfg, world.hidden = world.svc.load(), ()
+        self.auth = tr._auth(self)  # noqa: SLF001
+        self.auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        return world.engine(self.auth)
+
+    def test_the_card_is_offered_and_its_click_answers(self) -> None:
+        engine = self.engine("")
+        asked = engine.answer(self.QUESTION, "ann", conversation_id="c")
+        self.assertTrue(asked.choices, asked.message)
+        got = engine.answer(asked.choices[0].value, "ann", conversation_id="c")
+        self.assertIsNone(got.message_id, got.message)
+        self.assertIn("20", got.text)
+
+    def test_no_card_whose_click_is_refused_as_protected(self) -> None:
+        engine = self.engine("record_email TEXT, ")  # the card says "records": the click reads it as this column
+        asked = engine.answer(self.QUESTION, "ann", conversation_id="c")
+        for choice in asked.choices[:-1]:
+            got = engine.answer(choice.value, "ann", conversation_id="c")
+            self.assertNotEqual(got.message_id, "CAT-REFUSE-PROTECTED", choice.value)
+        self.assertFalse(asked.choices, [c.value for c in asked.choices])
+        self.assertNotEqual(asked.message_id, "CAT-REFUSE-PROTECTED")
+        self.assertNotIn("email", (asked.message or asked.text).casefold())
+
+    def test_a_column_closed_between_card_and_click_is_refused(self) -> None:
+        engine = self.engine("")
+        asked = engine.answer(self.QUESTION, "ann", conversation_id="c")
+        self.assertTrue(asked.choices, asked.message)
+        self.auth.grant_resource("analyst", [f"{trm.SRC}/main/invoices/billing_country"], deny_rule=True)
+        got = engine.answer(asked.choices[0].value, "ann", conversation_id="c")
+        self.assertIsNotNone(got.message_id, got.text)
+
+
 def _library(path: Path) -> Path:
     """Two ways from a loan to a town: the reader's own town, and the town of the reader's branch (a table of two rows)."""
     towns = [f"town {chr(65 + i)}" for i in range(12)]

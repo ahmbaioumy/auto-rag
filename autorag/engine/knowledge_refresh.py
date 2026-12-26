@@ -2154,6 +2154,10 @@ class AnswerOrchestrator:
             )
         if fresh is None:
             return blocked_msg or _MSG_PRIVACY
+        began = handoff.pin.generation
+        if self.store.only_words_since(began, fresh.cache_identity.knowledge_generation):
+            # only learned words are new: no change for this question; every other field stays as read now
+            return dataclasses.replace(fresh.cache_identity, knowledge_generation=began)
         return fresh.cache_identity
 
     def current_hidden_names(self) -> frozenset[str]:

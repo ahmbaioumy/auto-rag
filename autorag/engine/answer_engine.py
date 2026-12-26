@@ -872,6 +872,15 @@ class AnswerEngine:
                 return True
         return False
 
+    def _click_refuses(self, button: str, principal_id: str) -> bool:
+        """For a card: whether pressing this button would be refused as protected (`answer` asks this first, of the button's
+        text). The catalogue the card is being made from stays in place."""
+        held = getattr(self._tls, "catalogue", None)
+        try:
+            return self._asks_protected(button, principal_id)
+        finally:
+            self._tls.catalogue = held
+
     def no_access(self, principal_id: str) -> Answer | None:
         """A person with no right to any data: one fixed refusal before anything is read, the same for every question."""
         if self._gate.has_any_grant(principal_id):
@@ -1578,7 +1587,7 @@ class AnswerEngine:
             # (the coordinator itself would give an empty source list an access refusal).
             raise _Stop(self._nothing_found(first.kind, question, principal_id))
         handoff = self._prepare(keyed, principal_id, sources, tables, first.kind)
-        if self._catalogue_for is not None and handoff.pin.generation != generation:
+        if self._catalogue_for is not None and not self._store.only_words_since(generation, handoff.pin.generation):
             raise _Moved(handoff.pin.generation)
         with self._store.reader_for(handoff.pin.generation) as reader:
             items = reader.read_items()

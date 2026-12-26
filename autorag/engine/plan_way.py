@@ -1249,7 +1249,8 @@ class PlanWay:
                     sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=right)
                 for message_id, fields in not_looked:
                     sentence += " " + get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
-                if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden):
+                if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden) \
+                        or e._click_refuses(value, principal_id):  # noqa: SLF001 - never a button that answers "protected"
                     if several:
                         continue
                     break
@@ -1581,6 +1582,8 @@ class PlanWay:
         if refusal is not None:
             return said(refusal.message_id, refusal.message)
         value, none = qp.plan_words(form, entries), get_message("PLAN-SAY-NONE")
+        if e._click_refuses(value, principal_id):  # noqa: SLF001 - no such button: read as an ordinary sentence
+            return None
         self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,
                                                                  thought=True, follow=True)
         return said(ASK, get_message("PLAN-SAY-ONE", sentence=got.said), route=ar.METRIC,
