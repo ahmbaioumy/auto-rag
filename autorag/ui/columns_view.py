@@ -64,13 +64,17 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
     wanted = search.strip().casefold()
     number = 0
     for table, entries in data["tables"]:
-        cards = []
+        cards, hidden = [], []
         for entry in entries:
             number += 1
             proposal = entry["proposal"]
             if wanted and not any(wanted in text.casefold() for text in (proposal.subject, proposal.name, *entry["words"])):
                 continue
-            cards.append(_card(number, entry, say, form_guard, time_types, group_types))
+            # protected is not asked: the lines of a table's protected columns are folded, one click opens a column
+            folded = proposal.kind == gm.P_PERSONAL and proposal.certainty == gm.CLEAR and not entry["choice"] and not wanted
+            (hidden if folded else cards).append(_card(number, entry, say, form_guard, time_types, group_types))
+        if hidden:
+            cards.append("<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-HIDDEN", n=len(hidden)), "".join(hidden)))
         if cards:
             decided = sum(1 for e in entries if e["choice"])
             recommended = sum(1 for e in entries if not e["choice"] and _recommended(e["proposal"]))

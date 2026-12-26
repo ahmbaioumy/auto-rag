@@ -184,6 +184,7 @@ class Dimension:
     table: str
     column: str
     column_type: str | None = None
+    persons: str = ""  # describes many persons: the key that counts them ("*" = one row each); small groups are not shown
 
 
 @dataclass(frozen=True)

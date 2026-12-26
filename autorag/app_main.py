@@ -604,7 +604,7 @@ class AdminKnowledge:
             # price times quantity of this table: offered beside its columns, only when both columns are listed
             names = {e["proposal"].column for e in entries}
             for proposal in listed.values():
-                if proposal.table == plan and (proposal.kind == gm.P_NAMES or (
+                if proposal.table == plan and (proposal.kind == gm.P_NAMES or proposal.column == "*persons" or (
                         proposal.kind == gm.P_PRODUCT and set(proposal.column.split("*")) <= names)):
                     stored = proposal.decision
                     entries.append({"proposal": proposal, "type": "decimal", "words": (), "time_column": "", "choice": stored})

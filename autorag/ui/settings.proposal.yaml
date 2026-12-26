@@ -416,6 +416,42 @@ generated_measures:
     recommended: 0.3
     range: [0.0, 1.0]
     topic: "Privacy"
+  min_persons_in_group:
+    name: "Fewest persons a group may show"
+    default: 5
+    recommended: 5
+    range: [2, 1000]
+    topic: "Privacy"
+  person_name_part_length:
+    name: "Longest value that reads like a part of a name"
+    default: 6
+    recommended: 6
+    range: [1, 50]
+    topic: "Privacy"
+  person_compare_rows:
+    name: "Rows read to recognise a copied name"
+    default: 5000
+    recommended: 5000
+    range: [1, 100000]
+    topic: "Privacy"
+  person_coordinate_decimals:
+    name: "Decimals that make two numbers a position"
+    default: 3
+    recommended: 3
+    range: [1, 10]
+    topic: "Privacy"
+  person_start_after_birth_years:
+    name: "Years after a birthday that another date starts"
+    default: 14
+    recommended: 14
+    range: [1, 100]
+    topic: "Privacy"
+  protected_word_similarity:
+    name: "How alike a typed word must be to a protected name"
+    default: 0.8
+    recommended: 0.8
+    range: [0.5, 1.0]
+    topic: "Privacy"
   person_birth_first_year:
     name: "Oldest year of a birthday"
     default: 1900

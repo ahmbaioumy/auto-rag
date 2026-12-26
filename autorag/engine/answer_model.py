@@ -372,8 +372,11 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
     waiting = tuple(d for d in dimensions if (d.table, d.column) not in confirmed
                     and (confirm_groups or gm.is_personal(d.column, measure_settings, d.table,
-                                                         usable[(d.table, d.column)].about_a_person)))
+                                                         usable[(d.table, d.column)].about_a_person,
+                                                         usable[(d.table, d.column)].cleared)))
     dimensions = tuple(d for d in dimensions if d not in waiting)
+    person_keys = {plan: (info.primary_key[0] if len(info.primary_key) == 1 else "*") for plan, info in names.values()}
+    dimensions = tuple(dataclasses.replace(d, persons=person_keys[d.table]) if usable[(d.table, d.column)].crowd else d for d in dimensions)
     # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
     picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
     made = gm.generate(names, listable, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service,

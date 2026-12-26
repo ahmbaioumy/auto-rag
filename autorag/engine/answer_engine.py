@@ -114,6 +114,7 @@ _NOTE_IDS = {
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
+    "persons_too_few": "CAT-NOTE-TOO-FEW",
     "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
@@ -183,6 +184,7 @@ class Catalogue:
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
     read_at: str = ""  # when the source was last read for this generation (ISO); told with an unknown word
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
+    protected: tuple[tuple[str, str], ...] = ()  # (table, column) of the protected columns: asked for, the answer says only so
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
     # (word, measure name, ACL paths of every table of the proposed binding) of measures that wait for the admin's source review
     # (WO-APP5 2): asked by a user with rights on all those tables = MSG-KNW-04; anybody else = the unknown-word reply; never a number
@@ -689,6 +691,43 @@ class AnswerEngine:
 
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
+    def _asks_protected(self, question: str, principal_id: str) -> bool:
+        """Whether the question names a protected column (its stored name, its words, a slip of the pen), by a person who may
+        see its table. Words that also name something open do not count, unless the protected table stands beside them."""
+        if self._catalogue_for is not None:
+            generation = self._store.active_generation()
+            self._tls.catalogue = self._catalogue_for(generation) if generation is not None else None
+        cat = self._catalogue
+        if not cat.protected:
+            self._tls.catalogue = None
+            return False
+        split = lambda name: [w.casefold() for w in gm.words_of(name)]  # noqa: E731
+        lang = language.load()
+        known = [item for name in vars(lang) if isinstance(getattr(lang, name), tuple)
+                 for item in getattr(lang, name) if isinstance(item, str)]
+        known += [e.column for e in cat.entries if e.role != gm.R_PERSONAL] + [e.name for e in cat.entries if e.role != gm.R_PERSONAL]
+        known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
+        known = {w for text in known for w in split(text)}
+        said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
+        least = float(self._service.engine_setting("generated_measures", "protected_word_similarity"))
+        source = cat.source_id
+        for table, column in cat.protected:
+            words = split(column)
+            target = "".join(words)
+            things = set(split(table.split(".")[-1]))
+            things |= {w.rstrip("s") for w in things}
+            for size in {1, len(words)}:
+                for at in range(len(said) - size + 1):
+                    window = said[at:at + size]
+                    text = "".join(window)
+                    beside = {w.rstrip("s") for w in said[:at] + said[at + size:]} & things
+                    close = text == target or (len(target) >= 5 and (beside or not set(window) <= known)
+                                               and difflib.SequenceMatcher(None, text, target).ratio() >= least)
+                    if close and (beside or not set(window) <= known) \
+                            and self._gate.check(principal_id, tuple(mb.table_paths((table,), source))).allowed:
+                        return True
+        return False
+
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
                filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False,
                conversation_id: str = "", ai: Any = None, without_ai: bool = False, thinking: str | None = None) -> Answer:
@@ -699,6 +738,10 @@ class AnswerEngine:
         `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
+        if self._asks_protected(question, principal_id):
+            out = Answer(ar.REFUSAL, message_id=cg.PROTECTED, message=get_message(cg.PROTECTED))
+            self._record(principal_id, out, _Call())
+            return out
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
         self._tls.planner = planner
@@ -2745,6 +2788,7 @@ class AnswerEngine:
                 hidden = {check.column for check in built.decision.checks}
                 raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
             rows = self._release(raw, built.decision, grouped)
+            raw, rows = self._enough_persons(built, raw, rows, call)
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
             label = spec.name or spec.metric_id
@@ -2796,6 +2840,43 @@ class AnswerEngine:
         first, second = (sorted(spans) + [(0, 0), (0, 0)])[:2]
         joined = re.search(rf"(?<!\w)(?:{lang.alternatives(lang.joiner_words)})(?!\w)", text[first[1]:second[0]], re.IGNORECASE)
         return MSG_COMPARE_PERIODS if joined else av.MSG_REFUSED
+
+    def _enough_persons(self, built: mb.Built, raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
+                        call: _Call) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+        """A place, category or status of persons groups and filters totals only: a group (or a filtered total) of fewer persons
+        than the setting `min_persons_in_group` is not shown. What cannot be counted is not shown either."""
+        crowd = {(d.table, d.column): d.persons for d in self._catalogue.model.dimensions if d.persons}
+        plan = built.decision.plan
+        if not crowd or plan is None:
+            return list(raw), list(rows)
+        tables = {t.alias_or_name: f"{t.db}.{t.name}" if t.db else t.name for t in plan.find_all(exp.Table)}
+        hit = next(((c.table, crowd[(tables.get(c.table), c.name)]) for c in plan.find_all(exp.Column)
+                    if (tables.get(c.table), c.name) in crowd), None)
+        if hit is None:
+            return list(raw), list(rows)
+        least = int(self._service.engine_setting("generated_measures", "min_persons_in_group"))
+        too_few = _Stop(Answer(ar.REFUSAL, message_id="CAT-REFUSE-TOO-FEW", message=get_message("CAT-REFUSE-TOO-FEW", k=least)))
+        alias, key = hit
+        here = [plan.args.get("from_") or plan.args.get("from"), *(plan.args.get("joins") or ())]
+        if not isinstance(plan, exp.Select) or (call.plan is not None and call.plan.per) \
+                or alias not in {part.this.alias_or_name for part in here if part is not None}:
+            raise too_few
+        width = len(call.group_by)
+        one = exp.Star() if key == "*" else exp.Distinct(expressions=[exp.column(key, table=alias, quoted=True)])
+        query = plan.copy()
+        for part in ("order", "limit", "having"):
+            query.set(part, None)
+        query.set("expressions", [*(e.copy() for e in plan.expressions[:width]), exp.Count(this=one).as_("persons_in_group")])
+        names = (*built.decision.columns[:width], "persons_in_group")
+        decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=names)  # noqa: SLF001
+        found = {tuple(str(row.get(n)) for n in names[:width]): int(row.get("persons_in_group") or 0)
+                 for row in self._connector.execute_query(decision.sql(self._connector.dialect))}
+        keep = [i for i, row in enumerate(raw) if found.get(tuple(str(row.get(n)) for n in names[:width]), 0) >= least]
+        if not keep:
+            raise too_few
+        if len(keep) < len(raw):
+            call.group_notes.append(AnswerNote("persons_too_few", (("k", least), ("n", len(raw) - len(keep))), "CAT-NOTE-TOO-FEW"))
+        return [raw[i] for i in keep], [rows[i] for i in keep]
 
     def _group_row_count(self, built: mb.Built) -> int:
         """Count the complete grouped answer in SQL so a capped result can be labelled as partial."""

@@ -43,6 +43,7 @@ P_AMOUNT, P_RATE, P_STOCK, P_UNKNOWN, P_FEW_VALUES, P_KIND_CHANGED = "amount", "
 P_DOUBT, P_CURRENCY, P_PERSONAL, P_STORED_AVG, P_DATE = "per_unit_or_limit", "currency", "personal", "stored_average", "date"
 P_GROUP, P_KEY, P_OTHER = "group", "identifier", "other"  # columns without a figure: use (groups and filters) or keep hidden
 P_NAMES, _NAMES = "names", "*names"  # one card for the names of a table about persons
+_PERSONS = "*persons"  # the one card of a table about what is protected in it
 P_PRODUCT = "product"  # price times quantity (less discount) inside one table: never used before the admin confirms it
 # the catalogue: kind of an entry, role of a column, operation of a plan
 TABLE, COLUMN, PRODUCT = "table", "column", "product"
@@ -289,13 +290,15 @@ def _name_parts(name: str) -> set[str]:
     return {*words, *(a + b for a, b in zip(words, words[1:])), "".join(words)}
 
 
-def is_personal(column: str, settings: Any, table: str = "", by_values: bool = False) -> bool:
+def is_personal(column: str, settings: Any, table: str = "", by_values: bool = False, cleared: bool = False) -> bool:
     """Whether a column may say something about one person: its words (`personal_words`), a part of its name that names a person
     or where they live (`identity_words`), a name-like column of a table of persons, or what the values and the table say
     (`by_values`: ColumnInfo.about_a_person).
     Such a column is never usable without the admin; in doubt it waits."""
     if _has(column, settings.personal_words) or by_values:
         return True
+    if cleared:  # the table and the values say: not about one person (`person_evidence.judge`)
+        return False
     words = words_of(column)
     if words and words[-1].casefold() in settings.key_words:
         return False  # a key points at a row; what that row says is judged on its own columns
@@ -448,6 +451,8 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
                                  currency)
             proposals.append(proposal)
+            if proposal.kind == P_PERSONAL and not confirmed:
+                continue
             for role, key in (("MIN", "MEA-NAME-MIN-DATE" if date else "MEA-NAME-MIN"), ("MAX", "MEA-NAME-MAX-DATE" if date else "MEA-NAME-MAX")):
                 shown = _shown(config_service, key, c.name, forms, shared, own, bare_words=confirmed == USE)
                 definition = _text(config_service, f"MEA-DEF-{role}", column=c.name, table=table) + extra
@@ -509,6 +514,22 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
         proposals.append(Proposal(f"{plan}.{_NAMES}", plan, _NAMES, P_NAMES, "", DOUBTFUL,
                                   _text(config_service, "MEA-WHY-NAMES", table=thing), (USE, HIDDEN),
                                   _text(config_service, "MEA-NAMES", table=thing), (), stored,
+                                  getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else ""))
+    for plan, info in names.values():  # L2c: PROTECTED IS NOT ASKED; a question only where hiding blocks something needed
+        lines = {p.subject for p in proposals if p.table == plan and p.kind in (P_PERSONAL, P_NAMES) and not p.decision}
+        proposals = [replace(p, certainty=CLEAR, proposal=HIDDEN) if p.subject in lines else p for p in proposals]
+        blocking = [c.name for c in info.columns if f"{plan}.{c.name}" in lines and (plan, c.name) in listable
+                    and _blocks(listable[(plan, c.name)], (plan, c.name) in linked, info.row_count, config_service)]
+        if not blocking:
+            continue
+        decision = next((d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.subject == f"{plan}.{_PERSONS}"), None)
+        stored = decision.choice if decision is not None and decision.choice != WITHDRAWN else ""
+        thing = table_forms(info.name, settings)[0]
+        groups = [c.name for c in info.columns if (plan, c.name) in listable and listable[(plan, c.name)].crowd]
+        reason = _text(config_service, "MEA-WHY-PERSONS-TABLE", table=thing, columns=", ".join(blocking),
+                       groups=", ".join(groups) or _text(config_service, "MEA-NONE"))
+        proposals.append(Proposal(f"{plan}.{_PERSONS}", plan, _PERSONS, P_PERSONAL, "", DOUBTFUL, reason, (HIDDEN,),
+                                  _text(config_service, "MEA-PERSONS", table=thing), (), stored,
                                   getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else ""))
     proposals = [replace(p, reason=f"{p.reason} {_text(config_service, 'MEA-AUTO')}")
                  if p.subject in found_alone and not p.decision else p for p in proposals]
@@ -581,10 +602,38 @@ def role_basis(column: str, info: discovery.ColumnInfo, settings: Settings, role
     words = settings.quantity_words if role == R_QUANTITY else (*settings.amount_words, *settings.money_words)
     if not _has(column, words):
         return "facts"
+    return "name" if missing_facts(info, settings, rows, few) else "both"
+
+
+def _blocks(info: discovery.ColumnInfo, linked: bool, rows: int | None, service: ConfigService) -> bool:
+    """Whether hiding this column takes something people need: a link, or a grouping (it is hidden only because of its table,
+    its values repeat, and nothing in them says it names a person)."""
+    if linked:
+        return True
+    share = float(service.engine_setting(_SECTION, "person_distinct_share"))
+    return info.person == "person_table" and bool(info.distinct_count) and info.distinct_count < share * (rows or 0)
+
+
+def missing_facts(info: discovery.ColumnInfo, settings: Settings, rows: int | None, few: int) -> tuple[str, ...]:
+    """What the measured facts do not confirm of an amount or a quantity its name claims (ids of texts); () = they agree."""
     whole = base_type(info.type_name) in settings.integer_discount_types
-    if whole and rows and rows >= few and info.distinct_count == rows:
-        return "name"  # every value another whole number: a running number, whatever it is called
-    return "name" if whole and role == R_AMOUNT else "both"
+    missing = []
+    if not rows or rows < few:
+        missing.append("LAYER-FACT-ROWS")
+    if info.distinct_count is not None and info.distinct_count < 2:
+        missing.append("LAYER-FACT-DIFFERS")
+    if whole and info.negative:
+        missing.append("LAYER-FACT-NOT-NEGATIVE")
+    if whole and info.running:
+        missing.append("LAYER-FACT-RUNNING")  # one after the other: a running number, whatever it is called
+    return tuple(missing)
+
+
+def _as_number(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, decision: Any,
@@ -663,7 +712,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             entries.append(Entry(plan, TABLE, plan, "", table_forms(table, settings)[0],
                                  _text(service, "CAT-MEANING-TABLE", table=one), R_TABLE, ((ROWS, True), (SHARE, True)),
                                  parts=((row_column, usable[(plan, row_column)].type_name),), one=one,
-                                 numbered=not about_persons(table, settings)
+                                 numbered=not (info.persons or about_persons(table, settings))
                                  and not any(_has(c.name, settings.name_words) for c in info.columns)))
         for c in info.columns:
             place = (plan, c.name)
@@ -671,7 +720,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             if found is None:
                 continue
             decision = chosen.get(f"{plan}.{c.name}")
-            personal = is_personal(c.name, settings, table, found.about_a_person)
+            personal = is_personal(c.name, settings, table, found.about_a_person, found.cleared)
             role = _role(c.name, found, settings, personal, place in linked or c.name in info.primary_key, place in keyed)
             basis = role_basis(c.name, found, settings, role, info.row_count,
                                int(service.load().get("auto_build.min_value_check_rows")))
@@ -745,7 +794,7 @@ def name_columns(table: str, info: discovery.TableInfo, settings: Settings) -> t
     if not about_persons(table, settings):
         return ()
     return tuple(c.name for c in info.columns if _name_parts(c.name) & settings.person_name_words
-                 and is_personal(c.name, settings, table, c.about_a_person))
+                 and is_personal(c.name, settings, table, c.about_a_person, c.cleared))
 
 
 def expand_names(decisions: Sequence[Any], names: Mapping[str, tuple[str, discovery.TableInfo]],
@@ -771,7 +820,7 @@ def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
 def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
                     decision: Any) -> Proposal:
     column = info.name
-    if is_personal(column, settings, table, info.about_a_person):
+    if is_personal(column, settings, table, info.about_a_person, info.cleared):
         kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSON-ASK" if info.person else "MEA-WHY-PERSONAL"
     elif is_key or _has(column, settings.no_measure_words):
         kind, proposal, certainty, why = P_KEY, USE, CLEAR, "MEA-WHY-KEY"
@@ -871,7 +920,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     money = _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES
     if not kind_ok:
         kind, proposal, certainty, why = P_KIND_CHANGED, "", DOUBTFUL, "MEA-WHY-KIND-CHANGED"
-    elif is_personal(column, settings, table, info.about_a_person):
+    elif is_personal(column, settings, table, info.about_a_person, info.cleared):
         kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSON-ASK" if info.person else "MEA-WHY-PERSONAL"
     elif not number:
         kind, proposal, certainty, why = P_DATE, USE, CLEAR, "MEA-WHY-DATE"
