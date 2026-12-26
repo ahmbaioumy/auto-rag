@@ -4,6 +4,7 @@ lost, a condition without definition, a table where a column is needed, the orde
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from autorag.engine import plan_list
 from autorag.engine import plan_rules
@@ -113,6 +114,49 @@ class AConditionWithoutDefinition(unittest.TestCase):
         self.assertEqual(plan_rules.undefined("How many copies are late?", _library(), []), ["late"])
         entries = _library() + [_entry("copy.late", "yes_no", ["different"], group=True)]
         self.assertEqual(plan_rules.undefined("How many copies are late?", entries, []), [])
+
+
+def _all(*more):
+    """The whole catalogue as the engine holds it, whatever a person may see."""
+    return [SimpleNamespace(id=e["id"], name=e["name"], role=e["role"], names=()) for e in _library()] + [
+        SimpleNamespace(id=i, name=i.split(".")[-1], role=role, names=()) for i, role in more]
+
+
+class TheTrueReason(unittest.TestCase):
+    def _why(self, question, *more, hidden=(), tell=False, values=()):
+        return plan_way.word_reason(question, _library(), _all(*more), hidden, values, WORDS, tell)
+
+    def test_a_word_the_data_does_not_have_is_named(self) -> None:
+        self.assertEqual(self._why("What is the humidity of each branch?"), ("unknown", ["humidity"]))
+
+    def test_a_personal_column_is_protected_and_never_named(self) -> None:
+        self.assertEqual(self._why("Give me the passport of each branch", ("member.passport", "personal")), ("protected", []))
+
+    def test_a_hidden_name_is_protected(self) -> None:
+        self.assertEqual(self._why("Give me the margin of each book", hidden=("margin",)), ("protected", []))
+
+    def test_without_a_right_the_setting_decides_and_nothing_leaks(self) -> None:
+        unseen = ("supplier.margin", "amount")
+        question = "What is the margin of each book?"
+        self.assertEqual(self._why(question, unseen), self._why(question))  # like an invented word
+        self.assertEqual(self._why(question, unseen, tell=True), ("protected", []))
+
+    def test_a_word_the_app_or_the_data_understands_is_no_reason(self) -> None:
+        self.assertEqual(self._why("What are the sales per branch?"), ("", []))
+        self.assertEqual(self._why("How many books are at Harbour?", values=("Harbour",)), ("", []))
+
+
+class EmptyFieldsAreLeftOut(unittest.TestCase):
+    def test_only_the_operation_and_the_column_must_be_written(self) -> None:
+        schema = plan_list.schema(_library(), _library(), LIMITS)
+        self.assertEqual(schema["required"], ["operation", "column"])
+        for branch in schema["anyOf"]:
+            self.assertEqual(branch["required"], ["operation", "column"])
+            self.assertFalse(branch["additionalProperties"])
+
+    def test_what_is_left_out_is_filled_and_checked_as_before(self) -> None:
+        form = plan_list.filled({"operation": "rows", "column": "book"})
+        self.assertIsNone(plan_way.accepted("How many books per branch?", form, _library(), WORDS))  # "per" needs a split
 
 
 class TheOrderOfTheChoices(unittest.TestCase):

@@ -132,7 +132,7 @@ def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: 
         return []
     known = [w for e in entries for text in (e["name"], e["id"], e["table"], e["meaning"], *(n[0] for n in e.get("names", ())))
              for w in (*re.findall(r"[^\W_]+", text), *gm.words_of(text))]
-    known += [w for part in ("operations", "numbers") for group in words[part].values() for w in group]
+    known += [w for part in ("operations", "numbers", "roles") for group in words[part].values() for w in group]
     known += [*words["split"], *words["rank"], *words["time"], *language.load().months]
     known += [w + "s" for w in known] + [w.removesuffix("s") for w in known]
     form = {"operation": gm.ROWS, "column": table["id"], "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
@@ -146,6 +146,24 @@ def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: 
 
     return [w for w in qp.unused(question, form, entries, words, known)
             if not w.isdigit() and w != qp.TWO_QUESTIONS and w.casefold() not in conditions and not like_a_name(w)]
+
+
+def word_reason(question: str, entries: Sequence[Mapping[str, Any]], everything: Sequence[Any], hidden: Sequence[str],
+                values: Sequence[str], words: Mapping[str, Any], tell_rights: bool) -> tuple[str, list[str]]:
+    """Why a word of the question stopped it: ("protected", []) it names something that is never shown (a personal column, a
+    hidden name; a figure without the right only when the admin lets that be said); ("unknown", words) nothing this person may
+    see is called so; ("", []) no word of the question is the reason. `everything`: the entries of the whole catalogue."""
+    said = [{**e, "names": [*e.get("names", ()), *((v, "", "") for v in values)]} for e in entries]
+    unknown = _nothing_called(question, said, words)
+    seen = {e["id"] for e in entries}
+    closed: set[str] = set()
+    for entry in everything:
+        if entry.id not in seen and (tell_rights or entry.role == gm.R_PERSONAL):
+            names = (entry.name, " ".join(gm.words_of(entry.id.split(".")[-1])), *(n[0] for n in entry.names))
+            closed |= {s for name in names for s in plan_list.stems(name)}
+    if any(set(plan_list.stems(w)) & closed or km.find_restricted(w, hidden) for w in unknown):
+        return "protected", []  # nothing of it is named: no stored name, table or value
+    return ("unknown", unknown) if unknown else ("", [])
 
 
 def dated(question: str, today: Any, *, first: bool) -> str:
@@ -624,7 +642,7 @@ class PlanWay:
                                                              else "question_plan_ai_seconds")), max_tokens=tokens)
             explained = bound = None
             if form is not None:
-                form = plan_rules.completed(question, form, seen, words)
+                form = plan_rules.completed(question, plan_list.filled(form), seen, words)
                 bound = plan_list.bound(question, form, seen)
                 explained = accepted(question, form, shown, words, bound.words)
                 if explained is None and form.get("column") != cg.NONE:
@@ -661,7 +679,7 @@ class PlanWay:
         said_values = " ".join(value for _, value in values).casefold()
         if [w for w in _said(question, words["personal"]) if w not in said_values] or _cannot(question, words) \
                 or plan_rules.undefined(question, entries, [v for _, v in values]):
-            return self._reason(question, principal_id, entries, words, [], [], values, after)  # no plan, no button
+            return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
         shown: dict[str, tuple[dict[str, Any], str]] = {}
         resources: list[str] = []
         sentences: list[str] = []
@@ -742,7 +760,8 @@ class PlanWay:
         key = (principal_id, conversation_id)
         self._pending.pop(key, None)
         if not shown:
-            return self._reason(question, principal_id, entries, words, why, core_said, values, after, modelled)
+            return self._reason(question, principal_id, entries, words, why, core_said, values, after, modelled,
+                                catalogue=catalogue)
         if access != e._ask_back._access(principal_id) or (  # noqa: SLF001 - rights moved while the readings were made
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
@@ -759,12 +778,14 @@ class PlanWay:
 
     def _reason(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
                 why: Sequence[tuple[str, dict[str, str]]], core_said: Sequence[tuple[str, dict[str, str]]],
-                values: Sequence[tuple[str, str]], after: str, modelled: ModelRead = ModelRead()) -> Any:
+                values: Sequence[tuple[str, str]], after: str, modelled: ModelRead = ModelRead(), *, catalogue: Any) -> Any:
         """The refusal that says why, when no reading can be offered."""
         from autorag.engine.answer_engine import Answer, _Call
 
         e = self.engine
         said = " ".join(value for _, value in values).casefold()
+        kind, stopped = word_reason(question, entries, catalogue.entries, e._hidden(), [v for _, v in values],  # noqa: SLF001
+                                    words, bool(self._set("missing_right_reason")))
         if [w for w in _said(question, words["personal"]) if w not in said]:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
         elif _cannot(question, words):
@@ -781,9 +802,10 @@ class PlanWay:
             message_id, fields = "PLAN-SAY-WHICH-YEAR", {"month": month}
         elif modelled.too_big:
             message_id, fields = "PLAN-SAY-TOO-BIG", {}
-        elif after in set(self._set("question_plan_nothing_after")) and _nothing_called(question, entries, words):
-            # the core's own finding stands: one fixed sentence that repeats no name
-            message_id, fields = NOTHING_CALLED, {}
+        elif kind == "protected":
+            message_id, fields = "PLAN-SAY-PROTECTED", {}
+        elif kind == "unknown" and after in set(self._set("question_plan_nothing_after")):
+            message_id, fields = NOTHING_CALLED, {"words": ", ".join(stopped)}  # the person's own words, no stored name
         elif modelled.left:  # ask back and name the word nothing stands for
             message_id, fields = "PLAN-SAY-WORD-LEFT", {"words": ", ".join(modelled.left)}
         elif after in set(self._set("question_plan_no_split_after")):
