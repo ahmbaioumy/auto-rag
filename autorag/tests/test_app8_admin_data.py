@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest import mock
 
 from autorag.engine import knowledge_build as kb
 from autorag.engine import source_review as sr
@@ -114,6 +115,19 @@ class ConfirmData(unittest.TestCase):
         self.assertEqual(sent.status_code, 409)
         self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DATA-CHANGED"), sent.text)
         self.assertEqual(self._accepted(), {})
+
+    def test_the_listed_links_button_hands_over_the_generation_of_the_page(self) -> None:
+        admin = self.world.signed_in("ada")
+        with mock.patch.object(self.world.knowledge, "accept_listed_links", return_value=2) as accept:
+            sent = self.world.post(admin, "/admin/data/links/recommended", {"generation": "7"})
+        self.assertEqual(sent.status_code, 303)
+        accept.assert_called_once_with("7", by="ada")
+
+    def test_the_one_button_for_everything_is_at_the_top_of_the_page_once(self) -> None:
+        page = self.world.signed_in("ada").get("/admin/data", headers=_HOST).text
+        self.assertEqual(page.count('action="/admin/data/recommended"'), 1)
+        self.assertLess(page.index('action="/admin/data/recommended"'), page.index('id="links"'))
+        self.assertIn("Accept all recommended", page)
 
 
 if __name__ == "__main__":
