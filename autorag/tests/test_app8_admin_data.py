@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest import mock
 
 from autorag.engine import knowledge_build as kb
 from autorag.engine import source_review as sr
@@ -104,9 +105,20 @@ class ConfirmData(unittest.TestCase):
         out = answers.ask("ann", "c", _AMOUNT_Q)
         self.assertIn(self.world.app.total("sale", "amount"), _numbers(out.text), out)
         page = admin.get("/admin/data", headers=_HOST)
-        self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DATA-NOTHING"), page.text)
+        self.assertNotIn('action="/admin/data/confirm"', page.text)  # the source review is done
+        self.assertIn("<h3>Please decide", page.text)  # one link still waits, so the page does not say "nothing to confirm"
+        self.assertNotIn(_text(self.world.app.svc, "UI-ADMIN-DATA-NOTHING"), page.text)
         actions = [(k, d.get("action"), d.get("target")) for k, d in self.world.audit() if k == "admin_action"]
         self.assertIn(("admin_action", "data_confirm", SRC), actions)
+
+    def test_the_admin_says_all_the_data_is_there_and_takes_it_back(self) -> None:
+        admin = self.world.signed_in("ada")
+        self.assertIn('id="complete"', admin.get("/admin/data", headers=_HOST).text)
+        self.assertEqual(self.world.knowledge.completeness(), "open")
+        self.assertEqual(self.world.post(admin, "/admin/data/complete", {"complete": "yes"}).status_code, 303)
+        self.assertEqual(self.world.knowledge.completeness(), "complete")
+        self.assertEqual(self.world.post(admin, "/admin/data/complete", {"complete": ""}).status_code, 303)
+        self.assertEqual(self.world.knowledge.completeness(), "open")
 
     def test_a_proposal_that_changed_meanwhile_is_not_confirmed(self) -> None:
         admin = self.world.signed_in("ada")
@@ -114,6 +126,26 @@ class ConfirmData(unittest.TestCase):
         self.assertEqual(sent.status_code, 409)
         self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DATA-CHANGED"), sent.text)
         self.assertEqual(self._accepted(), {})
+
+    def test_the_one_button_hands_over_the_generation_of_the_page(self) -> None:
+        admin = self.world.signed_in("ada")
+        with mock.patch.object(self.world.knowledge, "accept_all", return_value=2) as accept:
+            sent = self.world.post(admin, "/admin/data/recommended", {"generation": "7"})
+        self.assertEqual(sent.status_code, 303)
+        accept.assert_called_once_with("7", by="ada")
+
+    def test_every_recommended_item_is_named_on_the_page(self) -> None:
+        page = self.world.signed_in("ada").get("/admin/data", headers=_HOST).text
+        named = self.world.knowledge.recommendation()
+        for _table, name, _choice, _type in named["columns"]:
+            self.assertIn(name, page)
+        self.assertIn(f"See all {sum(map(len, named.values()))} by name", page)
+
+    def test_the_one_button_for_everything_is_at_the_top_of_the_page_once(self) -> None:
+        page = self.world.signed_in("ada").get("/admin/data", headers=_HOST).text
+        self.assertEqual(page.count('action="/admin/data/recommended"'), 1)
+        self.assertLess(page.index('action="/admin/data/recommended"'), page.index('id="links"'))
+        self.assertIn("Accept all recommended", page)
 
 
 if __name__ == "__main__":

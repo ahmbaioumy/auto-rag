@@ -522,6 +522,9 @@ class AdminIdClash(ValueError):
         self.item_id = item_id
 
 
+_LEARNED = ("layer_suggestion", "layer_change")  # knowledge_layer.SUGGESTION_KIND, layer_changes.KIND
+
+
 def carry_admin_items(previous: Sequence[km.KnowledgeItem], rebuilt: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
     """C5: a rebuild never drops an admin item. One is replaced only by an admin-owned item with the same id; any other item with
     that id raises `AdminIdClash`; an admin item not in the rebuilt list is carried over unchanged from the previous generation."""
@@ -530,7 +533,9 @@ def carry_admin_items(previous: Sequence[km.KnowledgeItem], rebuilt: Sequence[km
         if item.item_id in admin_ids and item.owner != _OWNER_ADMIN:
             raise AdminIdClash(item.item_id)
     replaced = {i.item_id for i in rebuilt if i.owner == _OWNER_ADMIN}
-    return list(rebuilt) + [i for i in previous if i.item_id in admin_ids and i.item_id not in replaced]
+    rebuilt_ids = {i.item_id for i in rebuilt}
+    learned = [i for i in previous if i.kind in _LEARNED and i.item_id not in rebuilt_ids]  # L1: a rebuild keeps learned names
+    return list(rebuilt) + [i for i in previous if i.item_id in admin_ids and i.item_id not in replaced] + learned
 
 
 def mark_admin_conflicts(items: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:

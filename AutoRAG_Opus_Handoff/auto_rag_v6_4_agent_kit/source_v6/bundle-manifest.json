@@ -1,0 +1,730 @@
+{
+  "bundle": "AutoRAG v6 review kit",
+  "version": "6.0.0-review.1",
+  "source_archive": "C:/Users/lenovo/Downloads/auto_Ragv5.zip",
+  "source_sha256": "F2F539AA287AD501BC6E1FBDE442F76E20B7EBBDD242DFD04B704E81B61118AA",
+  "files_excludes_this_manifest_and_zip": [
+    {
+      "path": "business_formula_library/cc-wfm-crosswalk.json",
+      "size_bytes": 2441,
+      "sha256": "71d55676ca11a813c218bbaa2e3926cdd785502b3313f504c8a60a9ab0ae2fd1"
+    },
+    {
+      "path": "business_formula_library/cc-wfm-reference-annex.json",
+      "size_bytes": 349103,
+      "sha256": "16e67d028698355e82080f13c7eca187434ed899d63c559b2b483b2d5c127c25"
+    },
+    {
+      "path": "business_formula_library/cc-wfm-reference-catalog.md",
+      "size_bytes": 135641,
+      "sha256": "7bbe54007d6bf0e9de108c05abc359e8356413142063d2f6a1213892fb27f9c4"
+    },
+    {
+      "path": "business_formula_library/coverage-and-limitations.md",
+      "size_bytes": 6516,
+      "sha256": "a6b198bf985152fe8af248acbae15e3c597770243021de118dcae6800c0c2d5d"
+    },
+    {
+      "path": "business_formula_library/formula-catalog.md",
+      "size_bytes": 48146,
+      "sha256": "e86cfb417eba0eed586ca85d169f06650a93ef4e6cfbcbae33de06c92e942dbc"
+    },
+    {
+      "path": "business_formula_library/formula-library.json",
+      "size_bytes": 96133,
+      "sha256": "36f6e04f124472abe87078266c9d3a1752679136a7c76eb048ced9f463932253"
+    },
+    {
+      "path": "business_formula_library/README.md",
+      "size_bytes": 1582,
+      "sha256": "f03b6029d3471badfaf2a43b48a01c06d959a3e1170c62d309d36dcd29dcd057"
+    },
+    {
+      "path": "business_formula_library/sources.json",
+      "size_bytes": 14628,
+      "sha256": "9aaa5c433a3674453f562154a4b5265d3bfb13d78281851e3017e0926f80ac15"
+    },
+    {
+      "path": "business_formula_library/update-and-import.md",
+      "size_bytes": 3709,
+      "sha256": "66270f27def04ead81a4223287198e25269bde0832df708397b820eeb7ddc689"
+    },
+    {
+      "path": "business_formula_library/validation-results.md",
+      "size_bytes": 3441,
+      "sha256": "2862f040b4d7148b3a274cf36aea0518a9442caf00da0fc9801e27cd5d39e0d7"
+    },
+    {
+      "path": "CLAUDE.md",
+      "size_bytes": 1336,
+      "sha256": "89dc88b7ce54543a76c0e2068b1eef1404c231e67bbeb16595d951f6b3a353ea"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/agents/senior-rag-auditor.md",
+      "size_bytes": 3190,
+      "sha256": "286042850a1940c214d2a12a2ab144f43f2ca23f88e0fe56ed997eec3368fae1"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/audit-checklist/SKILL.md",
+      "size_bytes": 2419,
+      "sha256": "d212c8fba673f0a03002d90d6185cb8cfbb7e7e0cbf8ad7a5be7d85d2e769366"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/cc-wfm-domain/SKILL.md",
+      "size_bytes": 1352,
+      "sha256": "a6dd0404ccf84df65e6e406ae2b37e934811179ee185d434a4ab64706b3f15be"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/config-first/SKILL.md",
+      "size_bytes": 1124,
+      "sha256": "b711a297a458605be7f22078a20c0d021e0d768d707f5cf7bce2dac7b688dc99"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/desktop-cross-platform/SKILL.md",
+      "size_bytes": 649,
+      "sha256": "b5534987a5330e18688709b63784b22c65e5b3446e3f03015ebc935587a65482"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/diagnosis-engine/SKILL.md",
+      "size_bytes": 1353,
+      "sha256": "c6d0e02119fc6e25cd6de7acf0177f0383256a997186dc10c034ef60dccb915c"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/domain-pack-contract/SKILL.md",
+      "size_bytes": 777,
+      "sha256": "8aafc51fdd94cc705f0198704b16b04683822591badc90f4b5cb8da74e0566ca"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/evaluation/SKILL.md",
+      "size_bytes": 1621,
+      "sha256": "c3d7baff3e976dae7cbd644be15c3a783797d7dcdbafbf3cd033d9ea83ff4662"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/generic-core-boundary/SKILL.md",
+      "size_bytes": 2496,
+      "sha256": "bacda7764c29603adbc466fb160366b7ea6ae25502373d94e1083d22e23e6a96"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/knowledge-lifecycle/SKILL.md",
+      "size_bytes": 1674,
+      "sha256": "bb5cd302853cad37121a27862f7d474569dc3252611e1ff2a2dbd24592559794"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/local-llm-ops/SKILL.md",
+      "size_bytes": 1485,
+      "sha256": "8ccae1ddc518ca0520f1be0749de6b84a28ae49a4f73ef3417702c616ee2d1cd"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/non-tech-ux/SKILL.md",
+      "size_bytes": 766,
+      "sha256": "7add4cfad6b27705abe240b385e5305823b768a7c20ab40d488eff4fd512eab9"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/plugin-security/SKILL.md",
+      "size_bytes": 1171,
+      "sha256": "3a345933898e3d5d545455cc19115090f5aa012f3b78e73452ed5de2341d8ec8"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/prd-guardian/SKILL.md",
+      "size_bytes": 778,
+      "sha256": "5037137858d58a3a4f3866684c9e6204de47409ea837ef3bffe5150cc61c064b"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/rag-pipeline/SKILL.md",
+      "size_bytes": 2098,
+      "sha256": "b03d19a6b2cd460da5168d1b24febe02d66f04d1c2eb50fd71c822371bf66577"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/security-baseline/SKILL.md",
+      "size_bytes": 1829,
+      "sha256": "18a13b53067751577f109f36e581e0bd9c54f610523006b6b641727c0cc28046"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/semantic-layer/SKILL.md",
+      "size_bytes": 2836,
+      "sha256": "f7522072697cc4cbdd8aee94fafbdad6885377e3d49c5d8d6f025e2833a6814d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/semantic-query-planner/SKILL.md",
+      "size_bytes": 1833,
+      "sha256": "5d802fb8d45b138fb9d593b6f7855a225f6f46138e6e345ec0ad21127fc522cd"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/sqlserver-readonly/SKILL.md",
+      "size_bytes": 1386,
+      "sha256": "f2349e7e1980b85bb9155060656e00ed11ec1c2fe7103736f26ba4e4a581b798"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/test-golden/SKILL.md",
+      "size_bytes": 828,
+      "sha256": "e4fbbf4c6bc891462bb29d73c17b59ef7a92a4721aa5e1d8bfdbe9cb80254818"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/web-reader-local/SKILL.md",
+      "size_bytes": 1427,
+      "sha256": "c1d6789d1ed247e6f956205845fa7a832f9ebc4f1707bf225b307bc9db3171c7"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.claude/skills/work-protocol/SKILL.md",
+      "size_bytes": 1367,
+      "sha256": "c1c775ca543971cf86e5f2b302a39266bd3f6fc06a4c1fd8401b6a45821a53b7"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/.gitignore",
+      "size_bytes": 29,
+      "sha256": "60c9bdd905fcf45ac485c680d32e9773962cf061b6f041dcddd033911558a672"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/CHANGELOG.md",
+      "size_bytes": 27932,
+      "sha256": "8a56dc23e11310e05bf97d5abac08a7333dc6ba6217923ae2912665ed2ab7819"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/CLAUDE.md",
+      "size_bytes": 19381,
+      "sha256": "66b6f1f3548f4e3004724445beb4a9461913ba0419800ab9f00a9c8e96abb37b"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/config/config.schema.yaml",
+      "size_bytes": 40228,
+      "sha256": "5aa09a6655dd893329751943dce7b04348208e9437af9ed2630aac5ba29e55a0"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/config/default.yaml",
+      "size_bytes": 5619,
+      "sha256": "4fd1a7132656a0b2ef3b54ab62b4ef10fa90e1903562cb76385658517a5f3acb"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/config/profiles/poc_test.yaml",
+      "size_bytes": 1430,
+      "sha256": "1c2538d14206b137ba7840c9c17f8c57a395a3588c7454e7e5daffda6cabf220"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/config/profiles/spike.yaml",
+      "size_bytes": 935,
+      "sha256": "afd8bc142963fbe1d10b1440d23f2a888ef4c47beb2395dc1e06691b89e89fd9"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/config/strings.en.yaml",
+      "size_bytes": 350,
+      "sha256": "3ff0eb8ffe1c709522c84a1989d838fb1d1cbb3a90f322ac864b82e20f9bf5d7"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/config/v6-defaults.json",
+      "size_bytes": 11962,
+      "sha256": "7df617d36cab4cf41b1b751bb168fec563855914dabd51bbce45c508fcf4ed98"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/ADR-001-tech-stack.md",
+      "size_bytes": 7623,
+      "sha256": "0ea5bca9cf4d9c0aef9e5cd874edf69b2388707bd5d82e57f166ee960d6a2152"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/ADR-002-auto-rag-stack.md",
+      "size_bytes": 3513,
+      "sha256": "7031c3f1e5af7d22ee72bc1a75bc2316d647502db29a6f39e8b00780c62182e3"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/ADR-003-reuse-and-licences.md",
+      "size_bytes": 4938,
+      "sha256": "460435c3bf6a0a50fe98cbe838fa7a75175b46e945560bab46046df2fcce205c"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/ADR-004-v6-connector-boundary-and-deployment.md",
+      "size_bytes": 5393,
+      "sha256": "3c33ccefc473e7897e4c63cee27f303d152ad20673a1cd79f0463f2818aedb8d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/ARCHITECTURE.md",
+      "size_bytes": 14493,
+      "sha256": "d4e69be5c3bbd5c8af9d6245b987ee37e668c376a225176473929f4f8b772ec0"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/01_Executive_Architecture_Assessment.md",
+      "size_bytes": 10187,
+      "sha256": "877f44eeedd0b98dbce507b8f233e76708504cd7082abfde42f961dea4054991"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/02_PRD_Gap_Analysis.md",
+      "size_bytes": 12830,
+      "sha256": "9d44725b2064a51ed98cbfc0fc952105b5f3c9c56f94e503de8787dbc45e73d4"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/03_Architecture_Review.md",
+      "size_bytes": 11411,
+      "sha256": "80c51424316ddc80ddbdf827597a6a8be407b011b0d9ff10083cca264b82d231"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/04_RAG_Technical_Assessment.md",
+      "size_bytes": 13465,
+      "sha256": "53b2ad1c2dd0009fd9cfeb7f70df0cfdf0433c5dc3593a986de7249b7e448ae4"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/05_Risk_Register.md",
+      "size_bytes": 8175,
+      "sha256": "082a29b5c7fd8273e04cc5b61f886f117f8638e0b7f1f3851abb21af25af379d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/06_Revised_Development_Roadmap.md",
+      "size_bytes": 7831,
+      "sha256": "d52e9810ac4172430278368e06baa2fb9871df3f263cb7c245c3f56751e3bb4b"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/07_Final_Verdict.md",
+      "size_bytes": 5695,
+      "sha256": "6b4264a120d3eb33f5f0325d1efd68619088c9ed9a95dbb0174cb49732a1ea5a"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/08_Gatekeeper_Review_v5.md",
+      "size_bytes": 41274,
+      "sha256": "46d6f9c5405b049d82e0d7cdd016cbde2631b1b40cbbb05f0abd1a356b9cc113"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/09_Condition_Closeout_v5_1.md",
+      "size_bytes": 15743,
+      "sha256": "aaf838bf23cb85a1af2e669c63cc98782ab421313f2a525ce46f385b9b2f98b0"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v6_sonnet/01_Executive_Architecture_Assessment.md",
+      "size_bytes": 7296,
+      "sha256": "1aa78aeeb50f794b551dcaefc690ac276d90cceb9c424f0328260f1189a1f622"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v6_sonnet/02_PRD_Gap_Analysis.md",
+      "size_bytes": 13867,
+      "sha256": "e8ecedb57d109a3bc5dd1b5c384a6b9d489391d611098b90b73fe925a5bc62cb"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v6_sonnet/03_Architecture_Review.md",
+      "size_bytes": 10781,
+      "sha256": "c1ad99ab0b1251f5fca1f3261821334b1cd1e6eb39b3211401827bad379a3d60"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v6_sonnet/04_RAG_Technical_Assessment.md",
+      "size_bytes": 14284,
+      "sha256": "97b3b666b5c78618c47abe71ef9b6a1529a323e2eb7f15d5d8afa48a477c908f"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v6_sonnet/05_Risk_Register.md",
+      "size_bytes": 15449,
+      "sha256": "bfe7bad31d6ccc8ccb390f96cd888116c7a8d0eb092f19caebd89f128e43ba43"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v6_sonnet/06_Revised_Development_Roadmap.md",
+      "size_bytes": 6307,
+      "sha256": "32941886bd2f24230a7f3e6a6a9591620bacbf0118eebd1a283b6c41f9309a9a"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v6_sonnet/07_Final_Verdict.md",
+      "size_bytes": 7504,
+      "sha256": "5fec6cecac7df41cfac863ea846891c005e65d8a6c9b88d4161ccc40e6b4ac72"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v7/STAMP_AUDIT.md",
+      "size_bytes": 28710,
+      "sha256": "02238fc18d5094c137337d9a41b52a6cbcaa4a2c529462fc145b67c323fd537d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/audit/v7/STAMP_REAUDIT.md",
+      "size_bytes": 11401,
+      "sha256": "8a2b42859094066d314e4b3c3684bfc6f1d1c7976c5330aa896603ecd5892b46"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/AUTO_RAG_ARCHITECTURE_v5.md",
+      "size_bytes": 41293,
+      "sha256": "b0dd3fbaf647c644f63c05e1a48c7a235e3a9e2d7a878627bede564ff800f0a0"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/backlog.md",
+      "size_bytes": 13736,
+      "sha256": "8ed3d6bfaeaf133ba27b7b7c406eb64e0a6ea524349ae7a3b527401b2e00fcbf"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/COMPANY_PROFILE_SPEC.md",
+      "size_bytes": 9502,
+      "sha256": "fefc07d9cb4d0d342c2187b6c715dd1c68e422c9b59468a176df660181cd930a"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/design/CX_Knowledge_Assistant_Mockup.html",
+      "size_bytes": 56386,
+      "sha256": "c694b868f9e87d188c81d94b258b1bc544538a88d72e6c7454f6848df63aa082"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/DIAGNOSTIC_VALIDATION.md",
+      "size_bytes": 12006,
+      "sha256": "7087915beeaf6639b44b2e613b9d2ffed464aac81c2a60fdb2b4832155762f7f"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/diagrams/app_layout.png",
+      "size_bytes": 105687,
+      "sha256": "d4cbe05fdbf91b842b96df8cef6b05d5d8ea58921c8b73fa28e42e3a273b6301"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/diagrams/architecture.png",
+      "size_bytes": 100819,
+      "sha256": "1c5a101a9a09d199bd4bda83b7dde60b11ef6fde77cf1d8f0852837e3f8b9475"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/diagrams/auto_rag_v5.mmd",
+      "size_bytes": 1221,
+      "sha256": "a108061ed47f53d3a1fb395a44e0db02c87b95e361e6df9eb65e138ab3447ac9"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/diagrams/auto_rag_v5.png",
+      "size_bytes": 55173,
+      "sha256": "dfb605da93f5e21f1e54b11317ec4e640fc680de83659b12ef4cccdf0a75307b"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/diagrams/engine_internals.png",
+      "size_bytes": 106767,
+      "sha256": "8acc79afe4451f87432c51887eba6db25d7df6e90737d68b81efabef7b547ef9"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/diagrams/generic_core.png",
+      "size_bytes": 98541,
+      "sha256": "d9684435041bcadf21adcc966b589a1e2c72bbaf2698dda5560540cb87fa4cec"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/DOMAIN_PACK_CONTRACT.md",
+      "size_bytes": 10357,
+      "sha256": "f7ce409a60b42d15f38f30c5599a7ca7849fb2741a402487c6910383091a6bb9"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/EVALUATION.md",
+      "size_bytes": 8589,
+      "sha256": "1cefb42c8c2579ce5377199e0a0f25f3f0469c2ec2f2c6c6842efccf749a6f5e"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/FINAL_REVIEW_v3.1.1.md",
+      "size_bytes": 9151,
+      "sha256": "5559f49f52b5e0c79c6e9261e4ea6a2c13fb8bf039b2a7d7c84aab0702460fd3"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/ideas.md",
+      "size_bytes": 211,
+      "sha256": "1870e3342966e31c86b8a7755bd7ee27a3afd53e649c136d61ec1014e017b320"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/KEY_AGENT_BRIEF.md",
+      "size_bytes": 5252,
+      "sha256": "f542e43e3ed6766d26e6529b8dfb37fa3fa980e793abca135f461c0e1283cd7d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/KNOWLEDGE_LAYER_SPEC.md",
+      "size_bytes": 23822,
+      "sha256": "df0d60a48ee55858341532620e88c9161aa40f6513630ddc247518477788f4ce"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/OPEN_ITEMS.md",
+      "size_bytes": 15856,
+      "sha256": "d25e0b9f3738e5fb564d9fb5d5acd2a6da0428a66fd978f3853f145e02ee1c5a"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/OWNER_DECISIONS.md",
+      "size_bytes": 16642,
+      "sha256": "2a2758002280a0edc7e0dc2c29c14dd0d58d4a7a577fd15d86b2fa38964f6c39"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/PHASE_0_EXECUTION_PLAN.md",
+      "size_bytes": 12070,
+      "sha256": "b1ca7424eabdd8b4d690da450bab5377a3b4e5c60a12f8780bcb815e1941337b"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/PLAN_B_SPIKE_SPEC.md",
+      "size_bytes": 7478,
+      "sha256": "a8468e5c0ff890f54fe357fa486c468c0995f97944d79c89dad64e347c02713f"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/PLUGIN_SECURITY_MODEL.md",
+      "size_bytes": 7284,
+      "sha256": "9ab258e41da2e7c343c4cbb6f7861097ef95ca405c32dc1dcbaf9b6ffeedb90e"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/PRD.md",
+      "size_bytes": 78757,
+      "sha256": "b0447f3c52c01be6794f23f1f689213442c439fd91d3fcf84e17ce1a01db9494"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/research/OPEN_SOURCE_LANDSCAPE.md",
+      "size_bytes": 46142,
+      "sha256": "228a6339b1720ee544a6ed1086a948dec390e5a15d662ff289272fef9d3ed6bf"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/research/PROVEN_KNOWLEDGE_LAYER_PATTERNS.md",
+      "size_bytes": 36860,
+      "sha256": "0e28d6a49ddbd0ba157ec687381b5e9c17d77d5f78e6789fd7b44b61273cd4f8"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/research/RESEARCH_KNOWLEDGE_BASE.md",
+      "size_bytes": 66454,
+      "sha256": "e189a7bac68c07177861249ab17ec9b11a31e517d39d520e9980693f58ef4ff1"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/REVIEW-v3.md",
+      "size_bytes": 11564,
+      "sha256": "4587e8bfaaa15e37cc6005a1c34effd38e8aa6fec9c29c5fd7be3cd4e3e79f7e"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/reviews/AUTO_RAG_v4_Independent_Review.md",
+      "size_bytes": 34329,
+      "sha256": "4c56f3a0034d52cdb9128b921a74b128296d572e31d43105daaa0d7f7945c46d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/SEMANTIC_QUERY_PLANNER.md",
+      "size_bytes": 13934,
+      "sha256": "966170c1532e88363f69d32c49d1c94223193e033be848c5d7494451fe352af1"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/SPIKE_v5_AUTO_BUILD.md",
+      "size_bytes": 26025,
+      "sha256": "301472402888200535e2e8d0e89162da90fecb5a965609de981afeaf9c013c0c"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/THREAT_MODEL.md",
+      "size_bytes": 9563,
+      "sha256": "3a7c8c31f687d1e1162cf5edb13a0e6664755f1f861d6ab8b7632e738ec2c73d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/uat-results.md",
+      "size_bytes": 119,
+      "sha256": "f25ba3db7f4be234b7029de3bd0d52ea1f1fa5e29cfd603729106605eda30d2f"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_ARCHITECTURE_AND_RESEARCH.md",
+      "size_bytes": 15724,
+      "sha256": "2593bdbac3737d8a8d63160266124d0552e7f7f8a7532f59076e28322c7bc6d0"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_CONTRADICTION_AND_GAP_REGISTER.md",
+      "size_bytes": 4814,
+      "sha256": "acd59328deb189127b9294d9a1b377340aaa1052457b91f888fef415e3fa57db"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_INDEPENDENT_REVIEW.md",
+      "size_bytes": 1171,
+      "sha256": "dec491d0f8301ac95b8afabe52d14b3cdd6ff5c8810bd9b3b35413c5fab0dbb3"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_INDUSTRY_EXTENSION_EXAMPLES.md",
+      "size_bytes": 4544,
+      "sha256": "47bfcfbf12014d14d76a9088c1ed855cf8c7a74e9f630dda1d6f4f29f614ec11"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_PROOF_RESULTS.md",
+      "size_bytes": 5295,
+      "sha256": "945f7861e42d3cb3680e1f047ade70472f97187959feafb074fac8bef777191c"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_REQUIREMENTS_TRACEABILITY.md",
+      "size_bytes": 11785,
+      "sha256": "a2c84a350437eff51f277af25d798f9f1b2935e61d0ebcc4c736106602bfdf4e"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_RESEARCH_REGISTER.md",
+      "size_bytes": 18720,
+      "sha256": "2172ccd37a303f2f072094610f3bca6df2b933e73d496937ec1f07ea638f955c"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_ROADMAP_AND_OPEN_GAPS.md",
+      "size_bytes": 5042,
+      "sha256": "4ba1ab61bb85f20aadbd2b046510bb069c46f47b88882f2c79b5a1191c47bf9e"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/V6_SKILL_INVOCATION_MATRIX.md",
+      "size_bytes": 3792,
+      "sha256": "836e376d9d10d0af02084003a744bf4c073cd2af51136510d29e5cc2c133252f"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/docs/worklog.md",
+      "size_bytes": 195,
+      "sha256": "9591deb7275b1a6b8fa9f6f94949d97eb36038e2ff9c1d489299380aa76d8a7a"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/domain/packs/contact_center_wfm/CX_WFM_RESEARCH_NOTES.md",
+      "size_bytes": 24962,
+      "sha256": "2e03b875f0628ce0b9fe9eaff43091e6c8297bbe3f3c1fa87858d9b767994f98"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/domain/packs/contact_center_wfm/definitions.yaml",
+      "size_bytes": 246440,
+      "sha256": "05a7bd80dbb75d87f00777b5c437c89625839391cf3ccfd595d2cfbb56b76a91"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/domain/packs/contact_center_wfm/manifest.yaml",
+      "size_bytes": 2032,
+      "sha256": "7eea265441ce7f4e70345d682ee133324ebd9a4952ff5c57cd2ad9c45b9b7048"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/domain/packs/contact_center_wfm/plugins/SPEC.md",
+      "size_bytes": 3882,
+      "sha256": "7c6abf58ccb80594edc1c58b2a95732289a30d1532e48787811ec41e6fcecbdf"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/domain/packs/contact_center_wfm/tools/check_erlang.py",
+      "size_bytes": 3989,
+      "sha256": "1a1b9f61dc1f0073ae261617c1b4635425142c788ca31b0ea4cb1b09d4fcd13b"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/domain/packs/contact_center_wfm/tools/validate_pack.py",
+      "size_bytes": 8276,
+      "sha256": "8e661a5c47e949d2e710bc5d420fb28aa8d74fc5e5c34d18bd1198d1ef13f147"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/domain/packs/contract_test_minimal/definitions.yaml",
+      "size_bytes": 1477,
+      "sha256": "e75821a047ef4900d93614608ef6bd92056789031a4ef3507bf06eb300836d38"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/domain/packs/contract_test_minimal/manifest.yaml",
+      "size_bytes": 609,
+      "sha256": "62febe151af05ae4807104226d3e038cd0433313d887e996e7ee4caba4ecb78b"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/HANDOFF_PROMPT.md",
+      "size_bytes": 3978,
+      "sha256": "f01b0a2275fdde24764570e22dc41cd29e693a42c8b20203b955182038739a43"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/database/CC_POC_create_and_load.sql",
+      "size_bytes": 2305770,
+      "sha256": "d9caa124a7594868c925b6417240f7fdca45e8c9469f3ae44327636aa3a5c832"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/database/cc_poc_reference.sqlite",
+      "size_bytes": 1757184,
+      "sha256": "3874797278d24a9d88cd03f0b4380e11425d7f0e9e8e5663e7f2c29db14d94dd"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/database/CC_POC_VARIANT_create_and_load.sql",
+      "size_bytes": 2300786,
+      "sha256": "ab080da2579e41d63b79f7919a9fc2a2a9a7445eeaac8960a860e2fbd3fdc2e0"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/database/cc_poc_variant_reference.sqlite",
+      "size_bytes": 1757184,
+      "sha256": "49d13a906255b8df3b56356f42ff7a38d3c6069fd6ba1ec94c565d6bba848d66"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/database/planted_problems.md",
+      "size_bytes": 2320,
+      "sha256": "1f449e45acbda96b88f2c7435c87694075e8e754eda80141e5d2e92f0f07e0c7"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/database/poc_data_map.yaml",
+      "size_bytes": 5217,
+      "sha256": "9eeb4ec37402190e1aaa85c6ce57faa375fe3e50ae8e78389efa3099aa0c06c9"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/database/variant_name_map.yaml",
+      "size_bytes": 2853,
+      "sha256": "a08268b137f39c90e0b14dfb8d72df71b0f19201b594aa908d7fcd1df2653a88"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/feasibility/auto_discovery_probe.py",
+      "size_bytes": 7653,
+      "sha256": "1efd4e463e234902e81794020b878aa14b985b6349bf361cd5ff45118d77dd21"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/feasibility/probe_output.txt",
+      "size_bytes": 3063,
+      "sha256": "d82fc7b6ac4d8e6fce5a01cc094fac721708a2380d02145f3a9ba952e5f3f20b"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/feasibility/README.md",
+      "size_bytes": 4170,
+      "sha256": "f6bdd11b7130a9907d9e8afc2f591a6499ad351839dbca20aa8a0105f7653af9"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/generator/build_golden.py",
+      "size_bytes": 19279,
+      "sha256": "1b3ed0dda9358d0cfd5e64ee371166458f0b6a7205ed59fddc0aad318d66fd6d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/generator/generate_poc_data.py",
+      "size_bytes": 30303,
+      "sha256": "baf99cd1bac960b3790232b42de4c3e2c217d73a700133282dd3a41dffa63e0e"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/generator/make_retail_minimal.py",
+      "size_bytes": 6897,
+      "sha256": "a8681c727367dd8de4f8b8d4d8f3ae269c97cec1e4c67ce01cb69345a996d04d"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/generator/make_variant.py",
+      "size_bytes": 7591,
+      "sha256": "7386778d99d51ac4e6849b6741c7674a5d5962814fc76de626374cddc5d444d7"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/golden/golden_questions.csv",
+      "size_bytes": 8590,
+      "sha256": "a901f0695ab55e4b69b31d5125c52c2df21e917d554015673a0f5cba7bbf57dc"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/golden/golden_questions.md",
+      "size_bytes": 7356,
+      "sha256": "c332a132627bd81ac10ec2424f18eb9764509b9d130b9fdd3ee6c1603007cee0"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/golden/reference_sql.sql",
+      "size_bytes": 8519,
+      "sha256": "eea089bec1cb4d4f7abc5f8a770444f01adc0dffc38ab113ba61985b79b08179"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/golden/reference_sql_variant.sql",
+      "size_bytes": 7681,
+      "sha256": "ddbaca1dfae32952d9e44cf618f039f3498ade8e546029b85ec4d151747ebf82"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/mock_website/mock_intranet.py",
+      "size_bytes": 8596,
+      "sha256": "4ce4686692c81fb64f5183f73fe9ede71f9c1ddb39b347441b3d0f2babeb0eee"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/retail_minimal/data_map.yaml",
+      "size_bytes": 954,
+      "sha256": "1916a8c0fa66f6779b61d5399a2213c33a9a1e3263c3962b260d210de04fe9d8"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/retail_minimal/golden_questions.csv",
+      "size_bytes": 1471,
+      "sha256": "308ef6763a38afc4928099766f031d2263c66796fd6882fbdda1fd396ca9198a"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/retail_minimal/RETAIL_MIN_create_and_load.sql",
+      "size_bytes": 3180,
+      "sha256": "0dd0b03a4908c55414b3ddce7ff11db840a47fb3476e42b23ada68050fd952a8"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/retail_minimal/retail_minimal.sqlite",
+      "size_bytes": 16384,
+      "sha256": "50775beefe7ec96a2ee376f6de58a1eed3d11048e43a78735ff1d9094e83970e"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/check_bundle_integrity.py",
+      "size_bytes": 5413,
+      "sha256": "5f1011dcbcbe413938aaf9746dba027e11bbb94843e55858c4d4a3f3aba81a44"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/validate_fixtures.py",
+      "size_bytes": 11898,
+      "sha256": "767987a0df762bb74243960229e9351fd3a5138e40c716ded969fa17ba2c8cb0"
+    },
+    {
+      "path": "CX_Knowledge_Assistant_Build_Kit/README.md",
+      "size_bytes": 15260,
+      "sha256": "0fd53d3a8974dfc65ff08274f92ba47acfee103fc96d297f566a382c91a6225b"
+    },
+    {
+      "path": "README.md",
+      "size_bytes": 2218,
+      "sha256": "b465a8750fcadeb707837b2530d0b1018838a4f1e0616406d616d43d86c8a633"
+    }
+  ],
+  "count": 143,
+  "notes": [
+    "Original archive retained; .git omitted.",
+    "No product engine/runtime included.",
+    "Includes separate versioned business_formula_library package.",
+    "All listed paths are relative to this manifest."
+  ]
+}

@@ -1,0 +1,8 @@
+# ADR-006: v6.2 build-time roles and evidence gates
+
+- **Status:** Accepted as the owner-directed build-time process baseline; does not authorize a product feature or waive existing owner gates.
+- **Date:** 2026-12-14
+- **Context:** Q27 sets evidence-controlled G0–G10 with no fixed dates. Q28 requires a simulated digital company/client build organization, independent review before work, one worker, then separate verification and decision roles. v6.1 had an unsafe-by-tooling read-only auditor profile and no scoped review-record checker.
+- **Decision:** Use the main Opus context as PM/orchestrator; use 2–4 distinct reviewer contexts with unanimous hash-bound technical/reuse and value signoff, plus security/offline review as risk requires; authorize one worker only; then use an independent validator, read-only auditor, challenger, labeled client proxy, area manager and PM-last recommendation. Add role profiles, manual-only `autorag-team` skill, G0–G10 gate map and offline structural review checker. Keep agent teams disabled unless owner deliberately enables them. Do not perform production access, publishing, source writes, installs or global setting changes under this workflow.
+- **Consequences:** Roles and example reviews are organizational instructions, not app runtime capabilities or proof of independent reasoning. The checker verifies fields/order/hashes only. No real user/customer acceptance is inferred from simulation. If distinct reviewer contexts cannot be obtained, mark review not run and do not authorize implementation.
+- **Evidence:** `OWNER_DECISIONS.md` Q27–Q28; `V6_2_REVIEW_PROTOCOL.md`; `V6_2_GATES_G0_G10.md`; `V6_2_ROLE_CATALOG.md`; `tools/check_review_record.py` and its negative tests.

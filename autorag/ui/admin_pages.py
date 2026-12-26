@@ -19,7 +19,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from autorag.engine import value_store
+from autorag.engine.ai_path import admin_choice
+from autorag.engine import app_sources, value_store
 from autorag.engine.auth_session import AuthError
 from autorag.ui import columns_view, links_view
 from autorag.ui.csv_import import preview_users_csv
@@ -123,18 +124,54 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
     new_role = form(ctx, request, "/admin/roles/create", field(ctx, "role", "UI-ROLE"), "UI-ADMIN-CREATE-ROLE")
     resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
     allowed = {(role, res) for role, res, effect in rules if effect == "allow"}
+    source_id, tables = _source_tables(ctx, resources)
     rights = []
     for index, role in enumerate(roles):
-        boxes = "".join('<p><input id="box-{0}-{1}" type="checkbox" name="{2}"{3}><label for="box-{0}-{1}">{4}</label></p>'.format(
-            index, number, _escape(_BOX + path), " checked" if (role, path) in allowed else "", _escape(label))
-            for number, (path, label) in enumerate(resources))
-        rights.append("<fieldset><legend>{}</legend>{}</fieldset>".format(
-            _escape(role), form(ctx, request, "/admin/rights", _hidden("role", role) + boxes, "UI-SAVE")))
-    no_data = "" if resources else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA"))
-    return ("<h1>{}</h1>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}{}").format(
-        _t(ctx, "UI-ADMIN-USERS"), table, _t(ctx, "UI-ADMIN-CREATE-USER"), create, _t(ctx, "UI-ADMIN-RESET"), reset,
-        _t(ctx, "UI-ADMIN-BLOCK"), block, _t(ctx, "UI-ADMIN-IMPORT"), csv_form, _t(ctx, "UI-ADMIN-CREATE-ROLE"), new_role,
-        _t(ctx, "UI-ADMIN-RIGHTS"), no_data, "".join(rights))
+        whole = (role, source_id) in allowed  # an older right on the whole source: every table is ticked; saving keeps the tables only
+        boxes = "".join(
+            '<p><label class="check" for="box-{0}-{1}"><input id="box-{0}-{1}" type="checkbox" name="{2}"{3}>{4}</label></p>'.format(
+                index, number, _escape(_BOX + path), " checked" if whole or (role, path) in allowed else "", _escape(label))
+            for number, (path, label) in enumerate(tables))
+        each = "".join('<button class="secondary" name="grant_table" value="{}">{}</button>'.format(
+            _escape(path), _escape(_text(ctx.config, "UI-ADMIN-ALLOW-TABLE", table=label))) for path, label in tables)
+        everything = '<p><button name="all_source" value="{}">{}</button></p>'.format(
+            _escape(source_id), _t(ctx, "UI-ADMIN-ALL-SOURCE")) if tables else ""
+        folded = '<details><summary>{}</summary><div class="button-row">{}</div></details>'.format(
+            _t(ctx, "UI-ADMIN-ONE-TABLE"), each) if tables else ""
+        hidden = _hidden("csrf_token", request.cookies.get("csrf", "")) + _hidden("role", role)
+        # Save is first (the one a press of Enter takes) and the only one marked submit: the test tools press that one
+        seen = sum(1 for path, _label in tables if whole or (role, path) in allowed)
+        rights.append('<details class="role"><summary>{}</summary><form method="post" action="/admin/rights">{}{}<p>'
+                      '<button type="submit">{}</button></p>{}{}</form></details>'.format(
+                          _t(ctx, "UI-ADMIN-ROLE-SUMMARY", role=role, seen=seen, total=len(tables)), hidden, boxes,
+                          _t(ctx, "UI-SAVE"), everything, folded))
+    no_data = "" if tables else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA"))
+    rights_note = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-RIGHTS-HIDDEN")) + _new_tables(ctx, source_id, tables, rules) if tables else ""
+    head = "<h1>{}</h1>{}<h2>{}</h2>{}{}{}".format(_t(ctx, "UI-ADMIN-USERS"), table, _t(ctx, "UI-ADMIN-RIGHTS"),
+                                                   rights_note, no_data, "".join(rights))
+    return head + "<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}".format(
+        _t(ctx, "UI-ADMIN-CREATE-USER"), create, _t(ctx, "UI-ADMIN-RESET"), reset, _t(ctx, "UI-ADMIN-BLOCK"), block,
+        _t(ctx, "UI-ADMIN-IMPORT"), csv_form, _t(ctx, "UI-ADMIN-CREATE-ROLE"), new_role)
+
+
+def _source_tables(ctx: AdminContext, resources: list[tuple[str, str]]) -> tuple[str, list[tuple[str, str]]]:
+    """The connected source and its tables as (ACL path, label): never the source itself, a right on it would include every table
+    that a later update adds."""
+    source_id = str(getattr(ctx.knowledge, "source_id", "")) if ctx.knowledge is not None else ""
+    return source_id, [(path, label) for path, label in resources if path.startswith(source_id + "/")]
+
+
+def _new_tables(ctx: AdminContext, source_id: str, tables: list[tuple[str, str]], rules: list[tuple[str, str, str]]) -> str:
+    """Tables that were not there when rights were last saved and that no role may see."""
+    seen = ctx.auth.tables_seen(source_id)
+    if seen is None:
+        return ""
+    ruled = {path for _role, path, effect in rules if effect == "allow"}
+    new = [label for path, label in tables if path not in seen and path not in ruled and source_id not in ruled]
+    if not new:
+        return ""
+    key = "UI-ADMIN-NEW-TABLE" if len(new) == 1 else "UI-ADMIN-NEW-TABLES"
+    return '<p class="notice">{}</p>'.format(_escape(_text(ctx.config, key, count=len(new), names=", ".join(new))))
 
 
 def rights_notice(ctx: AdminContext) -> str:
@@ -148,38 +185,79 @@ def rights_notice(ctx: AdminContext) -> str:
 
 
 def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
-    """The Columns part: the notice of the last save, the rights sentence, then one choice per column."""
+    """The Columns part: the rights sentence, then one fold per table with one choice per column."""
     data = ctx.knowledge.columns(principal)
     service = ctx.config
     params = request.query_params
-    saved = ""
+    notice = '<p class="notice">{}</p>'.format(_t(ctx, "UI-PACK-NOT-FITTING")) if data["pack_dropped"] else ""
+    time_types, group_types = _types(ctx)
+    return notice + rights_notice(ctx) + columns_view.columns_section(
+        data, lambda key, **values: _text(service, key, **values), _hidden("csrf_token", request.cookies.get("csrf", "")),
+        time_types=time_types, group_types=group_types,
+        search_from=int(service.engine_setting("generated_measures", "search_from")), search=params.get("q", ""),
+        saved=params.get("saved", ""))
+
+
+def _all_box(ctx: AdminContext, request: Request) -> str:
+    """The top of the page: what is recommended in one sentence, one button for it, and every item of it by name (folded)."""
+    if not ctx.knowledge.resources():
+        return ""
+    offered = ctx.knowledge.recommendation()
+    say = lambda key, **values: _escape(_text(ctx.config, key, **values))  # noqa: E731
+    counts = {name: len(offered[name]) for name in ("columns", "links", "ways")}
+    total = sum(counts.values())
+    if not total:
+        return '<div class="card"><h2>{}</h2><p>{}</p></div>'.format(say("UI-RECOMMEND-HEADING"), say("UI-RECOMMEND-NONE"))
+    tables: dict[str, list[str]] = {}
+    for table, name, choice, column_type in offered["columns"]:
+        kind = columns_view.value_kind(column_type, *_types(ctx))
+        tables.setdefault(table, []).append("{}: {}".format(
+            _escape(name), say(columns_view.choice_key(choice, kind))))
+    named = "".join("<h3>{}</h3><ul>{}</ul>".format(
+        _escape(links_view.words(table)), "".join("<li>{}</li>".format(line) for line in lines))
+        for table, lines in tables.items())
+    if offered["links"]:
+        named += "<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-HEADING"), "".join(
+            "<li>{}</li>".format(links_view.line(row, say, lambda key, **values: _text(ctx.config, key, **values)))
+            for row in offered["links"]))
+    if offered["ways"]:
+        named += "<ul>{}</ul>".format("".join("<li>{}</li>".format(say(
+            "UI-RECOMMEND-WAY", start=links_view.words(start), goal=links_view.words(goal))) for start, goal in offered["ways"]))
+    generation = str(ctx.knowledge.store.active_generation())
+    return ('<div class="card"><h2>{}</h2><p>{}</p>{}<details><summary>{}</summary>{}</details></div>').format(
+        say("UI-RECOMMEND-HEADING"), say("UI-RECOMMEND-SENTENCE", total=total, **counts),
+        form(ctx, request, "/admin/data/recommended", _hidden("generation", generation), "UI-COLUMNS-ALL"),
+        say("UI-RECOMMEND-SEE", total=total), named)
+
+
+def _types(ctx: AdminContext) -> tuple[frozenset[str], frozenset[str]]:
+    """(time types, group types) of the answer model settings."""
+    return tuple(frozenset(str(x).lower() for x in ctx.config.engine_setting("answer_model", key))
+                 for key in ("time_types", "dimension_types"))
+
+
+def _saved_notice(ctx: AdminContext, request: Request, principal: str) -> str:
+    """What the last click saved, said at the top of the page."""
+    params = request.query_params
     if params.get("all", "").isdigit():
-        saved = _t(ctx, "UI-COLUMNS-SAVED-ALL", count=params["all"])
-    for _table, entries in data["tables"]:  # only a subject the page lists is ever said back
+        return '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-COLUMNS-SAVED-ALL", count=params["all"]))
+    if params.get("link") == "1":
+        return '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-LINKS-SAVED"))
+    for _table, entries in ctx.knowledge.columns(principal)["tables"]:  # only a subject the page lists is ever said back
         for entry in entries:
             proposal = entry["proposal"]
             if params.get("saved") == proposal.subject and entry["choice"]:
-                types = frozenset(str(x).lower() for x in service.engine_setting("answer_model", "time_types"))
-                groups = frozenset(str(x).lower() for x in service.engine_setting("answer_model", "dimension_types"))
-                kind = columns_view.value_kind(entry["type"], types, groups)
-                saved = _t(ctx, "UI-COLUMNS-SAVED", name=proposal.name,
-                           choice=_text(service, columns_view.choice_key(entry["choice"], kind, proposal.kind)))
-    notice = '<p class="notice" role="status">{}</p>'.format(saved) if saved else ""
-    if data["pack_dropped"]:
-        notice += '<p class="notice">{}</p>'.format(_t(ctx, "UI-PACK-NOT-FITTING"))
-    return notice + rights_notice(ctx) + columns_view.columns_section(
-        data, lambda key, **values: _text(service, key, **values), _hidden("csrf_token", request.cookies.get("csrf", "")),
-        time_types=frozenset(str(x).lower() for x in service.engine_setting("answer_model", "time_types")),
-        group_types=frozenset(str(x).lower() for x in service.engine_setting("answer_model", "dimension_types")),
-        search_from=int(service.engine_setting("generated_measures", "search_from")), search=params.get("q", ""))
+                kind = columns_view.value_kind(entry["type"], *_types(ctx))
+                return '<p class="notice" role="status">{}</p>'.format(_t(
+                    ctx, "UI-COLUMNS-SAVED", name=proposal.name,
+                    choice=_text(ctx.config, columns_view.choice_key(entry["choice"], kind, proposal.kind))))
+    return ""
 
 
 def _links_body(ctx: AdminContext, request: Request) -> str:
-    notice = ""
-    if request.query_params.get("link") == "1":
-        notice = '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-LINKS-SAVED"))
-    return notice + links_view.links_section(ctx.knowledge.links(), lambda key, **values: _text(ctx.config, key, **values),
-                                             _hidden("csrf_token", request.cookies.get("csrf", "")))
+    return links_view.links_section(ctx.knowledge.links(), lambda key, **values: _text(ctx.config, key, **values),
+                                    _hidden("csrf_token", request.cookies.get("csrf", "")),
+                                    int(_ui_setting(ctx.config, "web", "confirm_open_items")))
 
 
 def _doubtful(ctx: AdminContext, request: Request, review: dict[str, Any]) -> str:
@@ -188,6 +266,18 @@ def _doubtful(ctx: AdminContext, request: Request, review: dict[str, Any]) -> st
         _t(ctx, "UI-PACK-DOUBTFUL", field=name, place=place),
         form(ctx, request, "/admin/data/binding", _hidden("fingerprint", review["fingerprint"]) + _hidden("field", name),
              "UI-PACK-ACCEPT")) for name, place in review["doubtful"])
+
+
+def _complete_box(ctx: AdminContext, request: Request) -> str:
+    """The place the note "It is not confirmed that the data is complete" leads to."""
+    state = ctx.knowledge.completeness()
+    if not state:
+        return ""
+    done_ = state == "complete"
+    return '<h2 id="complete">{}</h2><p>{}</p>{}'.format(
+        _t(ctx, "UI-COMPLETE-HEADING"), _t(ctx, "UI-COMPLETE-YES-SAID" if done_ else "UI-COMPLETE-ASK"),
+        form(ctx, request, "/admin/data/complete", _hidden("complete", "" if done_ else "yes"),
+             "UI-COMPLETE-TAKE-BACK" if done_ else "UI-COMPLETE-YES"))
 
 
 def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
@@ -199,19 +289,25 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     undecided = "".join("<li>{}</li>".format(_escape(path) if path else _t(ctx, "UI-ADMIN-PROTECTED-COLUMN", number=number))
                         for number, path in enumerate(review["undecided"], 1))
     if undecided:  # not part of the button: these stay hidden from users and from the AI
-        undecided = "<h2>{}</h2><p>{}</p><ul>{}</ul>".format(_t(ctx, "UI-ADMIN-DECIDE"), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
-    listed = _links_body(ctx, request) + _columns_body(ctx, request, principal)
+        undecided = "<details><summary>{} ({})</summary><p>{}</p><ul>{}</ul></details>".format(
+            _t(ctx, "UI-ADMIN-DECIDE"), len(review["undecided"]), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
+    links = _links_body(ctx, request)
+    asked = "<h3>" in links  # a link or a way waits under its heading: "nothing to confirm" would not be true
+    listed = links + _columns_body(ctx, request, principal) + _complete_box(ctx, request)
+    head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal), _all_box(ctx, request))
     doubtful = _doubtful(ctx, request, review)
     if not (review["open"] and (review["columns"] or review["bindings"])):
-        return "<h1>{}</h1><p>{}</p>{}{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-NOTHING"), undecided, doubtful, listed)
+        nothing = "" if asked else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
+        return "{}{}{}{}{}".format(head, nothing, undecided, doubtful, listed)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
-    columns = "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>".format(
-        _t(ctx, "UI-ADMIN-COLUMN"), _t(ctx, "UI-ADMIN-NOW"), _t(ctx, "UI-ADMIN-PROPOSED"), rows)
+    columns = "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}" \
+        "</tbody></table></details>".format(_t(ctx, "UI-REVIEW-SHOW", count=len(review["columns"])),
+                                            _t(ctx, "UI-ADMIN-COLUMN"), _t(ctx, "UI-ADMIN-NOW"), _t(ctx, "UI-ADMIN-PROPOSED"), rows)
     bindings = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-BINDING", field=field, place=place)) for field, place in review["bindings"])
     button = form(ctx, request, "/admin/data/confirm", _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM")
-    return "<h1>{}</h1><p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}".format(
-        _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
+    return "{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}".format(
+        head, _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
         bindings, button, doubtful, undecided, listed)
 
 
@@ -238,17 +334,52 @@ def _lines(text: str) -> list[tuple[int, list[str]]]:
 def register(app: FastAPI, ctx: AdminContext) -> None:
     """Adds the admin routes to the app made by server.create_app."""
 
+    def setup_home(principal: str) -> str:
+        source_id = ctx.sources.active_id() if ctx.sources is not None else ""
+        configured = bool(source_id)
+        selected = configured and bool(set(ctx.sources.selected_for(source_id)) - {app_sources.NO_TABLES_SELECTED})
+        built = bool(ctx.knowledge is not None and ctx.knowledge.store.active_generation() is not None)
+        review_open = False
+        paths: list[str] = []
+        if ctx.knowledge is not None and built:
+            review = ctx.knowledge.review(principal)  # open only while the page has something to confirm
+            review_open = bool(review.get("open") and (review.get("columns") or review.get("bindings")))
+            paths = [path for path, _label in ctx.knowledge.resources()]
+        rights = bool(paths and ctx.knowledge.may_see_any(principal, paths))
+        model_ready = ctx.model is not None and ctx.model.snapshot().get("state") == "ready"
+        ai_on = bool(admin_choice(ctx.config, "answers_questions"))
+        update_at = str(ctx.update.snapshot().get("daily_time") or "") if built and ctx.update is not None else ""
+        # (name, page, done, one line of help): the owner's order; every step can be opened at any time
+        steps = [
+            ("UI-SETUP-MODEL", "/admin/model", model_ready and ai_on,
+             "UI-SETUP-MODEL-SWITCHED-OFF" if model_ready and not ai_on else "UI-SETUP-MODEL-HELP"),
+            ("UI-SETUP-DATA", "/admin/sources", selected,
+             "UI-SETUP-DATA-TABLES" if configured and not selected else "UI-SETUP-DATA-HELP"),
+            ("UI-SETUP-BUILD", "/admin/sources", built, "UI-SETUP-BUILD-HELP"),
+            ("UI-SETUP-CONFIRM", "/admin/data", built and not review_open, "UI-SETUP-CONFIRM-HELP"),
+            ("UI-SETUP-RIGHTS", "/admin/users", rights, "UI-SETUP-RIGHTS-HELP"),
+            ("UI-SETUP-UPDATE", "/admin/update", bool(update_at), "UI-SETUP-UPDATE-HELP"),
+            ("UI-SETUP-ASK", "/chat", built and rights, "UI-SETUP-ASK-HELP"),
+        ]
+        def mark(key: str, complete: bool) -> str:
+            if key == "UI-SETUP-ASK":  # the chat is never "done": it can be used or not yet
+                return "UI-SETUP-READY" if complete else "UI-SETUP-NOT-READY"
+            return "UI-SETUP-DONE" if complete else "UI-SETUP-TODO"
+
+        cards = "".join('<li class="card"><h2>{} <span class="mark{}">{}</span></h2><p>{}</p>'
+                        '<p><a class="button-link" href="{}">{}</a></p></li>'.format(
+                            _t(ctx, key), " done" if complete else "", _t(ctx, mark(key, complete)),
+                            _t(ctx, note, at=update_at), href, _t(ctx, key)) for key, href, complete, note in steps)
+        understood = '<p><a href="/admin/understood">{}</a></p>'.format(_t(ctx, "UI-UNDERSTOOD-TITLE"))
+        return "<h1>{}</h1><ol>{}</ol>{}".format(_t(ctx, "UI-ADMIN"), cards, understood)
+
     @app.get("/admin")
     async def admin_home(request: Request) -> Response:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
         _principal, token, _ = checked
-        body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li>' \
-               '<li><a href="/admin/sources">{}</a></li><li><a href="/admin/update">{}</a></li>' \
-               '<li><a href="/admin/model">{}</a></li></ul>'.format(
-            _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES-PAGE"),
-            _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-MODEL"))
+        body = await run_in_threadpool(setup_home, _principal)
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")
@@ -353,8 +484,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         role = data.get("role", "")
         if role not in ctx.auth.role_names():
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
-        offered = {path for path, _label in (ctx.knowledge.resources() if ctx.knowledge is not None else [])}
+        resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
+        offered = {path for path, _label in resources}
         wanted = {key[len(_BOX):] for key in data if key.startswith(_BOX)} & offered  # a box outside the knowledge layer: ignored
+        source_id, listed = _source_tables(ctx, resources)
+        tables = {path for path, _label in listed}
+        if (data.get("all_source", "") == source_id and source_id) or source_id in wanted:  # the tables as they are now, one by one
+            wanted = (wanted - {source_id}) | tables
+        if data.get("grant_table", "") in tables:
+            wanted.add(data["grant_table"])
         current = {res for r, res, effect in ctx.auth.policy_snapshot()[2] if r == role and effect == "allow"} & offered
         try:
             if wanted - current:
@@ -363,6 +501,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                 await run_in_threadpool(ctx.auth.revoke_resource, role, sorted(current - wanted))
         except AuthError:
             return refused(ctx, request, token, "UI-ADMIN-CHANGE-REFUSED", 409)
+        await run_in_threadpool(ctx.auth.note_tables_seen, source_id, tables)
         ctx.auth.audit_admin_action(admin, "rights_change", role)
         return done(ctx, token, "/admin/users")
 
@@ -429,10 +568,10 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         subject, choice = data.get("subject", ""), data.get("choice", "")
         outcome = ctx.knowledge.choose(subject, choice, by=admin, name=data.get("name", ""),
                                        words=tuple(data.get("words", "").split(",")), time_column=data.get("time_column", ""))
-        return outcome, "column_" + choice, subject, "/admin/data?saved=" + quote(subject, safe="")
+        return outcome, "column_" + choice, subject, "/admin/data?saved={}#saved".format(quote(subject, safe=""))
 
     def all_recommended(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
-        found = ctx.knowledge.recommended(by=admin)
+        found = ctx.knowledge.accept_all(data.get("generation", ""), by=admin)
         ok = isinstance(found, int)
         return ("saved" if ok else found), "column_recommended", str(ctx.knowledge.source_id), "/admin/data?all={}".format(found)
 
@@ -461,6 +600,20 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post("/admin/data/link")
     async def admin_data_link(request: Request) -> Response:
         return await column_change(request, one_link)
+
+    @app.post("/admin/data/complete")
+    async def admin_data_complete(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        if ctx.knowledge is None:
+            return done(ctx, token, "/admin/data")
+        said = await run_in_threadpool(lambda: ctx.knowledge.set_completeness(data.get("complete") == "yes", by=admin))
+        if said != "saved":
+            return refused(ctx, request, token, said, 409)
+        ctx.auth.audit_admin_action(admin, "data_complete", ctx.knowledge.source_id)
+        return done(ctx, token, "/admin/data#complete")
 
     @app.post("/admin/data/way")
     async def admin_data_way(request: Request) -> Response:

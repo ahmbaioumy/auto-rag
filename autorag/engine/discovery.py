@@ -64,6 +64,13 @@ class BlindSpot(_SnapModel):
     error_type: str | None = None
 
 
+def _between_zero_and_one(low: Any, high: Any) -> bool:
+    try:
+        return 0 <= float(low) and float(high) <= 1
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 class ColumnInfo(_SnapModel):
     name: str
     type_name: str
@@ -80,6 +87,10 @@ class ColumnInfo(_SnapModel):
     not_comparable: bool = False
     # most sample values look like a street address: the column waits for the admin like a personal one
     address_values: bool = Field(default=False, exclude_if=lambda value: not value)
+    # every value of a number column lies between 0 and 1: a rate (the values themselves are not kept in a generation)
+    share_of_one: bool = Field(default=False, exclude_if=lambda value: not value)
+    # why the table and the kind of values say the column is about a person (`person_evidence.judge`); "" = they do not
+    person: str = Field(default="", exclude_if=lambda value: not value)
     fill_rate: float | None = None
     distinct_count: int | None = None
     max_length: int | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -87,9 +98,28 @@ class ColumnInfo(_SnapModel):
     max_value: Any = None
     comment: str | None = None
     declared_type_name: str | None = None
+    # a text column whose EVERY value is a month ("month": 2012-07, "month_number": 201207) or a day written with the day and
+    # month order nobody has said ("day_month": 03/04/2012; recognised, never read as a date)
+    date_form: str = Field(default="", exclude_if=lambda value: not value)
     type_inferred: bool = False
     type_inference_mixed: bool = False
     type_inference_shares: dict[str, float] = Field(default_factory=dict)
+
+    # what the values of a text column are besides text: "code" (identifies), "number_text" (numbers stored as text),
+    # "text" (free text); "" = none of these
+    looks: str = Field(default="", exclude_if=lambda value: not value)
+    # L2c (`person_evidence.judge`): a place, category or status of many persons (groups and filters of totals only), and a
+    # column judged NOT to be about a person, whatever a word of its name says
+    crowd: bool = Field(default=False, exclude_if=lambda value: not value)
+    # facts of a number's range, kept because a stored snapshot holds no smallest or largest value
+    negative: bool = Field(default=False, exclude_if=lambda value: not value)
+    running: bool = Field(default=False, exclude_if=lambda value: not value)  # every row another whole number, one by one
+    cleared: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    @property
+    def about_a_person(self) -> bool:
+        """What the values say, for the one rule `generated_measures.is_personal`."""
+        return bool(self.address_values or self.person)
 
     @field_validator("min_value", "max_value", mode="before")
     @classmethod
@@ -107,6 +137,7 @@ class TableInfo(_SnapModel):
     row_count: int | None = None
     comment: str | None = None
     samples: list[dict[str, Any]] = Field(default_factory=list)
+    persons: bool = Field(default=False, exclude_if=lambda value: not value)  # one row is a person
 
     @field_validator("samples", mode="before")
     @classmethod
@@ -242,6 +273,10 @@ class _Budget:
         if self.used >= self.limit:
             raise _BudgetExhausted
         self.used += 1
+
+
+_TEXT_DAY = "text_day"  # a declared text column counted for the values that are a day
+_TEXT_FORMS = ("month", "month_number", "day_month")  # and for those that are a month or an unclear day (`date_form`)
 
 
 def _norm_ident(name: str) -> str:
@@ -649,9 +684,10 @@ class _Scanner:
                 counted = [(f"blob_{i}", f"typeof({self._q(c.name)}) = 'blob'") for i, c in enumerate(readable)]
             counted += [(f"{family}_{i}", self._type_predicate(c.name, family))
                         for i, c in infer for family in ("integer", "number", "date", "text")]
-            textual = [(i, c) for i, c in enumerate(readable)
-                       if str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
-            counted += [(f"date_{i}", self._type_predicate(c.name, "date")) for i, c in textual]
+            textual = [(i, c) for i, c in enumerate(readable)  # never a column hidden by its name
+                       if not by_name[c.name] and not c.not_comparable and str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
+            counted += [(f"date_{i}", self._type_predicate(c.name, _TEXT_DAY)) for i, c in textual]
+            counted += [(f"{form}_{i}", self._type_predicate(c.name, form)) for i, c in textual for form in _TEXT_FORMS]
             for alias, test in counted:
                 parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
@@ -728,6 +764,10 @@ class _Scanner:
             filled = int(aggregate.get(f"c{i}") or 0)
             if filled >= int(self.cat("type_inference_min_values")) and filled == int(aggregate.get(f"type_date_{i}") or 0):
                 column.declared_type_name, column.type_name, column.type_inferred = column.type_name, "date", True
+                continue
+            if filled >= int(self.cat("type_inference_min_values")):
+                column.date_form = next((form for form in _TEXT_FORMS
+                                         if filled == int(aggregate.get(f"type_{form}_{i}") or 0)), "")
 
     def _needs_type_inference(self, declared: str) -> bool:
         normalized = str(declared or "").split("(", 1)[0].strip().casefold()
@@ -735,6 +775,13 @@ class _Scanner:
 
     def _type_predicate(self, column: str, family: str) -> str:
         name = self._q(column)
+        if family == _TEXT_DAY and self.dialect != "sqlite":  # no "IS NULL": that marks the one value-check query of a table
+            converted = f"TRY_CONVERT(nvarchar(max), {name})"
+            return (f"TRY_CONVERT(date, {name}, 23) >= '0001-01-01' AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
+                    f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
+        if family in _TEXT_FORMS:
+            return self._form_predicate(name, family)
+        family = "date" if family == _TEXT_DAY else family
         if self.dialect == "sqlite":
             if family == "integer":
                 return f"typeof({name}) = 'integer'"
@@ -756,6 +803,23 @@ class _Scanner:
             return (f"TRY_CONVERT(date, {name}, 23) IS NOT NULL AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
                     f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
         return f"TRY_CONVERT(nvarchar(max), {name}) IS NOT NULL"
+
+    def _form_predicate(self, name: str, form: str) -> str:
+        if self.dialect == "sqlite":
+            if form == "month":  # REPLACE builds the first day: the query guard allows no "||"
+                return f"typeof({name}) = 'text' AND {name} LIKE '____-__' AND date(replace('gm-01', 'gm', {name})) IS NOT NULL"
+            if form == "month_number":
+                day = f"replace(replace('yyyy-mm-01', 'yyyy', substr({name}, 1, 4)), 'mm', substr({name}, 5, 2))"
+                return f"typeof({name}) = 'text' AND {name} LIKE '______' AND date({day}) IS NOT NULL"
+            shapes = " OR ".join(f"{name} LIKE '__{mark}__{mark}____'" for mark in ("/", ".", "-"))
+            return f"typeof({name}) = 'text' AND ({shapes}) AND date(replace('gm-01-01', 'gm', substr({name}, 7, 4))) IS NOT NULL"
+        text, two = f"TRY_CONVERT(nvarchar(max), {name})", "[0-9][0-9]"
+        if form == "month":
+            return f"{text} LIKE '{two}{two}-[0-1][0-9]' AND TRY_CONVERT(date, {text} + '-01', 23) >= '0001-01-01'"
+        if form == "month_number":
+            return (f"{text} LIKE '{two}{two}[0-1][0-9]' "
+                    f"AND TRY_CONVERT(date, LEFT({text}, 4) + '-' + RIGHT({text}, 2) + '-01', 23) >= '0001-01-01'")
+        return " OR ".join(f"{text} LIKE '{two}{mark}{two}{mark}{two}{two}'" for mark in ("/", ".", "-"))
 
     def _apply_value_type(self, column: ColumnInfo, aggregate: Mapping[str, Any], index: int) -> None:
         non_null = int(aggregate.get(f"c{index}") or 0)
@@ -990,6 +1054,7 @@ class _Scanner:
                 continue
             # S8-M1: the privacy check only saw a sample, so the lowest/highest value of the whole table is checked again here,
             # once at the source. The snapshot (JSON) and the HTML report both read this masked value.
+            c.share_of_one = _between_zero_and_one(row.get(f"lo{i}"), row.get(f"hi{i}"))
             c.min_value, c.max_value = self._mask_sample(row.get(f"lo{i}")), self._mask_sample(row.get(f"hi{i}"))
 
     def _mask_sample(self, value: Any) -> Any:
@@ -1225,13 +1290,19 @@ class _Scanner:
             self.min_max(conn, t)
         for t in live:
             self.samples(conn, t, raw, exempt)
+        from autorag.engine import person_evidence  # late: it imports generated_measures, which imports this module
+
+        person_evidence.judge(tables, values, [((fk.schema_name, fk.table, fk.columns[0]), (fk.ref_schema, fk.ref_table, fk.ref_columns[0]))
+                                               for fk in raw.fks if len(fk.columns) == 1], self.svc,
+                              lambda t, wanted, top: self._run(conn, self._top(
+                                  top, f"FROM {self._ref(t.schema_name, t.name)}", ", ".join(self._q(c) for c in wanted))))
         self.drop_personal_values(tables)
         return exempt
 
     def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str]) -> int:
-        """How many filled values a column needs to be checked. A whole lookup table (with a primary key) smaller than that:
-        its few values are the groups, and in a table about persons only its id columns (a number that points at a row says
-        nothing about one). The name and value patterns still apply."""
+        """How many filled values a column needs to be checked. A whole lookup table of places or branches (with a primary
+        key, not about persons) smaller than that: its few values are the groups; the name and value patterns still apply.
+        The same holds for a key that points at such a table (its words name it). Every other short column stays hidden."""
         needed = int(self.cfg.get("auto_build.min_value_check_rows"))
         if not (0 < total < needed and t.primary_key):
             return needed
@@ -1239,9 +1310,11 @@ class _Scanner:
 
         settings = gm.Settings.read(self.svc)
         words = gm.words_of(column)
-        is_id = (column in declared and bool(words) and words[-1].casefold() in settings.key_words
-                 and not gm._has(column, settings.address_words))  # noqa: SLF001 - the way to a person's address stays hidden
-        return needed if gm.about_persons(t.name, settings) and not is_id else 1
+        if (column in declared and bool(words) and words[-1].casefold() in settings.key_words
+                and gm.names_one_of(column, settings.lookup_words, settings)):
+            return 1
+        about_a_lookup = any(gm.names_one_of(name, settings.lookup_words, settings) for name in (t.name, *(c.name for c in t.columns)))
+        return 1 if about_a_lookup and not gm.about_persons(t.name, settings) else needed
 
     def drop_personal_values(self, tables: list[TableInfo]) -> None:
         """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest
@@ -1251,7 +1324,7 @@ class _Scanner:
         settings = gm.Settings.read(self.svc)
         for t in tables:
             for c in t.columns:
-                if gm.is_personal(c.name, settings, t.name, c.address_values):
+                if gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared):
                     c.min_value = c.max_value = None
                     for row in t.samples:
                         row.pop(c.name, None)

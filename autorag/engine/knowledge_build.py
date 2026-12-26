@@ -191,6 +191,10 @@ def _build_knowledge_locked(
     tell = progress or _no_progress
     started = time.time()
     cfg = config or config_service.load()
+    from autorag.engine import knowledge_layer as kl  # late import: it imports this module
+
+    if source.source_id not in store.layer_sources:  # the app attached its own (with the answers' hidden names)
+        kl.attach(store, source.source_id, config_service, pack)
     total = len(STEPS)
     step = STEPS[0]
     try:
@@ -378,7 +382,14 @@ def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Conf
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:
     """Publish the active generation again with these admin decisions added (same id = replaced); its files are kept. Refused with
     MSG-SEC-13 if the generation changed between this read and the publish (seam 7): the caller reads again and repeats."""
-    return republish(store, store.active_generation(), add_items=[confirmation_item(c) for c in confirmations])
+    from autorag.engine import layer_changes as lc  # late import: it imports the answer model
+
+    generation = store.active_generation()
+    closed_changes: list[km.KnowledgeItem] = []
+    if generation is not None:  # run-layer L6: a new decision answers what a change left open
+        with store.reader_for(generation) as reader:
+            closed_changes = lc.resolve(reader.read_items(), confirmations)
+    return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes])
 
 
 def read_structure(store: KnowledgeStore, generation: int | None, source_id: str) -> discovery.Snapshot | None:

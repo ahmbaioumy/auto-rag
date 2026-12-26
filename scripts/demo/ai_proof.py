@@ -90,8 +90,11 @@ def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dic
     # call), so the administrator ticks the source for this role. That right covers every table, staff pay included: the
     # no-right question is not part of this pass.
     admin.goto(url + "/admin/users")
+    admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+    admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
     rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ab.data.ROLE}'])")
-    rights.locator(f"input[name='r:{ab.data.SOURCE_ID}']").check()
+    for box in rights.locator(f"input[type=checkbox][name^='r:{ab.data.SOURCE_ID}/']").all():  # every table of the source
+        box.check()
     with admin.expect_navigation():
         rights.locator("button[type=submit]").click()
     user.goto(url + "/chat")

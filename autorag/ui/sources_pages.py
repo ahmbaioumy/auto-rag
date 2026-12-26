@@ -311,6 +311,8 @@ class SourcesController:
             if entry["dialect"] == "sql_server" and not keep_saved_password:
                 self._vault_delete(self._vault_service(credential_id), str(entry["username"]))
             raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
+        if not had_connections and selected == [app_sources.NO_TABLES_SELECTED]:
+            self._choose_all_tables(str(entry["id"]))
         if was_active and same_database and self.on_published:
             try:
                 cfg = self.svc.load()
@@ -331,6 +333,16 @@ class SourcesController:
         with self._lock:
             self._verified.pop(fingerprint, None)
         return entry
+
+    def _choose_all_tables(self, ident: str) -> None:
+        """A first connection starts with all its tables chosen, up to the limit; more than that, or a list that cannot be
+        read, leaves the choice to the admin. The names are stored: a table added later is not taken by itself."""
+        try:
+            names = sorted(str(row["name"]) for row in self.list_tables(ident))
+            if 0 < len(names) <= int(self.svc.engine_setting("sources_admin", "new_connection_table_limit")):
+                self.save_tables(names, ident)
+        except Exception as exc:  # noqa: BLE001 - the connection is saved; the page asks for the tables
+            _LOG.warning("source_table_choice_left_open error_type=%s", type(exc).__name__)
 
     def assign_pack(self, ident: str, name: str) -> None:
         """The admin assigns the industry pack named in the settings to one database, or takes it away ("")."""

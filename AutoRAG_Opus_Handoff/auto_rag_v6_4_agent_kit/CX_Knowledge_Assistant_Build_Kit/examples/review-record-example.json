@@ -1,0 +1,200 @@
+{
+  "work_order": {
+    "id": "SYNTHETIC-DEMO-01",
+    "need": "Show an authorized employee current approved sales totals without exporting source data.",
+    "value_target": "User can verify total and source timestamp in one task; target ≤ 60 seconds in later user study.",
+    "no_value_condition": "No-build if current SQL result is not faster/easier than the existing approved report or evidence is unclear.",
+    "risk_dimensions": [
+      "data",
+      "offline",
+      "permissions"
+    ],
+    "reuse_search": {
+      "status": "complete",
+      "local": [
+        "existing v6.1 SQLite proof harness"
+      ],
+      "public": [],
+      "rejected": [
+        {
+          "name": "new framework",
+          "reason": "no demonstrated gap"
+        }
+      ]
+    },
+    "security_review": {
+      "status": "complete",
+      "unsafe_flags": [],
+      "evidence": [
+        "synthetic read-only fixture",
+        "no network/model call"
+      ]
+    },
+    "artifact_hashes": {
+      "spec.md": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+  },
+  "reviews": [
+    {
+      "actor": "review-technical",
+      "context_id": "context-A",
+      "dimensions": [
+        "technical_reuse"
+      ],
+      "vote": "yes",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "evidence": [
+        "existing query harness",
+        "scope spec"
+      ]
+    },
+    {
+      "actor": "review-security",
+      "context_id": "context-B",
+      "dimensions": [
+        "security_offline"
+      ],
+      "vote": "yes",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "evidence": [
+        "read-only synthetic fixture",
+        "no-egress requirement"
+      ]
+    },
+    {
+      "actor": "review-value",
+      "context_id": "context-C",
+      "dimensions": [
+        "value"
+      ],
+      "vote": "yes",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "evidence": [
+        "workflow baseline",
+        "measurable task target"
+      ]
+    }
+  ],
+  "events": [
+    {
+      "step": "need_value",
+      "actor": "analyst",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    },
+    {
+      "step": "reuse_search",
+      "actor": "researcher",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    },
+    {
+      "step": "security_review",
+      "actor": "security-lead",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    },
+    {
+      "step": "committee",
+      "actor": "committee-chair",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    },
+    {
+      "step": "authorization",
+      "actor": "pm-orchestrator",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    },
+    {
+      "step": "worker",
+      "actor": "implementer",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "model_family": "DeepSeek"
+    },
+    {
+      "step": "validator",
+      "actor": "test-validator",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "auditor",
+      "actor": "read-only-auditor",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "model_family": "GPT"
+    },
+    {
+      "step": "challenger",
+      "actor": "adversarial-reviewer",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "model_family": "Claude"
+    },
+    {
+      "step": "client_proxy",
+      "actor": "simulated-client",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "end_user_advocate",
+      "actor": "simulated-end-user-advocate",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "area_manager",
+      "actor": "area-manager",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "pm_last",
+      "actor": "pm-orchestrator",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  ],
+  "evidence": [
+    "synthetic test output",
+    "review notes"
+  ],
+  "worker_authorization": {
+    "authorized": true,
+    "actor": "pm-orchestrator",
+    "actor_role": "pm_orchestrator",
+    "at_utc": "2026-12-14T10:00:00Z",
+    "work_order_id": "SYNTHETIC-DEMO-01",
+    "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+    "worker_actor": "implementer",
+    "status": "pm_authorized_prework_complete"
+  },
+  "client_acceptance": "simulated",
+  "decision": "structurally_valid_not_approved",
+  "tier": "F",
+  "skills_required": [
+    "work-protocol",
+    "test-golden",
+    "config-first",
+    "security-baseline"
+  ],
+  "skills_applied": [
+    "work-protocol",
+    "test-golden",
+    "config-first",
+    "security-baseline"
+  ],
+  "sources_used": [
+    "docs/OWNER_DECISIONS.md",
+    "docs/V6_3_REVIEW_RECORD_SCHEMA.json",
+    "docs/contracts/ENFORCEMENT.md",
+    "tools/check_review_record.py"
+  ],
+  "own10_check": {
+    "no_hardcoded_values": true,
+    "all_settings_admin_editable": true,
+    "evidence": [
+      "synthetic fixture defines no parameters or thresholds",
+      "no setting requires a code change"
+    ]
+  }
+}

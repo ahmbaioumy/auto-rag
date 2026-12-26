@@ -162,7 +162,7 @@ def _schedule_form(ctx: AdminContext, request: Request, schedule: Schedule) -> s
     kinds = "".join('<option value="{}"{}>{}</option>'.format(value, " selected" if schedule.kind == value else "", _t(ctx, label))
                     for value, label in ((SCHEDULE_DAILY, "UI-ADMIN-UPDATE-KIND-DAILY"),
                                          (SCHEDULE_EVERY_HOURS, "UI-ADMIN-UPDATE-KIND-HOURS")))
-    days = "".join('<p><input id="day-{0}" type="checkbox" name="day_{0}"{1}><label for="day-{0}">{2}</label></p>'.format(
+    days = "".join('<p><label class="check" for="day-{0}"><input id="day-{0}" type="checkbox" name="day_{0}"{1}>{2}</label></p>'.format(
         day, " checked" if day in (schedule.weekdays or WEEKDAYS) else "", _t(ctx, "UI-ADMIN-UPDATE-DAY-" + day.upper()))
         for day in WEEKDAYS)
     return ('<form method="post" action="/admin/update/schedule">'
@@ -228,6 +228,11 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
     attrs = _text(ctx.config, "UI-ADMIN-UPDATE-POLL-ATTRIBUTE", seconds=poll)
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
         attrs, running, changes_notice(ctx, request, snapshot.get("changes") or ()) + failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"], admin), active_text)
+    found = snapshot.get("summary") or {}
+    if found:  # run-layer L6: one sentence after each update, with the way to what waits
+        said = _t(ctx, "UI-ADMIN-UPDATE-SUMMARY", tables=found["tables"], new=found["new"], waiting=found["waiting"]) \
+            if any(found.values()) else _t(ctx, "UI-ADMIN-UPDATE-SUMMARY-NONE")
+        panel = panel.replace('</section>', '<p class="notice"><a href="/admin/data">{}</a></p></section>'.format(said))
     waiting = snapshot.get("new_columns") or 0
     new_columns = '<p class="notice"><a href="/admin/data">{}</a></p>'.format(
         _t(ctx, "UI-ADMIN-UPDATE-NEW-COLUMNS", count=waiting)) if waiting else ""

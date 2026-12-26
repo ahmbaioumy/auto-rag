@@ -451,13 +451,15 @@ class WebUiTests(unittest.TestCase):
         expected_routes = {
             ("GET", "/first-run"), ("POST", "/first-run"), ("GET", "/login"), ("POST", "/login"),
             ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
-            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"),
+            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"), ("GET", "/help"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
-                       "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/update/run",
-                       "/admin/update/schedule", "/admin/update/changes", "/admin/model/test")
-        admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model")
+                       "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/data/complete", "/admin/update/run",
+                       "/admin/update/schedule", "/admin/update/changes", "/admin/model/test", "/admin/model/settings",
+                       "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn")
+        admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
+                      "/admin/understood")
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
                          for method in route.methods - {"HEAD", "OPTIONS"}}

@@ -1,0 +1,628 @@
+{
+  "title": "v6.2 package readiness audit against frozen external checks",
+  "audit_version": "1.0.0",
+  "assessed_on": "2026-12-14",
+  "subject_archive": "AutoRAG_v6.2_Team_Kit.zip",
+  "subject_archive_sha256": "c9a2ae5e82cc8fbbf4438fba14e5465e44129e754070f35885be57e7a9d80c86",
+  "external_checklist": "V6_3_EXTERNAL_CHECKLIST.json",
+  "artifact_verdict_legend": "Pass means the required planning/evidence control is present in the v6.2 package; partial means a real plan or synthetic demonstration exists but key package evidence is missing; fail means a specific structural control is deficient; unverified means no evidence was found. This column never asserts product runtime behavior.",
+  "runtime_verdict_legend": "Pass/partial/fail require a real product runtime execution. The v6.2 subject contains no product application code, so runtime evidence is unverified unless a specific different runtime is explicitly named.",
+  "checks": [
+    {
+      "id": "EXT-01",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G0",
+        "G8",
+        "G10"
+      ],
+      "areas": [
+        "0 Existing requirements/proof",
+        "12 UI/setup",
+        "14 GPT/local comparison"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G0-Environment--dependencies",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_SAMPLE_REVIEW_ROUND.md#Example-vertical-slice",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_TEAM_PLAYBOOK.md#Team-charter"
+      ],
+      "finding": "Need/value/no-value templates and proxy-vs-real distinction exist; no real user study, baseline task timing, or acceptance record exists.",
+      "remediation": "Create a sanitized baseline task protocol and hold-out user acceptance plan; do not mark G8/G10 passed from simulation.",
+      "retest": "Run the scripted connect/test/ask task with consented intended users; report completion, time, errors and source-trace comprehension, then retain raw anonymized results.",
+      "owner": "UX lead + client owner"
+    },
+    {
+      "id": "EXT-02",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "gates": [
+        "G0",
+        "G9",
+        "G10"
+      ],
+      "areas": [
+        "0 Existing requirements/proof",
+        "9 Authorization/cache/egress",
+        "16 Reporting/skills/industry packs"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/tools/check_review_record.py::check",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_REVIEW_RECORD_SCHEMA.json",
+        "CX_Knowledge_Assistant_Build_Kit/examples/review-record-example.json",
+        "CX_Knowledge_Assistant_Build_Kit/tests/test_review_record.py::test_example_is_only_structural"
+      ],
+      "finding": "The v6.2 specification integrates security review, supply-chain/offline/permission checks and evidence gates throughout G0, G1, G5, G9 and G10. This is adequate lifecycle guidance as an artifact; it is not evidence that a runtime has been secured.",
+      "remediation": "At each implementation gate, turn the specified risk controls into executable positive and negative security tests and keep release evidence current.",
+      "retest": "For each shipped dependency and threat path, attach dated provenance/advisory evidence; run the specified least-privilege, injection, cache-revoke and egress negatives in the clean runtime build.",
+      "owner": "Security lead + release reviewer"
+    },
+    {
+      "id": "EXT-03",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G0",
+        "G6",
+        "G10"
+      ],
+      "areas": [
+        "0 Existing requirements/proof",
+        "3 File extraction/OCR/chunking",
+        "6 Embedding/multilingual",
+        "7 Rerank",
+        "8 Local model adapter"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#Reuse-rule-and-gate-before-custom-code",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_RESEARCH_REGISTER.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_TEAM_PLAYBOOK.md#Component-reuse-and-safety-review"
+      ],
+      "finding": "Reuse/license review requirements and upstream references exist, but no chosen third-party runtime components, built SBOM, full dependency inventory, scanned advisories, signed artifact provenance, or model-weight terms are evidenced.",
+      "remediation": "For each component actually selected, pin release/commit, inspect exact path license and weights, produce SBOM/dependency and advisory evidence with date, hash artifacts, and record disposition.",
+      "retest": "In the clean package, verify every shipped executable/dependency/model has a matching pinned inventory record and repeat no-network dependency/artifact closure check.",
+      "owner": "Reuse researcher + security/supply-chain reviewer"
+    },
+    {
+      "id": "EXT-04",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G0",
+        "G6",
+        "G9",
+        "G10"
+      ],
+      "areas": [
+        "3 File extraction/OCR/chunking",
+        "6 Embedding/multilingual",
+        "8 Local model adapter",
+        "16 Reporting/skills/industry packs"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#3-File-extraction-OCR-chunking",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G6-PDFExcelhybrid",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_MODULE_STAFFING.md"
+      ],
+      "finding": "Offline is a product default and future acceptance condition. The actual package has no parser/model runtime or complete artifact closure; target-host egress blocking was not run.",
+      "remediation": "Select only after compatibility review; stage weights, tokenizer, OCR binaries and wheels locally; identify first-run network attempts and prevent them; provide a checksum inventory.",
+      "retest": "Launch with network blocked from a clean standard-user profile; ingest supported DOCX/PDF/XLSX and Arabic samples; confirm no download attempt and identical pinned artifacts.",
+      "owner": "Release/ops lead + security reviewer"
+    },
+    {
+      "id": "EXT-05",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "areas": [
+        "1 Source discovery/SQL Server",
+        "2 Semantic/metric layer",
+        "10 Freshness and authority priority",
+        "11 Mixed-source planning"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/ADR-004-v6-connector-boundary-and-deployment.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/ADR-005-v6-1-core-retrieval-and-model-adapter.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_ARCHITECTURE_AND_RESEARCH.md"
+      ],
+      "finding": "The package has a concrete separation contract: SourceAdapter, PolicyGate, KnowledgeStore, Retriever, ModelAdapter, typed bounded plans, evidence trace and no source credentials in model context. Design is ready to guide the first vertical slice; executable behavior is unverified.",
+      "remediation": "Implement a vertical slice using the existing interface contract only after reuse gap and authorization review; capture plan, SQL, source version, ACL decision and independent result verification.",
+      "retest": "With synthetic read-only fixture and local model endpoint, ask one deterministic metric and one text question; assert source credentials never enter model context and SQL execution uses a typed bounded plan.",
+      "owner": "Architecture lead + SQL/model implementers"
+    },
+    {
+      "id": "EXT-06",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "gates": [
+        "G1",
+        "G2",
+        "G5"
+      ],
+      "areas": [
+        "1 Source discovery/SQL Server",
+        "10 Freshness and authority priority"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G5-Refresh",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/validate_fixtures.py#Q26b-checks",
+        "CX_Knowledge_Assistant_Build_Kit/docs/ADR-004-v6-connector-boundary-and-deployment.md"
+      ],
+      "finding": "Synthetic in-memory contract exercises committed insert/update/delete/ACL changes, replay and failed-stage behavior. SQL Server connector, full-load/checkpoint/poll/prune lifecycle, CT expiration and owner-disabled fallback are not tested.",
+      "remediation": "Use a disposable SQL Server fixture only after a connector implementation exists; distinguish CT-enabled change feed from read-only full reconciliation; test expired/missing metadata states.",
+      "retest": "A separate fixture writer commits update/insert/delete/ACL changes; least-privilege connector reads latest values without writing; expire last-sync CT version and require safe full resync or explicit freshness failure.",
+      "owner": "SQL connector lead + independent SQL validator"
+    },
+    {
+      "id": "EXT-07",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "gates": [
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "areas": [
+        "1 Source discovery/SQL Server",
+        "2 Semantic/metric layer",
+        "11 Mixed-source planning",
+        "13 Independent verification/output"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#1-Source-discoverySQL-Server",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#2-Semanticmetric-layer",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/validate_fixtures.py"
+      ],
+      "finding": "The 26 SQL examples include base and renamed fixture variants, and tests expose severe fan-out and nonadditive-grain errors. No automatic schema discovery, value-profile pipeline, ambiguity detector or executable text-to-SQL planner exists.",
+      "remediation": "Prioritize key/relationship evidence and grain contracts; make automatic candidates provisional until independently verified; add schema/value-profile holdouts and ambiguity questions.",
+      "retest": "On an unseen renamed schema, answer positive, ambiguous, false-join, status-code and nonadditive balance questions; compare exact SQL/results to independently authored goldens and assert clarification/abstention on unknown relationships.",
+      "owner": "Business analyst + semantic/SQL lead"
+    },
+    {
+      "id": "EXT-08",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G2",
+        "G4",
+        "G7"
+      ],
+      "areas": [
+        "1 Source discovery/SQL Server",
+        "2 Semantic/metric layer",
+        "13 Independent verification/output",
+        "14 GPT/local comparison"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#14-GPT-vs-local-comparison",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_GPT_LOCAL_BENCHMARK.md",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/validate_fixtures.py"
+      ],
+      "finding": "The benchmark plan treats public SQL benchmarks as diagnostic context and explicitly requires separately audited company-specific schemas, ACL, freshness and business semantics; no leaderboard is misrepresented as client proof. Public corpus itself has not been run.",
+      "remediation": "Keep public benchmark diagnostic and separate; audit expected query labels; test the product-specific holdout first and state corpus, version and split for any public dataset run.",
+      "retest": "Run curated private synthetic holdout and (if legally staged) one named public Text-to-SQL split with identical model/schema budgets; manually audit failures and report scores separately.",
+      "owner": "Evaluation lead + independent SQL auditor"
+    },
+    {
+      "id": "EXT-09",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G6"
+      ],
+      "areas": [
+        "3 File extraction/OCR/chunking",
+        "13 Independent verification/output"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#3-File-extraction-OCR-chunking",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G6-PDFExcelhybrid"
+      ],
+      "finding": "The package defines a sequential document QA method: extract then inspect spans/tables/chunks, then test retrieval, then assess citations/generation; it names fixed held-out DOCX/PDF/XLSX and Arabic examples. Parser behavior is unverified.",
+      "remediation": "Before retrieval tuning, select a ready parser, freeze inputs and expected spans/tables, record model/OCR artifacts and licenses, then inspect output chunk-by-chunk.",
+      "retest": "Process held-out DOCX, text PDF, scanned PDF, XLSX and Arabic/mixed samples; check page/span/table-cell accuracy against labels before allowing retrieval scoring.",
+      "owner": "Document ingestion lead + document QA validator"
+    },
+    {
+      "id": "EXT-10",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G4",
+        "G6",
+        "G7"
+      ],
+      "areas": [
+        "4 Lexical/exact lookup",
+        "5 Vector/hybrid/fusion",
+        "7 Rerank",
+        "11 Mixed-source planning",
+        "13 Independent verification/output"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#4-Lexical--exact-lookup",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_PHASE_BENCHMARK_PROTOCOLS.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_BENCHMARK_RESULTS.md"
+      ],
+      "finding": "The matrix specifies fixed held-out relevance judgments, separate component and end-to-end evaluation, qrels, Recall@k/MRR/nDCG and citation spans. No retrieval system has run.",
+      "remediation": "Freeze query/document relevance labels before tuning; hold out entities/questions; score retrieval independently of answer generation and publish error slices.",
+      "retest": "Run lexical and hybrid retrieval on identical held-out queries and authorized candidate scope; report Recall@k/MRR/nDCG and citation spans, including unanswerable negatives.",
+      "owner": "Retrieval evaluator + independent reviewer"
+    },
+    {
+      "id": "EXT-11",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G6",
+        "G7"
+      ],
+      "areas": [
+        "4 Lexical/exact lookup",
+        "5 Vector/hybrid/fusion",
+        "6 Embedding/multilingual",
+        "7 Rerank"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#5-Vector--hybrid--fusion",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#6-Embedding-and-multilingual",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_1_core_validation/results.json"
+      ],
+      "finding": "The matrix specifies an apples-to-apples lexical/dense/RRF comparison with identical queries, corpus, ACL, candidate set and cold/warm conditions. It explicitly marks LanceDB as gated and unmeasured.",
+      "remediation": "Retain the current selected target as gated, stage exact dependency and model assets, then compare FTS-only/dense-only/fusion under identical permissions and qrels.",
+      "retest": "Cold and warm search over the same English/Arabic/mixed corpus; require exact ACL parity, report per-language Recall@k/MRR, build/index size, p50/p95 and network attempts.",
+      "owner": "Search architect + language evaluator"
+    },
+    {
+      "id": "EXT-12",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "medium",
+      "gates": [
+        "G6",
+        "G7"
+      ],
+      "areas": [
+        "5 Vector/hybrid/fusion",
+        "7 Rerank",
+        "15 Scale/latency"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#7-Rerank",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_PHASE_BENCHMARK_PROTOCOLS.md#CORE-RERANK-01"
+      ],
+      "finding": "Reranking is optional and is gated on a fixed-candidate held-out gain over the no-rerank baseline within added-latency and RAM budgets. No reranker is selected or tested.",
+      "remediation": "Keep reranking optional and off until exact artifact/license review and held-out positive gain is demonstrated within latency/RAM budgets.",
+      "retest": "Compare same top-k candidates with and without reranking; report score delta by query class, p50/p95 added latency, throughput and peak RAM; reject if gains do not replicate.",
+      "owner": "Search quality engineer + evaluator"
+    },
+    {
+      "id": "EXT-13",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "gates": [
+        "G1",
+        "G7",
+        "G9"
+      ],
+      "areas": [
+        "8 Local model adapter",
+        "9 Authorization/cache/egress",
+        "15 Scale/latency"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#8-Local-model-adapter",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_GPT_LOCAL_BENCHMARK.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G1-Local-model--DB-connectors"
+      ],
+      "finding": "The design keeps a local OpenAI-compatible model adapter separate from source access, defines loopback/no-remote requirements and test plan for model swap, response/citation verification and no source credentials. No endpoint/model was run.",
+      "remediation": "Use a preinstalled local runtime only; pin API and model identifiers, keep source credentials outside model context, run loopback-only contract tests and verify process/network boundary.",
+      "retest": "Swap between two preloaded compatible local models against identical permitted context; assert model adapter receives no DB handle/credential, response schema/citations validate, and non-loopback requests are blocked.",
+      "owner": "Local inference engineer + security reviewer"
+    },
+    {
+      "id": "EXT-14",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "gates": [
+        "G1",
+        "G5",
+        "G9"
+      ],
+      "areas": [
+        "9 Authorization/cache/egress",
+        "10 Freshness and authority priority",
+        "11 Mixed-source planning",
+        "13 Independent verification/output"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#9-Authorization-cache-and-egress",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/validate_fixtures.py#Q26b-checks",
+        "CX_Knowledge_Assistant_Build_Kit/docs/THREAT_MODEL.md"
+      ],
+      "finding": "The design explicitly requires permission checks before scan/index, candidate generation, ranking/reranking, model context, cache read/write, SQL and export, and the fixture includes scope/ACL epoch negatives. No runtime enforcement is implemented.",
+      "remediation": "Make identity and ACL decision explicit at query entry; deny before SQL/index/ranking/model/cache/export; prove cache partition and invalidation on revoke; never rely on model prompts for authorization.",
+      "retest": "Use two synthetic principals and one denied row/doc/column; instrument all stages and require zero restricted candidates, cached values, citations, model-context bytes and export cells before and after revocation.",
+      "owner": "Security engineer + independent security tester"
+    },
+    {
+      "id": "EXT-15",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "gates": [
+        "G1",
+        "G5"
+      ],
+      "areas": [
+        "1 Source discovery/SQL Server",
+        "9 Authorization/cache/egress",
+        "10 Freshness and authority priority"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/ADR-004-v6-connector-boundary-and-deployment.md#Q26b",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/validate_fixtures.py#Q26b-checks",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G5-Refresh"
+      ],
+      "finding": "In-memory separate writer verifies update/insert/delete/ACL change visibility and failed-stage/replay checks. It does not exercise SQL Server Change Tracking functions, snapshot isolation, permissions or expired history.",
+      "remediation": "Add CT-enabled fixture tests and CT-disabled least-privilege reconciliation; check min-valid version before deltas and report consistent snapshot watermark.",
+      "retest": "Commit changes during a staged sync; verify snapshot-consistent value/version and no partial publish; simulate min-valid-version overrun and require reinitialize or fail-closed freshness.",
+      "owner": "SQL Server engineer + freshness validator"
+    },
+    {
+      "id": "EXT-16",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G3",
+        "G4",
+        "G7"
+      ],
+      "areas": [
+        "2 Semantic/metric layer",
+        "11 Mixed-source planning",
+        "13 Independent verification/output",
+        "14 GPT/local comparison"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G4-QA-answers",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/validate_fixtures.py",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#13-Independent-verificationoutput"
+      ],
+      "finding": "The design requires independently authored numeric, citation, scope/time and abstention checks, separate from generated wording; fixture-level grain/value checks exist. No app verifier or citation renderer has run.",
+      "remediation": "Separate query/value verification from LLM wording; tie every factual claim to authorized source spans/results, verify scope/time and abstain when proof is missing or conflicting.",
+      "retest": "Use answerable, contradictory, ambiguous, stale and unauthorized queries; require exact values and valid evidence IDs/spans, and reject unsupported claims with a labeled abstention.",
+      "owner": "Verification engineer + auditor"
+    },
+    {
+      "id": "EXT-17",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G7",
+        "G9"
+      ],
+      "areas": [
+        "8 Local model adapter",
+        "14 GPT/local comparison",
+        "15 Scale/latency"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_BENCHMARK_RESULTS.md",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_1_core_validation/results.json",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#15-Scale--latency"
+      ],
+      "finding": "A matched synthetic indexed-vs-scan query and FTS-vs-scan comparator is executed; timings vary by run. No local model latency, first verified answer, GPT comparison, disk workload or representative concurrency was measured.",
+      "remediation": "Keep SQL microbenchmark distinct from app/model benchmark. Predeclare workload, host, warm/cold, concurrency, same evidence, quality scoring and thresholds; collect repeated raw observations.",
+      "retest": "Run indexed/full-scan exact parity and EXPLAIN plan, index-build cost, then matched local model/RAG workload at declared concurrency; report p50/p95 per phase and end-to-end with quality/evidence parity.",
+      "owner": "Performance lead + independent benchmark reviewer"
+    },
+    {
+      "id": "EXT-18",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G8",
+        "G10"
+      ],
+      "areas": [
+        "12 UI/setup",
+        "0 Existing requirements/proof"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G8-Simple-English-UI",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#12-UI-and-setup",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_SAMPLE_REVIEW_ROUND.md"
+      ],
+      "finding": "Wireflow and simulated client review exist, but no functioning UI or actual nontechnical user study is included.",
+      "remediation": "Test first-task completion and comprehension with intended users; distinguish concept review from usability and outcome evidence.",
+      "retest": "Have users independently connect a local model/source, see clear test status, ask one question, inspect evidence/freshness, and recover from a deliberate connection failure; report completion/time/errors.",
+      "owner": "UX lead + end-user advocate"
+    },
+    {
+      "id": "EXT-19",
+      "artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G0",
+        "G9",
+        "G10"
+      ],
+      "areas": [
+        "0 Existing requirements/proof",
+        "8 Local model adapter",
+        "12 UI/setup",
+        "15 Scale/latency",
+        "16 Reporting/skills/industry packs"
+      ],
+      "v62_evidence": [
+        "build_v62_bundle.py::safe_extract",
+        "build_v62_bundle.py::main",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G10-Portable-package--pilot"
+      ],
+      "finding": "The package makes target deployment requirements explicit (single PC, standard user, loopback browser, no install/admin/service/network changes) and separates LAN/enterprise hosting. Product package launch/restore remains unverified.",
+      "remediation": "Build a separate product package only after the connector/model slice; record exact host privileges, dependencies, storage and local launch steps; test rollback and restore.",
+      "retest": "Extract product package in a clean standard-user profile with network blocked; launch/stop/relaunch, preserve local data, restore backup, and verify no admin/service/firewall/system changes.",
+      "owner": "Release/operations lead + security reviewer"
+    },
+    {
+      "id": "EXT-20",
+      "artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "gates": [
+        "G0",
+        "G6",
+        "G7",
+        "G10"
+      ],
+      "areas": [
+        "0 Existing requirements/proof",
+        "3 File extraction/OCR/chunking",
+        "5 Vector/hybrid/fusion",
+        "6 Embedding/multilingual",
+        "8 Local model adapter"
+      ],
+      "v62_evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#Reuse-rule-and-gate-before-custom-code",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_RESEARCH_REGISTER.md",
+        "MANIFEST.sha256"
+      ],
+      "finding": "The matrix separates planned from run tests and records some pins/candidates; no runtime dependency/model selection has a complete release pin, package-path license, model terms, vulnerability evidence, and lock/artifact hashes as an implemented release.",
+      "remediation": "Do not call floating branches a chosen release. At reuse time, resolve immutable commit/tag and package manifests, scan CVEs on a stated date, and record official API/version and expected upgrade review.",
+      "retest": "Run the package inventory checker on a clean archive; require a direct immutable source reference, SPDX/license evidence, artifact digest and dated advisory result for every runtime dependency/model.",
+      "owner": "Reuse researcher + release/security reviewer"
+    }
+  ],
+  "owner_adaptations": [
+    {
+      "id": "OWN-01",
+      "baseline_artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/ADR-004-v6-connector-boundary-and-deployment.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/ADR-005-v6-1-core-retrieval-and-model-adapter.md"
+      ],
+      "finding": "Connector/model/source boundary is explicit in design; no executable model/source connector exists.",
+      "retest": "Run dummy read-only source plus preloaded local model; inspect model input and assert no DB credentials/handle; prove model swap and no source writes.",
+      "owner": "SQL and local-model leads"
+    },
+    {
+      "id": "OWN-02",
+      "baseline_artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/ADR-004-v6-connector-boundary-and-deployment.md",
+        "CX_Knowledge_Assistant_Build_Kit/poc/v6_validation/validate_fixtures.py"
+      ],
+      "finding": "Q26b live-current, insert/update/delete/ACL and rollback contract is detailed; eight synthetic tests pass, but not against an actual DB connector.",
+      "retest": "Run CT-enabled and no-CT SQL Server fixtures with independent writer updates/deletes/ACL revocation; verify current answer or fail-closed status, snapshot watermark, rollback and no connector writes.",
+      "owner": "SQL lifecycle lead"
+    },
+    {
+      "id": "OWN-03",
+      "baseline_artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G0-Environment--dependencies",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G10-Portable-package--pilot"
+      ],
+      "finding": "Single-PC standard-user/loopback and no-admin/no-service/no-network-change requirements are explicit; actual app launch is not tested.",
+      "retest": "Clean standard-user profile, network blocked; launch/stop/relaunch and backup/restore without admin, service, firewall or global settings changes.",
+      "owner": "Release/operations lead"
+    },
+    {
+      "id": "OWN-04",
+      "baseline_artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G6-PDFExcelhybrid",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#6-Embedding-and-multilingual"
+      ],
+      "finding": "English UI and Arabic/English mixed data are captured in owner requirements and the retrieval protocol; no held-out Arabic/mixed model or parser test has run.",
+      "retest": "Use independently labeled English, Arabic and mixed-script SQL/document queries; report exact identifiers and retrieval/citation metrics by language with network blocked.",
+      "owner": "NLP and document QA leads"
+    },
+    {
+      "id": "OWN-05",
+      "baseline_artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_GPT_LOCAL_BENCHMARK.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md#14-GPT-vs-local-comparison"
+      ],
+      "finding": "Controlled non-confidential external comparison is specified and blank result tables are explicit; no benchmark was executed.",
+      "retest": "Obtain owner approval of synthetic/public sanitized questions, then compare same evidence/model-only and end-to-end separately using blinded scoring; preserve data provenance and timing context.",
+      "owner": "Evaluation lead + owner"
+    },
+    {
+      "id": "OWN-06",
+      "baseline_artifact_verdict": "partial",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "evidence": [
+        "business_formula_library/README.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/DOMAIN_PACK_CONTRACT.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md#G3-Knowledge-layer"
+      ],
+      "finding": "A versioned formula/pack library and company/global authority concepts exist; automatic package merge, industry discovery, source conflict selection and rollback are not executable.",
+      "retest": "Use conflicting company/domain/global definitions, effective dates and scope; require deterministic winner or abstention, evidence provenance, reversible override and pack-on/off parity.",
+      "owner": "Knowledge/domain lead"
+    },
+    {
+      "id": "OWN-07",
+      "baseline_artifact_verdict": "pass",
+      "runtime_verdict": "unverified",
+      "severity": "high",
+      "evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/audit/V6_3_GATE_MODULE_CROSSWALK.md",
+        "CX_Knowledge_Assistant_Build_Kit/docs/V6_2_MODULE_STAFFING.md"
+      ],
+      "finding": "All G0–G10 and all 18 matrix areas have explicit crosswalk entries; each external ledger row has a named file pointer, verdict, owner and retest. This is documentation coverage only.",
+      "retest": "Use the v6.3 structural checker after each revised work order and before release; manually confirm every changed module/gate has current raw test evidence.",
+      "owner": "PM + readiness validator"
+    },
+    {
+      "id": "OWN-08",
+      "baseline_artifact_verdict": "fail",
+      "v63_fix_status": "corrected_and_tested",
+      "runtime_verdict": "unverified",
+      "severity": "critical",
+      "evidence": [
+        "CX_Knowledge_Assistant_Build_Kit/tools/check_review_record.py",
+        "CX_Knowledge_Assistant_Build_Kit/tests/test_review_record.py",
+        "CX_Knowledge_Assistant_Build_Kit/examples/review-record-example.json"
+      ],
+      "finding": "This is an owner-specific Q28 handoff control, not a requirement attributed to NIST SSDF or EXT-02. The v6.2 checker accepted a full record that omitted explicit PM worker authorization. v6.3 adds a preworker handoff phase and binds PM, work order, scope and worker.",
+      "retest": "Run preflight, verify NOT_AUTHORIZED; run handoff with explicit PM authorization and verify ready; remove/false/stale/mismatch authorization, reuse a reviewer or worker identity, add premature worker event and require rejection; run final record only after worker and independent test evidence exist.",
+      "owner": "PM/orchestrator + governance checker maintainer"
+    }
+  ]
+}

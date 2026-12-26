@@ -5,6 +5,8 @@ web:
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536
   csv_max_rows: 500
+  # Confirm data page: how many questions of one kind stand open before the rest is folded.
+  confirm_open_items: 3
 refresh:
   schedule_kind:
     name: "Update schedule"
@@ -162,6 +164,13 @@ answer:
     topic: "Answers"
 
 # run-measures: the measures the Build makes itself (engine section generated_measures in g1_config.yaml)
+answer_model:
+  declared_link_min_share:
+    name: "Share of rows with a partner from which a declared link is used"
+    default: 0.95
+    recommended: 0.95
+    range: [0.0, 1.0]
+    topic: "Links"
 generated_measures:
   enabled:
     name: "The app makes simple measures itself"
@@ -281,6 +290,12 @@ generated_measures:
     recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
     range: words
     topic: "Measures"
+  lookup_words:
+    name: "Words of small lists of places and branches (their few values stay usable)"
+    default: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    recommended: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    range: words
+    topic: "Measures"
   name_words:
     name: "Words of a column that names a thing (without one, its number names it)"
     default: [name, title]
@@ -301,8 +316,8 @@ generated_measures:
     topic: "Measures"
   quantity_words:
     name: "Words of a quantity (a price may be multiplied with it)"
-    default: [qty, quantity, units]
-    recommended: [qty, quantity, units]
+    default: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
+    recommended: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
     range: words
     topic: "Measures"
   price_words:
@@ -340,6 +355,138 @@ generated_measures:
     default: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
     recommended: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
     range: text
+    topic: "Measures"
+  person_mail_pattern:
+    name: "Values that look like a mail address"
+    default: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    recommended: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    range: text
+    topic: "Privacy"
+  person_web_pattern:
+    name: "Values that look like a web or picture address"
+    default: '^(https?://|www\.)\S+|\.(jpe?g|png|gif|bmp|webp)$'
+    recommended: '^(https?://|www\.)\S+|\.(jpe?g|png|gif|bmp|webp)$'
+    range: text
+    topic: "Privacy"
+  person_phone_pattern:
+    name: "Values that look like a phone number"
+    default: '^(?=(?:\D*\d){7})(\+|\(|0)[\d\s()./-]+$'
+    recommended: '^(?=(?:\D*\d){7})(\+|\(|0)[\d\s()./-]+$'
+    range: text
+    topic: "Privacy"
+  person_value_share:
+    name: "Share of values that must look like one kind"
+    default: 0.8
+    recommended: 0.8
+    range: [0.0, 1.0]
+    topic: "Privacy"
+  person_list_max_values:
+    name: "Most values a small shared list may hold"
+    default: 30
+    recommended: 30
+    range: [1, 1000]
+    topic: "Privacy"
+  person_list_repeat:
+    name: "Times each value of a small shared list is used"
+    default: 3
+    recommended: 3
+    range: [2, 100]
+    topic: "Privacy"
+  person_distinct_share:
+    name: "Share of different values that counts as nearly all different"
+    default: 0.8
+    recommended: 0.8
+    range: [0.0, 1.0]
+    topic: "Privacy"
+  person_min_values:
+    name: "Fewest rows to judge names by their look"
+    default: 8
+    recommended: 8
+    range: [2, 1000]
+    topic: "Privacy"
+  person_text_length:
+    name: "Average length from which a text is free text"
+    default: 60
+    recommended: 60
+    range: [10, 1000]
+    topic: "Privacy"
+  person_shared_word_share:
+    name: "Share of values with one common word that names a kind of thing"
+    default: 0.3
+    recommended: 0.3
+    range: [0.0, 1.0]
+    topic: "Privacy"
+  min_persons_in_group:
+    name: "Fewest persons a group may show"
+    default: 5
+    recommended: 5
+    range: [2, 1000]
+    topic: "Privacy"
+  person_name_part_length:
+    name: "Longest value that reads like a part of a name"
+    default: 6
+    recommended: 6
+    range: [1, 50]
+    topic: "Privacy"
+  person_compare_rows:
+    name: "Rows read to recognise a copied name"
+    default: 5000
+    recommended: 5000
+    range: [1, 100000]
+    topic: "Privacy"
+  person_coordinate_decimals:
+    name: "Decimals that make two numbers a position"
+    default: 3
+    recommended: 3
+    range: [1, 10]
+    topic: "Privacy"
+  person_start_after_birth_years:
+    name: "Years after a birthday that another date starts"
+    default: 14
+    recommended: 14
+    range: [1, 100]
+    topic: "Privacy"
+  protected_word_similarity:
+    name: "How alike a typed word must be to a protected name"
+    default: 0.8
+    recommended: 0.8
+    range: [0.5, 1.0]
+    topic: "Privacy"
+  person_birth_first_year:
+    name: "Oldest year of a birthday"
+    default: 1900
+    recommended: 1900
+    range: [1800, 2100]
+    topic: "Privacy"
+  person_birth_youngest_age:
+    name: "Youngest age a birthday column may hold"
+    default: 10
+    recommended: 10
+    range: [0, 100]
+    topic: "Privacy"
+  person_birth_span_years:
+    name: "Years a birthday column is spread over at least"
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: "Privacy"
+  count_number_words:
+    name: "Words for number that start a count"
+    default: [number, num, nbr]
+    recommended: [number, num, nbr]
+    range: words
+    topic: "Measures"
+  count_joiners:
+    name: "Words between number and the thing counted"
+    default: [of]
+    recommended: [of]
+    range: words
+    topic: "Measures"
+  singular_endings:
+    name: "Word endings that are already one of a kind"
+    default: [ss, us, is]
+    recommended: [ss, us, is]
+    range: words
     topic: "Measures"
   address_value_share:
     name: "Share of sample values that must look like a street address"
@@ -404,6 +551,24 @@ ai:
     default: "automatic"
     recommended: "automatic"
     range: ["automatic", "fast", "deep"]
+    topic: "AI model"
+  plan_thinking:
+    name: "Thinking while reading a question"
+    default: "automatic"
+    recommended: "automatic"
+    range: ["automatic", "always"]
+    topic: "AI model"
+  plan_wait_seconds:
+    name: "Longest wait for the model (seconds)"
+    default: 180
+    recommended: 180
+    range: [5, 600]
+    topic: "AI model"
+  plan_think_wait_seconds:
+    name: "Longest wait when the model thinks (seconds)"
+    default: 60
+    recommended: 60
+    range: [5, 600]
     topic: "AI model"
   effort_fast:
     name: "Thinking effort at level Fast"

@@ -49,16 +49,14 @@ def default_choice(proposal: Any, stored: str) -> str:
 
 
 def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: str, *, time_types: frozenset[str],
-                    group_types: frozenset[str], search_from: int, search: str = "") -> str:
+                    group_types: frozenset[str], search_from: int, search: str = "", saved: str = "") -> str:
     """`t` = catalogue text (not escaped). `form_guard`: the hidden anti-forgery field every form carries (admin_pages._hidden)."""
     say = lambda key, **values: escape(t(key, **values))  # noqa: E731
     heading = "<h2>{}</h2>".format(say("UI-COLUMNS-HEADING"))
     total = sum(len(entries) for _, entries in data["tables"])
     if not total and not data["protected"]:
         return heading + "<p>{}</p>".format(say("UI-COLUMNS-NOTHING"))
-    out = [heading, "<p>{}</p>".format(say("UI-COLUMNS-HELP")),
-           '<form method="post" action="/admin/data/recommended">{}<button type="submit">{}</button></form><p>{}</p>'.format(
-               form_guard, say("UI-COLUMNS-ALL"), say("UI-COLUMNS-ALL-HELP"))]
+    out = [heading, "<p>{}</p>".format(say("UI-COLUMNS-HELP"))]  # one fold per table, with its counts
     if total >= search_from:
         out.append('<form method="get" action="/admin/data"><label for="column-search">{}</label><input id="column-search" '
                    'name="q" type="search" value="{}"><button type="submit">{}</button></form>'.format(
@@ -66,22 +64,37 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
     wanted = search.strip().casefold()
     number = 0
     for table, entries in data["tables"]:
-        cards = []
+        cards, hidden = [], []
         for entry in entries:
             number += 1
             proposal = entry["proposal"]
             if wanted and not any(wanted in text.casefold() for text in (proposal.subject, proposal.name, *entry["words"])):
                 continue
-            cards.append(_card(number, entry, say, form_guard, time_types, group_types))
+            # protected is not asked: the lines of a table's protected columns are folded, one click opens a column
+            folded = proposal.kind == gm.P_PERSONAL and proposal.certainty == gm.CLEAR and not entry["choice"] and not wanted
+            (hidden if folded else cards).append(_card(number, entry, say, form_guard, time_types, group_types))
+        if hidden:
+            cards.append("<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-HIDDEN", n=len(hidden)), "".join(hidden)))
         if cards:
-            out.append('<h3>{} {} <span class="muted">{}</span></h3>{}'.format(
-                say("UI-COLUMNS-TABLE"), escape(gm.spoken(table.split(".")[-1])),
+            decided = sum(1 for e in entries if e["choice"])
+            recommended = sum(1 for e in entries if not e["choice"] and _recommended(e["proposal"]))
+            holds = any(saved and e["proposal"].subject == saved for e in entries)  # the table just saved stays open
+            out.append('<details{}{}><summary>{} <span class="muted">{}</span></summary>{}</details>'.format(
+                ' id="saved"' if holds else "", " open" if holds or wanted else "",
+                say("UI-COLUMNS-TABLE-SUMMARY", table=gm.spoken(table.split(".")[-1]), total=len(entries),
+                    recommended=recommended, waiting=len(entries) - decided - recommended, decided=decided),
                 say("UI-COLUMNS-RAW", name=table), "".join(cards)))
     if data["protected"]:
         items = "".join("<li>{}</li>".format(escape(name) if name else say("UI-ADMIN-PROTECTED-COLUMN", number=n))
                         for n, name in enumerate(data["protected"], 1))
-        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-COLUMNS-PROTECTED"), items))
+        out.append("<details><summary>{} ({})</summary><ul>{}</ul></details>".format(
+            say("UI-COLUMNS-PROTECTED"), len(data["protected"]), items))
     return "".join(out)
+
+
+def _recommended(proposal: Any) -> bool:
+    """What the page's one button confirms (generated_measures.confirm_all_clear)."""
+    return bool(proposal.certainty == gm.CLEAR and proposal.proposal and not proposal.decision)
 
 
 def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_guard: str, time_types: frozenset[str],

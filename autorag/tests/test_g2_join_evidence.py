@@ -983,6 +983,16 @@ class CandidateReachTests(unittest.TestCase):
         self.assertTrue(_by_key(ev)[("run_log", ("depot_id",), "depot", ("depot_id",))].accepted)
         self.assertFalse(any(e.from_cols == ("weight",) for e in ev.edges))
 
+    def test_a_number_column_that_holds_an_empty_text_does_not_stop_the_search(self) -> None:
+        # L4b: AdventureWorksLT (SQLite) holds '' in number columns; the chance check did int('') and the whole Build failed
+        ev = self._run([
+            "CREATE TABLE depot (depot_id INTEGER PRIMARY KEY)",
+            "CREATE TABLE run_log (run_no INTEGER PRIMARY KEY, stop INTEGER, weight INTEGER)",
+            *_inserts("depot", [(i,) for i in range(1, 41)]),
+            *_inserts("run_log", [(i + 1, "" if i % 7 == 0 else i % 40 + 1, i % 9) for i in range(80)]),
+        ])
+        self.assertTrue(ev.edges is not None)
+
     def test_link_to_and_ref_names_count_as_name_evidence(self) -> None:
         for child in ("link_to_member", "member_ref", "LinkToMember"):
             with self.subTest(child=child):

@@ -1,0 +1,107 @@
+{
+  "carried_item": "OWNER-SQL-02",
+  "evidence_scope": "live_sqlexpress_loopback_server_tls",
+  "listener": {
+    "listening_ips": [
+      "127.0.0.1"
+    ],
+    "loopback_only": true,
+    "target_port": 14330
+  },
+  "non_allowlisted_sockets": 0,
+  "s5_a_tls": {
+    "auth_scheme": "SQL",
+    "cert_lifetime_ok": true,
+    "cert_not_after_utc": "2036-12-12T18:32:43+00:00",
+    "cleartext_login7_count": 0,
+    "client_bytes_after_handshake": 426,
+    "encrypt_option": "TRUE",
+    "net_transport": "TCP",
+    "observer": "sys.dm_exec_connections via owner Windows login (lpc:)",
+    "passed": true,
+    "session_id": 51,
+    "tls_cipher": "ECDHE-RSA-AES256-GCM-SHA384",
+    "tls_version": "TLSv1.2"
+  },
+  "s5_b_negatives": {
+    "client_config_guard_no_socket_opened": true,
+    "expected_refusal_count": 3,
+    "passed": true,
+    "untrusted_ca_detail": "Error",
+    "untrusted_ca_rejected": true,
+    "wrong_hostname_msg_id": "MSG-TDS-05",
+    "wrong_hostname_rejected": true
+  },
+  "s5_c_least_privilege": {
+    "ok": true,
+    "passed": true,
+    "principal_checked": true,
+    "read_only_enforced": true
+  },
+  "s5_d_row_counts": {
+    "actual_counts": {
+      "al_mabi_at_yawmiyya": 3,
+      "dim_date": 7,
+      "dim_store": 3,
+      "fact_sales_daily": 7,
+      "\u0645\u0628\u064a\u0639\u0627\u062a_\u064a\u0648\u0645\u064a\u0629": 3
+    },
+    "expected_counts": {
+      "al_mabi_at_yawmiyya": 3,
+      "dim_date": 7,
+      "dim_store": 3,
+      "fact_sales_daily": 7,
+      "\u0645\u0628\u064a\u0639\u0627\u062a_\u064a\u0648\u0645\u064a\u0629": 3
+    },
+    "passed": true
+  },
+  "s5_e_write_blocked": {
+    "passed": true,
+    "probe_count_after": 0,
+    "server_blocked": true,
+    "server_error_number": 229,
+    "sql_guard_blocked": true
+  },
+  "s5_f_halt": {
+    "audit_chain_valid": true,
+    "bounds_check": {
+      "max_sec": 25.0,
+      "measured_query_s": 20.4,
+      "min_sec": 10.0,
+      "query_timeout_sec": 30.0,
+      "reason": "ok",
+      "valid": true
+    },
+    "compensating_audit_rows": 1,
+    "dm_exec_requests_cleared": true,
+    "measured_query_s": 20.4,
+    "passed": true,
+    "request_cleared_after_s": 0.093,
+    "rows_discarded_on_halt": true,
+    "server_request_disposition": "halt_cancelled_server_request",
+    "slow_query_kind": "ro_slow_probe_cross_join"
+  },
+  "s5_g_leak_and_audit": {
+    "audit_chain_valid": true,
+    "audit_event_count": 7,
+    "passed": true,
+    "password_leak_count": 0
+  },
+  "s5_h_untouched": {
+    "db_snapshot_comparison": {
+      "actual_count": 14,
+      "diffs": [],
+      "expected_count": 14,
+      "passed": true
+    },
+    "passed": true,
+    "registry_diff": {
+      "applied_diff_count": 7,
+      "mismatched_intended": [],
+      "passed": true,
+      "unexpected_diffs": []
+    }
+  },
+  "status": "PASS",
+  "timestamp_utc": "2026-12-15T18:37:23.673117+00:00"
+}

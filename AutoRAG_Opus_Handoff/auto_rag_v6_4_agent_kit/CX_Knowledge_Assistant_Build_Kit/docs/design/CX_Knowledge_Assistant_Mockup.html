@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>CX Knowledge Assistant - Mockup</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0b0b0d;--s1:#121215;--s2:#1a1a1f;--s3:#222228;--bd:#2a2a30;--tx:#f2f2f4;--tx2:#b4b4bd;--tx3:#8a8a95;--red:#e11d2e;--red2:#ff4d5c;--redg:rgba(225,29,46,.35);--redsoft:rgba(225,29,46,.14);--ok:#2fbf71;--warn:#f0a62b;--r:12px}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+.banner{height:24px;background:var(--red);color:#fff;font-size:11.5px;font-weight:700;letter-spacing:.12em;display:flex;align-items:center;justify-content:center}
+#app{display:flex;height:calc(100vh - 24px);min-width:1100px}
+.rail{width:64px;background:#08080a;border-right:1px solid var(--bd);display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:6px;flex:none}
+.logo{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--red),#8d0f1b);display:grid;place-items:center;margin-bottom:10px;box-shadow:0 0 16px var(--redg)}
+.rbtn{width:44px;height:44px;border-radius:12px;border:0;background:transparent;color:var(--tx3);display:grid;place-items:center;cursor:pointer;position:relative}
+.rbtn:hover{background:var(--s2);color:var(--tx)}
+.rbtn.on{background:var(--redsoft);color:var(--red2)}
+.rbtn.on::before{content:"";position:absolute;left:-10px;top:10px;bottom:10px;width:3px;border-radius:3px;background:var(--red)}
+.rbtn svg{width:22px;height:22px}
+.rail .sp{flex:1}
+.screen{display:none;flex:1;min-width:0;position:relative}
+.screen.active{display:flex}
+.panel{width:264px;background:var(--s1);border-right:1px solid var(--bd);padding:16px 12px;display:flex;flex-direction:column;gap:4px;flex:none;overflow:auto}
+.panel h4{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--tx3);margin:14px 8px 6px}
+.panel h4:first-child{margin-top:2px}
+.pitem{padding:9px 12px;border-radius:9px;color:var(--tx2);cursor:pointer;display:flex;align-items:center;gap:8px;font-size:13.5px;border:1px solid transparent;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pitem:hover{background:var(--s2);color:var(--tx)}
+.pitem.on{background:var(--s2);color:var(--tx);border-color:var(--bd);box-shadow:inset 3px 0 0 var(--red)}
+.pitem small{margin-left:auto;color:var(--tx3);font-size:11px}
+.newchat{margin-bottom:8px}
+.note{font-size:12px;color:var(--tx3);padding:10px 8px}
+.slabel{position:absolute;left:12px;bottom:8px;font-size:11px;color:var(--tx3);background:var(--s2);border:1px solid var(--bd);padding:2px 8px;border-radius:20px;z-index:5}
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.top{height:56px;border-bottom:1px solid var(--bd);display:flex;align-items:center;gap:14px;padding:0 140px 0 24px;flex:none;background:var(--s1)}
+.top h2{font-size:17px;font-weight:650;white-space:nowrap}
+.top .grow{flex:1}
+.pill{display:inline-flex;align-items:center;gap:8px;background:var(--s2);border:1px solid var(--bd);border-radius:30px;padding:6px 14px;font-size:13px;color:var(--tx2);white-space:nowrap}
+.pill b{color:var(--tx);font-weight:600}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--ok);display:inline-block;box-shadow:0 0 8px rgba(47,191,113,.6);flex:none}
+.dot.amber{background:var(--warn);box-shadow:0 0 8px rgba(240,166,43,.6)}.dot.red{background:var(--red);box-shadow:0 0 8px var(--redg)}
+.content{flex:1;overflow:auto;padding:28px 32px 48px}
+.wrap{max-width:1040px;margin:0 auto}
+h1{font-size:24px;font-weight:700;letter-spacing:-.01em}
+.lead{color:var(--tx2);margin:4px 0 22px;max-width:720px}
+.card{background:var(--s1);border:1px solid var(--bd);border-radius:var(--r);padding:20px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.card h3{font-size:15px;font-weight:650;margin-bottom:4px}
+.help{font-size:12.5px;color:var(--tx3);margin-top:4px}
+.grid{display:grid;gap:16px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
+.btn{background:var(--s3);border:1px solid var(--bd);border-radius:9px;padding:8px 16px;cursor:pointer;font-weight:550;font-size:13.5px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.btn:hover{border-color:#44444c;background:#2a2a31}
+.btn.pri{background:var(--red);border-color:var(--red);color:#fff;box-shadow:0 0 14px var(--redg)}
+.btn.pri:hover{background:var(--red2);box-shadow:0 0 20px var(--redg)}
+.btn.ghost{background:transparent}.btn.sm{padding:5px 11px;font-size:12.5px}
+.btn[disabled]{opacity:.45;cursor:not-allowed;box-shadow:none}
+.btn svg{width:16px;height:16px}
+.field{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
+.field label{font-weight:600;font-size:13px}
+.inp{background:var(--bg);border:1px solid var(--bd);border-radius:9px;padding:10px 12px;width:100%;outline:none}
+.inp:focus{border-color:var(--red);box-shadow:0 0 0 3px var(--redsoft)}
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:20px;padding:2px 10px;font-size:12px;font-weight:600;border:1px solid var(--bd);white-space:nowrap;background:var(--s2);color:var(--tx2)}
+.chip.ok{color:#5fe0a0;border-color:rgba(47,191,113,.45);background:rgba(47,191,113,.1)}
+.chip.warn{color:#ffc766;border-color:rgba(240,166,43,.5);background:rgba(240,166,43,.1)}
+.chip.bad{color:#ff8a94;border-color:rgba(225,29,46,.55);background:var(--redsoft)}
+.chip.t-ver{color:#5fe0a0;border-color:rgba(47,191,113,.5);background:rgba(47,191,113,.1)}
+.chip.t-lik{color:#9cc4ff;border-color:rgba(120,170,255,.5);background:rgba(120,170,255,.08)}
+.chip.t-gue{color:#ffc766;border:1px dashed rgba(240,166,43,.7);background:rgba(240,166,43,.07)}
+.chip.t-con{color:#fff;border-color:var(--red);background:var(--red)}
+.chip.t-unk{color:var(--tx2);border:1px dotted #6a6a75;background:transparent}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:left;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--tx3);font-weight:600;padding:10px 12px;border-bottom:1px solid var(--bd)}
+td{padding:11px 12px;border-bottom:1px solid #202026;vertical-align:middle}
+tr:last-child td{border-bottom:0}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;color:var(--tx2)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--bd);margin-bottom:20px}
+.tab{padding:10px 18px;color:var(--tx3);cursor:pointer;border-bottom:2px solid transparent;font-weight:600}
+.tab.on{color:var(--tx);border-color:var(--red)}
+.stepper{display:flex;gap:10px;margin-bottom:26px}
+.step{flex:1;display:flex;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--bd);border-radius:10px;background:var(--s1);color:var(--tx3);font-weight:600}
+.step i{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:12px;background:var(--s3);color:var(--tx2)}
+.step.on{border-color:var(--red);color:var(--tx);box-shadow:0 0 14px rgba(225,29,46,.2)}.step.on i{background:var(--red);color:#fff}
+.step.done i{background:rgba(47,191,113,.2);color:#5fe0a0}.step.done{color:var(--tx2)}
+.toggle{width:42px;height:24px;border-radius:14px;background:var(--s3);border:1px solid var(--bd);position:relative;flex:none;cursor:pointer}
+.toggle::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#aaa;transition:.15s}
+.toggle.on{background:var(--red);border-color:var(--red);box-shadow:0 0 10px var(--redg)}.toggle.on::after{left:20px;background:#fff}
+.cb{width:18px;height:18px;border-radius:5px;border:1.5px solid #55555e;display:inline-grid;place-items:center;flex:none;background:var(--bg)}
+.cb.on{background:var(--red);border-color:var(--red)}.cb.on::after{content:"";width:5px;height:9px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.bar{height:10px;border-radius:6px;background:var(--s3);overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#8d0f1b,var(--red));border-radius:6px}
+.row{display:flex;align-items:center;gap:12px}.sb{justify-content:space-between}
+.stars{display:inline-flex;gap:2px}.stars svg{width:16px;height:16px}
+.kpi{font-size:28px;font-weight:700;letter-spacing:-.02em}
+.klabel{font-size:12.5px;color:var(--tx3);margin-bottom:6px;display:flex;align-items:center;gap:8px}
+details summary{cursor:pointer;color:var(--tx2);font-weight:550}
+/* screens menu */
+#smenuBtn{position:fixed;top:32px;right:14px;z-index:60}
+#smenu{display:none;position:fixed;top:72px;right:14px;z-index:60;width:300px;max-height:calc(100vh - 100px);overflow:auto;background:var(--s2);border:1px solid #3a3a42;border-radius:12px;padding:8px;box-shadow:0 20px 50px rgba(0,0,0,.7)}
+#smenu.show{display:block}
+#smenu div{padding:7px 12px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--tx2)}
+#smenu div:hover{background:var(--s3);color:#fff}#smenu div.on{color:#fff;background:var(--redsoft)}
+#smenu span{color:var(--red2);font-weight:700;margin-right:8px;display:inline-block;width:22px}
+/* chat */
+.chatwrap{flex:1;display:flex;min-height:0}
+.thread{flex:1;overflow:auto;padding:28px 32px;min-width:0}
+.msgs{max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:22px}
+.umsg{align-self:flex-end;background:var(--s3);border:1px solid var(--bd);padding:12px 16px;border-radius:16px 16px 4px 16px;max-width:560px}
+.amsg{display:flex;gap:14px}
+.av{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,var(--red),#8d0f1b);flex:none;display:grid;place-items:center;font-weight:800;font-size:13px;box-shadow:0 0 12px var(--redg)}
+.abody{flex:1;min-width:0;background:var(--s1);border:1px solid var(--bd);border-radius:4px 16px 16px 16px;padding:20px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.head{font-size:18px;font-weight:700;margin-bottom:8px}.head em{font-style:normal;color:var(--red2)}
+.badges{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
+.abody table{margin:12px 0;background:var(--bg);border:1px solid var(--bd);border-radius:10px;overflow:hidden}
+.chartbox{background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:14px 14px 8px;margin:12px 0}
+.chartbox h5{font-size:13px;font-weight:600;margin-bottom:4px}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--tx2);margin:2px 0 4px}.legend i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.composer{padding:14px 32px 24px;flex:none}
+.cbox{max-width:820px;margin:0 auto;background:var(--s2);border:1px solid var(--bd);border-radius:16px;padding:10px 12px;display:flex;align-items:center;gap:10px;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+.cbox:focus-within{border-color:var(--red)}
+.cbox input{flex:1;background:transparent;border:0;outline:0;padding:8px 4px}
+.send{width:38px;height:38px;border-radius:10px;border:0;background:var(--red);display:grid;place-items:center;cursor:pointer;box-shadow:0 0 14px var(--redg)}
+.right{width:330px;border-left:1px solid var(--bd);background:var(--s1);padding:20px 18px;overflow:auto;flex:none}
+.right h3{font-size:15px;margin-bottom:12px}
+.rsec{border:1px solid var(--bd);background:var(--s2);border-radius:10px;padding:12px 14px;margin-bottom:12px}
+.rsec h5{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--tx3);margin-bottom:8px}
+.rsec li{list-style:none;font-size:13px;color:var(--tx2);padding:3px 0;display:flex;justify-content:space-between;gap:8px}.rsec li b{color:var(--tx);font-weight:600;text-align:right}
+.rsec .t{font-size:13px;color:var(--tx2)}
+.callout{border:1px solid var(--bd);border-left:3px solid var(--red);background:var(--bg);border-radius:10px;padding:12px 14px;margin:10px 0;color:var(--tx2)}
+.callout.amber{border-left-color:var(--warn)}
+/* login */
+.loginbg{flex:1;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 0%,rgba(225,29,46,.18),transparent 55%),var(--bg)}
+.lcard{width:400px;background:var(--s1);border:1px solid var(--bd);border-radius:18px;padding:36px;box-shadow:0 30px 80px rgba(0,0,0,.7),0 0 40px rgba(225,29,46,.08)}
+.lcard .logo{width:52px;height:52px;margin:0 0 20px}
+.stack{display:flex;flex-direction:column;gap:14px}
+.ropt{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:1px solid var(--bd);border-radius:10px;background:var(--s1)}
+.sample td,.sample th{padding:7px 10px;font-size:12.5px}
+.qcard{padding:26px}.qcard h2{font-size:20px;margin:6px 0 14px;line-height:1.35}
+.setrow{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:1px solid #202026}.setrow:last-child{border-bottom:0}
+.setrow .l b{display:block;font-weight:600}.setrow .l span{color:var(--tx3);font-size:12.5px}
+.ctrl{display:flex;align-items:center;gap:12px;flex:none}
+.ar{direction:rtl;text-align:right;background:var(--bg);border:1px solid var(--bd);border-radius:9px;padding:10px 14px;color:var(--tx);font-size:15px;line-height:1.8}
+</style></head><body>
+<div class="banner">TEST MODE - POC data</div>
+<button class="btn" id="smenuBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Screens</button>
+<div id="smenu"></div>
+<div id="app">
+<nav class="rail" id="rail"></nav>
+<!-- 1 LOGIN -->
+<section class="screen active" id="s1" data-norail="1">
+ <div class="loginbg"><div class="lcard">
+  <div class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg></div>
+  <h1>CX Knowledge Assistant</h1>
+  <p class="help" style="margin:6px 0 26px;font-size:13.5px">Ask questions about your contact-center data and get answers you can trust.</p>
+  <div class="field"><label>Username</label><input class="inp" value="ops.manager"></div>
+  <div class="field"><label>Password</label><input class="inp" type="password" value="password123"></div>
+  <button class="btn pri" style="width:100%;justify-content:center;padding:11px" onclick="go(2)">Sign in</button>
+  <div class="row" style="justify-content:center;margin-top:22px;color:var(--tx3);font-size:12.5px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Runs 100% on this computer. Nothing leaves your network.</div>
+ </div></div>
+ <div class="slabel" style="left:auto;right:14px">Screen 1: Login</div>
+</section>
+
+<!-- 2 CHAT -->
+<section class="screen" id="s2"><div class="panel" data-panel="chat" data-on="SLA drop Prestige"></div>
+ <div class="main">
+  <div class="top"><h2>Chat</h2><div class="grow"></div>
+   <div class="pill"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>Knowledge: <b>POC Telecom CC</b> &middot; version 12 &middot; refreshed 02:00 &middot; <span class="dot"></span> healthy</div></div>
+  <div class="chatwrap">
+   <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <div class="thread"><div class="msgs">
+     <div class="umsg">Why did Prestige SLA drop yesterday?</div>
+     <div class="amsg"><div class="av">CX</div><div class="abody">
+      <div class="head">Main contributing driver: <em>staffing below schedule</em></div>
+      <p style="color:var(--tx2)">Prestige service level fell to <b style="color:#fff">64.4%</b> on 26 Nov (96.1% on 19 Nov, target 90% in 15 s). Call volume and handling time were normal, so demand was not the cause. Between 10:00 and 17:00 only 111.4 agent-intervals were logged in against 180 required, and 7 Prestige agents were absent (Sick). Schedule adherence was 48.6%.</p>
+      <div class="badges"><span class="chip t-ver"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 12l5 5 9-10"/></svg>Supported by evidence (L3)</span><span class="chip">Confidence: High</span><span class="chip">Queue Q01 &middot; 26 Nov 2026</span></div>
+      <table><thead><tr><th>Measure (Prestige)</th><th class="n">26 Nov</th><th class="n">Normal / 19 Nov</th><th>Verdict</th></tr></thead><tbody>
+       <tr><td>Service level (90% in 15 s)</td><td class="n">64.4%</td><td class="n">96.1%</td><td><span class="chip bad">Below target</span></td></tr>
+       <tr><td>Calls offered 10:00-17:00</td><td class="n">547</td><td class="n">564 forecast</td><td><span class="chip ok">Normal</span></td></tr>
+       <tr><td>Average handling time</td><td class="n">358 s</td><td class="n">in range</td><td><span class="chip ok">Normal</span></td></tr>
+       <tr><td>Agents logged in (agent-intervals)</td><td class="n">111.4</td><td class="n">180 required</td><td><span class="chip bad">Short by 68.6</span></td></tr>
+       <tr><td>Absent agents (Sick)</td><td class="n">7</td><td class="n">-</td><td><span class="chip warn">High</span></td></tr>
+       <tr><td>Schedule adherence</td><td class="n">48.6%</td><td class="n">-</td><td><span class="chip bad">Low</span></td></tr></tbody></table>
+      <div class="chartbox"><h5>Service level by half hour, 26 Nov vs 19 Nov</h5>
+       <div class="legend"><span><i style="background:var(--red2)"></i>26 Nov</span><span><i style="background:#9a9aa5"></i>19 Nov</span><span><i style="background:transparent;border-top:2px dashed #e8e8ec;height:0"></i>Target 90%</span></div>
+       <svg id="slchart" viewBox="0 0 700 230" width="100%"></svg></div>
+      <div class="actions"><button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 20h16"/></svg>Export to Excel</button><button class="btn ghost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v5h1"/></svg>How I got this</button>
+       <span class="grow" style="flex:1"></span><span class="help" style="margin:0">Rate this answer</span><span class="stars" data-n="0"></span></div>
+     </div></div>
+    </div></div>
+    <div class="composer"><div class="cbox"><button class="btn sm ghost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12l-8.5 8.5a5 5 0 0 1-7-7L14 5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 8"/></svg>Attach</button><input placeholder="Ask about your contact-center data"><button class="send"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div></div>
+   </div>
+   <aside class="right"><h3>Answer details</h3>
+    <div class="rsec"><h5>Plan certificate</h5><ul><li>Facts used<b>3</b></li><li>Grain<b>queue &times; day</b></li><li>Joins<b>queue, wfm, absence</b></li><li>Rules applied<b>SLA formula, 90/15 target</b></li></ul><div class="help">The plan is checked before any number is shown.</div></div>
+    <div class="rsec"><h5>Tables used</h5><ul><li class="mono">fact_queue_interval<b>7,488 rows</b></li><li class="mono">fact_wfm_interval<b>7,488 rows</b></li><li class="mono">fact_agent_daily<b>2,583 rows</b></li><li class="mono">dim_queue<b>7 rows</b></li></ul></div>
+    <div class="rsec"><h5>Documents / events</h5><div class="t">Absence records for 26 Nov: 7 Prestige agents, reason Sick (fact_agent_daily). No IVR or system event on this day.</div></div>
+    <div class="rsec"><h5>Data freshness</h5><div class="t"><span class="dot"></span>&nbsp; Data ends 26 Nov 2026 &middot; refreshed 27 Nov 02:00</div></div>
+    <div class="rsec"><h5>Your access</h5><div class="t">All queues (Q01-Q07)</div></div>
+   </aside>
+  </div></div>
+ <div class="slabel">Screen 2: Chat</div>
+</section>
+
+<!-- 3 CHAT refusal -->
+<section class="screen" id="s3"><div class="panel" data-panel="chat" data-on="Chat surge 16 Nov"></div>
+ <div class="main">
+  <div class="top"><h2>Chat - refusals and questions</h2><div class="grow"></div><div class="pill">Knowledge: <b>POC Telecom CC</b> &middot; version 12 &middot; refreshed 02:00 &middot; <span class="dot"></span> healthy</div></div>
+  <div class="thread"><div class="msgs">
+   <div class="umsg">What was Prestige SLA on 15 Dec 2026?</div>
+   <div class="amsg"><div class="av">CX</div><div class="abody">
+    <div class="head">No data for that date</div>
+    <p style="color:var(--tx2)">The data ends on <b style="color:#fff">26 Nov 2026</b>, so I have nothing for 15 Dec 2026. I won't guess.</p>
+    <div class="badges"><span class="chip t-unk">No evidence</span><span class="chip">Data range: 1-26 Nov 2026</span></div>
+    <div class="actions"><button class="btn sm">Show Prestige SLA for 26 Nov</button><button class="btn sm">Show last 7 days</button></div></div></div>
+   <div class="umsg">Absences per half hour for Prestige</div>
+   <div class="amsg"><div class="av">CX</div><div class="abody">
+    <div class="head">Can't answer at half-hour level</div>
+    <p style="color:var(--tx2)">Attendance is recorded <b style="color:#fff">per day</b>, not per half hour, so any half-hour absence figure would be an invention.</p>
+    <div class="callout">I can do this instead: absences per day for Prestige, or logged-in agents per half hour (from the WFM log-in data).</div>
+    <div class="actions"><button class="btn pri">Absences per day</button><button class="btn">Logged-in agents per half hour</button></div></div></div>
+   <div class="umsg">How is AHT doing?</div>
+   <div class="amsg"><div class="av">CX</div><div class="abody">
+    <div class="head">Which queue and which day?</div>
+    <p style="color:var(--tx2)">There are 7 queues and 26 days of data. Pick one so the number is correct.</p>
+    <div class="actions"><button class="btn sm">Q01 Voice - Prestige</button><button class="btn sm">Q02 Consumer English</button><button class="btn sm">Q03 Consumer Arabic</button><button class="btn sm">All voice queues</button></div></div></div>
+  </div></div>
+  <div class="composer"><div class="cbox"><button class="btn sm ghost">Attach</button><input placeholder="Ask about your contact-center data"><button class="send"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div></div>
+ </div><div class="slabel">Screen 3: Chat - refusal &amp; clarify</div>
+</section>
+
+<!-- 4 WIZARD connect -->
+<section class="screen" id="s4"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Setup wizard</h2></div><div class="content"><div class="wrap" style="max-width:820px">
+  <div class="stepper"><div class="step on"><i>1</i>Connect</div><div class="step"><i>2</i>Choose tables</div><div class="step"><i>3</i>Interview</div><div class="step"><i>4</i>Build knowledge</div></div>
+  <h1>Connect your database</h1><p class="lead">Enter the details your IT team gave you. The app builds the connection for you. It only reads data, it never changes it.</p>
+  <div class="card"><div class="grid g2">
+   <div class="field"><label>Server</label><input class="inp" value="127.0.0.1"><div class="help">The name of the SQL Server computer.</div></div>
+   <div class="field"><label>Database</label><input class="inp" value="CC_POC"><div class="help">The database that holds your contact-center data.</div></div>
+   <div class="field"><label>Username</label><input class="inp" value="cx_readonly"><div class="help">Use a read-only account.</div></div>
+   <div class="field"><label>Password</label><input class="inp" type="password" value="xxxxxxxxxx"><div class="help">Stored encrypted on this computer.</div></div></div>
+   <div class="row" style="margin:6px 0 16px"><button class="btn pri">Test connection</button><span class="chip ok"><span class="dot"></span>Connected &middot; read-only account confirmed</span></div>
+   <details><summary>Advanced: paste a connection string</summary><div class="field" style="margin-top:12px"><input class="inp mono" placeholder="Driver={ODBC Driver 18 for SQL Server};Server=...;Database=..."><div class="help">Only if IT gave you a ready-made string. It replaces the fields above.</div></div></details></div>
+  <div class="row sb" style="margin-top:20px"><span class="help">Step 1 of 4</span><button class="btn pri" onclick="go(5)">Next: Choose tables</button></div>
+ </div></div><div class="slabel">Screen 4: Setup wizard - Connect database</div></div>
+</section>
+
+<!-- 5 WIZARD tables -->
+<section class="screen" id="s5"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Setup wizard</h2></div><div class="content"><div class="wrap" style="max-width:900px">
+  <div class="stepper"><div class="step done"><i>&#10003;</i>Connect</div><div class="step on"><i>2</i>Choose tables</div><div class="step"><i>3</i>Interview</div><div class="step"><i>4</i>Build knowledge</div></div>
+  <h1>Choose tables</h1><p class="lead">We found 10 tables. Tick the ones the assistant may learn from. Tables with customer logins are left out automatically.</p>
+  <div class="card" style="padding:6px 8px"><table><thead><tr><th style="width:40px"></th><th>Table</th><th>What it looks like</th><th class="n">Rows</th><th>Date range</th></tr></thead><tbody>
+   <tr><td><span class="cb on"></span></td><td class="mono">dim_queue</td><td>List of queues</td><td class="n">7</td><td>-</td></tr>
+   <tr><td><span class="cb on"></span></td><td class="mono">dim_agent</td><td>List of agents</td><td class="n">136</td><td>-</td></tr>
+   <tr><td><span class="cb on"></span></td><td class="mono">fact_queue_interval</td><td>Calls and SLA per half hour</td><td class="n">7,488</td><td>1-26 Nov 2026</td></tr>
+   <tr><td><span class="cb on"></span></td><td class="mono">fact_wfm_interval</td><td>Staffing and schedule per half hour</td><td class="n">7,488</td><td>1-26 Nov 2026</td></tr>
+   <tr><td><span class="cb on"></span></td><td class="mono">fact_ivr_interval</td><td>Self-service (IVR) per half hour</td><td class="n">1,248</td><td>1-26 Nov 2026</td></tr>
+   <tr><td><span class="cb on"></span></td><td class="mono">fact_email_daily</td><td>Email volume and backlog per day</td><td class="n">26</td><td>1-26 Nov 2026</td></tr>
+   <tr><td><span class="cb on"></span></td><td class="mono">fact_agent_daily</td><td>Attendance and adherence per agent per day</td><td class="n">2,583</td><td>1-26 Nov 2026</td></tr>
+   <tr><td><span class="cb on"></span></td><td class="mono">fact_operational_event</td><td>Outages and campaigns (EV-xxxx)</td><td class="n">4</td><td>Nov 2026</td></tr>
+   <tr><td><span class="cb on"></span></td><td class="mono">fact_interaction</td><td>Individual contacts <span class="chip" style="margin-left:6px">sample</span></td><td class="n">1,680</td><td>1-26 Nov 2026</td></tr>
+   <tr style="opacity:.6"><td><span class="cb"></span></td><td class="mono">app_users</td><td>Login table <span class="chip warn" style="margin-left:6px">excluded: login table</span></td><td class="n">4</td><td>-</td></tr></tbody></table></div>
+  <div class="row sb" style="margin-top:20px"><button class="btn ghost" onclick="go(4)">Back</button><button class="btn pri" onclick="go(6)">Next: Interview (9 tables selected)</button></div>
+ </div></div><div class="slabel">Screen 5: Setup wizard - Choose tables</div></div>
+</section>
+<!-- 6 INTERVIEW -->
+<section class="screen" id="s6"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Review queue</h2><div class="grow"></div><span class="chip">12 of 31 &middot; blocking items first</span></div>
+ <div class="content"><div class="wrap" style="display:grid;grid-template-columns:1fr 340px;gap:20px;max-width:1160px">
+  <div>
+   <div class="row" style="margin-bottom:8px"><div class="bar" style="flex:1"><i style="width:39%"></i></div><span class="help" style="margin:0">12 of 31</span></div>
+   <div class="card qcard"><span class="chip t-gue">Guess (unverified)</span> <span class="chip bad" style="margin-left:6px">Blocks answers</span>
+    <h2>Is column <span class="mono" style="color:var(--red2);font-size:18px">ANS_IN_SVC</span> &ldquo;answered within the service-level threshold&rdquo;?</h2>
+    <p class="help" style="margin:0 0 14px;font-size:13px">Table fact_queue_interval. The assistant uses this to calculate service level. Check the sample rows.</p>
+    <div style="border:1px solid var(--bd);border-radius:10px;overflow:hidden;background:var(--bg)"><table class="sample"><thead><tr><th>QUEUE_ID</th><th>INTERVAL_START</th><th class="n">OFFERED</th><th class="n">ANSWERED</th><th class="n">ANS_IN_SVC</th></tr></thead><tbody>
+     <tr><td class="mono">Q01</td><td class="mono">2026-11-19 10:00</td><td class="n">41</td><td class="n">41</td><td class="n">40</td></tr>
+     <tr><td class="mono">Q01</td><td class="mono">2026-11-19 10:30</td><td class="n">38</td><td class="n">37</td><td class="n">36</td></tr>
+     <tr><td class="mono">Q01</td><td class="mono">2026-11-26 10:00</td><td class="n">39</td><td class="n">33</td><td class="n">22</td></tr>
+     <tr><td class="mono">Q02</td><td class="mono">2026-11-18 09:30</td><td class="n">97</td><td class="n">88</td><td class="n">19</td></tr>
+     <tr><td class="mono">Q07</td><td class="mono">2026-11-26 00:00</td><td class="n">412</td><td class="n">180</td><td class="n">161</td></tr></tbody></table></div>
+    <div class="callout" style="margin-top:14px">The assistant thinks: values are never larger than ANSWERED and drop when queues are busy, which fits &ldquo;answered within threshold&rdquo;.</div>
+    <div class="row" style="margin-top:16px"><button class="btn pri">Yes, correct</button><button class="btn">No</button><button class="btn">Fix...</button><span class="grow" style="flex:1"></span><button class="btn ghost">Skip for now</button></div></div>
+   <div class="card" style="margin-top:16px;border-color:rgba(225,29,46,.55)"><div class="row sb"><h3>Conflict: choose one</h3><span class="chip t-con">Conflict</span></div>
+    <p style="color:var(--tx2);margin:6px 0 12px">The SOP says Prestige target is <b style="color:#fff">80/20</b>; the queue table says <b style="color:#fff">90/15</b>. Answers that use the target are paused until you choose.</p>
+    <div class="grid g2"><div class="ropt"><span class="cb"></span><div><b>80% in 20 s</b><div class="help" style="margin:0">From SOP document (Prestige handling v3)</div></div></div><div class="ropt"><span class="cb on"></span><div><b>90% in 15 s</b><div class="help" style="margin:0">From dim_queue (used in chat today)</div></div></div></div>
+    <div class="row" style="margin-top:14px"><button class="btn pri sm">Use selected</button><button class="btn sm ghost">Ask someone later</button></div></div>
+  </div>
+  <div class="card" style="padding:14px;align-self:start"><h3 style="margin:0 6px 10px">All items</h3>
+   <div class="pitem on" style="white-space:normal">ANS_IN_SVC meaning <span style="margin-left:auto"><span class="chip t-gue">Guess</span></span></div>
+   <div class="pitem" style="white-space:normal">Prestige target 80/20 vs 90/15 <span style="margin-left:auto"><span class="chip t-con">Conflict</span></span></div>
+   <div class="pitem">Q01 = Voice - Prestige<span style="margin-left:auto"><span class="chip t-ver">Verified</span></span></div>
+   <div class="pitem">AHT = talk + hold + wrap<span style="margin-left:auto"><span class="chip t-ver">Verified</span></span></div>
+   <div class="pitem">ABND_CNT = abandoned<span style="margin-left:auto"><span class="chip t-lik">Likely</span></span></div>
+   <div class="pitem">LOGGED_MIN = logged in<span style="margin-left:auto"><span class="chip t-lik">Likely</span></span></div>
+   <div class="pitem">Email SLA uses 24 h<span style="margin-left:auto"><span class="chip t-lik">Likely</span></span></div>
+   <div class="pitem">Column FLAG_X<span style="margin-left:auto"><span class="chip t-unk">Unknown</span></span></div>
+   <div class="pitem">Shrinkage definition<span style="margin-left:auto"><span class="chip t-unk">Unknown</span></span></div>
+   <div class="note">Trust levels: Verified is used in answers. Likely is shown as a suggestion. Guess, Conflict and Unknown never produce a number.</div></div>
+ </div></div><div class="slabel">Screen 6: Interview / Review queue</div></div>
+</section>
+
+<!-- 7 HEALTH -->
+<section class="screen" id="s7"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Knowledge health</h2></div><div class="content"><div class="wrap" style="max-width:1100px">
+  <h1>Is everything working?</h1><p class="lead">Green means fine. Amber means look at it soon. Red means answers may be affected.</p>
+  <div class="grid g3" style="margin-bottom:16px">
+   <div class="card"><div class="klabel">Engine</div><div class="kpi"><span class="dot"></span>&nbsp; OK</div><div class="help">Running, answering in 4 s on average</div></div>
+   <div class="card"><div class="klabel">Model</div><div class="kpi"><span class="dot"></span>&nbsp; OK</div><div class="help">Qwen ~14B, local</div></div>
+   <div class="card"><div class="klabel">Database</div><div class="kpi"><span class="dot"></span>&nbsp; OK</div><div class="help">CC_POC, read-only</div></div>
+   <div class="card"><div class="klabel">Last refresh</div><div class="kpi" style="font-size:22px"><span class="dot"></span>&nbsp; 02:00 succeeded</div><div class="help">Version 12 is live</div></div>
+   <div class="card"><div class="klabel">Verified knowledge</div><div class="kpi">94%</div><div class="bar" style="margin-top:8px"><i style="width:94%"></i></div></div>
+   <div class="card"><div class="klabel">Open conflicts</div><div class="kpi" style="color:var(--red2)">1</div><div class="help"><a style="color:var(--red2);cursor:pointer" onclick="go(6)">Resolve in Review queue</a></div></div></div>
+  <div class="grid" style="grid-template-columns:1.6fr 1fr;align-items:start">
+   <div class="card" style="padding:8px 8px"><h3 style="padding:12px 12px 4px">Evaluation gates E1-E16</h3><div class="help" style="padding:0 12px 6px">Tests that must pass before a new version goes live.</div>
+    <table id="gates"></table></div>
+   <div class="card" style="padding:8px"><h3 style="padding:12px 12px 4px">Freshness per source</h3>
+    <table><tbody>
+     <tr><td>SQL Server CC_POC</td><td class="n"><span class="chip ok">27 Nov 02:00</span></td></tr>
+     <tr><td>Documents (SOPs, 14 files)</td><td class="n"><span class="chip ok">27 Nov 02:00</span></td></tr>
+     <tr><td>Ops Portal (intranet)</td><td class="n"><span class="chip warn">24 Nov 02:00</span></td></tr>
+     <tr><td>Operational events</td><td class="n"><span class="chip ok">27 Nov 02:00</span></td></tr></tbody></table></div></div>
+ </div></div><div class="slabel">Screen 7: Knowledge health dashboard</div></div>
+</section>
+
+<!-- 8 REFRESH -->
+<section class="screen" id="s8"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Refresh &amp; versions</h2></div><div class="content"><div class="wrap" style="max-width:1000px">
+  <h1>Keep knowledge up to date</h1><p class="lead">The assistant re-reads your sources on a schedule. If a refresh fails, the last good version stays live.</p>
+  <div class="grid g2" style="margin-bottom:16px">
+   <div class="card"><h3>Schedule</h3><div class="field" style="margin-top:12px"><label>Refresh</label><select class="inp"><option>Daily at 02:00</option><option>Every 6 hours</option><option>Weekly</option></select><div class="help">Pick a quiet time when few people are using the system.</div></div></div>
+   <div class="card"><h3>Refresh now</h3><div class="field" style="margin-top:12px"><label>What to refresh</label><select class="inp"><option>All tables</option><option>One table...</option><option>Several tables...</option></select><div class="help">Refreshing one table is faster.</div></div><button class="btn pri">Refresh now</button></div></div>
+  <div class="card" style="margin-bottom:16px"><div class="row sb"><h3>Running now: version 13 (test build)</h3><span class="chip warn"><span class="dot amber"></span>Running</span></div>
+   <div class="bar" style="margin:12px 0 8px;height:12px"><i style="width:62%"></i></div><div class="row sb"><span class="help" style="margin:0">Reading fact_agent_daily &middot; step 5 of 8</span><span class="help" style="margin:0">About 4 min left. Chat keeps using version 12.</span></div></div>
+  <div class="card" style="padding:8px"><h3 style="padding:12px 12px 4px">History</h3><table><thead><tr><th>Version</th><th>When</th><th>Result</th><th></th></tr></thead><tbody>
+   <tr><td><b>Version 12</b></td><td>27 Nov 02:00</td><td><span class="chip ok">Live</span></td><td class="n">Current</td></tr>
+   <tr><td>Version 11</td><td>26 Nov 02:00</td><td><span class="chip">Succeeded</span></td><td class="n"><button class="btn sm">Roll back</button></td></tr>
+   <tr><td>Version 10</td><td>25 Nov 02:00</td><td><span class="chip">Succeeded</span></td><td class="n"><button class="btn sm">Roll back</button></td></tr>
+   <tr><td>Failed run</td><td>26 Nov 02:00</td><td colspan="2"><span class="chip bad">02:00 failed</span> <span style="color:var(--tx2);margin-left:6px">retried 3&times; &middot; version 11 kept live</span></td></tr></tbody></table>
+   <div style="padding:8px 12px 12px"><div class="callout amber"><b style="color:#fff">What happened:</b> the database did not answer for 4 minutes. <b style="color:#fff">Next step:</b> ask IT to check the server, then press Refresh now. <button class="btn sm" style="margin-left:8px">Copy details for IT</button></div></div></div>
+ </div></div><div class="slabel">Screen 8: Refresh &amp; versions</div></div>
+</section>
+
+<!-- 9 SOURCES -->
+<section class="screen" id="s9"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Sources</h2></div><div class="content"><div class="wrap" style="max-width:1000px">
+  <div class="tabs"><div class="tab" data-t="1">Databases</div><div class="tab" data-t="2">Documents</div><div class="tab on" data-t="3">Web sites</div></div>
+  <div class="tp" data-t="1" style="display:none"><div class="card"><div class="row sb"><div><h3>CC_POC on 127.0.0.1</h3><div class="help">9 tables selected &middot; read-only</div></div><span class="chip ok"><span class="dot"></span>Connected</span></div></div></div>
+  <div class="tp" data-t="2" style="display:none"><div class="card" style="padding:8px"><table><thead><tr><th>Folder / file</th><th class="n">Files</th><th>Last read</th></tr></thead><tbody><tr><td>SOPs</td><td class="n">14</td><td>27 Nov 02:00</td></tr><tr><td>Operational events log</td><td class="n">1</td><td>27 Nov 02:00</td></tr></tbody></table></div></div>
+  <div class="tp" data-t="3">
+   <div class="card"><div class="row sb"><div><h3>Ops Portal (intranet)</h3><div class="mono" style="margin-top:4px">http://127.0.0.1:8080</div></div><span class="chip warn"><span class="dot amber"></span>Login expired</span></div>
+    <div class="callout amber" style="margin:14px 0"><b style="color:#fff">Needs your attention:</b> the saved login for this site stopped working on 24 Nov, so 3 pages were not refreshed. Press Re-record and sign in once.</div>
+    <div class="grid g3" style="margin-bottom:14px"><div class="field" style="margin:0"><label>Depth</label><input class="inp" value="2"><div class="help">How many links deep to follow.</div></div><div class="field" style="margin:0"><label>Page limit</label><input class="inp" value="200"><div class="help">Stops after this many pages.</div></div><div class="field" style="margin:0"><label>Pages read last time</label><input class="inp" value="187" disabled></div></div>
+    <div class="row"><button class="btn">Record login</button><button class="btn pri">Re-record</button><button class="btn ghost">Test site</button></div></div>
+   <div class="note" style="padding-top:14px">Only addresses on the local allow-list can be opened. Contact IT to add a new site.</div></div>
+ </div></div><div class="slabel">Screen 9: Sources</div></div>
+</section>
+
+<!-- 10 DOMAIN -->
+<section class="screen" id="s10"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Domain pack &amp; plugins</h2></div><div class="content"><div class="wrap" style="max-width:1000px">
+  <div class="card row sb" style="margin-bottom:16px"><div><div class="klabel">Active domain pack</div><div class="kpi" style="font-size:22px">Contact Center &amp; WFM 1.2.0</div><div class="help">Teaches the assistant contact-center words and formulas.</div></div><div style="text-align:right"><div class="klabel" style="justify-content:flex-end">KPIs defined</div><div class="kpi">52</div></div></div>
+  <div class="card" style="padding:8px"><h3 style="padding:12px 12px 2px">Calculation plugins</h3><div class="help" style="padding:0 12px 6px">Approved calculators the assistant may use. Only approved code runs.</div><table><thead><tr><th>Plugin</th><th>What it does</th><th>Version</th><th>Approved hash</th><th>Status</th></tr></thead><tbody>
+   <tr><td class="mono">wfm.erlang_c</td><td>Staff needed for a target (Voice only)</td><td>1.0.0</td><td class="mono">a3f9c1d</td><td><span class="chip ok">Approved</span></td></tr>
+   <tr><td class="mono">wfm.driver_decomposition</td><td>Splits a drop into contributing drivers</td><td>1.0.0</td><td class="mono">7be20a4</td><td><span class="chip ok">Approved</span></td></tr>
+   <tr><td class="mono">wfm.backlog_flow</td><td>Email backlog in and out</td><td>1.0.0</td><td class="mono">c58d9e2</td><td><span class="chip ok">Approved</span></td></tr></tbody></table>
+   <div style="padding:12px"><button class="btn" disabled>Approve new version</button> <span class="help">Nothing is waiting for approval.</span></div></div>
+ </div></div><div class="slabel">Screen 10: Domain pack &amp; plugins</div></div>
+</section>
+
+<!-- 11 USERS -->
+<section class="screen" id="s11"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Users &amp; roles</h2></div><div class="content"><div class="wrap" style="max-width:1000px">
+  <h1>Who can see what</h1><p class="lead">A role decides which queues a person can ask about. Nobody sees data outside their role.</p>
+  <div class="card" style="padding:8px;margin-bottom:16px"><table><thead><tr><th>Role</th><th>Data access</th><th>Scope</th></tr></thead><tbody>
+   <tr><td><b>admin</b></td><td>All data, all settings</td><td><span class="chip bad">All data</span></td></tr>
+   <tr><td><b>user</b></td><td>All queues</td><td><span class="chip">Q01-Q07</span></td></tr>
+   <tr><td><b>voice.lead</b></td><td>Voice queues only</td><td><span class="chip">Q01</span> <span class="chip">Q02</span> <span class="chip">Q03</span> <span class="chip">Q04</span></td></tr>
+   <tr><td><b>email.lead</b></td><td>Email Consumer only</td><td><span class="chip">Q07 Email</span></td></tr></tbody></table></div>
+  <div class="card" style="padding:8px"><table><thead><tr><th>Username</th><th>Role</th><th>Last sign-in</th><th></th></tr></thead><tbody>
+   <tr><td>admin</td><td>admin</td><td>27 Nov 07:55</td><td class="n"><button class="btn sm">Edit</button></td></tr>
+   <tr><td>ops.manager</td><td>user</td><td>27 Nov 08:02</td><td class="n"><button class="btn sm">Edit</button></td></tr>
+   <tr><td>voice.lead</td><td>voice.lead</td><td>26 Nov 17:40</td><td class="n"><button class="btn sm">Edit</button></td></tr>
+   <tr><td>email.lead</td><td>email.lead</td><td>26 Nov 16:12</td><td class="n"><button class="btn sm">Edit</button></td></tr></tbody></table></div>
+ </div></div><div class="slabel">Screen 11: Users &amp; roles</div></div>
+</section>
+
+<!-- 12 SETTINGS -->
+<section class="screen" id="s12"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Settings</h2></div><div class="content"><div class="wrap" style="max-width:900px">
+  <h1>Settings</h1><p class="lead">Safe defaults are already set. Every change is checked before saving.</p>
+  <div class="card" style="margin-bottom:16px"><h3>Refresh</h3>
+   <div class="setrow"><div class="l"><b>Refresh time</b><span>When the knowledge is rebuilt each day.</span></div><div class="ctrl"><input class="inp" style="width:120px" value="02:00"><button class="btn sm ghost">Reset to default</button></div></div></div>
+  <div class="card" style="margin-bottom:16px"><h3>Chat</h3>
+   <div class="setrow"><div class="l"><b>Answer time limit (seconds)</b><span>If an answer takes longer, the user gets a clear message.</span></div><div class="ctrl"><input class="inp" style="width:100px" value="90"><button class="btn sm ghost">Reset to default</button></div></div>
+   <div class="setrow"><div class="l"><b>Chats kept per user</b><span>Older chats are deleted automatically.</span></div><div class="ctrl"><input class="inp" style="width:100px" value="50"><button class="btn sm ghost">Reset to default</button></div></div></div>
+  <div class="card" style="margin-bottom:16px"><h3>Privacy</h3>
+   <div class="setrow"><div class="l"><b>Mask customer data</b><span>Hides names and phone numbers in answers. Production default ON; POC test profile turns it off.</span></div><div class="ctrl"><div class="toggle on"></div><button class="btn sm ghost">Reset to default</button></div></div></div>
+  <div class="card" style="margin-bottom:16px"><h3>Network</h3>
+   <div class="setrow"><div class="l"><b>Engine listens on</b><span>Who can reach the engine. &ldquo;This computer only&rdquo; is safest.</span></div><div class="ctrl"><select class="inp" style="width:200px"><option>This computer only</option><option>Company network</option></select><button class="btn sm ghost">Reset to default</button></div></div></div>
+  <div class="card"><h3>Login</h3>
+   <div class="setrow"><div class="l"><b>Password hashing</b><span>How passwords are protected on disk. Leave as is unless IT asks.</span></div><div class="ctrl"><select class="inp" style="width:200px"><option>PBKDF2</option></select><button class="btn sm ghost">Reset to default</button></div></div></div>
+ </div></div><div class="slabel">Screen 12: Settings</div></div>
+</section>
+
+<!-- 13 RATINGS -->
+<section class="screen" id="s13"><div class="panel" data-panel="admin"></div>
+ <div class="main"><div class="top"><h2>Ratings review</h2></div><div class="content"><div class="wrap" style="max-width:1000px">
+  <h1>Low-rated answers</h1><p class="lead">Answers rated 1 or 2 stars. Fix the knowledge behind them so the same mistake does not happen again.</p>
+  <div class="stack">
+   <div class="card"><div class="row sb"><div><b>&ldquo;Why was Consumer Arabic AHT high on 24 Nov?&rdquo;</b><div class="help">ops.manager &middot; 27 Nov 08:14</div></div><span class="stars" data-n="2"></span></div>
+    <p style="margin:12px 0 8px;color:var(--tx2)"><b style="color:#fff">User comment:</b> &ldquo;Answer said 459 s but did not mention the billing screen problem.&rdquo; Evidence note (EV-1004):</p>
+    <div class="ar" dir="rtl" lang="ar">النظام بطيء، شاشة الفواتير استغرقت وقتا طويلا للتحميل. انتظر العميل على الخط.</div>
+    <div class="row" style="margin-top:14px"><button class="btn pri sm">Correct the knowledge</button><button class="btn sm ghost">Dismiss</button></div></div>
+   <div class="card"><div class="row sb"><div><b>&ldquo;What is the email backlog trend?&rdquo;</b><div class="help">email.lead &middot; 26 Nov 16:30</div></div><span class="stars" data-n="1"></span></div>
+    <p style="margin:12px 0 0;color:var(--tx2)"><b style="color:#fff">User comment:</b> &ldquo;Backlog went from 254 on 19 Nov to 2,884 on 26 Nov, but the answer used SLA 39.9% as the main point.&rdquo;</p>
+    <div class="row" style="margin-top:14px"><button class="btn pri sm">Correct the knowledge</button><button class="btn sm ghost">Dismiss</button></div></div>
+   <div class="card"><div class="row sb"><div><b>&ldquo;Why did chat SLA fail on 16 Nov?&rdquo;</b><div class="help">voice.lead &middot; 25 Nov 11:02</div></div><span class="stars" data-n="2"></span></div>
+    <p style="margin:12px 0 0;color:var(--tx2)"><b style="color:#fff">User comment:</b> &ldquo;Should mention the SMS campaign (EV-1002): 2,234 actual vs 1,646 forecast, +35.7%. SL was 54.8%.&rdquo;</p>
+    <div class="row" style="margin-top:14px"><button class="btn pri sm">Correct the knowledge</button><button class="btn sm ghost">Dismiss</button></div></div>
+  </div>
+ </div></div><div class="slabel">Screen 13: Ratings review</div></div>
+</section>
+</div>
+<script>
+const SCREENS=[[1,'Login'],[2,'Chat'],[3,'Chat - refusal & clarify'],[4,'Setup wizard - Connect database'],[5,'Setup wizard - Choose tables'],[6,'Interview / Review queue'],[7,'Knowledge health dashboard'],[8,'Refresh & versions'],[9,'Sources'],[10,'Domain pack & plugins'],[11,'Users & roles'],[12,'Settings'],[13,'Ratings review']];
+const IC={
+chat:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>',
+db:'<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+check:'<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>',
+heart:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+refresh:'<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/>',
+globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+puzzle:'<path d="M4 8h4a2 2 0 1 1 4 0h4v4a2 2 0 1 1 0 4v4H4z"/>',
+users:'<circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0 1 14 0M16 4.5a3.5 3.5 0 0 1 0 7M22 20a7 7 0 0 0-4-6.3"/>',
+gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+star:'<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>'};
+const svg=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${IC[k]}</svg>`;
+const RAIL=[['chat',2,'Chat'],['db',4,'Setup wizard'],['check',6,'Review queue'],['heart',7,'Knowledge health'],['refresh',8,'Refresh & versions'],['globe',9,'Sources'],['puzzle',10,'Domain pack'],['users',11,'Users & roles'],['star',13,'Ratings'],['gear',12,'Settings']];
+const rail=document.getElementById('rail');
+rail.innerHTML='<div class="logo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg></div>'+RAIL.map(r=>`<button class="rbtn" title="${r[2]}" data-s="${r[1]}" onclick="go(${r[1]})">${svg(r[0])}</button>`).join('');
+const ADMIN=[['Setup',[[4,'1 Connect database'],[5,'2 Choose tables'],[6,'3 Interview / Review']]],['Knowledge',[[7,'Health'],[8,'Refresh & versions'],[9,'Sources'],[10,'Domain pack & plugins'],[13,'Ratings review']]],['Administration',[[11,'Users & roles'],[12,'Settings']]]];
+const CHATS=['SLA drop Prestige','AHT trend Arabic queue','Email backlog','Chat surge 16 Nov'];
+function panel(p,cur){
+ if(p.dataset.panel==='chat'){p.innerHTML='<button class="btn pri newchat" style="justify-content:center">+ New chat</button><h4>Recent</h4>'+CHATS.map(c=>`<div class="pitem ${c===p.dataset.on?'on':''}" onclick="go(${c==='Chat surge 16 Nov'?3:2})">${c}</div>`).join('')+'<div class="note">Last 50 chats kept. Only the text is saved, not attachments.</div>';}
+ else p.innerHTML=ADMIN.map(g=>`<h4>${g[0]}</h4>`+g[1].map(i=>`<div class="pitem ${i[0]===cur?'on':''}" onclick="go(${i[0]})">${i[1]}</div>`).join('')).join('');
+}
+document.querySelectorAll('.panel').forEach(p=>panel(p,+p.closest('.screen').id.slice(1)));
+document.getElementById('smenu').innerHTML=SCREENS.map(s=>`<div data-s="${s[0]}" onclick="go(${s[0]})"><span>${s[0]}</span>${s[1]}</div>`).join('');
+const RGRP={2:2,3:2,4:4,5:4,6:6,7:7,8:8,9:9,10:10,11:11,12:12,13:13};
+function go(n){
+ document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('active',s.id==='s'+n));
+ rail.style.display=n===1?'none':'flex';
+ document.querySelectorAll('.rbtn').forEach(b=>{const s=+b.dataset.s;b.classList.toggle('on',s===n||(s===2&&n===3)||(s===4&&n===5))});
+ document.querySelectorAll('#smenu div').forEach(d=>d.classList.toggle('on',+d.dataset.s===n));
+ document.getElementById('smenu').classList.remove('show');
+ location.hash='s'+n;
+}
+document.getElementById('smenuBtn').onclick=e=>{e.stopPropagation();document.getElementById('smenu').classList.toggle('show')};
+document.addEventListener('click',e=>{if(!e.target.closest('#smenu'))document.getElementById('smenu').classList.remove('show')});
+// stars
+const STAR='<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>';
+document.querySelectorAll('.stars').forEach(el=>{
+ const draw=n=>{el.innerHTML=[1,2,3,4,5].map(i=>`<svg viewBox="0 0 24 24" data-i="${i}" style="cursor:pointer" fill="${i<=n?'#e11d2e':'none'}" stroke="${i<=n?'#e11d2e':'#6a6a75'}" stroke-width="1.8" stroke-linejoin="round">${STAR}</svg>`).join('')};
+ draw(+el.dataset.n);el.onclick=e=>{const s=e.target.closest('svg');if(s)draw(+s.dataset.i)};});
+// tabs
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===t));document.querySelectorAll('.tp').forEach(p=>p.style.display=p.dataset.t===t.dataset.t?'block':'none')});
+// gates
+const GN=['Schema read','Table profiling','Column meanings','KPI formulas','Document retrieval','Plan validation','Number grounding','Refusal on no data','Ambiguity question','Role limits','Arabic text','Chart data','Export match','Plugin hashes','Answer time','Rollback test'];
+const GT=['Schema discovery','Semantic mapping','Relationship discovery','Document retrieval','Arabic retrieval','SQL correctness','Numerical accuracy','Main driver ranking','Evidence attribution','Unsupported questions','Security and access','Refresh correctness','Recovery and rollback','Plugin maths','Genericity (retail test)','Analytical safety'];
+document.getElementById('gates').innerHTML='<thead><tr><th>Gate</th><th>Test</th><th class="n">Result</th></tr></thead><tbody>'+GT.map((g,i)=>{const f=i===3;const d=f?'<span class="chip warn">82% vs gate 85%</span> <span class="chip warn">Fail</span>':'<span class="chip ok">Pass</span>';return `<tr><td class="mono">E${i+1}</td><td>${f?'Document retrieval':g}</td><td class="n">${d}</td></tr>`}).join('')+'</tbody>';
+// chart
+(function(){
+ const W=700,H=230,L=44,R=14,T=12,B=30,pts=24;
+ const x=i=>L+i*(W-L-R)/(pts-1),y=v=>T+(100-v)/(100-40)*(H-T-B);
+ const a=[],b=[];for(let i=0;i<pts;i++){const h=8+i*.5;
+  b.push(95+Math.sin(i*1.3)*2.2);
+  let v=93+Math.sin(i*1.1)*2; if(h>=10&&h<17){v=[66,58,52,55,60,50,57,64,68,61,66,72,70,76][i-4]||65} a.push(v);}
+ const p=s=>s.map((v,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1)).join(' ');
+ let g='';for(const v of [40,60,80,100]){g+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#2a2a30"/><text x="${L-8}" y="${y(v)+4}" fill="#8a8a95" font-size="11" text-anchor="end">${v}%</text>`}
+ for(let i=0;i<pts;i+=4){const h=8+i*.5;g+=`<text x="${x(i)}" y="${H-8}" fill="#8a8a95" font-size="11" text-anchor="middle">${String(Math.floor(h)).padStart(2,'0')}:${h%1?'30':'00'}</text>`}
+ g+=`<rect x="${x(4)}" y="${T}" width="${x(18)-x(4)}" height="${H-T-B}" fill="#e11d2e" opacity=".07"/>`;
+ g+=`<line x1="${L}" x2="${W-R}" y1="${y(90)}" y2="${y(90)}" stroke="#e8e8ec" stroke-dasharray="6 5" stroke-width="1.5"/><text x="${W-R}" y="${y(90)+15}" fill="#e8e8ec" font-size="11" text-anchor="end">Target 90%</text>`;
+ g+=`<path d="${p(b)}" fill="none" stroke="#9a9aa5" stroke-width="2"/><path d="${p(a)}" fill="none" stroke="#ff4d5c" stroke-width="2.6" stroke-linejoin="round"/>`;
+ g+=`<text x="${x(11)}" y="${y(46)+14}" fill="#ff8a94" font-size="11" text-anchor="middle">10:00-17:00 staffing gap</text>`;
+ document.getElementById('slchart').innerHTML=g;
+})();
+go(+(location.hash.slice(2))||1);
+</script></body></html>

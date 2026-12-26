@@ -44,15 +44,10 @@ def make_clinic(path: Path) -> None:
 
 def build_one(name: str, work: Path) -> dict:
     """Connect + Build in the really started app; returns tables (names, types, roles, links) and the catalogue for the checks."""
-    given = Path(name)  # a database file of one's own, or one of the names below
-    if given.suffix and given.is_file():
-        name = given.stem
     root = work / name
     root.mkdir(parents=True)
     db = root / "source.sqlite"
-    if given.suffix and given.is_file():
-        shutil.copyfile(given, db)
-    elif name == "bakery":
+    if name == "bakery":
         make_bakery(db)
     elif name == "clinic":
         make_clinic(db)
@@ -103,7 +98,6 @@ def build_one(name: str, work: Path) -> dict:
                 and pair not in links:
             links.append(pair)
     entries = [{"id": e.id, "kind": e.kind, "table": plain(e.table), "column": e.column, "name": e.name, "role": e.role,
-                "meaning": e.meaning,
                 "operations": [op for op, ok in e.operations if ok], "waiting": [op for op, ok in e.operations if not ok],
                 "group": bool(e.numbered)} for e in build.entries]
     stored: set[str] = set()

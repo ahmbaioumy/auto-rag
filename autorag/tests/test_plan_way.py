@@ -244,7 +244,8 @@ class TheModelReads(_Offer):
         settings = {"question_plan_choices": 3, "release_records_max": 10, "question_plan_thinking": "automatic",
                     "question_plan_ai_seconds": 1, "question_plan_think_seconds": 1, "question_plan_ai_tokens": 1, "question_plan_think_tokens": 1,
                     "question_plan_limits": {"year_first": 2000, "year_last": 2030, "most_filters": 1, "most_splits": 1,
-                                             "most_unknown": 1, "value_length": 9, "top_most": 9}}
+                                             "most_unknown": 1, "value_length": 9, "top_most": 9,
+                                             "most_bindings": 1}, "question_plan_list_tokens": 5000}
         self.way.engine._service = SimpleNamespace(engine_setting=lambda s, k: settings.get(k, WORDS),
                                                    load_prompt=lambda key: "read")
         self.thought: list = []
@@ -255,7 +256,7 @@ class TheModelReads(_Offer):
             self.thought.append(more["think"])
             return forms[more["think"]]
 
-        self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form)
+        self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form, count_tokens=len)
 
     def test_the_first_plan_is_never_thought_about_and_the_model_stands_first(self) -> None:
         out = self.way.offer("What is the total freight?", "ann", "c")
@@ -263,7 +264,7 @@ class TheModelReads(_Offer):
         self.assertIn("Freight", out.choices[0].value)
 
     def test_a_late_model_leaves_the_readings_written_by_code(self) -> None:
-        self.way.engine._tls.planner = SimpleNamespace(plan_form=lambda *a, **k: None)
+        self.way.engine._tls.planner = SimpleNamespace(plan_form=lambda *a, **k: None, count_tokens=len)
         self.assertIn("Total", self.offer().choices[0].value)
 
 

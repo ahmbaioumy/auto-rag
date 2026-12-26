@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from autorag.engine.ai_path import setting
+from autorag.engine.ai_path import admin_choice, save_choices, setting_entry, stored_choice
 from autorag.ui.admin_pages import AdminContext, done, guard
 from autorag.ui.server import _escape, _text
 
@@ -22,12 +22,56 @@ def _mb(value: Any) -> int:
     return round(int(value) / (1024 * 1024))
 
 
-def _options_file(ctx: AdminContext) -> str:
-    """The file the `ai.*` choices are read from (ai_path.admin_choice): the settings file's name with its ending added."""
-    return str(ctx.config.engine_setting("app_main", "settings_file")) + str(setting(ctx.config, "options_file_suffix"))
+_PLAN_KEYS = {"plan_thinking": "question_plan_thinking", "plan_wait_seconds": "question_plan_ai_seconds",
+              "plan_think_wait_seconds": "question_plan_think_seconds"}  # the engine setting used until the admin saves
+_WAITS = ("plan_wait_seconds", "plan_think_wait_seconds")
+_THINKING = ("automatic", "always")
 
 
-async def model_body(ctx: AdminContext, request: Request) -> str:
+def setting_entries() -> dict[str, Any]:
+    return {key: setting_entry(key) for key in ("answers_questions", *_PLAN_KEYS)}
+
+
+def _now(ctx: AdminContext, key: str) -> Any:
+    if key not in _PLAN_KEYS:
+        return admin_choice(ctx.config, key)
+    value = stored_choice(ctx.config, key)
+    return ctx.config.engine_setting("answer", _PLAN_KEYS[key]) if value is None else value
+
+
+def _settings_form(ctx: AdminContext, csrf: str, notice: str) -> str:
+    """Every setting of the AI that acts, each with its value now, the default and the recommended value."""
+    entries = setting_entries()
+
+    def field(label: str, control: str, key: str, help_key: str, say: Any, **values: Any) -> str:
+        return '<p><label>{} {}</label><br>{} {}</p>'.format(
+            _t(ctx, label), control, _t(ctx, help_key, **values),
+            _t(ctx, "UI-ADMIN-AI-DEFAULT", default=say(entries[key]["default"]),
+               recommended=say(entries[key]["recommended"])))
+
+    def choose(key: str, pairs: list[tuple[str, str]], now: str) -> str:
+        return '<select name="{}">{}</select>'.format(key, "".join('<option value="{}"{}>{}</option>'.format(
+            value, " selected" if value == now else "", _t(ctx, text)) for value, text in pairs))
+
+    on_off = [("on", "UI-ADMIN-AI-ON"), ("off", "UI-ADMIN-AI-OFF")]
+    thinking = [(v, "UI-ADMIN-AI-THINKING-" + v.upper()) for v in _THINKING]
+    fields = [field("UI-ADMIN-AI-ANSWERS", choose("answers_questions", on_off,
+                    "on" if _now(ctx, "answers_questions") else "off"), "answers_questions", "UI-ADMIN-AI-ANSWERS-HELP",
+                    lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")),
+              field("UI-ADMIN-AI-THINKING", choose("plan_thinking", thinking, str(_now(ctx, "plan_thinking"))),
+                    "plan_thinking", "UI-ADMIN-AI-THINKING-HELP",
+                    lambda v: _text(ctx.config, "UI-ADMIN-AI-THINKING-" + str(v).upper()))]
+    for key, label in zip(_WAITS, ("UI-ADMIN-AI-WAIT", "UI-ADMIN-AI-THINK-WAIT")):
+        low, high = entries[key]["range"]
+        control = '<input name="{}" type="number" min="{}" max="{}" value="{}" required>'.format(
+            key, low, high, int(_now(ctx, key)))
+        fields.append(field(label, control, key, "UI-ADMIN-AI-WAIT-HELP", str, low=low, high=high))
+    return ('<h2 id="ai">{}</h2>{}<form method="post" action="/admin/model/settings">'
+            '<input type="hidden" name="csrf_token" value="{}">{}<button>{}</button></form>').format(
+        _t(ctx, "UI-ADMIN-AI-HEADING"), notice, csrf, "".join(fields), _t(ctx, "UI-ADMIN-AI-SAVE"))
+
+
+async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> str:
     if ctx.model is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-UNAVAILABLE"))
     snapshot = await run_in_threadpool(ctx.model.snapshot)
@@ -37,8 +81,7 @@ async def model_body(ctx: AdminContext, request: Request) -> str:
     reason = ""
     if snapshot.get("reason_id"):
         reason = "<p class=\"error-card\">{}</p>".format(_t(
-            ctx, snapshot["reason_id"], file=str(ctx.config.engine_setting("app_main", "settings_file")),
-            **{k: _mb(v) if isinstance(v, int) else v for k, v in snapshot.get("reason_values", {}).items()}))
+            ctx, snapshot["reason_id"], **{k: _mb(v) if isinstance(v, int) else v for k, v in snapshot.get("reason_values", {}).items()}))
         if snapshot["state"] == "ready":
             reason = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-OLD-KEPT")) + reason
     selected = snapshot.get("selected", {})
@@ -80,25 +123,19 @@ async def model_body(ctx: AdminContext, request: Request) -> str:
     form = ('<form method="post" action="/admin/model/test"><input type="hidden" name="csrf_token" value="{}">{}'
             '<label>{}</label><select name="model_file">{}</select>{}<button>{}</button></form>{}').format(
                 csrf, source, _t(ctx, "UI-ADMIN-MODEL-FILE"), options, server, _t(ctx, "UI-ADMIN-MODEL-TEST"), note)
-    ai_keys = ("UI-ADMIN-MODEL-SETTING-ANSWERS", "UI-ADMIN-MODEL-SETTING-THINKING", "UI-ADMIN-MODEL-SETTING-HIGHEST",
-               "UI-ADMIN-MODEL-SETTING-USERS", "UI-ADMIN-MODEL-SETTING-SHOW")
-    # one storage: the settings page. Linked when this app has it, otherwise only named.
-    if any(getattr(route, "path", "") == "/admin/settings/{topic}" for route in request.app.routes):
-        settings = "<ul>{}</ul>".format("".join('<li><a href="/admin/settings/ai">{}</a></li>'.format(
-            _t(ctx, key)) for key in ai_keys))
-    else:
-        settings = "<ul>{}</ul><p>{}</p>".format("".join("<li>{}</li>".format(_t(ctx, key)) for key in ai_keys),
-                                                 _t(ctx, "UI-ADMIN-MODEL-NO-SETTINGS-PAGE", file=_options_file(ctx)))
     refresh = ""
     if snapshot["state"] == "starting":  # the same way the update page follows a running update
         refresh = _text(ctx.config, "UI-ADMIN-MODEL-POLL-ATTRIBUTE",
                         seconds=ctx.config.engine_setting("app_model", "page_refresh_seconds"))
         refresh += '><script src="/static/htmx.min.js" defer></script'
-    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}<h2>{}</h2><ul>{}</ul>{}'
-            '</section><h2>{}</h2><p>{}</p>{}').format(
+    shown = request.query_params.get("saved") == "1"
+    if shown and not notice:
+        notice = '<p class="card" role="status">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-SAVED"))
+    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}<h2>{}</h2>{}<h3>{}</h3>'
+            '<ul>{}</ul></section>{}').format(
         _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), state, selected_text, reason,
-        _t(ctx, "UI-ADMIN-MODEL-FILES"), "".join(entries), form, _t(ctx, "UI-ADMIN-MODEL-THINKING"),
-        _t(ctx, "UI-ADMIN-MODEL-THINKING-HELP"), settings)
+        _t(ctx, "UI-ADMIN-MODEL-CHOOSE"), form, _t(ctx, "UI-ADMIN-MODEL-FILES"), "".join(entries),
+        _settings_form(ctx, csrf, notice))
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
@@ -109,6 +146,31 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return checked
         _principal, token, _data = checked
         result = ctx.page(await model_body(ctx, request), 200)
+        ctx.keep_session(result, token)
+        return result
+
+    @app.post("/admin/model/settings")
+    async def save_settings(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        entries = setting_entries()
+        choices: dict[str, Any] = {}
+        if data.get("answers_questions") in ("on", "off"):
+            choices["answers_questions"] = data["answers_questions"] == "on"
+        if data.get("plan_thinking") in _THINKING:
+            choices["plan_thinking"] = data["plan_thinking"]
+        for key in _WAITS:
+            text = str(data.get(key, "")).strip()
+            if text.isascii() and text.isdigit() and len(text) < 7:
+                choices[key] = int(text)
+        if len(choices) == 2 + len(_WAITS) and await run_in_threadpool(save_choices, ctx.config, choices):
+            ctx.auth.audit_admin_action(admin, "ai_settings", "configured_model")
+            return done(ctx, token, "/admin/model?saved=1#ai")
+        low, high = entries[_WAITS[0]]["range"]
+        notice = '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-NOT-SAVED", low=low, high=high))
+        result = ctx.page(await model_body(ctx, request, notice), 400)
         ctx.keep_session(result, token)
         return result
 

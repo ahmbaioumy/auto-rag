@@ -1,0 +1,20 @@
+{
+  "id": "WO-000",
+  "gate": "G0",
+  "scope_hash": "<sha256-of-canonical-scope>",
+  "need": "",
+  "baseline_workflow": "",
+  "value_target": "",
+  "no_value_condition": "",
+  "scope_in": [],
+  "scope_out": [],
+  "matrix_rows": [],
+  "local_reuse_search": {"paths_inspected": [], "tests_inspected": [], "decision": ""},
+  "public_ready_code_search": {"sources": [], "date_checked": "", "decision": ""},
+  "security_supply_chain_offline": {"license": [], "provenance_hash": [], "dependencies_cves": [], "offline_zero_install": "", "permissions_data_boundary": "", "rollback": "", "open_findings": []},
+  "test_plan": [{"id": "", "fixture": "", "command": "", "expected_positive": "", "negative_controls": []}],
+  "independent_reviewers": [],
+  "worker_authorization": {"authorized": false, "actor": "", "actor_role": "", "at_utc": "", "work_order_id": "", "scope_hash": "", "worker_actor": "", "status": "not_authorized_preflight_only"},
+  "owner_gate_needed": "",
+  "created_utc": ""
+}

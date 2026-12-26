@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import collections
 import contextlib
 import hmac
@@ -26,6 +27,7 @@ import uvicorn
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from autorag.engine import layer_learn
 from autorag.engine.ai_path import AiStopped
 from autorag.engine.ai_path import setting as ai_setting
 from autorag.engine.ai_reasons import THOUGHTS_NOT_CHECKED
@@ -35,6 +37,7 @@ from autorag.engine.config import ConfigError
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.periods import included_days
 from autorag.ui.pages import render_first_admin, render_login, render_password_change, render_status
+from autorag.ui.manual_page import help_section, render_manual
 from autorag.ui.render import render_app_shell
 from autorag.tools.config_loader import own_copy, shared_yaml
 
@@ -432,6 +435,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             "X-Frame-Options": "DENY", "Cache-Control": "no-store",
         })
 
+    help_path: contextvars.ContextVar[str] = contextvars.ContextVar("help_section", default=help_section(""))
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
         expected_host = str(config_service.safety_floor("network.engine_host")).lower()
@@ -441,6 +446,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if host_name.lower() not in {expected_host, "localhost"} or not port_ok:
             response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
         else:
+            help_path.set(help_section(request.url.path))
             try:
                 response = await call_next(request)
             except Exception as error:
@@ -680,6 +686,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
             def render_turns() -> str:
                 rendered = []
+                said: set[str] = set()
                 for turn in conv.turns:
                     release_check = getattr(answers, "can_release", None)
                     try:
@@ -689,7 +696,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     question = shown_question(principal_id, turn.question)
                     if released:
                         rendered.append(_answer_html(question, turn.answer, config_service, current,
-                                                      request.cookies.get("csrf", ""), is_admin))
+                                                      request.cookies.get("csrf", ""), is_admin, said))
                     else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
                         fixed_getter = getattr(answers, "fixed_text", None)
                         try:
@@ -887,15 +894,37 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         set_session_response(result, token)
         return result
 
+    @app.get("/help")
+    async def help_page(request: Request) -> Response:
+        try:
+            _principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        result = response_html(render_app_shell(shell(current="/help"), render_manual()))
+        set_session_response(result, token)
+        return result
+
     from autorag.ui import admin_pages  # late import: admin_pages uses this module's helpers
 
+    def admin_page(body: str, code: int) -> HTMLResponse:
+        question = _escape(_text(config_service, "UI-HELP-QUESTION"))
+        label = _escape(_text(config_service, "UI-HELP"))
+        link = '<p class="help-link"><a href="/help#{}" aria-label="{}">{}</a></p>'.format(help_path.get(), label, question)
+        return response_html(render_app_shell(shell(), link + body), code)
+
     admin_context = admin_pages.AdminContext(
-        config_service, auth_store, sessions, identity, lambda body, code: response_html(render_app_shell(shell(), body), code),
+        config_service, auth_store, sessions, identity, admin_page,
         set_session_response, from_this_computer, admin, sources=sources, update=update_service, model=model_service)
     app.state.admin_context = admin_context
     admin_pages.register(app, admin_context)
+    if model_service is not None and getattr(answers, "_ai", None) is not None:
+        # run-layer L3: meanings and everyday names in the background; the layer page uses app.state.layer_learner
+        app.state.layer_learner = layer_learn.Learner(lambda: admin_context.knowledge, answers._ai, config_service)  # noqa: SLF001
+        app.state.layer_learner.start()
     from autorag.ui import model_pages
     model_pages.register(app, admin_context)
+    from autorag.ui import understood_pages
+    understood_pages.register(app, admin_context)
     return app
 
 
@@ -961,7 +990,8 @@ def _error_response(config: Any, request: Request | None, message_key: str, stat
 def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
     title = _text(config, "UI-APP-TITLE")
     links = ([{"href": "/chat", "label": _text(config, "UI-CHAT"), "current": current == "/chat"},
-              {"href": "/status", "label": _text(config, "UI-STATUS"), "current": current == "/status"}] if nav else [])
+              {"href": "/status", "label": _text(config, "UI-STATUS"), "current": current == "/status"},
+              {"href": "/help", "label": _text(config, "UI-HELP"), "current": current == "/help"}] if nav else [])
     return {"app_title": title, "navigation": links}
 
 
@@ -1013,7 +1043,7 @@ def _no_data_html(config: Any, is_admin: bool) -> str:
 
 
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "",
-                 is_admin: bool = False) -> str:
+                 is_admin: bool = False, said: set[str] | None = None) -> str:
     """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
     Empty fields are left out."""
     def t(key: str) -> str:
@@ -1024,9 +1054,17 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
     note_texts = tuple(dict.fromkeys(str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)))
+    # "not confirmed complete" is said once per conversation; the admin gets the place to confirm it
+    incomplete = _text(config, "MSG-SEM-22")
+    if said is not None and incomplete in note_texts:
+        if incomplete in said:
+            note_texts = tuple(item for item in note_texts if item != incomplete)
+        said.add(incomplete)
+    link = ' <a href="/admin/data#complete">{}</a>'.format(t("UI-COMPLETE-LINK")) if is_admin else ""
     notes_html = ('<section class="answer-notes"><h3>{}</h3><ul>{}</ul></section>').format(
                       t("UI-PLEASE-NOTE" if message_id and not source else "UI-ANSWER-NOTES"),
-                      "".join("<li>{}</li>".format(_escape(item)) for item in note_texts)) if note_texts else ""
+                      "".join("<li>{}{}</li>".format(_escape(item), link if item == incomplete else "")
+                              for item in note_texts)) if note_texts else ""
     id_html = ('<details class="for-it"><summary>{}</summary><p class="message-id"><code>{}</code></p></details>'.format(
         t("UI-DETAILS-IT"), _escape(message_id)) if message_id else "")
     buttons = ""

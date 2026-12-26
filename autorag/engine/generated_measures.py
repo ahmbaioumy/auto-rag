@@ -27,11 +27,13 @@ from typing import Any, Collection, Mapping, Sequence
 from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import metric_guards as mg
+from autorag.engine import wording
 from autorag.engine.config import ConfigService
 
 _SECTION = "generated_measures"
 Q_MEASURE = "measure"  # Confirmation.kind of one admin decision about a column's measures
 # choices of the admin (Confirmation.choice); "" or WITHDRAWN = no decision (taken back)
+WAITS = "changed"  # never stored: an update changed the column, nothing is used by itself until the admin decides
 SUM, AVG, LAST, USE, HIDDEN, WITHDRAWN = "sum", "avg", "last", "use", "hidden", "withdrawn"
 CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only
 CLEAR, DOUBTFUL = "clear", "doubtful"
@@ -41,11 +43,15 @@ P_AMOUNT, P_RATE, P_STOCK, P_UNKNOWN, P_FEW_VALUES, P_KIND_CHANGED = "amount", "
 P_DOUBT, P_CURRENCY, P_PERSONAL, P_STORED_AVG, P_DATE = "per_unit_or_limit", "currency", "personal", "stored_average", "date"
 P_GROUP, P_KEY, P_OTHER = "group", "identifier", "other"  # columns without a figure: use (groups and filters) or keep hidden
 P_NAMES, _NAMES = "names", "*names"  # one card for the names of a table about persons
+_PERSONS = "*persons"  # the one card of a table about what is protected in it
 P_PRODUCT = "product"  # price times quantity (less discount) inside one table: never used before the admin confirms it
 # the catalogue: kind of an entry, role of a column, operation of a plan
 TABLE, COLUMN, PRODUCT = "table", "column", "product"
 R_AMOUNT, R_QUANTITY, R_PRICE, R_SCORE, R_STOCK = "amount", "quantity", "price_or_rate", "score", "stock"
 R_DATE, R_GROUP, R_YESNO, R_ID, R_PERSONAL, R_UNKNOWN, R_TABLE = "date", "group", "yes_no", "id", "personal", "unknown", "table"
+R_NAME, R_TEXT = "name", "text"
+R_LINK, R_FIGURE, R_VALUE = "link", "figure", "value"
+LINK, FIGURE, VALUE = "LINK", "FIGURE", "VALUE"  # entry kinds beside the calculable ones (`ModelBuild.layer`)
 ROWS, DIFFERENT, SHARE = "rows", "different", "share"
 OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST = "sum", "average", "smallest", "largest", "last"
 OPERATIONS = (ROWS, DIFFERENT, OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST, SHARE)
@@ -95,8 +101,14 @@ class Settings:
     yesno_types: frozenset[str] = frozenset()
     integer_discount_types: frozenset[str] = frozenset()
     unit_words: frozenset[str] = frozenset()
-    person_name_words: frozenset[str] = frozenset()
     name_words: frozenset[str] = frozenset()
+    person_name_words: frozenset[str] = frozenset()
+    lookup_words: frozenset[str] = frozenset()
+    count_number_words: frozenset[str] = frozenset()
+    count_joiners: frozenset[str] = frozenset()
+    singular_endings: tuple[str, ...] = ()
+    irregular_words: tuple[tuple[str, str], ...] = ()
+    no_sum_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -116,7 +128,9 @@ class Settings:
                    words("key_words"), words("thing_words"), words("score_words"),
                    words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
                    words("yesno_types"), words("integer_types_without_fraction"),
-                   words("unit_words"), words("name_words"), words("person_name_words"))
+                   words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
+                   words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))),
+                   wording.words(service)[1], words("no_sum_words"))
 
 
 @dataclass(frozen=True)
@@ -169,6 +183,43 @@ class Entry:
     one: str = ""  # a table: what one of its rows is called
     numbered: bool = False  # a table of things without a name column: its key number is the group ("store 1")
     automatic: tuple[str, ...] = ()  # operations ready because the Build recognised the column, not yet confirmed by the admin
+    # the knowledge layer (LAYER-FORM.md), filled by `knowledge_layer.enrich`; nothing below changes what can be calculated
+    names: tuple[tuple[str, str, str], ...] = ()  # (everyday word, origin, state)
+    origin: str = ""  # database | code | ai | learned | admin
+    state: str = ""  # sure | doubtful | confirmed | rejected
+    evidence: str = ""
+    depends_on: tuple[str, ...] = ()
+    fingerprint: str = ""  # of what it was learned from
+    version: str = ""  # of the program that made it
+    row: str = ""  # a table: what ONE ROW is
+    shape: str = ""  # a table: thing | event | list_of_values
+    date: str = ""  # the usual date (entry id)
+    unit: str = ""
+    over_things: bool = False  # may be summed over things
+    over_time: bool = False  # may be summed over time
+    to: str = ""  # a link: the entry it points at
+    count: str = ""  # a link: many-to-one | one-to-one
+    usual: bool = False  # a link: the admin's usual way
+    formula: str = ""  # a figure
+    per: tuple[str, ...] = ()  # a figure: what it may be split by
+    meaning_from: str = ""  # origin of `meaning`: database | ai | learned | admin | code (made from the name)
+    row_from: str = ""  # a table: origin of `row`
+    unlikely: bool = False  # a link only equal values point to: listed folded, never a question and not on a table's card
+    basis: str = ""  # an amount or quantity: declared | both (name and values agree) | name | facts (`role_basis`)
+    changed: str = ""  # the day an update changed it (or what it rests on); it waits for the admin (run-layer L6)
+
+    @property
+    def ready(self) -> tuple[str, ...]:
+        return tuple(op for op, ready in self.operations if ready and op not in self.automatic)
+
+    @property
+    def click(self) -> tuple[str, ...]:
+        """Offered with a click and "not yet confirmed by your admin"."""
+        return tuple(op for op, ready in self.operations if ready and op in self.automatic)
+
+    @property
+    def needs_yes(self) -> tuple[str, ...]:
+        return tuple(op for op, ready in self.operations if not ready)
 
 
 @dataclass(frozen=True)
@@ -217,15 +268,15 @@ def table_forms(label: str, settings: Settings) -> tuple[str, ...]:
     for base in bases:
         head, _, last = base.rpartition(" ")
         forms.append(base)
-        forms += [f"{head} {w}".strip() for w in _other_number(last, settings.plural_endings)]
+        single = wording.one(last, settings.plural_endings, settings.irregular_words)  # the sentences' own rule
+        forms += [f"{head} {w}".strip() for w in (single, wording.many(single, settings.plural_endings,
+                                                                  settings.irregular_words))]
     return tuple(dict.fromkeys(forms))
 
 
 def _one_of(label: str, settings: Settings) -> str:
     """The spoken table name for one row of it: "orders" -> "order", "invoice" stays."""
-    head, _, last = label.rpartition(" ")
-    one = next((w for w in _other_number(last, settings.plural_endings) if len(w) < len(last)), last)
-    return f"{head} {one}".strip()
+    return wording.one(label, settings.plural_endings, settings.irregular_words)
 
 
 def _has(name: str, vocabulary: Collection[str]) -> bool:
@@ -239,12 +290,15 @@ def _name_parts(name: str) -> set[str]:
     return {*words, *(a + b for a, b in zip(words, words[1:])), "".join(words)}
 
 
-def is_personal(column: str, settings: Any, table: str = "", address_values: bool = False) -> bool:
+def is_personal(column: str, settings: Any, table: str = "", by_values: bool = False, cleared: bool = False) -> bool:
     """Whether a column may say something about one person: its words (`personal_words`), a part of its name that names a person
-    or where they live (`identity_words`), a name-like column of a table of persons, or values that look like street addresses.
+    or where they live (`identity_words`), a name-like column of a table of persons, or what the values and the table say
+    (`by_values`: ColumnInfo.about_a_person).
     Such a column is never usable without the admin; in doubt it waits."""
-    if _has(column, settings.personal_words) or address_values:
+    if _has(column, settings.personal_words) or by_values:
         return True
+    if cleared:  # the table and the values say: not about one person (`person_evidence.judge`)
+        return False
     words = words_of(column)
     if words and words[-1].casefold() in settings.key_words:
         return False  # a key points at a row; what that row says is judged on its own columns
@@ -258,9 +312,14 @@ def is_personal(column: str, settings: Any, table: str = "", address_values: boo
 
 def about_persons(table: str, settings: Any) -> bool:
     """Whether the rows of a table are persons, by its name."""
-    persons = _name_parts(table.rsplit(".", 1)[-1])
-    persons |= {form for word in persons for form in _other_number(word, settings.plural_endings)}
-    return bool(persons & settings.person_tables)
+    return names_one_of(table, settings.person_tables, settings)
+
+
+def names_one_of(name: str, words: Collection[str], settings: Any) -> bool:
+    """Whether a table or column name holds one of the words, in either number ("branches" holds "branch")."""
+    parts = _name_parts(name.rsplit(".", 1)[-1])
+    parts |= {form for word in parts for form in _other_number(word, settings.plural_endings)}
+    return bool(parts & set(words))
 
 
 def clear_date(table: str, dated: Sequence[str], settings: Any) -> str | None:
@@ -345,7 +404,10 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                           else _text(config_service, "MEA-DEF-ROWS", table=table)) + date_words
             measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name,
                                        generated=True, aggregate=mg.ROW_COUNT))
-            names_of = [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
+            names_of = [_text(config_service, "MEA-NAME-ROWS",
+                              table=wording.many(forms[0], settings.plural_endings, settings.irregular_words))]  # as it is shown
+            names_of += [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
+            names_of = list(dict.fromkeys(names_of))
             specs.append(GeneratedSpec(ident, names_of[0], f"COUNT({ident})", tuple(dict.fromkeys(names_of[1:])), definition, READY,
                                        plan, row_column, RANK_COUNT))
         for column in sorted({c for t, c in linked if t == plan and (t, c) in usable and (t, c) not in keyed}):
@@ -364,7 +426,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             column_info = listable.get(place)
             if column_info is None or place in keyed or place in linked or column_info.not_comparable:
                 continue
-            if _has(c.name, settings.no_measure_words):
+            if is_coded(c.name, settings):
                 continue  # ids, codes, years, phone and postal numbers: no measure
             date, number = _is_date(column_info, settings), _is_number(column_info)
             if not (date or number):
@@ -378,7 +440,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             base = _ident(plan, c.name)
             kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(column_info.type_name)
             confirmed = decision.choice if decision is not None and kind_ok else ""
-            allowed = _allowed(c.name, settings, number)
+            allowed = _allowed(c.name, settings, number, _is_rate(c.name, column_info, settings))
             if confirmed and confirmed not in allowed:
                 confirmed = ""  # a choice the rules forbid (sum of a rate) is never used, whatever is stored
             additivity = _ADDITIVE if confirmed in (SUM, AVG) else _NON_ADDITIVE
@@ -389,6 +451,8 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
                                  currency)
             proposals.append(proposal)
+            if proposal.kind == P_PERSONAL and not confirmed:
+                continue
             for role, key in (("MIN", "MEA-NAME-MIN-DATE" if date else "MEA-NAME-MIN"), ("MAX", "MEA-NAME-MAX-DATE" if date else "MEA-NAME-MAX")):
                 shown = _shown(config_service, key, c.name, forms, shared, own, bare_words=confirmed == USE)
                 definition = _text(config_service, f"MEA-DEF-{role}", column=c.name, table=table) + extra
@@ -451,6 +515,22 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                                   _text(config_service, "MEA-WHY-NAMES", table=thing), (USE, HIDDEN),
                                   _text(config_service, "MEA-NAMES", table=thing), (), stored,
                                   getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else ""))
+    for plan, info in names.values():  # L2c: PROTECTED IS NOT ASKED; a question only where hiding blocks something needed
+        lines = {p.subject for p in proposals if p.table == plan and p.kind in (P_PERSONAL, P_NAMES) and not p.decision}
+        proposals = [replace(p, certainty=CLEAR, proposal=HIDDEN) if p.subject in lines else p for p in proposals]
+        blocking = [c.name for c in info.columns if f"{plan}.{c.name}" in lines and (plan, c.name) in listable
+                    and _blocks(listable[(plan, c.name)], (plan, c.name) in linked, info.row_count, config_service)]
+        if not blocking:
+            continue
+        decision = next((d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.subject == f"{plan}.{_PERSONS}"), None)
+        stored = decision.choice if decision is not None and decision.choice != WITHDRAWN else ""
+        thing = table_forms(info.name, settings)[0]
+        groups = [c.name for c in info.columns if (plan, c.name) in listable and listable[(plan, c.name)].crowd]
+        reason = _text(config_service, "MEA-WHY-PERSONS-TABLE", table=thing, columns=", ".join(blocking),
+                       groups=", ".join(groups) or _text(config_service, "MEA-NONE"))
+        proposals.append(Proposal(f"{plan}.{_PERSONS}", plan, _PERSONS, P_PERSONAL, "", DOUBTFUL, reason, (HIDDEN,),
+                                  _text(config_service, "MEA-PERSONS", table=thing), (), stored,
+                                  getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else ""))
     proposals = [replace(p, reason=f"{p.reason} {_text(config_service, 'MEA-AUTO')}")
                  if p.subject in found_alone and not p.decision else p for p in proposals]
     specs = _drop_taken(specs, taken)
@@ -461,19 +541,44 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     return Generated(tuple(measures), tuple(specs), tuple(sorted(proposals, key=lambda p: p.subject)), time_choices, entries)
 
 
-def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal: bool, identifier: bool) -> str:
+MONTH_FORMS = ("month", "month_number")  # a text column whose every value is a month (discovery `date_form`)
+
+
+def is_coded(column: str, settings: Settings) -> bool:
+    """A name that says the value identifies or codes something ("order number"), and not how many there are ("number of
+    seats", "num students")."""
+    if not _has(column, settings.no_measure_words):
+        return False
+    words = [w.casefold() for w in words_of(column)]
+    for place, word in enumerate(words[:-1]):
+        if word in settings.count_number_words:
+            last = words[-1]
+            plural = last != _one_of(last, settings)
+            if words[place + 1] in settings.count_joiners or plural:
+                return False
+    return True
+
+
+def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal: bool, linked: bool, keyed: bool = False) -> str:
+    """`linked`: a link or the declared key holds the column; `keyed`: its values only happen to be all different."""
     if personal:
         return R_PERSONAL
     if base_type(info.type_name) in settings.yesno_types:
         return R_YESNO
-    if identifier or _has(column, settings.no_measure_words):
+    if _is_date(info, settings) or info.date_form in MONTH_FORMS:
+        return R_DATE  # a date that is part of a key stays a date
+    if linked or info.looks == "code" or (keyed and _is_number(info)) or is_coded(column, settings):
         return R_ID
-    if _is_date(info, settings):
-        return R_DATE
+    if info.looks == "number_text":
+        return R_UNKNOWN  # numbers stored as text: nothing is added up until the column holds numbers
     if not _is_number(info):
-        return R_GROUP
+        if info.looks == "text":
+            return R_TEXT
+        return R_NAME if _has(column, settings.name_words) else R_GROUP
     if _has(column, settings.score_words):
         return R_SCORE
+    if _is_rate(column, info, settings):
+        return R_PRICE  # a rate, never added up
     if _has(column, settings.rate_words):
         return R_PRICE
     if _has(column, settings.stock_words):
@@ -482,11 +587,57 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
         return R_QUANTITY
     if _has(column, settings.amount_words) or _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES:
         return R_AMOUNT
+    if base_type(info.type_name) not in settings.integer_discount_types:
+        return R_AMOUNT  # no name says it, but numbers with decimals are an amount of something: doubtful, never added by itself
     return R_UNKNOWN
 
 
+def role_basis(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, rows: int | None, few: int) -> str:
+    """What the role of an amount or a quantity rests on. "declared" (a money type) and "both" (the name says it and the
+    measured facts agree) may be added with a click; "name" and "facts" alone never may without the admin's Yes."""
+    if role not in (R_AMOUNT, R_QUANTITY):
+        return ""
+    if base_type(info.type_name) in _MONEY_TYPES:
+        return "declared"
+    words = settings.quantity_words if role == R_QUANTITY else (*settings.amount_words, *settings.money_words)
+    if not _has(column, words):
+        return "facts"
+    return "name" if missing_facts(info, settings, rows, few) else "both"
+
+
+def _blocks(info: discovery.ColumnInfo, linked: bool, rows: int | None, service: ConfigService) -> bool:
+    """Whether hiding this column takes something people need: a link, or a grouping (it is hidden only because of its table,
+    its values repeat, and nothing in them says it names a person)."""
+    if linked:
+        return True
+    share = float(service.engine_setting(_SECTION, "person_distinct_share"))
+    return info.person == "person_table" and bool(info.distinct_count) and info.distinct_count < share * (rows or 0)
+
+
+def missing_facts(info: discovery.ColumnInfo, settings: Settings, rows: int | None, few: int) -> tuple[str, ...]:
+    """What the measured facts do not confirm of an amount or a quantity its name claims (ids of texts); () = they agree."""
+    whole = base_type(info.type_name) in settings.integer_discount_types
+    missing = []
+    if not rows or rows < few:
+        missing.append("LAYER-FACT-ROWS")
+    if info.distinct_count is not None and info.distinct_count < 2:
+        missing.append("LAYER-FACT-DIFFERS")
+    if whole and info.negative:
+        missing.append("LAYER-FACT-NOT-NEGATIVE")
+    if whole and info.running:
+        missing.append("LAYER-FACT-RUNNING")  # one after the other: a running number, whatever it is called
+    return tuple(missing)
+
+
+def _as_number(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, decision: Any,
-                       personal: bool, mixed: bool = False) -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
+                       personal: bool, mixed: bool = False, basis: str = "both") -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
     """The operations of one column, as `_allowed` and the admin's one decision say: counting different values at once (a personal
     column only after "use"), everything that shows or adds a value after the confirmation."""
     kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(info.type_name)
@@ -495,9 +646,9 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
         return (), ()
     found = [(DIFFERENT, not personal or bool(confirmed))]
     date, number = _is_date(info, settings), _is_number(info)
-    if role in (R_ID, R_YESNO) or _has(column, settings.no_measure_words) or not (date or number):
+    if role in (R_ID, R_YESNO) or is_coded(column, settings) or not (date or number):
         return tuple(found), ()
-    allowed = _allowed(column, settings, number and not date)
+    allowed = _allowed(column, settings, number and not date, _is_rate(column, info, settings))
     confirmed = confirmed if confirmed in allowed else ""
     for choice, operation in ((SUM, OP_SUM), (AVG, OP_AVG), (LAST, OP_LAST)):
         if choice in allowed:
@@ -506,13 +657,13 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     found += [(OP_MIN, bool(confirmed)), (OP_MAX, bool(confirmed))]
     # plain calculations need no admin: smallest, largest and average of a number; the sum only of what is an amount or a
     # quantity. A withdrawn or hidden column, a personal one and money in several currencies wait as before.
-    if personal or (decision is not None and decision.choice in (WITHDRAWN, HIDDEN)) or (
-            mixed and (role in (R_AMOUNT, R_PRICE) or _has(column, settings.money_words))):
+    if personal or (decision is not None and decision.choice in (WITHDRAWN, HIDDEN, WAITS)) or (
+            mixed and ((role in (R_AMOUNT, R_PRICE) and basis != "facts") or _has(column, settings.money_words))):
         return tuple(found), ()
     plain = {OP_MIN, OP_MAX}
     if AVG in allowed:
         plain.add(OP_AVG)
-    if decision is None and SUM in allowed and role in (R_AMOUNT, R_QUANTITY) and not _has(column, settings.doubtful_words) \
+    if decision is None and SUM in allowed and basis in ("both", "declared") and not _has(column, settings.doubtful_words) \
             and not (mixed and role == R_QUANTITY):
         plain.add(OP_SUM)
     automatic = tuple(op for op, ready in found if not ready and op in plain)
@@ -536,7 +687,7 @@ def _products(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, s
     """(price, quantity[, discount]) of one table: only the plain case of one price, one quantity and at most one discount."""
     numbers = [c.name for c in info.columns if (plan, c.name) in usable and (plan, c.name) not in excluded
                and _is_number(usable[(plan, c.name)]) and not usable[(plan, c.name)].not_comparable
-               and not _has(c.name, settings.no_measure_words)]
+               and not is_coded(c.name, settings)]
     discounts = [c for c in numbers if _has(c, settings.discount_words)]
     prices = [c for c in numbers if c not in discounts and _has(c, settings.price_words) and not _has(c, settings.average_words)]
     amounts = [c for c in numbers if c not in discounts and c not in prices and _has(c, settings.quantity_words)
@@ -561,7 +712,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             entries.append(Entry(plan, TABLE, plan, "", table_forms(table, settings)[0],
                                  _text(service, "CAT-MEANING-TABLE", table=one), R_TABLE, ((ROWS, True), (SHARE, True)),
                                  parts=((row_column, usable[(plan, row_column)].type_name),), one=one,
-                                 numbered=not about_persons(table, settings)
+                                 numbered=not (info.persons or about_persons(table, settings))
                                  and not any(_has(c.name, settings.name_words) for c in info.columns)))
         for c in info.columns:
             place = (plan, c.name)
@@ -569,17 +720,21 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             if found is None:
                 continue
             decision = chosen.get(f"{plan}.{c.name}")
-            personal = is_personal(c.name, settings, table, found.address_values)
-            role = _role(c.name, found, settings, personal, place in keyed or place in linked)
-            operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings))
+            personal = is_personal(c.name, settings, table, found.about_a_person, found.cleared)
+            role = _role(c.name, found, settings, personal, place in linked or c.name in info.primary_key, place in keyed)
+            basis = role_basis(c.name, found, settings, role, info.row_count,
+                               int(service.load().get("auto_build.min_value_check_rows")))
+            operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings),
+                                                       basis)
             if (OP_SUM in dict(operations)):
                 operations += ((SHARE, dict(operations)[OP_SUM]),)
             name = str(getattr(decision, "name", "") or "") or spoken(c.name)
-            meaning = _text(service, f"CAT-MEANING-{role.upper()}", column=spoken(c.name), table=one)
+            said = R_UNKNOWN if basis == "facts" else role  # the sentence claims no more than is known
+            meaning = _text(service, f"CAT-MEANING-{said.upper()}", column=spoken(c.name), table=one)
             if OP_SUM in automatic:
                 automatic += (SHARE,)
             entries.append(Entry(f"{plan}.{c.name}", COLUMN, plan, c.name, name, meaning, role, operations, found.type_name,
-                                 automatic=automatic))
+                                 automatic=automatic, basis=basis))
         for factors in _products(plan, info, usable, settings, ()):
             subject = f"{plan}.{'*'.join(factors[:2])}"
             decision = chosen.get(subject)
@@ -587,7 +742,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
                 ready = False
             else:
                 ready = decision is not None and decision.choice == SUM
-            automatic = () if decision is not None or _mixed(info, settings) else (OP_SUM, OP_AVG, OP_MIN, OP_MAX, SHARE)
+            automatic: tuple[str, ...] = ()  # a price times a count is always the admin's Yes (LAYER-FORM 0a)
             words = {"price": spoken(factors[0]), "quantity": spoken(factors[1]), "table": one}
             if len(factors) > 2:
                 words["discount"] = spoken(factors[2])
@@ -639,7 +794,7 @@ def name_columns(table: str, info: discovery.TableInfo, settings: Settings) -> t
     if not about_persons(table, settings):
         return ()
     return tuple(c.name for c in info.columns if _name_parts(c.name) & settings.person_name_words
-                 and is_personal(c.name, settings, table, c.address_values))
+                 and is_personal(c.name, settings, table, c.about_a_person, c.cleared))
 
 
 def expand_names(decisions: Sequence[Any], names: Mapping[str, tuple[str, discovery.TableInfo]],
@@ -659,21 +814,21 @@ def expand_names(decisions: Sequence[Any], names: Mapping[str, tuple[str, discov
 def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
     """(plan table, column) of every column the administrator confirmed for use."""
     return frozenset(tuple(d.subject.rsplit(".", 1)) for d in decisions  # type: ignore[misc]
-                     if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN, HIDDEN))
+                     if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN, WAITS, HIDDEN))
 
 
 def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
                     decision: Any) -> Proposal:
     column = info.name
-    if is_personal(column, settings, table, info.address_values):
-        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
+    if is_personal(column, settings, table, info.about_a_person, info.cleared):
+        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSON-ASK" if info.person else "MEA-WHY-PERSONAL"
     elif is_key or _has(column, settings.no_measure_words):
         kind, proposal, certainty, why = P_KEY, USE, CLEAR, "MEA-WHY-KEY"
     elif mg._base_type(info.type_name or "") in settings.group_types:  # noqa: SLF001
         kind, proposal, certainty, why = P_GROUP, USE, CLEAR, "MEA-WHY-GROUP"
     else:
         kind, proposal, certainty, why = P_OTHER, USE, CLEAR, "MEA-WHY-OTHER"
-    stored = decision.choice if decision is not None else ""
+    stored = decision.choice if decision is not None and decision.choice != WAITS else ""
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, column=column, table=table),
                     (USE, HIDDEN), (decision.name if decision is not None and decision.name else spoken(column)), (), stored,
                     getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
@@ -740,12 +895,17 @@ def _date_words(service: ConfigService, plan: str, time: str | None, dated: Sequ
     return ""
 
 
-def _allowed(column: str, settings: Settings, number: bool = True) -> tuple[str, ...]:
+def _is_rate(column: str, info: discovery.ColumnInfo, settings: Settings) -> bool:
+    """A discount whose every value lies between 0 and 1 is a share of a price, not an amount."""
+    return info.share_of_one and _has(column, settings.discount_words)
+
+
+def _allowed(column: str, settings: Settings, number: bool = True, rate: bool = False) -> tuple[str, ...]:
     """Dates and stored averages: smallest / largest only. Rates, percentages, ratios, scores, prices: never a sum. Balances and
     stock: last value, never a sum over time."""
-    if not number or _has(column, settings.average_words):
+    if not number or _has(column, settings.average_words) or _has(column, settings.no_sum_words):
         return (USE, HIDDEN)
-    if _has(column, settings.rate_words) or _has(column, settings.score_words):
+    if rate or _has(column, settings.rate_words) or _has(column, settings.score_words):
         return (AVG, USE, HIDDEN)
     if _has(column, settings.stock_words):
         return (LAST, AVG, USE, HIDDEN)
@@ -760,15 +920,15 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     money = _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES
     if not kind_ok:
         kind, proposal, certainty, why = P_KIND_CHANGED, "", DOUBTFUL, "MEA-WHY-KIND-CHANGED"
-    elif is_personal(column, settings, table, info.address_values):
-        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
+    elif is_personal(column, settings, table, info.about_a_person, info.cleared):
+        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSON-ASK" if info.person else "MEA-WHY-PERSONAL"
     elif not number:
         kind, proposal, certainty, why = P_DATE, USE, CLEAR, "MEA-WHY-DATE"
     elif _has(column, settings.average_words):
         kind, proposal, certainty, why = P_STORED_AVG, "", DOUBTFUL, "MEA-WHY-STORED-AVG"
     elif _has(column, settings.doubtful_words):
         kind, proposal, certainty, why = P_DOUBT, "", DOUBTFUL, "MEA-WHY-DOUBT"
-    elif _has(column, settings.rate_words):
+    elif _has(column, settings.rate_words) or _is_rate(column, info, settings):
         kind, proposal, certainty, why = P_RATE, AVG, DOUBTFUL, "MEA-WHY-RATE"
     elif currency and money:
         kind, proposal, certainty, why = P_CURRENCY, "", DOUBTFUL, "MEA-WHY-CURRENCY"
@@ -782,10 +942,10 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     name = spoken(column)
     if shared[name.casefold()] > 1:
         name = _text(service, "MEA-IN-TABLE", name=name, table=spoken(table))
-    stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN) and kind_ok else ""
+    stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN, WAITS) and kind_ok else ""
     words = {"column": column, "currency": currency} if why == "MEA-WHY-CURRENCY" else {"column": column}
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
-                    _allowed(column, settings, number),
+                    _allowed(column, settings, number, _is_rate(column, info, settings)),
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
                     stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
                     info.type_name or "")
@@ -800,11 +960,7 @@ def _counted_table(plan: str, column: str, links: Sequence[Any], labels: Mapping
     parent = next(iter(parents))
     if len({l.child_column for l in links if l.child_table == plan and l.parent_table == parent}) > 1:
         return ""
-    head, _, last = spoken(labels[parent]).rpartition(" ")
-    forms = _other_number(last, settings.plural_endings)
-    plural = any(len(w) < len(last) for w in forms)  # "customers" stays; "customer" gets its plural
-    many = last if plural else next((w for w in forms if len(w) > len(last)), last)
-    return f"{head} {many}".strip()
+    return wording.many(spoken(labels[parent]), settings.plural_endings, settings.irregular_words)
 
 
 def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],
@@ -865,25 +1021,13 @@ def current_build(store: Any, source_id: str, *, config_service: ConfigService, 
                   hidden_names: Sequence[str] = (), generation: int | None = None) -> Any:
     """The answer model of the active generation exactly as the answers build it (`answer_factory.GenerationModels`: structure
     snapshot, G5 tags with the admin's accepted review, stored admin decisions, binding proof, hidden names). None = no build yet."""
-    from autorag.engine import answer_model as am  # late imports: these modules import this one
-    from autorag.engine import knowledge_build as kb
-    from autorag.engine import source_review as sr
+    from autorag.engine import knowledge_layer as kl  # late import: this module is imported by it
 
     if generation is None:
         generation = store.active_generation()
     if generation is None:
         return None
-    snapshot = kb.read_structure(store, generation, source_id)
-    if snapshot is None:
-        return None
-    with store.reader_for(generation) as reader:
-        items = reader.read_items()
-    accepted = sr.accepted(items, source_id)
-    review = sr.read_reviews(store, generation).get(source_id) or {}
-    classes = sr.classes(store, generation, source_id, snapshot, accepted.get("columns"), new=frozenset(review.get(sr.NEW_KEY) or ()))
-    hidden = tuple(sorted({*hidden_names, *kb.read_hidden_names(store, generation)}))
-    return am.build_answer_model(items, snapshot, classes, pack or {}, (*sr.confirmations(accepted), *kb.confirmations_from_items(items)),
-                                 config_service=config_service, hidden_names=hidden, proof=kb.read_proof(store, generation))
+    return kl.current(store, generation, source_id, config_service=config_service, pack=pack, hidden_names=hidden_names)
 
 
 def list_proposals(build: Any) -> tuple[Proposal, ...]:

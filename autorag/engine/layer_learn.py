@@ -1,0 +1,572 @@
+"""run-layer L3: meanings and everyday names, suggested by the local model AFTER a Build, one call per table.
+
+The structure is published first and is usable at once. This job then asks the model (names, types, links and descriptions only:
+no row, no value, no personal or hidden column) with TWO prompts per table, keeps the union of names that passes the code checks
+and lets the model choose from it in one short call per entry: first all tables, then the figures, the most linked tables first.
+What passed is published once, as suggestion items of the knowledge layer (origin AI, never more than doubtful). Broken off
+(model stopped, app closed): what is finished is kept in one work file and the rest goes on at the next start.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import random
+import re
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from autorag.engine import answer_model as am
+from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_layer as kl
+from autorag.engine import knowledge_model as km
+from autorag.engine import language
+from autorag.engine import value_store as vs
+
+PENDING_FILE = "layer_pending.json"  # the work file of an unfinished run; empty after the publish
+_SECTION = "layer_learn"
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_FIGURE_ROLES = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK)
+_LOG = logging.getLogger(__name__)
+
+
+# ------------------------------------------------------------------------------------------------ what is sent
+
+def table_inputs(build: Any, snapshot: Any, hidden: Sequence[str] = ()) -> list[dict[str, Any]]:
+    """One input per table of the catalogue: what is sent (`sent`), the column ids by name and the columns without a role."""
+    infos = {am.physical_name(snapshot.dialect, t.schema_name, t.name): t for t in snapshot.tables}
+    listed: dict[str, list[Any]] = {}
+    for entry in build.entries:
+        if entry.kind == gm.COLUMN and entry.role != gm.R_PERSONAL:
+            listed.setdefault(entry.table, []).append(entry)
+
+    def described(comment: str | None) -> str:  # the database's own words, never with a hidden name
+        text = str(comment or "").strip()
+        return "" if not text or (hidden and km.redact_hidden(text, tuple(hidden)) != text) else text
+
+    def columns(table: str) -> list[dict[str, str]]:
+        info = {c.name: c for c in infos[table].columns}
+        out = []
+        for e in listed.get(table, ()):
+            line = {"name": e.column, "type": info[e.column].declared_type_name or info[e.column].type_name}
+            if e.role != gm.R_UNKNOWN:
+                line["role"] = e.role
+            if described(info[e.column].comment):
+                line["description"] = described(info[e.column].comment)
+            out.append(line)
+        return out
+
+    sendable = {(t, e.column) for t, found in listed.items() for e in found}
+    links = sorted({(s.child, s.child_column, s.parent, s.parent_column) for s in build.link_states
+                    if s.state != am.L_REJECTED and s.why not in am.WEAK
+                    and (s.child, s.child_column) in sendable and (s.parent, s.parent_column) in sendable})
+    out = []
+    for entry in build.entries:
+        if entry.kind != gm.TABLE or entry.table not in infos:
+            continue
+        table = entry.table
+        sent: dict[str, Any] = {"table": table, "columns": columns(table)}
+        if described(infos[table].comment):
+            sent["description"] = described(infos[table].comment)
+        linked = [{"link": f"{a}.{b} -> {c}.{d}", "table": c if a == table else a, "columns": columns(c if a == table else a)}
+                  for a, b, c, d in links if table in (a, c)]
+        if linked:
+            sent["linked_tables"] = linked
+        # what it was learned from: this table's own structure and descriptions, not roles or decisions
+        mark = km.sha256_hex(km.canonical_json([
+            table, infos[table].comment or "", [[c["name"], c["type"], c.get("description", "")] for c in sent["columns"]]]))[:16]
+        out.append({"table": table, "id": entry.id, "sent": sent, "mark": mark, "links": len(linked),
+                    "columns": {e.column: e for e in listed.get(table, ())}})
+    return out
+
+
+def reply_schema(item: Mapping[str, Any], limits: Mapping[str, Any]) -> dict[str, Any]:
+    text = {"type": "string", "minLength": 1, "maxLength": int(limits["max_meaning"])}
+    words = lambda most: {"type": "array", "maxItems": int(most),  # noqa: E731
+                          "items": {"type": "string", "minLength": 1, "maxLength": int(limits["max_length"])}}
+    names = list(item["columns"])
+    column = {"type": "object", "properties": {
+        "column": {"type": "string", **({"enum": names} if names else {})}, "meaning": text,
+        "everyday_names": words(limits["max_column_names"]), "asked_as": words(limits["max_verbs"])},
+        "required": ["column", "meaning", "everyday_names", "asked_as"], "additionalProperties": False}
+    properties: dict[str, Any] = {
+        "table_is": text, "one_row_is": text, "table_names": words(limits["max_table_names"]),
+        "columns": {"type": "array", "minItems": len(names), "maxItems": len(names), "items": column}}
+    unknown = [n for n, e in item["columns"].items() if e.role == gm.R_UNKNOWN]
+    if unknown:
+        role = {"type": "object", "properties": {"column": {"type": "string", "enum": unknown},
+                                                 "role": {"type": "string", "enum": list(limits["role_choices"])}},
+                "required": ["column", "role"], "additionalProperties": False}
+        properties["roles"] = {"type": "array", "maxItems": len(unknown), "items": role}
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def thing_input(item: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """The second prompt's view of the same columns (it asks for the thing, not the table) and its figure columns."""
+    kinds = {**dict.fromkeys(_FIGURE_ROLES, "figure"), gm.R_DATE: "date", gm.R_GROUP: "group", gm.R_YESNO: "group"}
+
+    def fields(columns: Sequence[Mapping[str, str]]) -> list[dict[str, str]]:
+        return [{"name": c["name"], "type": c["type"], **({"kind": kinds[c["role"]]} if c.get("role") in kinds else {})}
+                for c in columns]
+
+    sent = item["sent"]
+    body: dict[str, Any] = {"thing": sent["table"], "fields": fields(sent["columns"])}
+    if sent.get("linked_tables"):
+        body["linked"] = [{"by": x["link"], "thing": x["table"], "fields": fields(x["columns"])} for x in sent["linked_tables"]]
+    return (json.dumps(body, ensure_ascii=False),
+            [n for n, e in item["columns"].items() if e.role in _FIGURE_ROLES])
+
+
+def thing_schema(figures: Sequence[str], limits: Mapping[str, Any]) -> dict[str, Any]:
+    def words(most: int, long: int) -> dict[str, Any]:
+        return {"type": "array", "maxItems": int(most), "items": {"type": "string", "minLength": 1, "maxLength": int(long)}}
+
+    most, long = limits["max_column_names"], limits["max_length"]
+    properties: dict[str, Any] = {"one": words(most, long), "many": words(most, long)}
+    if figures:
+        row = {"type": "object", "properties": {"column": {"type": "string", "enum": list(figures)},
+                                                "questions": words(3, limits["max_meaning"]), "words": words(most, long)},
+               "required": ["column", "questions", "words"], "additionalProperties": False}
+        properties["figures"] = {"type": "array", "minItems": len(figures), "maxItems": len(figures), "items": row}
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def choice_schema(count: int) -> dict[str, Any]:
+    number = {"type": "integer", "enum": list(range(1, count + 1))}
+    return {"type": "object", "properties": {"numbers": {"type": "array", "maxItems": count, "items": number}},
+            "required": ["numbers"], "additionalProperties": False}
+
+
+# ------------------------------------------------------------------------------------------------ the checks
+
+def _contains(text: str, phrase: str) -> bool:
+    return bool(re.search(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", text, re.IGNORECASE))
+
+
+class Checks:
+    """What a name may not be. A refused name is dropped; it never refuses the rest of the reply."""
+
+    def __init__(self, build: Any, *, config_service: Any, hidden: Sequence[str] = (),
+                 stored: Sequence[str] = ()) -> None:
+        self.limits = {k: config_service.engine_setting(_SECTION, k) for k in (
+            "max_words", "max_length", "max_meaning", "max_table_names", "max_column_names", "max_verbs", "filler_words",
+            "role_choices", "money_words")}
+        settings = gm.Settings.read(config_service)
+        words = config_service.engine_setting("answer", "question_plan_words")
+        descriptive = {w.casefold() for w in words.get("figure_words", ())}  # "value", "amount": they name a figure
+        blocked: list[str] = [*config_service.engine_setting("answer", "condition_words"), *language.load().months]
+        for key in ("time", "rank", "rank_by_group", "split", "personal"):
+            blocked.extend(words.get(key, ()))
+        for key in ("numbers", "operations"):
+            for found in words.get(key, {}).values():
+                blocked.extend(found)
+        self.blocked = tuple(dict.fromkeys(w for w in blocked if w.casefold() not in descriptive))
+        self.hidden = tuple(hidden)
+        self.stored = tuple({s.casefold() for s in (str(v).strip() for v in stored) if len(s) > 1})
+        self.own: dict[str, set[str]] = {}  # entry id -> the names it has by itself
+        for e in build.entries:
+            found = {e.name, gm.spoken(e.column or e.table)}
+            if e.kind == gm.TABLE:
+                found.update(gm.table_forms(e.table.split(".")[-1], settings))
+            self.own[e.id] = {" ".join(str(n).split()).casefold() for n in found if n}
+        self.personal = tuple({n for e in build.entries if e.role == gm.R_PERSONAL for n in self.own[e.id]})
+        self.endings = settings.plural_endings
+        self.money = frozenset(self.one(str(w)) for w in self.limits["money_words"])
+        self.own_one = {i: {self.one(n) for n in names} for i, names in self.own.items()}
+        self.kinds: dict[str, frozenset[str]] = {}  # entry id -> the money kinds its own name or confirmed role says
+        for e in build.entries:
+            said = [*self.own[e.id], *([e.role.replace("_", " ")] if getattr(e, "state", "") == kl.CONFIRMED else [])]
+            self.kinds[e.id] = frozenset(w for text in said for w in self._ones(text) if w in self.money)
+
+    def _ones(self, text: str) -> list[str]:
+        """The words of a name, each in the singular (the ending rules of the settings)."""
+        out = []
+        for word in _WORD.findall(text.casefold()):
+            for plural, singular in self.endings:
+                if word.endswith(plural) and len(word) > len(plural) and not word.endswith("ss"):
+                    word = word[: -len(plural)] + singular
+                    break
+            out.append(word)
+        return out
+
+    def one(self, text: str) -> str:
+        """The form two names are compared in: "Clients" and "client" are the same name."""
+        return " ".join(self._ones(text))
+
+    def name(self, subject: str, word: Any, *, drop_filler: bool = True) -> str:
+        """The name as it is kept, or "" (refused)."""
+        if not isinstance(word, str):
+            return ""
+        parts = word.split()
+        if drop_filler:
+            filler = {f.casefold() for f in self.limits["filler_words"]}
+            parts = [p for p in parts if p.casefold().strip(".,;:()") not in filler]
+        clean = " ".join(parts).strip(" .,;:\"'")
+        tokens = _WORD.findall(clean)
+        folded = clean.casefold()
+        if (not tokens or len(tokens) > int(self.limits["max_words"]) or len(clean) > int(self.limits["max_length"])
+                or any(c.isdigit() for c in clean) or folded in self.own.get(subject, ())
+                or any(self.one(clean) in names for other, names in self.own_one.items() if other != subject)
+                # learned (not typed by the admin): another kind of money than the entry is a wrong name
+                or (drop_filler and {w for w in self._ones(clean) if w in self.money} - self.kinds.get(subject, frozenset()))
+                or any(_contains(clean, bad) for bad in (*self.blocked, *self.personal))
+                or any(value in folded and _contains(folded, value) for value in self.stored)
+                or (self.hidden and km.redact_hidden(clean, self.hidden) != clean)):
+            return ""
+        return clean
+
+    def sentence(self, text: Any) -> str:
+        clean = " ".join(text.split()) if isinstance(text, str) else ""
+        if (not clean or len(clean) > int(self.limits["max_meaning"]) or _contains(clean, gm.R_UNKNOWN)
+                or (self.hidden and km.redact_hidden(clean, self.hidden) != clean)):
+            return ""
+        return clean
+
+    def names(self, subject: str, words: Any, most: int) -> list[str]:
+        found: dict[str, str] = {}
+        for word in words if isinstance(words, list) else ():
+            clean = self.name(subject, word)
+            if clean:
+                found.setdefault(clean.casefold(), clean)
+        return list(found.values())[:int(most)]
+
+    def shared(self, names: Mapping[str, Sequence[str]]) -> set[str]:
+        """The names (compared form) that more than one entry got: they are dropped from all of them."""
+        seen: dict[str, set[str]] = {}
+        for subject, words in names.items():
+            for word in words:
+                seen.setdefault(self.one(word), set()).add(subject)
+        return {word for word, subjects in seen.items() if len(subjects) > 1}
+
+    def reply(self, reply: Any, item: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+        """The suggestions of one table (arguments of `knowledge_layer.suggestion_item`), None for a bad reply."""
+        if not isinstance(reply, Mapping) or not isinstance(reply.get("columns"), list):
+            return None
+        rows = reply["columns"]
+        if not all(isinstance(r, Mapping) and isinstance(r.get("column"), str) for r in rows) \
+                or sorted(r["column"] for r in rows) != sorted(item["columns"]):
+            return None
+        table_is, one = self.sentence(reply.get("table_is")), self.sentence(reply.get("one_row_is"))
+        if not table_is:
+            return None
+        roles = {r["column"]: r["role"] for r in reply.get("roles") or () if isinstance(r, Mapping)
+                 and r.get("column") in item["columns"] and r.get("role") in self.limits["role_choices"]
+                 and item["columns"][r["column"]].role == gm.R_UNKNOWN}
+        out = [{"subject": item["id"], "meaning": table_is, "one": one, "role": "", "learned_from": item["mark"],
+                "names": self.names(item["id"], reply.get("table_names"), self.limits["max_table_names"])}]
+        for row in rows:
+            entry = item["columns"][row["column"]]
+            names = self.names(entry.id, row.get("everyday_names"), self.limits["max_column_names"])
+            if entry.role in _FIGURE_ROLES:
+                names += [n for n in self.names(entry.id, row.get("asked_as"), self.limits["max_verbs"]) if n not in names]
+            out.append({"subject": entry.id, "meaning": self.sentence(row.get("meaning")), "one": "",
+                        "role": roles.get(row["column"], ""), "names": names, "learned_from": item["mark"]})
+        return out
+
+
+def stored_values(store: Any, generation: int, source_id: str) -> tuple[str, ...]:
+    """Every text value the generation holds for word search (never sent; only to refuse a name that is a value)."""
+    try:
+        if not (store.gen_dir(generation) / vs.VALUES_FILE).exists():
+            return ()
+        with store.reader_for(generation) as reader:
+            held = vs.load(store, reader.read_file(vs.VALUES_FILE)).get(source_id) or {}
+    except Exception:  # noqa: BLE001 - unreadable: the answers read the columns live then, too
+        _LOG.warning("layer_learn_values_not_read", exc_info=True)
+        return ()
+    found: list[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, str):
+            found.append(value)
+        elif isinstance(value, Mapping):
+            for part in value.values():
+                walk(part)
+        elif isinstance(value, list):
+            for part in value:
+                walk(part)
+
+    walk(held.get("columns") or {})
+    return tuple(found)
+
+
+# ------------------------------------------------------------------------------------------------ the job
+
+class Learner:
+    """One per app. `knowledge()` = the admin's view of the connected source (store, source_id, _pack) or None."""
+
+    def __init__(self, knowledge: Callable[[], Any], ai: Any, config_service: Any) -> None:
+        self._knowledge, self._ai, self._svc = knowledge, ai, config_service
+        self._wake, self._stopped = threading.Event(), threading.Event()
+        self._one = threading.Lock()
+        self._again: set[str] = set()  # "Learn again": tables to ask although nothing changed
+        self._again_all = False
+        self._failed: set[str] = set()  # marks whose reply was bad in this run of the app; asked again at the next start
+        self._thread: threading.Thread | None = None
+
+    # ---- running ----------------------------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="layer-learner", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        self._wake.set()
+
+    def _run(self) -> None:
+        while not self._stopped.is_set():
+            self._wake.wait(float(self._svc.engine_setting(_SECTION, "check_seconds")))
+            self._wake.clear()
+            if self._stopped.is_set():
+                return
+            try:
+                self.step()
+            except Exception:  # noqa: BLE001 - meanings are never needed to answer; the next round tries again
+                _LOG.warning("layer_learn_failed", exc_info=True)
+
+    def learn_now(self, *, again: bool = False) -> None:
+        """The page's "Learn now" / "Learn again"."""
+        self._failed.clear()
+        self._again_all = self._again_all or again
+        self._wake.set()
+
+    # ---- reading ----------------------------------------------------------------------------------------------------
+
+    def _source(self) -> tuple[Any, int, Any, Any, tuple[str, ...]] | None:
+        knowledge = self._knowledge()
+        if knowledge is None:
+            return None
+        store, source_id = knowledge.store, knowledge.source_id
+        generation = store.active_generation()
+        snapshot = None if generation is None else kb.read_structure(store, generation, source_id)
+        if snapshot is None:
+            return None
+        how = store.layer_sources.get(source_id)
+        extra = tuple(how.hidden()) if how is not None else ()
+        hidden = tuple(sorted({*extra, *kb.read_hidden_names(store, generation)}))
+        build = gm.current_build(store, source_id, config_service=self._svc, pack=getattr(knowledge, "_pack", None) or {},
+                                 hidden_names=hidden)
+        return (knowledge, generation, snapshot, build, hidden) if build is not None else None
+
+    def _learned(self, store: Any, generation: int) -> dict[str, str]:
+        """entry id -> mark of the input its published suggestion was learned from."""
+        with store.reader_for(generation) as reader:
+            items = reader.read_items()
+        return {i.subject: str(i.content.get("learned_from") or "") for i in items
+                if i.kind == kl.SUGGESTION_KIND and i.owner == "system" and i.content.get("origin") == kl.AI}
+
+    def status(self) -> dict[str, Any]:
+        """For the layer page: {"done", "total", "text"}."""
+        found = self._source()
+        done = total = 0
+        if found is not None:
+            knowledge, generation, snapshot, build, hidden = found
+            items = table_inputs(build, snapshot, hidden)
+            learned = self._learned(knowledge.store, generation)
+            pending = self._held(knowledge)[0]
+            total = len(items)
+            for i in items:  # a table is learned when its figures are chosen too
+                held = pending.get(i["table"], {})
+                held = held if held.get("mark") == i["mark"] else {}
+                done += (learned.get(i["id"]) == i["mark"] or bool(held)) and not held.get("figures")
+        key = "LAYER-MEANINGS-PROGRESS" if done else "LAYER-MEANINGS-NONE"
+        return {"done": done, "total": total, "text": str(self._svc.get_message(key, done=done, total=total))}
+
+    # ---- the work file ----------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _held(knowledge: Any) -> tuple[dict[str, Any], list[str]]:
+        """(table -> what is learned and not yet published, with the figures still to choose; the shared names)."""
+        try:
+            held = json.loads((Path(knowledge.store.root) / PENDING_FILE).read_text(encoding="utf-8"))
+            if held["source"] != knowledge.source_id:
+                return {}, []
+            return dict(held["tables"]), list(held.get("shared") or ())
+        except (OSError, ValueError, KeyError, TypeError):
+            return {}, []
+
+    @staticmethod
+    def _keep(knowledge: Any, tables: Mapping[str, Any], shared: Sequence[str]) -> None:
+        path = Path(knowledge.store.root) / PENDING_FILE
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps({"source": knowledge.source_id, "tables": dict(tables), "shared": sorted(shared)},
+                                   ensure_ascii=False), encoding="utf-8")
+        os.replace(part, path)
+
+    # ---- one round --------------------------------------------------------------------------------------------------
+
+    def _ready(self) -> Any:
+        if str(self._svc.load().get("model.source")) != "local":
+            return None
+        return self._ai.ready_adapter()
+
+    def _setting(self, key: str) -> Any:
+        return self._svc.engine_setting(_SECTION, key)
+
+    def step(self) -> int:
+        """Ask every table that is not learned, then every figure still to choose, then publish once. Returns the number of
+        tables published."""
+        with self._one:
+            found = self._source()
+            if found is None:
+                return 0
+            knowledge, generation, snapshot, build, hidden = found
+            items = sorted(table_inputs(build, snapshot, hidden), key=lambda i: -i["links"])  # most linked first
+            learned = self._learned(knowledge.store, generation)
+            pending, shared = self._held(knowledge)
+            if self._again_all:
+                self._again_all = False
+                self._again = {i["table"] for i in items}
+                pending, shared = {}, []
+                self._keep(knowledge, {}, [])
+            pending = {t: v for t, v in pending.items()
+                       if any(i["table"] == t and i["mark"] == v.get("mark") for i in items)}
+            todo = [i for i in items if i["mark"] not in self._failed and i["table"] not in pending
+                    and (learned.get(i["id"]) != i["mark"] or i["table"] in self._again)]
+            checks = Checks(build, config_service=self._svc, hidden=hidden,
+                            stored=stored_values(knowledge.store, generation, knowledge.source_id))
+            if (todo or any(v.get("figures") for v in pending.values())) and self._ready() is not None:
+                going = all(self._table(knowledge, checks, item, pending, shared) for item in todo)
+                for item in items if going else ():
+                    if not self._figures(knowledge, checks, item, pending, shared):
+                        break
+            return self._publish(knowledge, checks, pending, shared)
+
+    def _call(self, text: str, system: str, schema: Mapping[str, Any], tokens: int) -> tuple[bool, Any]:
+        """One call. (False, None): stop this round (no model, closing, or people are waiting for it)."""
+        adapter = self._ready()
+        if adapter is None or self._stopped.is_set() or not self._ai.idle():
+            return False, None
+        reply = self._ai.learn_form(text, system_prompt=system, schema=schema, think=bool(self._setting("think")),
+                                    seconds=float(self._setting("seconds")), max_tokens=tokens)
+        if self._ready() is not adapter:
+            return False, None  # the model stopped or was replaced: asked again later
+        return True, reply
+
+    def _choose(self, checks: Checks, subject: str, what: str, meaning: str, columns: Sequence[str],
+                candidates: Sequence[str]) -> tuple[bool, list[str]]:
+        """The model picks, from the candidates that passed the checks, the words for exactly this entry."""
+        mixed = list({checks.one(w): w for w in sorted(candidates, key=len, reverse=True)}.values())  # "client", not "clients"
+        if not mixed:
+            return True, []
+        random.Random(subject).shuffle(mixed)
+        figure = what == "figure"
+        text = "\n".join([f"Entry: {sorted(checks.own[subject], key=len)[-1]} ({self._setting('what_' + what)})",
+                          f"Meaning: {meaning}", f"Its columns: {', '.join(columns)}",
+                          str(self._setting("ask_figure" if figure else "ask_thing")),
+                          *(f"{n}. {word}" for n, word in enumerate(mixed, 1))])
+        tokens = int(self._setting("choose_tokens_base")) + int(self._setting("choose_tokens_per_word")) * len(mixed)
+        going, reply = self._call(text, self._svc.load_prompt("layer_choose_prompt"), choice_schema(len(mixed)), tokens)
+        numbers = reply.get("numbers") if isinstance(reply, Mapping) else None
+        return going, [mixed[n - 1] for n in dict.fromkeys(numbers if isinstance(numbers, list) else ())
+                       if isinstance(n, int) and 0 < n <= len(mixed)]
+
+    def _table(self, knowledge: Any, checks: Checks, item: Mapping[str, Any], pending: dict[str, Any],
+               shared: Sequence[str]) -> bool:
+        """Both prompts for one table and the choice of its names; its figures wait for their turn."""
+        tokens = min(int(self._setting("tokens_base")) + int(self._setting("tokens_per_column")) * len(item["columns"]),
+                     int(self._setting("tokens_max")))
+        going, reply = self._call(json.dumps(item["sent"], ensure_ascii=False),
+                                  self._svc.load_prompt("layer_words_prompt"), reply_schema(item, checks.limits), tokens)
+        if not going:
+            return False
+        suggestions = checks.reply(reply, item)
+        if suggestions is None:
+            _LOG.warning("layer_learn_bad_reply")
+            self._failed.add(item["mark"])
+            return True
+        given, figures = thing_input(item)
+        tokens = min(int(self._setting("thing_tokens_base")) + int(self._setting("thing_tokens_per_figure")) * len(figures),
+                     int(self._setting("tokens_max")))
+        going, second = self._call(given, self._svc.load_prompt("layer_thing_prompt"),
+                                   thing_schema(figures, checks.limits), tokens)
+        if not going:
+            return False
+        second = second if isinstance(second, Mapping) else {}  # no usable reply: the first prompt's names stand alone
+        table, columns = suggestions[0], [c["name"] for c in item["sent"]["columns"]]
+        most = int(checks.limits["max_table_names"])
+        said = [*table["names"], *checks.names(item["id"], [*(second.get("one") or ()), *(second.get("many") or ())], most)]
+        going, table["names"] = self._choose(checks, item["id"], "thing", table["meaning"], columns, said)
+        if not going:
+            return False
+        rows = {r.get("column"): r.get("words") for r in second.get("figures") or () if isinstance(r, Mapping)}
+        later, ready = {}, [table]
+        for column, suggestion in zip([r["column"] for r in reply["columns"]], suggestions[1:]):
+            if column in figures:
+                extra = checks.names(suggestion["subject"], rows.get(column), int(checks.limits["max_column_names"]))
+                later[column] = {**suggestion, "names": [*suggestion["names"], *extra]}
+            else:
+                ready.append(suggestion)
+        pending[item["table"]] = {"mark": item["mark"], "items": ready, "figures": later}
+        self._again.discard(item["table"])
+        self._keep(knowledge, pending, shared)
+        return True
+
+    def _figures(self, knowledge: Any, checks: Checks, item: Mapping[str, Any], pending: dict[str, Any],
+                 shared: Sequence[str]) -> bool:
+        held = pending.get(item["table"]) or {}
+        columns = [c["name"] for c in item["sent"]["columns"]]
+        for column, suggestion in list((held.get("figures") or {}).items()):
+            going, names = self._choose(checks, suggestion["subject"], "figure", suggestion["meaning"], columns,
+                                        suggestion["names"])
+            if not going:
+                return False
+            held["items"].append({**suggestion, "names": names})
+            del held["figures"][column]
+            self._keep(knowledge, pending, shared)
+        return True
+
+    def _publish(self, knowledge: Any, checks: Checks, pending: Mapping[str, Any], shared: Sequence[str]) -> int:
+        fresh = {s["subject"]: s for held in pending.values() for s in held.get("items") or ()}
+        if not fresh or self._stopped.is_set():
+            return 0
+        generation = knowledge.store.active_generation()
+        with knowledge.store.reader_for(generation) as reader:
+            published = {i.subject: i.content for i in reader.read_items()
+                         if i.kind == kl.SUGGESTION_KIND and i.owner == "system" and i.content.get("origin") == kl.AI}
+        both = {**{subject: c.get("names") or [] for subject, c in published.items()},
+                **{subject: s["names"] for subject, s in fresh.items()}}
+        drop = checks.shared(both) | set(shared)  # one name, two entries: neither keeps it
+        for subject, content in published.items():
+            if subject not in fresh and any(checks.one(w) in drop for w in content.get("names") or ()):
+                fresh[subject] = {"subject": subject, "names": content["names"], "meaning": content.get("meaning", ""),
+                                  "one": content.get("one", ""), "role": content.get("role", ""),
+                                  "learned_from": content.get("learned_from", "")}
+        items = [kl.suggestion_item(**{**s, "names": [w for w in s["names"] if checks.one(w) not in drop]})
+                 for s in fresh.values()]
+        kb.republish(knowledge.store, generation, add_items=items)  # raced: kept, next round
+        tables = sum(bool(held.get("items")) for held in pending.values())
+        self._keep(knowledge, {t: {**held, "items": []} for t, held in pending.items() if held.get("figures")}, drop)
+        return tables
+
+    # ---- the admin's words, for the layer page ----------------------------------------------------------------------
+
+    def add_name(self, subject: str, word: str, *, by: str) -> bool:
+        """The admin's own word for one entry; False: refused (condition, value, other entry's name, personal ...)."""
+        found = self._source()
+        if found is None:
+            return False
+        knowledge, generation, _snapshot, build, hidden = found
+        if not any(e.id == subject and e.role != gm.R_PERSONAL for e in build.entries):
+            return False
+        checks = Checks(build, config_service=self._svc, hidden=hidden,
+                        stored=stored_values(knowledge.store, generation, knowledge.source_id))
+        clean = checks.name(subject, word, drop_filler=False)
+        if not clean:
+            return False
+        kb.save_confirmations(knowledge.store, [kl.name_decision(subject, clean, kl.NAME_USE, by=by)])
+        return True
+
+    def reject_name(self, subject: str, word: str, *, by: str) -> bool:
+        """"Delete" on the page: this name never comes back by itself."""
+        knowledge = self._knowledge()
+        if knowledge is None or not word.strip():
+            return False
+        kb.save_confirmations(knowledge.store, [kl.name_decision(subject, word, kl.NAME_REJECT, by=by)])
+        return True

@@ -28,7 +28,7 @@ YEAR, MONTH = "year", "month"
 NONE = "none"
 _TIME_SPLITS = (YEAR, MONTH)
 _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
-_TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nchar", "ntext"})  # types that hold words
+TEXT_TYPES = _TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nchar", "ntext"})  # types that hold words
 _PLAN_ID = "plan_figure"
 _PLAN_MEASURE = "gm_plan"
 _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM: "SUM({})", gm.OP_AVG: "AVG({})",
@@ -36,13 +36,18 @@ _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM:
 _ADDING = frozenset({gm.OP_SUM, gm.OP_AVG})
 _SECOND_STEPS = {gm.OP_AVG: exp.Avg, gm.OP_MIN: exp.Min, gm.OP_MAX: exp.Max}
 _PER_GROUP = "gm_per"
+_REJECTED = "rejected"  # knowledge_layer.REJECTED
 _NEVER_SUM = frozenset({gm.R_PRICE, gm.R_SCORE, gm.R_ID})
 
 # reasons of a refused plan: ids of the strings file
 BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REFUSE-OPERATION"
+PROTECTED = "CAT-REFUSE-PROTECTED"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
+CHANGED = "CAT-REFUSE-CHANGED"  # {date}: the column behind it changed; the admin confirms again
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
+TWO_WAYS = "CAT-REFUSE-TWO-WAYS"  # {table_a} {table_b}: several ways in use; the admin chooses the usual one
+WHICH_DATE = "CAT-REFUSE-WHICH-DATE"  # {name}
 GROUP, VALUE, PERIOD = "CAT-REFUSE-GROUP", "CAT-REFUSE-VALUE", "CAT-REFUSE-PERIOD"
 SHARE, TOP, TOO_MANY, NO_DATE = "CAT-REFUSE-SHARE", "CAT-REFUSE-TOP", "CAT-REFUSE-TOO-MANY", "CAT-REFUSE-NO-DATE"
 
@@ -225,6 +230,12 @@ def _parent_date(catalogue: Any, table: mg.Table) -> mg.Table | None:
                    date_via=(link.child_column, parent.name, link.parent_column, parent.time_column))
 
 
+def _several_dates(catalogue: Any, table: str) -> bool:
+    found = next((t for t in catalogue.model.tables if t.name == table), None)
+    dated = [e for e in catalogue.entries if e.table == table and e.kind == gm.COLUMN and e.role == gm.R_DATE]
+    return found is not None and not found.time_column and len(dated) > 1
+
+
 def entries_by_id(catalogue: Any) -> dict[str, gm.Entry]:
     return {e.id: e for e in catalogue.entries}
 
@@ -232,7 +243,7 @@ def entries_by_id(catalogue: Any) -> dict[str, gm.Entry]:
 def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
     """The catalogue as one person may see it. `allowed(table, column)`: that person's rights (column "" = the table)."""
     groups = {(d.table, d.column) for d in catalogue.model.dimensions}
-    dates = {t.name: t.time_column or "" for t in catalogue.model.tables}
+    dates = {t.name: (t.date_via[0] if t.date_via else t.time_column or "") for t in catalogue.model.tables}
     out = []
     for e in catalogue.entries:
         columns = [c for c, _ in e.parts] if e.kind == gm.PRODUCT else [e.column]
@@ -244,7 +255,28 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
                     "operations": [op for op, ready in e.operations if ready], "not_confirmed": list(e.automatic),
                     "waiting": [op for op, ready in e.operations if not ready],
                     "group": e.numbered if e.kind == gm.TABLE else (e.table, e.column) in groups,
-                    "date": dates.get(e.table, "")})
+                    "date": dates.get(e.table, ""), **_form(e)})
+    return out
+
+
+def _form(e: gm.Entry) -> dict[str, Any]:
+    """The fields of the knowledge layer (LAYER-FORM.md) of one entry, as they are stored; a rejected name is not handed out."""
+    return {"names": [list(n) for n in e.names if n[2] != _REJECTED], "origin": e.origin, "state": e.state,
+            "evidence": e.evidence, "depends_on": list(e.depends_on), "fingerprint": e.fingerprint, "version": e.version,
+            "ready": list(e.ready), "click": list(e.click), "needs_yes": list(e.needs_yes), "row": e.row, "shape": e.shape,
+            "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time, "basis": e.basis}
+
+
+def layer(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
+    """The whole layer as one person may see it: the entries of `listing`, then the links, figures and value names whose every
+    column that person may see. The chat, the AI's list and pages read the layer here or through `listing`, nowhere else."""
+    out = listing(catalogue, allowed)
+    seen = {e["id"] for e in out}
+    for e in catalogue.layer:
+        if all(need in seen for need in e.depends_on) and (e.kind != gm.FIGURE or allowed(e.table, e.column)):
+            out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
+                        **_form(e), "to": e.to, "count": e.count, "usual": e.usual, "formula": e.formula,
+                        "per": [p for p in e.per if p in seen]})
     return out
 
 
@@ -257,6 +289,8 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
         entry = known.get(name)
         if entry is None:
             raise Refused(UNKNOWN, name=name)
+        if entry.role == gm.R_PERSONAL and not any(ready for _, ready in entry.operations):
+            raise Refused(PROTECTED)  # never the name of the column or of its table
         out += [(entry.table, c) for c, _ in entry.parts] if entry.kind == gm.PRODUCT else [(entry.table, entry.column)]
     return tuple(dict.fromkeys(out))
 
@@ -271,6 +305,12 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
 
     def no(reason_id: str) -> Refused:
         return Refused(OPERATION, operation=said, name=entry.name, reason=reason_id)
+
+    if plan.operation == gm.OP_LAST and _several_dates(catalogue, entry.table):
+        raise Refused(WHICH_DATE, name=entry.name)  # several dates, none chosen: "last" by which one is the admin's choice
+    wanted = gm.OP_SUM if plan.per or plan.operation == gm.SHARE else plan.operation
+    if entry.changed and entry.kind != gm.TABLE and not ready.get(wanted):  # run-layer L6: the true reason
+        raise Refused(OPERATION, operation=said, name=entry.name, reason=CHANGED, date=entry.changed)
 
     if plan.per:  # the first step adds up, so the column must be one that may be added up
         if not ready.get(gm.OP_SUM):

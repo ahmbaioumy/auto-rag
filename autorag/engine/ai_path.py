@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import collections
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ import yaml
 from autorag.engine import answer_loop as al
 from autorag.engine.ai_reasons import (  # noqa: F401 - the reason ids, shared with answer_engine
     THOUGHTS_LEFT_OUT, THOUGHTS_NOT_CHECKED, WHY_BUSY, WHY_FAILED, WHY_NO_MODEL, WHY_NO_SAFE, WHY_OFF, WHY_WITHOUT)
+from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.model_adapter import CancelToken
 
@@ -62,6 +64,11 @@ def setting(service: Any, key: str) -> Any:
     return value if _ok(_spec(key), value) or (isinstance(default, str) and isinstance(value, str)) else default
 
 
+def setting_entry(key: str) -> dict[str, Any]:
+    """The declared entry of `ai.<key>` (default, recommended, range), for the page that edits it."""
+    return _spec(key)
+
+
 def _spec(key: str) -> dict[str, Any]:
     entry = _proposal()[_SECTION][key]
     return entry if isinstance(entry, dict) else {"default": entry}
@@ -82,18 +89,48 @@ def admin_choice(service: Any, key: str) -> Any:
     """The admin's value of `ai.<key>` from the options file next to the settings file (the file branch app-settings writes:
     `<settings file name><suffix>`, keys written as `ai.<key>`), else the default. A damaged file or a value outside the offered
     ones gives the default (fail safe: users may change nothing). Read at every call, never kept."""
-    default = setting(service, key)
+    value = stored_choice(service, key)
+    return setting(service, key) if value is None else value
+
+
+def _options_path(service: Any) -> Path | None:
     reader = getattr(service, "settings_file", None)  # the service's read-only accessor (only config.py writes it)
     path = reader() if callable(reader) else None
     if path is None:
-        return default
-    side = Path(path).with_name(Path(path).name + str(setting(service, _OPTIONS_SUFFIX_KEY)))
+        return None
+    return Path(path).with_name(Path(path).name + str(setting(service, _OPTIONS_SUFFIX_KEY)))
+
+
+def _options(side: Path) -> dict[str, Any]:
     try:
         stored = yaml.safe_load(side.read_text(encoding="utf-8")) or {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
-        return default
-    value = stored.get(f"{_SECTION}.{key}") if isinstance(stored, dict) else None
-    return value if value is not None and _ok(_spec(key), value) else default
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def stored_choice(service: Any, key: str) -> Any:
+    """What the admin saved for `ai.<key>`, or None when nothing (or nothing offered) is saved."""
+    side = _options_path(service)
+    value = None if side is None else _options(side).get(f"{_SECTION}.{key}")
+    return value if value is not None and _ok(_spec(key), value) else None
+
+
+def save_choices(service: Any, choices: dict[str, Any]) -> bool:
+    """The AI page's Save: all values or none. False when a value is not offered or nothing can be written."""
+    side = _options_path(service)
+    if side is None or not all(_ok(_spec(key), value) for key, value in choices.items()):
+        return False
+    with SETTINGS_LOCK:  # the lock the answer release step holds
+        stored = _options(side)
+        stored.update({f"{_SECTION}.{key}": value for key, value in choices.items()})
+        temporary = side.with_name(side.name + ".new")
+        try:
+            temporary.write_text(yaml.safe_dump(stored), encoding="utf-8")
+            os.replace(temporary, side)
+        except OSError:
+            return False
+    return True
 
 
 def effort(service: Any, level: str) -> str | None:
@@ -280,11 +317,30 @@ class AiRunner:
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
 
+    def idle(self) -> bool:
+        """Nobody is waiting for the model."""
+        with self._turn:
+            return not self._line
+
+    def learn_form(self, text: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool, seconds: float,
+                   max_tokens: int) -> dict[str, Any] | None:
+        """run-layer L3: one call of the background learning, in the same line; also while the AI answers no questions."""
+        return self.plan_form(text, "", system_prompt=system_prompt, schema=schema, think=think, seconds=seconds,
+                              max_tokens=max_tokens, schema_name="table_words", answering=False)
+
+    def count_tokens(self, text: str) -> int:
+        """The length of a text for the model, by the model's own tokenizer; a company server has none: a generous estimate."""
+        adapter = self.ready_adapter()
+        counter = getattr(adapter, "count_tokens", None)
+        found = counter(text) if callable(counter) else None
+        return found if found is not None else len(text) // int(self._service.engine_setting("answer", "chars_per_token")) + 1
+
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
-                  seconds: float, max_tokens: int) -> dict[str, Any] | None:
+                  seconds: float, max_tokens: int, schema_name: str = "query_form",
+                  answering: bool = True) -> dict[str, Any] | None:
         """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
         questions and stopped by the same buttons. None: no usable form in time (the plans written by code stand in)."""
-        adapter = self.ready_adapter() if self.enabled() else None
+        adapter = self.ready_adapter() if not answering or self.enabled() else None
         if adapter is None:
             return None
         token, ticket = CancelToken(), object()
@@ -293,11 +349,13 @@ class AiRunner:
                 return None
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
+        trace: list[dict[str, Any]] = []
         try:
             self._wait_turn(ticket, token)
             reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
-                                         schema_name="query_form", schema=schema, deadline=time.monotonic() + seconds,
-                                         cancel=token, call_timeout_sec=seconds, retry_limit=0, max_tokens=max_tokens,
+                                         schema_name=schema_name, schema=schema, deadline=time.monotonic() + seconds,
+                                         cancel=token, call_timeout_sec=seconds, max_tokens=max_tokens, trace=trace,
+                                         retry_limit=int(self._service.engine_setting("answer", "question_plan_retries")),
                                          template_args={"enable_thinking": think})
             return None if token.is_cancelled() else reply["parsed"]
         except EgressBlockedError:
@@ -307,6 +365,10 @@ class AiRunner:
                 self._stopped_why(token)  # leaving the page or signing out ends the question (AiStopped)
             return None
         finally:
+            for record in trace:  # where the seconds went: numbers only, no words
+                times = record.get("timings") or {}
+                _LOG.warning("PLAN-MODEL time %s", " ".join(f"{k}={v}" for k, v in sorted(times.items())
+                                                            if isinstance(v, (int, float))))
             with self._turn:
                 self._line.remove(ticket)
                 self._tokens.get(principal_id, set()).discard(token)

@@ -1,0 +1,129 @@
+{
+  "work_order": {
+    "id": "SYNTHETIC-DEMO-01",
+    "need": "Show an authorized employee current approved sales totals without exporting source data.",
+    "value_target": "User can verify total and source timestamp in one task; target ≤ 60 seconds in later user study.",
+    "no_value_condition": "No-build if current SQL result is not faster/easier than the existing approved report or evidence is unclear.",
+    "risk_dimensions": [
+      "data",
+      "offline",
+      "permissions"
+    ],
+    "reuse_search": {
+      "status": "complete",
+      "local": [
+        "existing v6.1 SQLite proof harness"
+      ],
+      "public": [],
+      "rejected": [
+        {
+          "name": "new framework",
+          "reason": "no demonstrated gap"
+        }
+      ]
+    },
+    "security_review": {
+      "status": "complete",
+      "unsafe_flags": [],
+      "evidence": [
+        "synthetic read-only fixture",
+        "no network/model call"
+      ]
+    },
+    "artifact_hashes": {
+      "spec.md": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+  },
+  "reviews": [
+    {
+      "actor": "review-technical",
+      "context_id": "context-A",
+      "dimensions": [
+        "technical_reuse"
+      ],
+      "vote": "yes",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "evidence": [
+        "existing query harness",
+        "scope spec"
+      ]
+    },
+    {
+      "actor": "review-security",
+      "context_id": "context-B",
+      "dimensions": [
+        "security_offline"
+      ],
+      "vote": "yes",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "evidence": [
+        "read-only synthetic fixture",
+        "no-egress requirement"
+      ]
+    },
+    {
+      "actor": "review-value",
+      "context_id": "context-C",
+      "dimensions": [
+        "value"
+      ],
+      "vote": "yes",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "evidence": [
+        "workflow baseline",
+        "measurable task target"
+      ]
+    }
+  ],
+  "events": [
+    {
+      "step": "need_value",
+      "actor": "analyst",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    },
+    {
+      "step": "reuse_search",
+      "actor": "researcher",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    },
+    {
+      "step": "security_review",
+      "actor": "security-lead",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    },
+    {
+      "step": "committee",
+      "actor": "committee-chair",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
+    }
+  ],
+  "evidence": [
+    "synthetic test output",
+    "review notes"
+  ],
+  "client_acceptance": "simulated",
+  "worker_authorization": {
+    "authorized": false,
+    "actor": "",
+    "actor_role": "",
+    "at_utc": "",
+    "work_order_id": "SYNTHETIC-DEMO-01",
+    "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+    "worker_actor": "",
+    "status": "not_authorized_preflight_only"
+  },
+  "tier": "F",
+  "skills_required": [
+    "work-protocol",
+    "test-golden",
+    "config-first",
+    "security-baseline"
+  ],
+  "sources_used": [
+    "docs/OWNER_DECISIONS.md",
+    "docs/V6_3_REVIEW_RECORD_SCHEMA.json",
+    "docs/contracts/ENFORCEMENT.md",
+    "tools/check_review_record.py"
+  ]
+}

@@ -1,0 +1,149 @@
+# Expected (partial) answer key for the CC_POC database: a hidden dev key. Never given to the builder.
+# Used by the evaluation harness as a trust source for UAT-02: after the automatic build
+# (no interview, no required approval), the app's data map is scored against this file
+# (table meanings, grain, standard-field mapping, links and queue settings). The full A1 keys
+# (additivity, identities, metrics) are written by the key agent (spike section 4).
+
+company:
+  name: POC Telecom Contact Center
+  domain_pack: contact_center_wfm   # domain/packs/contact_center_wfm
+  today_override: "2026-11-27"     # POC only: makes "yesterday" = 2026-11-26
+
+tables:
+  dim_queue:
+    meaning: "Queue list with channel, segment, service level threshold and target"
+    grain: queue
+    key: queue_id
+    columns:
+      queue_id: queue key
+      queue_name: queue display name (English)
+      queue_name_ar: queue display name (Arabic)
+      channel: channel (Voice, Chat, WhatsApp, Email)
+      segment: customer segment
+      wfm_skill_code: "link to fact_wfm_interval.skill_code (different name, same queue)"
+      sl_threshold_sec: service level threshold in seconds
+      sl_target_pct: service level target percent
+      concurrency: contacts one agent handles at once
+
+  dim_calendar:
+    meaning: "Calendar with weekend and holiday flags"
+    grain: day
+    key: cal_date
+
+  dim_agent:
+    meaning: "Agent list with team and primary queue"
+    grain: agent
+    key: agent_id
+    columns:
+      primary_queue_id: "link to dim_queue.queue_id"
+
+  fact_queue_interval:
+    meaning: "Half-hour queue statistics from the contact platform (actuals)"
+    grain: interval x queue
+    time_column: interval_start
+    map:
+      offered: offered
+      answered: answered
+      abandoned: abandoned
+      abandoned_short: abandoned_short
+      abandoned_within_threshold: abandoned_within_threshold
+      answered_within_threshold: answered_within_threshold
+      total_wait_answered_sec: wait_time_answered
+      total_talk_sec: talk_time
+      total_hold_sec: hold_time
+      total_acw_sec: acw_time
+      transfers: transfers
+      logged_in_agents: logged_in_agents
+
+  fact_wfm_interval:
+    meaning: "Half-hour WFM plan: forecast volume and AHT, required and scheduled agents"
+    grain: interval x skill
+    time_column: interval_start
+    link: "skill_code = dim_queue.wfm_skill_code (no SQL key; name differs from queue_id)"
+    map:
+      forecast_volume: forecast_volume
+      forecast_aht_sec: forecast_aht
+      required_agents: required_agents
+      scheduled_agents: scheduled_agents
+
+  fact_ivr_interval:
+    meaning: "Half-hour IVR statistics for the consumer IVR (feeds Voice Consumer English and Arabic)"
+    grain: interval
+    time_column: interval_start
+    link: "Feeds queues Q02 and Q03 (no SQL key; known from the interview)"
+    map:
+      calls_entered: ivr_entered
+      self_served: ivr_self_served
+      transferred_to_agent: ivr_to_agent
+      dropped_in_ivr: ivr_dropped
+      ivr_errors: ivr_errors
+
+  fact_email_daily:
+    meaning: "Daily email backlog flow"
+    grain: day x queue
+    time_column: report_date
+    map:
+      opening_backlog: backlog_opening
+      received: received
+      handled: handled
+      handled_within_sla: handled_within_sla
+      closing_backlog: backlog_closing
+      oldest_item_age_hours: oldest_item_age
+
+  fact_agent_daily:
+    meaning: "Agent day: schedule, attendance and time by activity"
+    grain: agent x day
+    time_column: work_date
+    map:
+      scheduled_sec: scheduled_time
+      logged_in_sec: logged_in_time
+      break_sec: break_time
+      meeting_sec: meeting_time
+      training_sec: training_time
+      other_aux_sec: other_aux_time
+      talk_sec: agent_talk_time
+      hold_sec: agent_hold_time
+      acw_sec: agent_acw_time
+      available_sec: available_time
+      handled: agent_handled
+      in_adherence_sec: in_adherence_time
+      status: "absence_flag (Absent = 1)"
+      absence_reason: absence_reason
+
+  fact_operational_event:
+    meaning: "Outages, degradations, maintenance and campaigns that can affect service"
+    grain: event
+    map:
+      start_time: event_start
+      end_time: event_end
+      event_type: event_type
+      system_name: event_system
+
+  fact_interaction:
+    meaning: "Sample of individual contacts with notes in Arabic or English"
+    grain: interaction
+    time_column: start_time
+    map:
+      interaction_id: interaction_id
+      customer_ref: customer_id
+      wrap_code: wrap_code
+      notes_text: notes_text
+      csat_score: csat_score
+      outcome: outcome
+    note: "Sample only; totals will not match fact_queue_interval"
+
+  app_users:
+    meaning: "App login users (not business data; used by the login plug-in only)"
+    exclude_from_knowledge: true
+
+kpi_choices:
+  SERVICE_LEVEL: SL_STD
+  ABANDON_RATE: ABN_EXCL_SHORT
+  CSAT: CSAT_AVG
+
+cause_effect_links:
+  - "IVR containment drop -> more calls offered to Q02 and Q03"
+  - "Billing or CRM degradation -> higher AHT and hold time"
+  - "Marketing campaign -> volume above forecast on the linked channel"
+  - "Agent absence -> logged-in agents below required -> service level drop"
+  - "Email agent leave + higher received -> backlog growth"
