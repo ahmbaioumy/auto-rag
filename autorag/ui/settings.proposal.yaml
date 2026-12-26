@@ -196,9 +196,9 @@ ai:
     topic: "AI"
   words_results_max_sentences:
     name: "AI result wording sentence limit"
-    default: 4
-    recommended: 4
-    range: [1, 4]
+    default: 3
+    recommended: 3
+    range: [1, 3]
     topic: "AI"
   words_results_retry_limit:
     name: "AI result wording repair attempts"
@@ -206,11 +206,33 @@ ai:
     recommended: 0
     range: [0, 1]
     topic: "AI"
-  words_results_fact_rows:
-    name: "AI result wording rows told to the AI"
+  words_results_fact_limit:
+    name: "AI result wording facts offered to the AI"
     default: 8
     recommended: 8
-    range: [2, 30]
+    range: [1, 12]
+    topic: "AI"
+  words_results_even_ratio:
+    name: "Result figures count as close up to this highest to lowest ratio"
+    default: 1.25
+    recommended: 1.25
+    range: [1.0, 2.0]
+    topic: "AI"
+  words_results_wide_ratio:
+    name: "Result figures count as widely spread from this highest to lowest ratio"
+    default: 3.0
+    recommended: 3.0
+    range: [2.0, 100.0]
+    topic: "AI"
+  words_results_opening_words:
+    name: "Words the AI text may open with"
+    default: "|To answer your question,|In short,|By {group},|Looking at {measure},"
+    recommended: "|To answer your question,|In short,|By {group},|Looking at {measure},"
+    topic: "AI"
+  words_results_connecting_words:
+    name: "Words the AI text may join facts with"
+    default: "|Also,|In addition,|Beyond that,|Worth knowing:|and"
+    recommended: "|Also,|In addition,|Beyond that,|Worth knowing:|and"
     topic: "AI"
   waiting_limit:
     name: "Questions that may wait for the AI"

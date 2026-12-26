@@ -225,6 +225,8 @@ class Answer:
     ai_steps: int = 0  # how many steps the AI took ("How I got this"); 0 = the calculated path answered
     ai_model: str = ""  # the model that led, by name ("How I got this"); "" = no AI, or a company server
     worded_text: str = field(default="", compare=False, repr=False)
+    # the text that may follow: (the released figures, the settings, the question); the app words it after the answer is shown
+    wording: Any = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -601,7 +603,7 @@ class AnswerEngine:
                 out = self._ai_not_used(out, not_used[-1])
             if not out.choices and not without_ai:
                 try:
-                    out = self._word_result(out, call, ai)
+                    out = self._word_result(out, call, ai, question)
                 except Exception as error:
                     self._record_failure(principal_id, error, call or _Call())
                     raise
@@ -635,8 +637,8 @@ class AnswerEngine:
         notes = (*out.answer_notes, AnswerNote(kind, (), why))
         return replace(out, answer_notes=notes, note_texts=note_sentences(notes))
 
-    def _word_result(self, out: Answer, call: _Call | None, ai: Any) -> Answer:
-        """Add a separately displayed AI sentence only when it repeats checked, user-visible result facts."""
+    def _word_result(self, out: Answer, call: _Call | None, ai: Any, question: str = "") -> Answer:
+        """A one-number result gets its sentence from code at once; a longer one carries what the app needs to word it later."""
         if ai is None or call is None or out.message_id or not out.text or not call.claims:
             return out
         if any(claim.raw_value is None or claim.raw_value == 0 for claim in call.claims):
@@ -644,21 +646,22 @@ class AnswerEngine:
         try:
             from autorag.engine import ai_path
 
-            if not ai_path.setting(self._service, "words_results"):
+            def chosen(key: str) -> Any:
+                return ai_path.admin_choice(self._service, "words_results" + key)
+
+            if not chosen(""):
                 return out
-            adapter = ai.ready_adapter()
-            if adapter is None:
-                return out
-            settings = rw.WordingSettings(
-                enabled=True,
-                timeout_ms=int(ai_path.setting(self._service, "words_results_timeout_ms")),
-                max_sentences=int(ai_path.setting(self._service, "words_results_max_sentences")),
-                retry_limit=int(ai_path.setting(self._service, "words_results_retry_limit")),
-                fact_rows=int(ai_path.setting(self._service, "words_results_fact_rows")),
-            )
             item = self._wording_input(out, call)
-            result = rw.word_result(adapter, item, settings)
-            return replace(out, worded_text=result.text) if result is not None else out
+            if len(item.rows) < 2 or not item.groups:
+                sentence = rw.code_sentence(item)
+                return replace(out, worded_text=sentence) if sentence else out
+            settings = rw.WordingSettings(
+                enabled=True, timeout_ms=int(chosen("_timeout_ms")), max_sentences=int(chosen("_max_sentences")),
+                retry_limit=int(chosen("_retry_limit")), fact_limit=int(chosen("_fact_limit")),
+                even_ratio=float(chosen("_even_ratio")), wide_ratio=float(chosen("_wide_ratio")),
+                opening_words=str(ai_path.setting(self._service, "words_results_opening_words")),
+                connecting_words=str(ai_path.setting(self._service, "words_results_connecting_words")))
+            return replace(out, wording=(item, settings, question))
         except EgressBlockedError:
             raise
         except Exception:

@@ -843,17 +843,59 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     stop_ai(principal)
             raw_answer = work.result()
             answer = _released_answer(raw_answer, config_service)
+            answer["worded_text"] = str(_answer_value(raw_answer, "worded_text", "") or "")
+            waits = getattr(answers, "wording_waits", None)
+            answer["wording_pending"] = bool(callable(waits) and waits(str(answer.get("release_id", "")), principal))
         except AiStopped:
             return Response(status_code=204)  # the user left or signed out: nothing of this question is shown or kept
         except EgressBlockedError:
             return _safety_stop_response(config_service, request)
         except Exception as error:
             return _error_response(config_service, request, "UI-ANSWER-FAILED", 500, reference=_log_fault(error))
+        for turn in conv.turns:  # an unfinished text of an earlier question is over
+            if isinstance(turn.answer, dict):
+                turn.answer["wording_pending"] = False
         if not history.append(principal, ident, Turn(question, answer)):
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
         body = await run_in_threadpool(chat_body, request, principal, ident, is_htmx)  # may wait for the settings lock
         result = response_html(body if is_htmx else render_app_shell(shell(current="/chat"), body))
+        set_session_response(result, token)
+        return result
+
+    @app.get("/wording")
+    async def wording(request: Request) -> Response:
+        """The text that follows an answer. Empty for every reason not to show one."""
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return Response(status_code=204, headers={"HX-Redirect": "/login"})
+        conv = history.owned(principal, request.query_params.get("conversation_id", ""))
+        release_id = request.query_params.get("release_id", "")
+        turn = next((t for t in (conv.turns if conv else ()) if isinstance(t.answer, dict)
+                     and t.answer.get("release_id") == release_id and t.answer.get("wording_pending")), None)
+        writer, check = getattr(answers, "word", None), getattr(answers, "can_release", None)
+        text = ""
+        if turn is not None and callable(writer) and callable(check):
+            try:
+                if await run_in_threadpool(check, principal, turn.answer):
+                    work = asyncio.ensure_future(run_in_threadpool(writer, principal, release_id))
+                    poll = float(ai_setting(config_service, "disconnect_check_seconds"))
+                    while not work.done():
+                        await asyncio.wait({work}, timeout=poll)
+                        if not work.done() and await request.is_disconnected():
+                            stop_ai(principal)
+                    text = work.result()
+                    if text and not await run_in_threadpool(check, principal, turn.answer):
+                        text = ""
+            except EgressBlockedError:
+                return _safety_stop_response(config_service, request)
+            except Exception as error:
+                _log_fault(error)
+                text = ""
+            turn.answer["wording_pending"] = False
+            turn.answer["worded_text"] = text
+        result = response_html(_wording_html(config_service, text) if text else "<div></div>")
         set_session_response(result, token)
         return result
 
@@ -1000,6 +1042,20 @@ def _no_data_html(config: Any, is_admin: bool) -> str:
     return '<p class="answer-text">{}</p><p>{}</p>'.format(_escape(_text(config, "UI-NO-DATA")), action)
 
 
+def _wording_html(config: Any, text: str) -> str:
+    return '<section class="ai-result-wording"><p class="muted">{}</p><p>{}</p></section>'.format(
+        _escape(_text(config, "UI-WORDED-RESULT-LABEL")), _escape(text))
+
+
+def _wording_waiting_html(answer: Any, conversation_id: str) -> str:
+    """An empty block that fetches the text once it is ready; no text leaves it empty (nothing is missing)."""
+    release_id = str(_answer_value(answer, "release_id", "") or "")
+    if not _answer_value(answer, "wording_pending", False) or not conversation_id or not release_id:
+        return ""
+    return ('<div class="ai-result-wording" hx-get="/wording?conversation_id={}&amp;release_id={}" hx-trigger="load" '
+            'hx-swap="outerHTML"></div>').format(_escape(conversation_id), _escape(release_id))
+
+
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "",
                  is_admin: bool = False) -> str:
     """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
@@ -1039,9 +1095,7 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}{}'.format(
             t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), _day_html(answer), notes_html,
             '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config),
-            ('<section class="ai-result-wording"><p class="muted">{}</p><p>{}</p></section>'.format(
-                _escape(_text(config, "UI-WORDED-RESULT-LABEL")), _escape(worded_text))
-             if worded_text else ""),
+            _wording_html(config, worded_text) if worded_text else _wording_waiting_html(answer, conversation_id),
             _thoughts_html(answer, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(

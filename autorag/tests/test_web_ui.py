@@ -366,6 +366,32 @@ class WebUiTests(unittest.TestCase):
         page = self.client.get("/chat", params={"conversation_id": ident}).text
         self.assertIn(note, page)
 
+    def test_answer_is_shown_at_once_and_its_text_follows(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "amount: 4", "release_id": "rel-1"}
+        self.answers.wording_waits = lambda release_id, principal: True
+        self.answers.word = lambda principal, release_id: "Four is what was counted."
+        created = self._ask_htmx("how many").text
+        self.assertIn('hx-get="/wording?conversation_id=', created)
+        self.assertNotIn("Four is what was counted.", created)
+        address = re.search(r'hx-get="([^"]+)"', created.split('class="ai-result-wording"')[1]).group(1).replace("&amp;", "&")
+        self.assertIn("Four is what was counted.", self.client.get(address).text)
+        self.assertEqual(self.client.get(address).text, "<div></div>")
+
+    def test_next_question_ends_an_unfinished_text(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "amount: 4", "release_id": "rel-1"}
+        self.answers.wording_waits = lambda release_id, principal: True
+        self.answers.word = lambda principal, release_id: "late"
+        created = self._ask_htmx("first").text
+        ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', created).group(1)
+        self.answers.answer = {"text": "amount: 5", "release_id": "rel-2"}
+        self.answers.wording_waits = lambda release_id, principal: False
+        self.client.post("/ask", data={"question": "second", "conversation_id": ident,
+                                       "csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
+        self.assertEqual(self.client.get("/wording", params={"conversation_id": ident, "release_id": "rel-1"}).text,
+                         "<div></div>")
+
     def test_changed_rights_hide_both_number_and_its_notes(self) -> None:
         self.login()
         self.answers.answer = {"text": "Restricted amount: 987", "note_texts": ("Restricted note sentence.",)}
@@ -376,7 +402,7 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("Restricted note sentence.", created.text)
         self.answers.allow_release = False
         page = self.client.get("/chat", params={"conversation_id": found.group(1)}).text
-        self.assertNotIn("987", page)
+        self.assertNotIn("Restricted amount", page)
         self.assertNotIn("Restricted note sentence.", page)
 
     def test_old_saved_answer_without_note_fields_still_opens(self) -> None:

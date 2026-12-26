@@ -54,7 +54,11 @@ class WordingSettings:
     timeout_ms: int
     max_sentences: int
     retry_limit: int
-    fact_rows: int = 8
+    fact_limit: int = 8
+    even_ratio: float = 1.25
+    wide_ratio: float = 3.0
+    opening_words: str = ""
+    connecting_words: str = ""
 
 
 @dataclass(frozen=True)
@@ -138,56 +142,6 @@ def _share(rows: Sequence[_Row], index: int) -> Decimal | None:
         return None
     total = sum((r.raw for r in rows), Decimal())
     return rows[index].raw / total if total > 0 else None
-
-
-def prepare_facts(item: ResultInput, fact_rows: int = 8) -> tuple[tuple[str, str], ...]:
-    """Named fact sentences for the model. Data strings are quoted and never instructions."""
-    strings = loop_string_values.load()
-    rows, settings = _rows(item), item.verifier_settings
-    facts: list[tuple[str, str]] = []
-    names = [r.label for r in rows]  # data only: the facts reach the model as JSON values
-    units = [av._unit_word(r.unit) for r in rows]
-    ranked = sorted(range(len(rows)), key=lambda i: rows[i].raw, reverse=True)
-    told = ranked if len(ranked) <= fact_rows else ranked[:fact_rows - 1] + ranked[-1:]
-    for i in told:
-        key = "AI-RESULT-FACT-ROW-PERCENT" if rows[i].percent else "AI-RESULT-FACT-ROW"
-        facts.append((f"row_{i}", strings[key].format(label=names[i], value=rows[i].shown, unit=units[i])))
-    if _comparable(rows):
-        suffix = "-PERCENT" if rows[0].percent else ""
-        unit = "" if rows[0].percent else units[0]
-        if not item.cut:
-            for name, i, rank in (("rank_high", ranked[0], "HIGHEST"), ("rank_low", ranked[-1], "LOWEST")):
-                if sum(r.raw == rows[i].raw for r in rows) == 1:
-                    facts.append((f"{name}_{i}", strings["AI-RESULT-FACT-RANK" + suffix].format(
-                        label=names[i], rank=strings["AI-RESULT-RANK-" + rank], value=rows[i].shown, unit=unit)))
-
-        def difference(a: int, b: int) -> str:
-            return _shown_amount(abs(rows[a].raw - rows[b].raw), rows[a].unit, settings).replace("%", "")
-
-        timed = _timed(rows) and not item.partial
-        order = sorted(range(len(rows)), key=lambda i: rows[i].day) if timed else told
-        pairs = list(zip(order, order[1:]))[:fact_rows]
-        if len(order) > 2:
-            pairs.append((order[0], order[-1]))
-        for a, b in pairs:
-            if rows[a].raw == rows[b].raw:
-                continue
-            if timed:
-                way = strings["AI-RESULT-DIRECTION-UP" if rows[b].raw > rows[a].raw else "AI-RESULT-DIRECTION-DOWN"]
-                facts.append((f"change_{a}_{b}", strings["AI-RESULT-FACT-CHANGE" + suffix].format(
-                    first=rows[a].label, last=rows[b].label, direction=way, difference=difference(a, b), unit=unit)))
-            else:
-                high, low = (a, b) if rows[a].raw > rows[b].raw else (b, a)
-                facts.append((f"difference_{high}_{low}", strings["AI-RESULT-FACT-COMPARISON" + suffix].format(
-                    higher=names[high], direction=strings["AI-RESULT-DIRECTION-MORE"], lower=names[low],
-                    difference=difference(a, b), unit=unit)))
-        if not item.cut and not item.row_limited:
-            for i in told:
-                share = _share(rows, i)
-                if share is not None:
-                    facts.append((f"share_{i}", strings["AI-RESULT-FACT-SHARE"].format(
-                        label=names[i], share=_shown_amount(share, "percent", settings))))
-    return tuple(facts)
 
 
 def _compile(template: str) -> str:
@@ -458,32 +412,243 @@ def validate_wording(text: str, item: ResultInput, max_sentences: int) -> bool:
     return True
 
 
-def prompt_of(item: ResultInput, settings: WordingSettings) -> tuple[str, str]:
-    instruction = loop_string_values.load()["AI-RESULT-WORDING-INSTRUCTION"]
-    facts = json.dumps(dict(prepare_facts(item, settings.fact_rows)), ensure_ascii=False)
-    return (instruction.format(max_sentences=settings.max_sentences, facts=facts),
-            instruction.format(max_sentences=settings.max_sentences, facts=""))
+# ---- code calculates, the model chooses and connects -----------------------------------------------------------------------------
+
+_PLACEHOLDER = re.compile(r"\{F(\d+)\}")
+_SAY = "AI-RESULT-SAY-"
 
 
-def word_result(adapter: Any, item: ResultInput, settings: WordingSettings, *,
+@dataclass(frozen=True)
+class Fact:
+    kind: str
+    text: str  # a finished true clause, without its full stop
+
+
+def _words(key: str) -> tuple[str, ...]:
+    return tuple(loop_string_values.load()[key].split("|"))
+
+
+def _say(key: str, **values: object) -> str:
+    return loop_string_values.load()[_SAY + key].format(**values)
+
+
+def _lower_first(name: str) -> str:
+    return name[:1].lower() + name[1:] if name[1:2].islower() or name[1:2] == " " else name
+
+
+def _many(name: str) -> str:
+    word = name.replace("_", " ").strip()
+    if word.endswith("y") and word[-2:-1] not in ("a", "e", "o", "u"):
+        return word[:-1] + "ies"
+    return word + ("es" if word.endswith(("s", "x", "ch", "sh")) else "s")
+
+
+def _measure(item: ResultInput, row: _Row) -> str:
+    return _lower_first(item.measures[0] if len(item.measures) == 1 else row.metric.replace("_", " ").lower())
+
+
+def _counted(unit: str) -> str:
+    """The counted thing to write after a number ("tracks"), "" when the unit is no such word."""
+    word = unit.strip()
+    return word if word.isalpha() and word.endswith("s") and word.casefold() != "counts" else ""
+
+
+def _proven(sentence: str, item: ResultInput) -> bool:
+    """The second net: the clause reader must agree with the calculation, else the fact is not offered."""
+    return validate_wording(sentence, item, 99)
+
+
+def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25, wide_ratio: float = 3.0,
+             limit: int = 12) -> tuple[Fact, ...]:
+    """Finished true facts about a result with two or more comparable rows, the one that answers the question first."""
+    rows, settings = _rows(item), item.verifier_settings
+    if not _comparable(rows):
+        return ()
+    measure, unit = _measure(item, rows[0]), _counted(rows[0].unit)
+    percent = rows[0].percent
+    after = f" {unit}" if unit else ""
+    groups = _many(item.groups[0]) if item.groups else "rows"
+    timed = _timed(rows) and not item.partial and not item.cut
+    order = sorted(range(len(rows)), key=lambda i: rows[i].day) if _timed(rows) else list(range(len(rows)))
+    ranked = sorted(range(len(rows)), key=lambda i: rows[i].raw, reverse=True)
+    found: dict[str, str] = {}
+
+    def amount(value: Decimal) -> str:
+        return _shown_amount(value, rows[0].unit, settings).replace("%", "")
+
+    def points(value: Decimal) -> str:
+        return amount(value) + (" points" if percent else after)
+
+    if not item.cut:
+        for kind, edge in (("highest", rows[ranked[0]].raw), ("lowest", rows[ranked[-1]].raw)):
+            at = [i for i in ranked if rows[i].raw == edge]
+            word = "highest" if kind == "highest" else "lowest"
+            values = {"value": rows[at[0]].shown, "measure": measure, "unit": unit}
+            if len(at) == 1:
+                if not _proven(f"{rows[at[0]].label} has the {word} value, {rows[at[0]].shown}.", item):
+                    continue
+                if timed:
+                    found[kind] = _say("PEAK-" + kind.upper(), label=rows[at[0]].label, **values)
+                else:
+                    found[kind] = _say(kind.upper() + ("-UNIT" if unit else ""), label=rows[at[0]].label, **values)
+            elif len(at) <= 3:
+                names = ", ".join(rows[i].label for i in at[:-1]) + " and " + rows[at[-1]].label
+                found[kind] = _say("TIED-" + kind.upper(), labels=names, **values)
+    if timed:
+        def change(kind: str, key: str, i: int, j: int) -> None:
+            if rows[i].raw == rows[j].raw:
+                return
+            way = "UP" if rows[j].raw > rows[i].raw else "DOWN"
+            gap = amount(abs(rows[j].raw - rows[i].raw))
+            proof = f"Value {'rose' if way == 'UP' else 'fell'} by {gap}{' points' if percent else ''} from {rows[i].label} " \
+                    f"to {rows[j].label}."
+            if _proven(proof, item):
+                found[kind] = _say(f"{key}-{way}", measure=measure, first=rows[i].label, last=rows[j].label,
+                                   gap=gap + (" points" if percent else after))
+
+        change("overall", "CHANGE", order[0], order[-1])
+        change("latest", "CHANGE", order[-2], order[-1])
+        steps = sorted(zip(order, order[1:]), key=lambda pair: abs(rows[pair[1]].raw - rows[pair[0]].raw), reverse=True)
+        change("step", "STEP", *steps[0])
+        top = order.index(ranked[0])
+        if 0 < top < len(order) - 1 and rows[order[top - 1]].raw < rows[ranked[0]].raw > rows[order[top + 1]].raw:
+            found["turn"] = _say("TURN", measure=measure, label=rows[ranked[0]].label)
+    elif not item.cut and rows[ranked[0]].raw != rows[ranked[1]].raw:
+        a, b = ranked[0], ranked[1]
+        gap = amount(rows[a].raw - rows[b].raw)
+        if _proven(f"{rows[a].label} is higher than {rows[b].label} by {gap}{' points' if percent else ''}.", item):
+            found["gap"] = _say("GAP", first=rows[a].label, second=rows[b].label, gap=points(rows[a].raw - rows[b].raw))
+    summable = not percent and all(r.additive for r in rows) and not item.cut and not item.row_limited
+    total = sum((r.raw for r in rows), Decimal())
+    if summable and total > 0 and all(r.raw >= 0 for r in rows):
+        found["total"] = _say("TOTAL-FILTERED" if item.filters else "TOTAL", total=amount(total) + after, groups=groups)
+        if not _timed(rows):
+            share = _share(rows, ranked[0])
+            if share is not None and rows[ranked[0]].raw != rows[ranked[1]].raw:
+                written = _shown_amount(share, "percent", settings)
+                if _proven(f"{rows[ranked[0]].label} accounts for {written} of the total.", item):
+                    found["share"] = _say("SHARE", label=rows[ranked[0]].label, share=written)
+            running, count = Decimal(), 0
+            for i in ranked:
+                running, count = running + rows[i].raw, count + 1
+                if running * 2 >= total:
+                    break
+            if len(rows) >= 4 and count < len(rows) / 2:
+                found["half"] = _say("HALF" if running * 2 > total else "HALF-EXACT", count=count, all=len(rows), groups=groups)
+    low, high = rows[ranked[-1]], rows[ranked[0]]
+    if not item.cut and len(rows) >= 3 and low.raw > 0:
+        ratio = high.raw / low.raw
+        key = "EVEN" if ratio <= Decimal(str(even_ratio)) else "WIDE" if ratio >= Decimal(str(wide_ratio)) else ""
+        if key:
+            found["spread"] = _say(key, low=low.shown, high=high.shown)
+    asked = set(re.findall(r"[a-z]+", question.casefold()))
+    first = ["overall", "highest"] if timed else ["highest"]
+    for key, kinds in (("LOWEST", ["lowest"]), ("HIGHEST", ["highest"]), ("TOTAL", ["total"]), ("SHARE", ["share"])):
+        if asked & set(_words("AI-RESULT-ASKS-" + key)):
+            first = kinds
+            break
+    rest = ["highest", "overall", "share", "gap", "lowest", "latest", "turn", "step", "total", "half", "spread"]
+    kinds = dict.fromkeys([*first, *rest])
+    return tuple(Fact(kind, found[kind]) for kind in kinds if kind in found)[:limit]
+
+
+def code_sentence(item: ResultInput) -> str:
+    """One number (or one number for each of several measures) needs no model."""
+    rows = _rows(item)
+    if not rows or len(rows) > 3 or item.groups or any(r.raw == 0 for r in rows) or len({r.label.casefold() for r in rows}) != len(rows):
+        return ""
+    named = ", ".join(item.filters)
+    out = []
+    for row in rows:
+        unit, name = _counted(row.unit), _lower_first(row.label)
+        if unit and not row.percent:
+            sentence = _say("ONE-COUNT-SINGLE", value=row.shown, unit=unit.removesuffix("s")) if row.raw == 1 \
+                else _say("ONE-COUNT", value=row.shown, unit=unit)
+        else:
+            sentence = _say("ONE", measure=name, value=row.shown)
+        out.append(sentence + (_say("FOR", filters=named) if named else "") + ".")
+    return " ".join(out)
+
+
+def _openers(item: ResultInput, key: str) -> list[str]:
+    """The configured opening or connecting words, with the person's own measure and grouping names filled in."""
+    banned = set(_words("AI-RESULT-BANNED"))
+    names = {"measure": _lower_first(item.measures[0]) if len(item.measures) == 1 else "",
+             "group": item.groups[0].replace("_", " ") if item.groups else ""}
+    out = []
+    for phrase in _words(key) if key.startswith("AI-") else key.split("|"):
+        if any(part and not names[part] for part in re.findall(r"\{(\w+)\}", phrase) if part in names):
+            continue
+        filled = phrase.format(**names)
+        if not any(c.isdigit() for c in filled) and not set(re.findall(r"[a-z]+", filled.casefold())) & banned:
+            out.append(filled)
+    return list(dict.fromkeys(out)) or [""]
+
+
+def compose(lead: str, more: Sequence[tuple[str, str]], facts: Sequence[Fact], leads: Sequence[str],
+            joins: Sequence[str]) -> str:
+    """The text: the first fact answers the question; then at most two more. Every word outside the facts must be one of the
+    configured phrases; anything else drops the text."""
+    if not facts or lead not in leads or len(more) > 2:
+        return ""
+    used = {"F1"}
+    template = (lead + " " if lead else "") + "{F1}"
+    for words, ident in more:
+        if words not in joins or _PLACEHOLDER.fullmatch("{" + ident + "}") is None or not 1 <= int(ident[1:]) <= len(facts):
+            return ""
+        if ident in used:
+            continue
+        used.add(ident)
+        if words[:1].islower():
+            template += f", {words} {{{ident}}}"
+        else:
+            template += ". " + (words + " " if words else "") + "{" + ident + "}"
+    parts = []
+    for sentence in re.split(r"(?<=\.) ", template + "."):
+        filled = _PLACEHOLDER.sub(lambda m: facts[int(m.group(1)) - 1].text, sentence)
+        parts.append(filled[:1].upper() + filled[1:])
+    return " ".join(parts)
+
+
+def prompt_of(item: ResultInput, facts: Sequence[Fact], question: str) -> tuple[str, str]:
+    numbered = "\n".join(f"F{i}: {fact.text}" for i, fact in enumerate(facts, 1))
+    strings = loop_string_values.load()
+    return (strings["AI-RESULT-QUESTION"].format(question=json.dumps(question, ensure_ascii=False), facts=numbered),
+            strings["AI-RESULT-WORDING-INSTRUCTION"])
+
+
+def schema_of(facts: Sequence[Fact], leads: Sequence[str], joins: Sequence[str]) -> dict[str, Any]:
+    more = {"type": "object", "additionalProperties": False, "required": ["words", "fact"], "properties": {
+        "words": {"type": "string", "enum": list(joins)},
+        "fact": {"type": "string", "enum": [f"F{i}" for i in range(2, len(facts) + 1)] or ["F1"]}}}
+    return {"type": "object", "additionalProperties": False, "required": ["lead", "more"], "properties": {
+        "lead": {"type": "string", "enum": list(leads)}, "more": {"type": "array", "maxItems": 2, "items": more}}}
+
+
+def word_result(adapter: Any, item: ResultInput, settings: WordingSettings, question: str = "", *,
                 deadline: float | None = None) -> WordingResult | None:
-    """Ask the local model to word the facts; fail closed to the plain answer."""
-    if not settings.enabled or not item.rows:
+    """Ask the local model which facts to show and how to join them; fail closed to the plain answer."""
+    if not settings.enabled or len(item.rows) < 2:
         return None
     if any(isinstance(row.get("raw_value"), (int, float, Decimal)) and row.get("raw_value") == 0 for row in item.rows):
         return None
     try:
-        prompt, system = prompt_of(item, settings)
+        facts = facts_of(item, question, even_ratio=settings.even_ratio, wide_ratio=settings.wide_ratio,
+                         limit=settings.fact_limit)
+        if not facts:
+            return None
+        leads = _openers(item, settings.opening_words or "")
+        joins = _openers(item, settings.connecting_words or "")
+        prompt, system = prompt_of(item, facts, question)
         effective_deadline = deadline if deadline is not None else time.monotonic() + settings.timeout_ms / 1000
         reply = adapter.complete_json(
-            prompt, {"text"}, system_prompt=system, schema_name="result_wording", deadline=effective_deadline,
-            retry_limit=settings.retry_limit,
-            schema={"type": "object", "properties": {"text": {"type": "string"}},
-                    "required": ["text"], "additionalProperties": False},
-        )
-        text = reply.get("parsed", {}).get("text", "")
-        if time.monotonic() <= effective_deadline and validate_wording(text, item, settings.max_sentences):
-            return WordingResult(text=text.strip())
+            prompt, {"lead", "more"}, system_prompt=system, schema_name="result_wording", deadline=effective_deadline,
+            retry_limit=settings.retry_limit, schema=schema_of(facts, leads, joins))
+        parsed = reply.get("parsed", {})
+        chosen = [(m["words"], m["fact"]) for m in parsed.get("more", [])][:max(settings.max_sentences - 1, 0)]
+        text = compose(parsed.get("lead", ""), chosen, facts, leads, joins)
+        if text and time.monotonic() <= effective_deadline:
+            return WordingResult(text=text)
     except EgressBlockedError:
         raise
     except Exception:
