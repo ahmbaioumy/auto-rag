@@ -12,9 +12,11 @@ import json
 import random
 import re
 import sqlite3
+import threading
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from fractions import Fraction
@@ -27,6 +29,8 @@ import yaml
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import metric_guards as mg
+from autorag.engine import answer_engine as ae
+from autorag.engine import metric_builder as mb
 from autorag.engine.config import ConfigService, get_message
 from autorag.tests.test_g3_definition import _item as _definition_item
 from autorag.testsupport import g3_fixture, g3_metric_model, g3_netguard, g3_oracle
@@ -391,6 +395,175 @@ class _Reader:
 # ---------------------------------------------------------------- guard rules that need no fixture case
 
 class TestGuardRules(_Base):
+    def test_measured_parent_duplicate_guard_runs_in_the_metric_read(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("facts", ("id",)), mg.Table("customers", ("customer_id",))),
+            measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
+            dimensions=(mg.Dimension("customer", "customers", "customer_id"),),
+            links=(mg.Link("facts", "customer_id", "customers", "customer_id", True,
+                           parent_key_origin="measured", rel_id="rel_measured"),),
+        )
+        request = mg.Request(metric="Total", formula="SUM(amount)", group_by=("customer",))
+        decision = mg.plan_metric(model, request, dialect=_SQLITE)
+        self.assertTrue(decision.allowed, decision.reason)
+        sql = decision.sql(_SQLITE)
+        self.assertIn("GROUP BY", sql.upper())
+        self.assertIn("HAVING COUNT(*) > 1", sql.upper())
+        self.assertIn(mg.MEASURED_KEY_DUPLICATE_PREFIX + "rel_measured", sql)
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(
+            "CREATE TABLE customers(customer_id INTEGER, label TEXT);"
+            "CREATE TABLE facts(id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);"
+        )
+        conn.executemany("INSERT INTO customers VALUES (?,?)", [(value, str(value)) for value in range(1, 101)])
+        conn.executemany("INSERT INTO facts VALUES (?,?,?)", [(value, value % 100 + 1, 1) for value in range(1, 1001)])
+        cursor = conn.execute(sql)
+        rows = cursor.fetchall()
+        marker = next(i for i, column in enumerate(cursor.description) if column[0] == mg.MEASURED_KEY_DUPLICATE_PREFIX + "rel_measured")
+        self.assertTrue(rows)
+        self.assertTrue(all(row[marker] == 0 for row in rows))
+        baseline_sql = "SELECT c.label, SUM(f.amount) FROM facts AS f LEFT JOIN customers AS c ON c.customer_id=f.customer_id GROUP BY c.label"
+        repetitions = 100
+        started = time.perf_counter()
+        for _ in range(repetitions):
+            conn.execute(baseline_sql).fetchall()
+        baseline_ms = (time.perf_counter() - started) * 1000 / repetitions
+        started = time.perf_counter()
+        for _ in range(repetitions):
+            conn.execute(sql).fetchall()
+        guarded_ms = (time.perf_counter() - started) * 1000 / repetitions
+        print("MEASURED_KEY_QUERY_COST_MS", {"baseline": round(baseline_ms, 3), "guarded": round(guarded_ms, 3),
+                                             "added": round(guarded_ms - baseline_ms, 3)})
+        with conn:
+            conn.execute("INSERT INTO customers VALUES (1, 'duplicate')")
+        rows = conn.execute(sql).fetchall()
+        self.assertTrue(rows)
+        self.assertTrue(all(row[marker] == 1 for row in rows))
+        conn.close()
+
+    def test_answer_claims_refuse_a_duplicate_measured_parent_key(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("facts", ("id",)), mg.Table("customers", ("customer_id",))),
+            measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
+            dimensions=(mg.Dimension("customer", "customers", "customer_id"),),
+            links=(mg.Link("facts", "customer_id", "customers", "customer_id", True,
+                           parent_key_origin="measured", rel_id="rel_measured"),),
+        )
+        decision = mg.plan_metric(model, mg.Request(metric="Total", formula="SUM(amount)", group_by=("customer",)), dialect=_SQLITE)
+        self.assertTrue(decision.allowed, decision.reason)
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(
+            "CREATE TABLE customers(customer_id INTEGER, label TEXT);"
+            "CREATE TABLE facts(id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);"
+            "INSERT INTO customers VALUES (1,'one'),(1,'duplicate');"
+            "INSERT INTO facts VALUES (1,1,10);"
+        )
+
+        class _Connector:
+            dialect = "sqlite"
+
+            def execute_query(self, sql: str) -> list[dict[str, Any]]:
+                cursor = conn.execute(sql)
+                names = [column[0] for column in cursor.description or ()]
+                return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+        spec = mb.MetricSpec("total", "base", "SUM(amount)", None, (), name="Total")
+        engine = object.__new__(ae.AnswerEngine)
+        engine._tls = threading.local()
+        engine._connector = _Connector()
+        engine._catalogue = ae.Catalogue((spec,), model, {}, "pack", "1", "source")
+        with self.assertRaises(ae._Stop) as refused:
+            engine._claims([(spec, mb.Built(decision, {"certificate_id": "cert"}))], None, {}, ae._Call())
+        self.assertEqual(refused.exception.answer.message_id, mg.MSG_LINK_UNCONFIRMED)
+        self.assertIn("facts.customer_id -> customers.customer_id", refused.exception.answer.admin_record["missing_link"])
+        conn.close()
+
+    def test_unconfirmed_detours_and_second_roles_refuse_metric_paths(self) -> None:
+        for depth in (3, 4):
+            with self.subTest(route_tables=depth):
+                tables = [mg.Table("facts", ("id",)), mg.Table("regions", ("id",)), mg.Table("relay", ("id",))]
+                links = [
+                    mg.Link("facts", "primary_region", "regions", "id", accepted=True),
+                    mg.Link("facts", "relay_id", "relay", "id", accepted=False),
+                    mg.Link("relay", "region_id", "regions", "id", accepted=True),
+                ]
+                if depth == 4:
+                    tables.append(mg.Table("bridge", ("id",)))
+                    links = [
+                        mg.Link("facts", "primary_region", "regions", "id", accepted=True),
+                        mg.Link("facts", "relay_id", "relay", "id", accepted=False),
+                        mg.Link("relay", "bridge_id", "bridge", "id", accepted=True),
+                        mg.Link("bridge", "region_id", "regions", "id", accepted=True),
+                    ]
+                model = mg.Model(
+                    tables=tuple(tables),
+                    measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
+                    dimensions=(mg.Dimension("region", "regions", "label"),),
+                    links=tuple(links),
+                )
+                decision = mg.plan_metric(model, mg.Request(metric="Total", formula="SUM(amount)", group_by=("region",)), dialect=_SQLITE)
+                self.assertFalse(decision.allowed, decision.sql(_SQLITE) if decision.allowed else decision.reason)
+                self.assertIsNone(decision.plan)
+                self.assertEqual(decision.reason, mg.REASON_LINK)
+                details = dict(decision.details)
+                self.assertIn("candidate_links", details)
+                self.assertIn("missing_link", details)
+                self.assertIn("relay_id", details["candidate_links"])
+                self.assertEqual(details["missing_link"], details["candidate_links"])
+
+        role_model = mg.Model(
+            tables=(mg.Table("facts", ("id",)), mg.Table("regions", ("id",))),
+            measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
+            dimensions=(mg.Dimension("region", "regions", "label"),),
+            links=(
+                mg.Link("facts", "home_region_id", "regions", "id", accepted=True),
+                mg.Link("facts", "away_region_id", "regions", "id", accepted=True),
+            ),
+        )
+        roles = mg.plan_metric(role_model, mg.Request(metric="Total", formula="SUM(amount)", group_by=("region",)), dialect=_SQLITE)
+        self.assertFalse(roles.allowed)
+        self.assertEqual(roles.reason, mg.REASON_AMBIGUOUS)
+        self.assertIn("home_region_id", dict(roles.details)["first_links"])
+        self.assertIn("away_region_id", dict(roles.details)["first_links"])
+
+        rng = random.Random(20261224)
+        wrong_totals = 0
+        for world in range(50):
+            conn = sqlite3.connect(":memory:")
+            conn.executescript(
+                "CREATE TABLE regions(id INTEGER PRIMARY KEY, label TEXT);"
+                "CREATE TABLE relay(id INTEGER PRIMARY KEY, region_id INTEGER);"
+                "CREATE TABLE facts(id INTEGER PRIMARY KEY, primary_region INTEGER, relay_id INTEGER, amount INTEGER);"
+                "INSERT INTO regions VALUES (1,'north'),(2,'south');"
+                "INSERT INTO relay VALUES (1,1),(2,2);"
+            )
+            rows = []
+            for row_id in range(1, 13):
+                relay_id = rng.randint(1, 2)
+                direct_region = 3 - relay_id
+                rows.append((row_id, direct_region, relay_id, rng.randint(1, 30)))
+            conn.executemany("INSERT INTO facts VALUES (?,?,?,?)", rows)
+            model = mg.Model(
+                tables=(mg.Table("facts", ("id",)), mg.Table("relay", ("id",)), mg.Table("regions", ("id",))),
+                measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
+                dimensions=(mg.Dimension("region", "regions", "label"),),
+                links=(
+                    mg.Link("facts", "primary_region", "regions", "id", accepted=True),
+                    mg.Link("facts", "relay_id", "relay", "id", accepted=False),
+                    mg.Link("relay", "region_id", "regions", "id", accepted=True),
+                ),
+            )
+            decision = mg.plan_metric(model, mg.Request(metric="Total", formula="SUM(amount)", group_by=("region",)), dialect=_SQLITE)
+            if decision.allowed:
+                actual = dict(conn.execute(decision.sql(_SQLITE)).fetchall())
+                expected = dict(conn.execute(
+                    "SELECT r.label, SUM(f.amount) FROM facts f JOIN relay x ON f.relay_id=x.id JOIN regions r ON x.region_id=r.id GROUP BY r.label"
+                ).fetchall())
+                wrong_totals += actual != expected
+            conn.close()
+        print("UNCONFIRMED_DETOUR_TOTALS", {"worlds": 50, "wrong_totals": wrong_totals})
+        self.assertEqual(wrong_totals, 0)
+
     def test_summing_a_non_additive_measure_is_refused(self) -> None:
         for formula in ("unit_price", "SUM(unit_price)"):
             with self.subTest(formula=formula):

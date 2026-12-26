@@ -355,6 +355,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
         "note_texts": [str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)],
         "day_notice": str(_answer_value(answer, "day_notice", "") or ""),
+        "read_note": str(_answer_value(answer, "read_note", "") or ""),
         # ai-wire W3: the asking user's own history only (the turn is kept per user); never logged or audited
         "thoughts": str(_answer_value(answer, "thoughts", "") or ""),
         "thoughts_note": str(_answer_value(answer, "thoughts_note", "") or ""),
@@ -1012,12 +1013,16 @@ def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
 _VALUE_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
 
 
-def _text_html(text: str, amounts: Any = ()) -> str:
-    """One value: large number. Several values: a table with aligned numbers. Anything else: the text as it is."""
+def _text_html(text: str, amounts: Any = (), measure: str = "") -> str:
+    """One value: large number. Several values: a table with aligned numbers. Anything else: the text as it is.
+    `measure`: the name of the one figure an answer is about; several lines that are not named like it are its breakdown: the name
+    is the table's heading and every number gets thousands separators."""
     found = [_VALUE_LINE.fullmatch(line) for line in text.split("\n")]
 
-    def shown(match: Any) -> str:  # only a value the engine calls an amount gets thousands separators
-        return _grouped(match[2]) if match[1] in amounts else match[2]
+    breakdown = bool(measure) and len(found) > 1 and all(found) and measure not in {m[1] for m in found}
+
+    def shown(match: Any) -> str:  # only an amount, or a figure's breakdown, gets thousands separators
+        return _grouped(match[2]) if breakdown or match[1] in amounts else match[2]
 
     if not all(found):
         return '<p class="answer-text">{}</p>'.format(_escape(text))
@@ -1025,7 +1030,14 @@ def _text_html(text: str, amounts: Any = ()) -> str:
         return ('<p class="answer-text answer-number"><span class="number-label">{}<span class="sr-only">: </span></span>'
                 '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(shown(found[0])))
     rows = "".join('<tr><th scope="row">{}</th><td>{}</td></tr>'.format(_escape(m[1]), _escape(shown(m))) for m in found)
-    return '<div class="table-scroll" tabindex="0"><table class="answer-table"><tbody>{}</tbody></table></div>'.format(rows)
+    head = '<thead><tr><th></th><th scope="col">{}</th></tr></thead>'.format(_escape(measure)) if breakdown else ""
+    return '<div class="table-scroll" tabindex="0"><table class="answer-table">{}<tbody>{}</tbody></table></div>'.format(head, rows)
+
+
+def _one_measure(source: Any) -> str:
+    """The name of the figure when an answer is about exactly one, else ""."""
+    names = {str(item.get("measure", "")) for item in source if isinstance(item, dict)}
+    return names.pop() if len(names) == 1 else ""
 
 
 def _unique(values: Any) -> str:
@@ -1094,8 +1106,9 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         body = '<h2 class="card-title">{}</h2>{}{}{}'.format(t("UI-NOT-ANSWERED"), said, notes_html, id_html)
         kind = "refusal"
     else:
+        read_note = str(_answer_value(answer, "read_note", "") or "")
         body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}{}'.format(
-            t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), _day_html(answer), notes_html,
+            t("UI-ANSWER"), '<p class="notice read-note">{}</p>'.format(_escape(read_note)) if read_note else "", _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source)), _day_html(answer), notes_html,
             '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config),
             _wording_html(config, worded_text) if worded_text else _wording_waiting_html(answer, conversation_id),
             _thoughts_html(answer, config))

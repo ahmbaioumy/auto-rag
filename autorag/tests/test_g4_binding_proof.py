@@ -251,12 +251,12 @@ class ProofTests(unittest.TestCase):
         proof = world.prove(_pack())
         build = am.build_answer_model([], world.snapshot, am.classes_from_column_info(world.snapshot), _pack(),
                                       config_service=_SVC, proof=proof)
-        self.assertEqual({m.id: m.column for m in build.model.measures}, _CC_NAMES)
+        self.assertEqual({m.id: m.column for m in build.model.measures if not m.generated}, _CC_NAMES)
         self.assertEqual({e.subject for e in build.bound}, set(_FIELDS))
         doubtful = _World(self, [*_CC, ("calls_entered_copy", "e")], _rows())
         build = am.build_answer_model([], doubtful.snapshot, am.classes_from_column_info(doubtful.snapshot), _pack(),
                                       config_service=_SVC, proof=doubtful.prove(_pack()))
-        self.assertEqual(build.model.measures, ())
+        self.assertEqual([m for m in build.model.measures if not m.generated], [])
         self.assertEqual([e.reason for e in build.admin_records if e.kind == am.Q_BINDING], [bp.R_RIVALS])
         self.assertEqual(bp.measured_result(proof, _pack()),
                          {"fields_provable": 4, "fields_bound": 4, "share_bound": 1.0, "doubts": 0})

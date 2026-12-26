@@ -799,6 +799,32 @@ auto_build:
     recommended: 20
     group: auto_build
     tier: Advanced
+  min_child_values_for_auto_link:
+    type: int
+    default: 3
+    range:
+    - 1
+    - 100
+    screen: Knowledge > Build > Advanced
+    help: Fewest different non-empty child values required before an automatic table link can go live; smaller counts stay questions.
+    admin_label: Minimum child values for automatic links
+    description: Fewest different non-empty child values required before an automatic table link can go live; smaller counts stay questions.
+    recommended: 3
+    group: auto_build
+    tier: Advanced
+  min_numeric_text_key_conversion_share:
+    type: float
+    default: 0.99
+    range:
+    - 0.99
+    - 1.0
+    screen: Knowledge > Build > Advanced
+    help: Minimum share of non-empty text key values that must be canonical digits before text-to-integer links are compared; they remain questions.
+    admin_label: Minimum numeric text key conversion share
+    description: Minimum share of non-empty text key values that must be canonical digits before text-to-integer links are compared; they remain questions.
+    recommended: 0.99
+    group: auto_build
+    tier: Advanced
   sample_coverage_max_share:
     type: float
     default: 0.2
@@ -1015,6 +1041,20 @@ auto_build:
     admin_label: Most column pairs to check
     description: Upper limit on column pairs checked as possible links between tables. Pairs beyond the limit are listed as not checked.
     recommended: 2000
+    group: auto_build
+    tier: Advanced
+  max_join_discovery_seconds:
+    type: int
+    default: 1800
+    range:
+    - 1
+    - 86400
+    screen: Knowledge > Build > Advanced
+    help: Maximum wall-clock time in seconds for discovering table links. Declared links are checked first, then similar names, then other candidates. When time expires, the report lists how many pairs remain unchecked.
+    admin_label: Maximum table-link discovery time (seconds)
+    description: Upper time budget for link discovery, measured in seconds. The build retains every measured result and reports the number of candidate pairs left unchecked when the budget expires.
+    unit: seconds
+    recommended: 1800
     group: auto_build
     tier: Advanced
   max_route_search_steps:
@@ -1511,6 +1551,84 @@ refresh:
     admin_label: Refresh trigger mode
     description: Controls how data refreshes are triggered. Leave on scheduled so each source updates on its own timetable; missed runs show a clear out-of-date warning.
     recommended: scheduled
+    group: refresh
+    tier: Basic
+  schedule_kind:
+    type: enum
+    allowed:
+    - daily
+    - every_n_hours
+    default: daily
+    screen: Refresh
+    help: Run the update once a day at a set time, or every few hours between two times.
+    admin_label: Update schedule
+    description: Run the update once a day at a set time, or every few hours between two times.
+    recommended: daily
+    group: refresh
+    tier: Basic
+  every_hours:
+    type: int
+    range:
+    - 1
+    - 24
+    default: 4
+    screen: Refresh
+    help: Used with the every few hours schedule.
+    admin_label: Hours between updates
+    description: Used with the every few hours schedule.
+    recommended: 4
+    group: refresh
+    tier: Basic
+  window_from:
+    type: time
+    default: '08:00'
+    screen: Refresh
+    help: Used with the every few hours schedule.
+    admin_label: First update of the day
+    description: Used with the every few hours schedule.
+    recommended: '08:00'
+    group: refresh
+    tier: Basic
+  window_to:
+    type: time
+    default: '18:00'
+    screen: Refresh
+    help: Used with the every few hours schedule. A time before the first one means the next morning.
+    admin_label: No update starts after
+    description: Used with the every few hours schedule. A time before the first one means the next morning.
+    recommended: '18:00'
+    group: refresh
+    tier: Basic
+  weekdays:
+    type: list[string]
+    allowed:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
+    default:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
+    screen: Refresh
+    help: Days on which scheduled updates run.
+    admin_label: Update days
+    description: Days on which scheduled updates run.
+    recommended:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
     group: refresh
     tier: Basic
   daily_time:

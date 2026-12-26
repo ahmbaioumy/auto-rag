@@ -29,6 +29,10 @@ def _metadata(section: str, key: str) -> dict:
     return document[section][key]
 
 class TestConfigService(unittest.TestCase):
+    def test_measured_parent_key_minimum_is_documented_as_twenty_rows(self) -> None:
+        service = ConfigService()
+        self.assertEqual(service.engine_setting("join_evidence", "min_parent_rows_for_measured_key"), 20)
+
     def test_max_empty_value_share_defaults_to_five_percent(self) -> None:
         self.assertEqual(ConfigService().engine_setting("answer", "max_empty_value_share"), 0.05)
 
@@ -49,8 +53,8 @@ class TestConfigService(unittest.TestCase):
         self.assertFalse(cfg.get("sources.python_tds_enabled"))
         self.assertEqual(cfg.get("model.source"), "local")
         self.assertFalse(cfg.get("model.company_api_enabled"))
-        # app join: 248 base + 7 (G4) + 5 (G5) + 6 (G6) + 1 (model-led loop) = 267, + 4 (model call limits) = 271
-        self.assertEqual(len(self.service.schema_keys), 271)
+        # app join: 248 base + 7 (G4) + 5 (G5) + 6 (G6) + 3 join safety (links) + 1 (model-led loop) + 4 (model call limits) + 5 (schedule) = 279
+        self.assertEqual(len(self.service.schema_keys), 279)
 
     def test_legacy_sql_connection_password_is_ignored_then_removed_on_next_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -95,6 +99,27 @@ class TestConfigService(unittest.TestCase):
         self.assertGreaterEqual(setting["default"], setting["range"][0])
         self.assertLessEqual(setting["default"], setting["range"][1])
         self.assertEqual(setting["topic"], "source_admin")
+
+    def test_min_child_values_for_auto_link_is_documented_and_bounded(self) -> None:
+        cfg = self.service.load()
+        self.assertEqual(cfg.get("auto_build.min_child_values_for_auto_link"), 3)
+        meta = self.service._schema["auto_build"]["min_child_values_for_auto_link"]
+        self.assertEqual(meta["range"], [1, 100])
+        self.assertIn("different", meta["help"].lower())
+
+    def test_numeric_text_key_conversion_share_is_documented_and_never_below_ninety_nine_percent(self) -> None:
+        cfg = self.service.load()
+        self.assertEqual(cfg.get("auto_build.min_numeric_text_key_conversion_share"), 0.99)
+        meta = self.service._schema["auto_build"]["min_numeric_text_key_conversion_share"]
+        self.assertEqual(meta["range"], [0.99, 1.0])
+        self.assertIn("canonical digits", meta["help"])
+
+    def test_join_discovery_time_budget_is_a_documented_seconds_setting(self) -> None:
+        cfg = self.service.load()
+        self.assertEqual(cfg.get("auto_build.max_join_discovery_seconds"), 1800)
+        meta = self.service._schema["auto_build"]["max_join_discovery_seconds"]
+        self.assertEqual(meta["unit"], "seconds")
+        self.assertIn("unchecked", meta["help"].lower())
 
 
     def test_get_message_loads_msg_off_and_msg_acc(self) -> None:

@@ -10,9 +10,11 @@ import datetime as dt
 import html
 import re
 import unittest
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
+from autorag.engine import plan_way
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -244,6 +246,10 @@ class PageTests(unittest.TestCase):
         self.assertEqual(forbidden, missing)
 
     def test_n12_f6_a_list_refusal_shown_again_reads_its_fixed_text(self) -> None:
+        # the list refusal itself is what is tested: the plan way's own reason (which names no list) is switched off here
+        patcher = mock.patch.object(plan_way.PlanWay, "_reason", lambda *args, **kwargs: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         # demo finding: the "I don't know a figure" refusal with its list of measures (no dependencies, shown once) read "This
         # answer is no longer available under your current access." on the next question and after a reload. Now its fixed
         # catalogue text, never the list, the same before and after a right was taken away; answers with dependencies as before.

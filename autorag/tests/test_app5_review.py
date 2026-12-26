@@ -236,7 +236,7 @@ class NoSourceNamed(unittest.TestCase):
         out = world.engine(auth).answer("What is the colour of the moon?", "ann")
         self.assertNotEqual(out.message_id, kref._MSG_ACL_DENIED, out)  # noqa: SLF001
         self.assertNotEqual(out.message_id, "MSG-ACC-01", out)
-        self.assertIn(out.message_id, (ae.MSG_NOTHING_FOUND, ae.MSG_UNKNOWN_WORD), out)
+        self.assertIn(out.message_id, (ae.MSG_NOTHING_FOUND, ae.MSG_UNKNOWN_WORD, "PLAN-SAY-NOT-FOUND"), out)
 
 
 if __name__ == "__main__":

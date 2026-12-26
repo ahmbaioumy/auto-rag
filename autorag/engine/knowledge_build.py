@@ -18,7 +18,7 @@ import time
 from datetime import datetime, timezone
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, ContextManager
+from typing import Any, Collection, ContextManager
 
 from autorag.engine import answer_model as am
 from autorag.engine import binding_proof as bp
@@ -31,6 +31,7 @@ from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_store import KnowledgeStore, PublishResult
+from autorag.engine import value_store as vs
 from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
 SNAPSHOT_FILE = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - one stored name for the whole app
@@ -102,6 +103,7 @@ class KnowledgeSource:
     connect: Callable[[Sequence[str]], ReadOnlySqlConnector]
     catalog_tables: tuple[str, ...] = ()
     network: Callable[[], ContextManager[Any]] = contextlib.nullcontext
+    denied: Callable[[], Collection[str]] = tuple  # resource ids some role is denied: their values are never stored
 
 
 @dataclasses.dataclass(frozen=True)
@@ -215,6 +217,9 @@ def _build_knowledge_locked(
             proposed = sr.proposed_columns(rows, snapshot, config_service)
             classes = sr.classes(store, generation, source.source_id, snapshot, proposed)  # proof and proposals see proposed tags
             proof, records = None, ()
+            if pack is not None and not am.pack_fits(pack, snapshot, float(
+                    config_service.engine_setting("generated_measures", "pack_min_fit"))):
+                pack = None  # the pack is about other data: nothing of it is proposed or proven here
             if pack is not None:
                 reader = source.connect(list(_plan_tables(snapshot, classes, imported.hidden_names)))
                 try:
@@ -227,6 +232,8 @@ def _build_knowledge_locked(
                 records = am.build_answer_model(items, snapshot, classes, pack, confirmations_from_items(items), config_service=config_service,
                                                 hidden_names=imported.hidden_names, proof=proof).admin_records
         review = sr.build_review(source.source_id, proposed, records)
+        if pack is not None:
+            review = sr.with_doubts(review, am.doubtful_bindings(pack, snapshot, review["bindings"]))
         files = {HIDDEN_NAMES_FILE: json.dumps(sorted(imported.hidden_names), ensure_ascii=False).encode("utf-8"),
                  sr.REVIEW_FILE: json.dumps({source.source_id: review}, sort_keys=True, ensure_ascii=False).encode("utf-8")}
         if proof is not None:
@@ -256,8 +263,12 @@ def republish(store: KnowledgeStore, generation: int | None, *, add_items: Seque
         items = reader.read_items()
     new = {i.item_id: i for i in add_items}
     kept = [i for i in items if i.item_id not in new]
-    return store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=dict(add_files or {}),
-                               expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
+    result = store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=dict(add_files or {}),
+                                 expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
+    hidden_now = am.kept_hidden_columns(confirmations_from_items([*kept, *new.values()]))
+    if hidden_now:  # "Keep hidden": the values leave every value file at once
+        vs.purge_quietly(store, [vs.column_path(vs.ANY_SOURCE, table, column) for table, column in sorted(hidden_now)])
+    return result
 
 
 def production_coordinator(store: KnowledgeStore, config_service: ConfigService, *, source: KnowledgeSource | None,
@@ -266,7 +277,22 @@ def production_coordinator(store: KnowledgeStore, config_service: ConfigService,
     pack, the prover that measures the binding proof again. Both arguments have no default, so no caller can forget them; None
     means "there is none", and a refresh then withdraws the bindings."""
     prover = refresh_prover(source, pack, store, config_service) if source is not None and pack is not None else None
-    return kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover)
+    preparer = value_preparer(source, config_service) if source is not None else None
+    return kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover, value_preparer=preparer)
+
+
+def value_preparer(source: KnowledgeSource, config_service: ConfigService) -> kref.ValuePreparer:
+    """run-speed: reads the word-search values of this source for the generation a publish is making; None for another source."""
+    def prepare(source_id: str, snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
+                hidden: Sequence[str] | frozenset[str]) -> dict[str, Any] | None:
+        if source_id != source.source_id:
+            return None
+        from autorag.engine import answer_factory as af  # late import: the answer side is not needed to import this module
+
+        return af.prepare_values(source.connect, snapshot, classes, hidden, config_service, source_id=source_id,
+                                 denied=source.denied())
+
+    return prepare
 
 
 def refresh_prover(source: KnowledgeSource, pack: Mapping[str, Any], store: KnowledgeStore,
@@ -342,8 +368,9 @@ def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Conf
         if item.kind != _ADMIN_KIND or item.owner != "admin":
             continue
         values = {key: item.content.get(key) for key in _CONFIRMATION_FIELDS if key in item.content}
-        if "exceptions" in values:
-            values["exceptions"] = tuple(values["exceptions"] or ())
+        for listed in ("exceptions", "words"):  # stored as JSON lists; the record holds tuples
+            if listed in values:
+                values[listed] = tuple(values[listed] or ())
         restored.append(am.Confirmation(**values))
     return tuple(restored)
 
@@ -390,6 +417,8 @@ def offer_new_columns(store: KnowledgeStore, source_id: str, pack: Mapping[str, 
     listed = {p: kref.TAG_PUBLIC for p in new
                if p in proposed or (rows.get(p) or {}).get("tag") == kref.TAG_PUBLIC}
     bindings: dict[str, str] = {}
+    if pack is not None and not am.pack_fits(pack, snapshot, float(config_service.engine_setting("generated_measures", "pack_min_fit"))):
+        pack = None
     if pack is not None:
         classes = sr.classes(store, generation, source_id, snapshot, {**proposed, **listed})
         with store.reader_for(generation) as reader:
@@ -401,6 +430,8 @@ def offer_new_columns(store: KnowledgeStore, source_id: str, pack: Mapping[str, 
                   for t in snapshot.tables for c in t.columns if sr.path_of(t, c) in listed}
         bindings = {f: place for f, place in sr.build_review(source_id, {}, records)["bindings"].items() if place in places}
     merged = sr.merged_review(review, listed, bindings)
+    if pack is not None:
+        merged = sr.with_doubts(merged, am.doubtful_bindings(pack, snapshot, bindings))
     if merged["fingerprint"] == review.get("fingerprint"):
         return
     republish(store, generation, add_files={sr.REVIEW_FILE: json.dumps({source_id: merged}, sort_keys=True,

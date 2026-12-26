@@ -99,6 +99,15 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         card.append('<p><a href="/admin/sources?edit={}#connect">{}</a></p>'.format(escape(ident), t("UI-SOURCE-CHANGE")))
         card.append('<form method="post" action="/admin/sources/test-saved">{}<input type="hidden" name="id" value="{}"><button>{}</button></form>'.format(
             csrf, escape(ident), t("UI-SOURCE-TEST-AGAIN")))
+        pack = str(state.get("pack_name") or "")
+        if pack:  # a pack counts only for the database the admin assigned it to
+            options = "".join('<option value="{}"{}>{}</option>'.format(
+                escape(value), " selected" if value == str(item.get("domain_pack") or "") else "", label)
+                for value, label in (("", t("UI-SOURCE-PACK-NONE")), (pack, escape(pack))))
+            card.append('<form method="post" action="/admin/sources/pack">{}<input type="hidden" name="id" value="{}">'
+                        '<label for="pack-{}">{}</label><select id="pack-{}" name="pack">{}</select><button>{}</button></form>'.format(
+                            csrf, escape(ident), escape(ident), t("UI-SOURCE-PACK"), escape(ident), options,
+                            t("UI-SOURCE-PACK-SAVE")))
         card.append('</article>')
         cards.append("".join(card))
         removals.append('<form method="post" action="/admin/sources/remove">{}<input type="hidden" name="id" value="{}">'
@@ -170,10 +179,11 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
     ).format(
         t("UI-ADMIN-BACK"), t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
-        t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), step_messages, "".join(cards), connect,
+        t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
+        str(state.get("notice") or "") + step_messages, "".join(cards), connect,
         t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), choose,
         t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
-        progress + ('<script src="/static/htmx.min.js" defer></script>' if running else ""), build_actions,
+        progress + ('<script src="/static/refresh.js" defer></script>' if running else ""), build_actions,
         t("UI-SOURCE-STEP-4"), t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"),
         t("UI-SOURCE-CONFIRM-HELP"), t("UI-SOURCE-EXCEL-LATER"), t("UI-SOURCE-PDF-LATER"), removal)
 

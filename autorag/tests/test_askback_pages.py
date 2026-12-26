@@ -92,19 +92,13 @@ class OwnerCases(unittest.TestCase):
         self.assertNotIn("number-value", card)
         self.assertIn("150", chat.ask(next(v for v, _ in chat.buttons() if "units sold" in v)))
 
-    def test_an_unknown_word_is_named_and_the_question_without_it_is_offered(self) -> None:
-        world = _world(self)
-        chat = _Chat(self, world)
+    def test_an_unknown_word_is_named_and_no_number_stands_behind_it(self) -> None:
+        chat = _Chat(self, _world(self))  # PM 26 Dec: a word that is not used is named back, and then NO number
         card = chat.ask("What is total sales in December 2026 excluding refunds?")
-        self.assertIn("'excluding, refunds'", card)
+        self.assertIn("excluding, refunds", card)
         self.assertNotIn("number-value", card)
-        self.assertEqual([label for _, label in chat.buttons()], ["Yes", _NO])
-        question = chat.buttons()[0][0]
-        self.assertIn("total sales in December 2026", question)
-        card = chat.ask(question)
-        self.assertIn("number-value", card)
-        self.assertIn(f"You confirmed: {question}", card)
-        self.assertTrue(world.events()[-1]["confirmed_after_ask"])
+        self.assertNotIn("Do you mean", card)
+        self.assertEqual(chat.buttons(), [])
 
     def test_a_general_question_gets_choices_with_a_month_that_has_data(self) -> None:
         chat = _Chat(self, _world(self))
@@ -133,10 +127,10 @@ class OwnerCases(unittest.TestCase):
 
     def test_after_no_the_same_suggestion_is_not_offered_again(self) -> None:
         chat = _Chat(self, _world(self))
-        chat.ask("What is total sales in December 2026 excluding refunds?")
+        chat.ask("What is total salex in Decmbr 2026?")
         card = chat.ask(_NO)
         self.assertIn("I can answer questions about", card)
-        card = chat.ask("What is total sales in December 2026 excluding refunds?")
+        card = chat.ask("What is total salex in Decmbr 2026?")
         self.assertEqual(chat.buttons(), [])
         self.assertIn("I can answer questions about", card)
 
@@ -145,6 +139,9 @@ class OwnerCases(unittest.TestCase):
         card = chat.ask("Why was total sales lower in December 2026?")
         self.assertIn("I can't explain reasons yet.", card)
         self.assertIn("'lower'", card)
+        self.assertEqual(chat.buttons(), [])
+        card = chat.ask("Why was total sales in December 2026?")
+        self.assertIn("I can't explain reasons yet.", card)
         self.assertEqual(chat.buttons()[0][0], "What is total sales in December 2026?")
         card = chat.ask("Compare total sales in November 2026 and December 2026")
         self.assertIn("I can't compare two periods yet.", card)
@@ -183,7 +180,7 @@ class MistakeLine(unittest.TestCase):
         ("What is total salex in Decmbr 2026?", (("What is total sales in December 2026?", "126"),)),
         ("What is totl salse in December 2026?", ()),  # NO BUTTON: two mistakes in one name
         ("What is unitz solt in December 2026?", ()),  # NO BUTTON: two mistakes in one name
-        ("What is answered contacts for Teir1 in December 2026?", (("What is answered contacts in December 2026?", "15"),)),
+        ("What is answered contacts for Teir1 in December 2026?", ()),  # NO BUTTON: 'Teir1' is not used, so no total
         ("What is AHTX in December 2026?", (("What is AHT in December 2026?", "82.00"),)),
         ("What is ttl sales in December 2026?", (("What is total sales in December 2026?", "126"),)),
         ("What is total sales in Juny 2026?", (("What is total sales in July 2026?", NO_DATA),
@@ -195,7 +192,7 @@ class MistakeLine(unittest.TestCase):
         ("What is total sales for Hana in December 2026?", (("What is total sales for Hanna in December 2026?", NO_DATA),)),
         ("What is overtme hrs in December 2026?", ()),  # NO BUTTON: two mistakes in one name
         ("What is total sales on 2 December?", (("What is total sales on 2 December 2026?", "80"),)),
-        ("What is units sold excluding refunds in December 2026?", (("What is units sold in December 2026?", "150"),)),
+        ("What is units sold excluding refunds in December 2026?", ()),  # NO BUTTON: words that leave something out
     )
 
     def _run(self, question: str) -> tuple[_Chat, str]:
@@ -295,7 +292,7 @@ class Rights(unittest.TestCase):
     def test_a_changed_button_text_is_an_ordinary_question(self) -> None:
         world = _world(self)
         chat = _Chat(self, world)
-        chat.ask("What is total sales in December 2026 excluding refunds?")
+        chat.ask("What is total salex in Decmbr 2026?")
         card = chat.ask("What is units sold in December 2026?")
         self.assertNotIn("You confirmed", card)
         self.assertNotIn("confirmed_after_ask", world.events()[-1])

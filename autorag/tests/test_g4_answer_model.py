@@ -14,6 +14,7 @@ from unittest import mock
 
 from autorag.engine import answer_model as am
 from autorag.engine import discovery
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_import as ki
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
@@ -38,7 +39,7 @@ def _edge(rel: str, child: str, child_cols: Sequence[str], parent: str, parent_c
           accepted: bool = True, cardinality: str = "many_to_one", **more: Any) -> JoinEdge:
     return JoinEdge(rel_id=rel, from_schema="main", from_table=child, from_cols=tuple(child_cols), to_schema="main", to_table=parent,
                     to_cols=tuple(parent_cols), cardinality=cardinality, trust_level=trust, accepted=accepted, status_text="s",
-                    sources=["declared_fk"], **more)
+                    sources=more.pop("sources", ["declared_fk"]), **more)
 
 
 def _build(tables: Sequence[discovery.TableInfo], edges: Sequence[JoinEdge] = (), *, pack: dict | None = None,
@@ -81,6 +82,44 @@ class Rule1ColumnsTests(unittest.TestCase):
 
 
 class Rule2AutomaticLinkTests(unittest.TestCase):
+    def test_measured_unique_parent_edge_enters_the_answer_model_with_runtime_origin(self) -> None:
+        parent = _table("customers", [_col("customer_id", _INT), _col("region")])
+        child = _table("orders", [_col("order_id", _INT), _col("customer_id", _INT), _col("amount", _NUM)], pk=["order_id"])
+        edge = _edge("rel_measured", "orders", ["customer_id"], "customers", ["customer_id"], sources=["inference"],
+                     unique_parent_key=True, parent_key_origin="measured", orphan_rows=0, checked_rows=60)
+        build = _build([parent, child], [edge], pack=_PACK, shares={"R01": 1.0})
+        self.assertEqual(build.model.links, (mg.Link(
+            "orders", "customer_id", "customers", "customer_id", accepted=True,
+            parent_key_origin="measured", rel_id="rel_measured",
+        ),))
+
+    def test_hidden_declared_key_link_is_used_without_exposing_the_columns(self) -> None:
+        parent = _table("parent", [_col("id", _INT, sensitive=True, sensitive_reason="name")], pk=["id"])
+        child = _table("child", [_col("parent_id", _INT, sensitive=True, sensitive_reason="name"), _col("amount", _NUM)])
+        edge = _edge("rel_private", "child", ["parent_id"], "parent", ["id"],
+                     unique_parent_key=True, parent_key_origin="declared", orphan_rows=0, checked_rows=5)
+        build = _build([parent, child], [edge], pack=_PACK, shares={"R01": 1.0})
+        self.assertEqual(len(build.model.links), 1, build.admin_records)
+        self.assertTrue(build.model.links[0].accepted)
+        self.assertNotIn("parent_id", build.fingerprint)
+        self.assertNotIn("parent.id", {d.id for d in build.model.dimensions})
+
+    def test_a_declared_key_is_used_when_only_its_name_is_hidden_elsewhere(self) -> None:
+        # another table hides a column of the same name: the columns stay out of everything, the declared key still joins
+        other = _table("staff", [_col("home_id", _INT, sensitive=True, sensitive_reason="too_few_values")])
+        parent = _table("home", [_col("home_id", _INT), _col("region")], pk=["home_id"])
+        child = _table("client", [_col("client_id", _INT), _col("home_id", _INT), _col("amount", _NUM)], pk=["client_id"])
+        edge = _edge("rel_shared_name", "client", ["home_id"], "home", ["home_id"],
+                     unique_parent_key=True, parent_key_origin="declared", orphan_rows=0, checked_rows=5)
+        build = _build([other, parent, child], [edge], pack=_PACK, shares={"R01": 1.0})
+        live = [link for link in build.model.links if link.accepted]
+        self.assertEqual([(link.child_table, link.parent_table, link.private) for link in live], [("client", "home", True)],
+                         build.admin_records)
+        self.assertEqual([d.id for d in build.model.dimensions if "home" in d.id and "id" in d.id], [])
+        kept = am.Confirmation(gm.Q_MEASURE, "client.home_id", gm.HIDDEN, table="client", column="home_id")
+        after = _build([other, parent, child], [edge], pack=_PACK, shares={"R01": 1.0}, confirmations=[kept])
+        self.assertEqual([link for link in after.model.links if link.accepted], [])  # kept hidden by the admin serves nothing
+
     def test_a_verified_single_column_link_to_a_proven_key_is_used(self) -> None:
         build = _build([_PARENT, _CHILD], [_LINK])
         self.assertEqual(build.model.links, (mg.Link("c", "p_id", "p", "p_id", accepted=True),))
@@ -91,7 +130,8 @@ class Rule2AutomaticLinkTests(unittest.TestCase):
         edges = [_edge("rel_two", "c", ["p_id", "c_id"], "p", ["p_id", "p_code"]), _edge("rel_nokey", "c", ["c_id"], "p", ["p_code"]),
                  _edge("rel_many", "c", ["p_id"], "p", ["p_id"], cardinality="one_to_many")]
         build = _build([parent, _CHILD], edges)
-        self.assertEqual(build.model.links, ())
+        # never joined over; the open ones reach the planner as not accepted (they can block a silent choice)
+        self.assertEqual([k for k in build.model.links if k.accepted], [])
         reasons = {e.subject: e.reason for e in build.admin_records if e.kind == am.Q_LINK}
         self.assertEqual(reasons, {"relationship:rel_two": am.R_SHAPE, "relationship:rel_nokey": am.R_PARENT_KEY,
                                    "relationship:rel_many": am.R_SHAPE})
@@ -103,7 +143,7 @@ class Rule3UnprovenLinkTests(unittest.TestCase):
 
     def test_an_unproven_link_goes_to_the_admin_with_its_evidence_and_is_refused(self) -> None:
         build = _build([_PARENT, _CHILD], [self._INFERRED], pack=_PACK, shares={"R01": 1.0})
-        self.assertEqual(build.model.links, ())
+        self.assertEqual(build.model.links, (mg.Link("c", "p_id", "p", "p_id", accepted=False),))
         entry = _queue(build, am.Q_LINK)["relationship:rel_cp"]
         self.assertEqual(entry.reason, am.R_NOT_PROVEN)
         self.assertIn(("orphan_rows", "1"), entry.evidence)
@@ -120,7 +160,7 @@ class Rule3UnprovenLinkTests(unittest.TestCase):
         self.assertEqual((rejected.model.links, _queue(rejected, am.Q_LINK)), ((), {}))
         keyless = _table("p", [_col("p_id", _INT), _col("region")])
         refused = _build([keyless, _CHILD], [self._INFERRED], confirmations=[accept])
-        self.assertEqual(refused.model.links, ())
+        self.assertEqual([k for k in refused.model.links if k.accepted], [])
         self.assertEqual(_queue(refused, am.Q_LINK)["relationship:rel_cp"].reason, am.R_PARENT_KEY)
 
 
@@ -131,7 +171,7 @@ class Rule4KeylessTableTests(unittest.TestCase):
         self.assertEqual(next(t for t in build.model.tables if t.name == "c").grain, ())
         self.assertTrue(mg.plan_metric(build.model, _SUM).allowed)
         upward = _build([_table("p", [_col("p_id", _INT), _col("region")]), _CHILD], [_LINK])
-        self.assertEqual(upward.model.links, ())
+        self.assertEqual([k for k in upward.model.links if k.accepted], [])
 
     def test_stock_entities_come_from_the_proven_key_and_each_entity_contributes_once(self) -> None:
         columns = [_col("account_id"), _col("day", _DATE), _col("balance", _NUM)]
@@ -235,21 +275,30 @@ class Rule6AdditivityTests(unittest.TestCase):
         self.assertTrue(mg.plan_metric(_build([_PARENT, _CHILD], [_LINK], pack=pack, confirmations=[admin]).model, _SUM).allowed)
 
 
+def _pack_part(build) -> tuple[mg.Measure, ...]:
+    """The measures the pack bound; the Build's own figures (run-measures) stand beside them and are named in their own test."""
+    return tuple(m for m in build.model.measures if not m.generated)
+
+
 class Rule7BindingTests(unittest.TestCase):
+    def test_the_builds_own_figures_stand_beside_the_pack_ones(self) -> None:
+        bound = _build([_PARENT, _CHILD], [_LINK], pack=_PACK, shares={"R01": 1.0})
+        self.assertEqual(sorted(m.id for m in bound.model.measures if m.generated), ["gm_c_p_id_keys", "gm_c_rows", "gm_p_rows"])
+
     def test_automatic_only_with_name_type_and_a_holding_rule(self) -> None:
         bound = _build([_PARENT, _CHILD], [_LINK], pack=_PACK, shares={"R01": 1.0})
-        self.assertEqual([(m.id, m.table, m.column, m.column_type) for m in bound.model.measures], [("amount", "c", "amount", _NUM)])
+        self.assertEqual([(m.id, m.table, m.column, m.column_type) for m in _pack_part(bound)], [("amount", "c", "amount", _NUM)])
         low = _SVC.load().get("auto_build.rule_match_share") / 2
         for shares in (None, {"R01": low}):
             build = _build([_PARENT, _CHILD], [_LINK], pack=_PACK, shares=shares)
-            self.assertEqual(build.model.measures, ())
+            self.assertEqual(_pack_part(build), ())
             self.assertEqual(_queue(build, am.Q_BINDING)["amount"].choices, ("c.amount",))
 
     def test_two_candidate_columns_or_a_count_on_a_decimal_column_are_not_bound(self) -> None:
         other = _table("o", [_col("o_id", _INT), _col("amount", _NUM)], ["o_id"])
-        self.assertEqual(_build([_PARENT, _CHILD, other], [_LINK], pack=_PACK, shares={"R01": 1.0}).model.measures, ())
+        self.assertEqual(_pack_part(_build([_PARENT, _CHILD, other], [_LINK], pack=_PACK, shares={"R01": 1.0})), ())
         counted = {"standard_fields": {"amount": {"type": "count", "additivity": "additive"}}, "validation_rules": _PACK["validation_rules"]}
-        self.assertEqual(_build([_PARENT, _CHILD], [_LINK], pack=counted, shares={"R01": 1.0}).model.measures, ())
+        self.assertEqual(_pack_part(_build([_PARENT, _CHILD], [_LINK], pack=counted, shares={"R01": 1.0})), ())
 
     def test_a_hint_names_the_column_and_an_admin_choice_binds(self) -> None:
         child = _table("c", [_col("c_id", _INT), _col("p_id", _INT), _col("Total Value", _NUM)], pk=["c_id"])
@@ -275,6 +324,33 @@ class Rule8SeveralPathsTests(unittest.TestCase):
             out = mg.plan_metric(self._model(links), self._REQUEST)
             self.assertEqual((out.allowed, out.reason, out.message_id), (False, mg.REASON_AMBIGUOUS, mg.MSG_PATH_AMBIGUOUS))
             self.assertIn("f.d_id -> d.d_id", dict(out.details)["first_links"])
+
+    def test_two_live_roles_are_never_chosen_silently_until_the_admin_keeps_one(self) -> None:
+        tables = [_table("g", [_col("g_id", _INT), _col("home_id", _INT), _col("away_id", _INT), _col("amount", _NUM)], ["g_id"]),
+                  _table("t", [_col("t_id", _INT), _col("region")], ["t_id"])]
+        edges = [_edge("rel_home", "g", ["home_id"], "t", ["t_id"]), _edge("rel_away", "g", ["away_id"], "t", ["t_id"])]
+        refused = mg.plan_metric(_build(tables, edges, pack=_PACK, shares={"R01": 1.0}).model, _SUM)
+        self.assertEqual(refused.reason, mg.REASON_AMBIGUOUS)
+        ways = dict(refused.details)["first_links"]
+        self.assertIn("g.home_id -> t.t_id", ways)
+        self.assertIn("g.away_id -> t.t_id", ways)
+        default = am.Confirmation(am.Q_LINK, "relationship:rel_away", am.REJECT)
+        after = _build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[default])
+        self.assertTrue(mg.plan_metric(after.model, _SUM).allowed)
+
+    def test_an_unconfirmed_second_role_blocks_the_live_one_until_the_admin_decides(self) -> None:
+        tables = [_table("g", [_col("g_id", _INT), _col("home_id", _INT), _col("away_id", _INT), _col("amount", _NUM)], ["g_id"]),
+                  _table("t", [_col("t_id", _INT), _col("region")], ["t_id"])]
+        edges = [_edge("rel_home", "g", ["home_id"], "t", ["t_id"]),
+                 _edge("rel_away", "g", ["away_id"], "t", ["t_id"], trust="inferred", accepted=False, sources=["inference"],
+                       unique_parent_key=True, orphan_rows=0)]
+        open_question = mg.plan_metric(_build(tables, edges, pack=_PACK, shares={"R01": 1.0}).model, _SUM)
+        self.assertEqual((open_question.allowed, open_question.reason), (False, mg.REASON_LINK))  # old: silently the home column
+        no = am.Confirmation(am.Q_LINK, "relationship:rel_away", am.REJECT)
+        self.assertTrue(mg.plan_metric(_build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[no]).model, _SUM).allowed)
+        yes = am.Confirmation(am.Q_LINK, "relationship:rel_away", am.ACCEPT)
+        both = mg.plan_metric(_build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[yes]).model, _SUM)
+        self.assertEqual(both.reason, mg.REASON_AMBIGUOUS)
 
     def test_one_way_answers_and_a_listed_twice_link_is_one_way(self) -> None:
         self.assertTrue(mg.plan_metric(self._model(self._VIA), self._REQUEST).allowed)

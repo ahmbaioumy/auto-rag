@@ -20,6 +20,7 @@ import datetime as _dt
 import json
 import re
 import threading
+from collections import Counter
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from sqlglot import expressions as exp
@@ -27,12 +28,15 @@ from sqlglot import expressions as exp
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_model as am
 from autorag.engine import discovery
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
+from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine import refresh_contract as rc
+from autorag.engine import value_store as vs
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
@@ -45,6 +49,8 @@ _METRICS_KEY = "answer.metric_ids"
 _KPI_KIND = "kpi"
 _DIMENSION_KIND = "dimension"
 _MEMBER_ALIAS = "member_value"
+_BLANKS = ("\t", "\n", "\r", "\xa0")  # what strip() drops and SQL TRIM keeps
+_LOWER_ASCII = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _MEMBER_COUNT_ALIAS = "member_count"
 _SEPARATOR = "/"  # resource paths: source/schema/table/column
 _HIDDEN_UNREADABLE = "hidden_names_unreadable"  # internal reason code, never shown as text
@@ -124,10 +130,89 @@ def dimension_aliases(pack: Mapping[str, Any]) -> Mapping[str, tuple[str, ...]]:
     return {key: tuple(dict.fromkeys(values)) for key, values in out.items()}
 
 
+def _with_words(given: Mapping[str, tuple[str, ...]], words: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, ...]]:
+    """The pack's dimension words with the administrator's own words for a group after them."""
+    out = dict(given)
+    for key, more in words.items():
+        out[key] = tuple(dict.fromkeys([*out.get(key, ()), *more]))
+    return out
+
+
+def column_dimension_aliases(model: mg.Model, given: Mapping[str, tuple[str, ...]]) -> Mapping[str, tuple[str, ...]]:
+    """run-measures G6: without a pack glossary a breakdown or filter still finds a dimension by its column name, as written and
+    with its words spoken (snake and camel split: "RegionName" -> "Region Name"); a pack term stays first. A short name two
+    dimensions share is given to both, so "per status" over two tables is never silently one (the breakdown then names neither)."""
+    from autorag.engine import generated_measures as gm  # the one word splitter of column names
+
+    out = {key: list(values) for key, values in given.items()}
+    for dim in model.dimensions:
+        spoken = " ".join(gm.words_of(dim.column))
+        out.setdefault(dim.id, []).extend(w for w in (dim.column, spoken) if w and w.casefold() != dim.id.casefold())
+    return {key: tuple(dict.fromkeys(values)) for key, values in out.items()}
+
+
+def _visible_members(column: str, raw: Sequence[Mapping[str, Any]], release: Callable[[Sequence[Mapping[str, Any]]], list[dict[str, Any]]],
+                     redact: Callable[[str], str]) -> list[str]:
+    """The values of one column that may be listed: through THE release, then without any hidden name, in the one order."""
+    own = [{column: row.get(_MEMBER_ALIAS)} for row in raw]  # judged under the column's own name, not the query's alias
+    released = {str(value) for before, after in zip(own, release(own)) for value in after.values()
+                if before[column] is not None and value == before[column]}
+    return sorted((value for value in released if value.strip() and redact(value) == value),
+                  key=lambda value: (value.strip().casefold(), value.strip().isupper() or value.strip().islower(), value))
+
+
+def _floor_release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return ae.release_result(rows, {}, policy=build_policy(ConfigService().load()), audit=None)
+
+
+def _normal_column(column: str, params: dict[str, Any]) -> exp.Expression:
+    """The column in the normal form the answers compare in (`strip().casefold()`): outer blanks of any kind and letter case
+    do not count."""
+    normal: exp.Expression = exp.column(exp.to_identifier(column))
+    for index, blank in enumerate(_BLANKS):
+        params[f"b{index}"], params[f"s{index}"] = blank, " "
+        normal = exp.Replace(this=normal, expression=exp.Placeholder(this=f"b{index}"),
+                             replacement=exp.Placeholder(this=f"s{index}"))
+    return exp.Lower(this=exp.Trim(this=normal))
+
+
+def _normal_words(terms: Sequence[str]) -> tuple[str, ...]:
+    """What `_normal_column` can give for these words: SQL Server lowers every letter, SQLite only a-z."""
+    found: dict[str, None] = {}
+    for term in terms:
+        word = term.strip()
+        for spelled in (word, word.lower(), word.upper(), word.title(), word.capitalize()):
+            found.setdefault(spelled.translate(_LOWER_ASCII))
+        found.setdefault(word.lower())
+    return tuple(found)
+
+
+def _lookup(connector: ReadOnlySqlConnector, dim: mg.Dimension, terms: Sequence[str],
+            rows: exp.Expression | None) -> list[dict[str, Any]]:
+    """S4: every spelling the column holds NOW of these words. The words are bound parameters, never text of the query."""
+    params: dict[str, Any] = {}
+    member = _normal_column(dim.column, params)
+    words = _normal_words(terms)
+    params.update({f"w{index}": word for index, word in enumerate(words)})
+    query = _member_query(dim.table, dim.column, connector.dialect, rows).where(
+        exp.In(this=member, expressions=[exp.Placeholder(this=f"w{index}") for index in range(len(words))]))
+    plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
+    return connector.execute_query(plan.sql(connector.dialect), params)
+
+
+def _named(values: Sequence[str], question: str) -> list[str]:
+    """The stored values the question names, found the way `AnswerEngine._members_in` finds them."""
+    lowered = question.lower()
+    return [value.strip() for value in values if language.may_stand(value.strip(), question, lowered)
+            and re.search(rf"(?<![\w-]){re.escape(value.strip())}(?![\w-])", question, re.IGNORECASE)]
+
+
 def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.PolicyGate, principal_id: str, source_id: str,
                  hidden_names: Collection[str] = (),
                  release: Callable[[Sequence[Mapping[str, Any]]], list[dict[str, Any]]] | None = None,
-                 max_members: int | None = None) -> tuple[tuple[str, str], ...]:
+                 max_members: int | None = None, stored: Mapping[str, Mapping[str, Any]] | None = None,
+                 question: str = "", known_words: Collection[str] = (),
+                 service: ConfigService | None = None) -> tuple[tuple[str, str], ...]:
     """(dimension id, member value) that ONE principal may see (top PM ruling, major 3):
     - a dimension column the principal may not read (no grant, DENY, a secret or customer-data tag on it or above it) is never read;
     - the principal's row rule is applied, so a value only on rows the principal may not see is not listed;
@@ -136,16 +221,31 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
     - a hidden name is never listed;
     - the rows go through THE release (`answer_engine.release_result`, no aggregate origin: the column's own name and values
       decide); a value the release masks is never listed (it could only be matched as a masked token).
-    Called per principal (Catalogue.member_reader), so a member list is never shared between users with different rights."""
+    Called per principal (Catalogue.member_reader), so a member list is never shared between users with different rights.
+    run-speed: `stored` (value_store, usable under the policy in force) holds the released values of the columns as they were
+    when the generation was made. It serves a column only after the gate allowed it and only for a principal with no row rule
+    on its table. A column over the store's limit, and a word of the question the stored values do not hold, are looked up live
+    by exact comparison in the same permitted columns."""
     found: list[tuple[str, str]] = []
     visible_total = 0
     limit = int(max_members if max_members is not None else ConfigService().load().get("sources.max_rows_per_query"))
+    release = release or _floor_release
+    redact = pg.PolicyGate.redactor(hidden_names)
+    prepared: list[tuple[mg.Dimension, exp.Expression | None, Sequence[str]]] = []  # served from the store
     for dim in model.dimensions:
         table_path = _SEPARATOR.join((*((source_id,) if source_id else ()), *dim.table.split(".")))
         if not gate.check(principal_id, (table_path + _SEPARATOR + dim.column,)).allowed:
             continue  # hidden or denied column: not read at all
         rows = gate.row_filter(principal_id, table_path)
         if pg.lets_no_row(rows):
+            continue
+        entry = stored.get(vs.column_key(dim.table, dim.column)) if stored is not None else None
+        if dim.id in vs.GROUPED.get():
+            entry = None  # a breakdown puts every spelling into its group: that column is read live
+        if entry is not None and (rows is None or pg.lets_every_row(rows)):
+            values = () if entry.get("over") else tuple(entry.get("values") or ())
+            prepared.append((dim, rows, values))
+            found += [(dim.id, value) for value in values]
             continue
         count_query = _member_count_query(dim.table, dim.column, connector.dialect, rows)
         count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
@@ -157,15 +257,85 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         query = _member_query(dim.table, dim.column, connector.dialect, rows)
         plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
         raw = connector.execute_query(plan.sql(connector.dialect))
-        own = [{dim.column: row.get(_MEMBER_ALIAS)} for row in raw]  # judged under the column's own name, not the query's alias
-        result = release(own) if release is not None else ae.release_result(own, {}, policy=build_policy(ConfigService().load()), audit=None)
-        released = {str(value) for before, after in zip(own, result) for value in after.values()
-                    if before[dim.column] is not None and value == before[dim.column]}
-        visible = sorted((value for value in released if value.strip() and
-                          (not hidden_names or pg.PolicyGate.redact_names(value, hidden_names) == value)),
-                         key=lambda value: (value.strip().casefold(), value.strip().isupper() or value.strip().islower(), value))
-        found += [(dim.id, value) for value in visible]
+        found += [(dim.id, value) for value in _visible_members(dim.column, raw, release, redact)]
+    if prepared and question:
+        service = service or ConfigService()
+        lowered = question.casefold()
+        known = set(known_words) | vs.words_of(value for _, value in found if value.casefold() in lowered)
+        phrases = vs.phrases(question, known, max_words=vs.setting(service, "lookup_max_words"),
+                             max_phrases=vs.setting(service, "lookup_max_phrases"))
+        # a value the store knows is completed with every spelling the source holds now (never a part of its rows)
+        named = tuple(dict.fromkeys(_named([value for _, value in found], question)))
+        most = vs.setting(service, "lookup_max_columns")
+        for index, (dim, rows, values) in enumerate(prepared):
+            terms = tuple(dict.fromkeys((*named, *(phrases if index < most else ()))))
+            if not terms:
+                continue
+            # a hidden name is dropped HERE, so a question with one takes the same path as one with an invented word
+            raw = [row for row in _lookup(connector, dim, terms, rows)
+                   if redact(str(row.get(_MEMBER_ALIAS))) == str(row.get(_MEMBER_ALIAS))]
+            if raw:
+                found += [(dim.id, value) for value in _visible_members(dim.column, raw, release, redact) if value not in values]
     return tuple(found)
+
+
+def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
+                   hidden_names: Collection[str], config_service: ConfigService, *, source_id: str = "",
+                   denied: Collection[str] = ()) -> dict[str, Any]:
+    """run-speed: the value store of one source for the generation being made (value_store.document). Only text columns the
+    answer model may use: public or restricted and no hidden name, so no hidden, secret or customer-data column is ever stored,
+    and no personal one (`generated_measures.is_personal`; one the admin lets in use is read at the question).
+    Each value passes THE release and the hidden-name removal first. A column over the limit, or past the total limit, is
+    marked "over" and looked up live. No rights are applied here: the store belongs to no user. But a column some role is
+    DENIED (`denied`: resource ids) is never stored either: it is marked "over", so who may read it finds its values live."""
+    refused = tuple(tuple(part.casefold() for part in resource.split(_SEPARATOR)) for resource in denied)
+    names, usable = am.usable_columns(snapshot, classes, tuple(hidden_names))
+    types = am._Settings.read(config_service).dimension_types  # noqa: SLF001 - the model's own text types
+    personal = gm.Settings.read(config_service)
+    spoken_table = {plan: info.name for plan, info in names.values()}
+    wanted = [(table, column) for (table, column), info in usable.items()
+              if mg._base_type(info.type_name) in types and not info.not_comparable  # noqa: SLF001
+              and not gm.is_personal(column, personal, spoken_table[table], info.address_values)]
+    columns: dict[str, dict[str, Any]] = {}
+    if wanted:
+        per_column = vs.setting(config_service, "max_values_per_column")
+        left = vs.setting(config_service, "max_values_total")
+        policy = build_policy(config_service.load(), config_service)
+
+        def release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+            return ae.release_result(rows, {}, policy=policy, audit=None, config_service=config_service)
+
+        redact = pg.PolicyGate.redactor(hidden_names)
+        connector = connect(sorted({table for table, _ in wanted}))
+        try:
+            status = connector.test_connection()
+            if not status.ok:
+                raise ConnectorSecurityError(status.message)
+            for table, column in wanted:
+                path = tuple(part.casefold() for part in (*((source_id,) if source_id else ()), *table.split("."), column))
+                if any(path[:len(parts)] == parts for parts in refused):
+                    columns[vs.column_key(table, column)] = {"over": True}
+                    continue
+                count_query = _member_count_query(table, column, connector.dialect)
+                count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
+                count_rows = connector.execute_query(count_plan.sql(connector.dialect))
+                count = int(count_rows[0][_MEMBER_COUNT_ALIAS]) if count_rows else 0
+                if count > min(per_column, left):
+                    columns[vs.column_key(table, column)] = {"over": True}
+                    continue
+                query = _member_query(table, column, connector.dialect)
+                plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
+                raw = connector.execute_query(plan.sql(connector.dialect))
+                if len(raw) < count:  # the query row limit cut the list: never a part of a column as all of it
+                    columns[vs.column_key(table, column)] = {"over": True}
+                    continue
+                left -= count
+                columns[vs.column_key(table, column)] = {"values": _visible_members(column, raw, release, redact)}
+        finally:
+            close = getattr(connector, "close", None)
+            if callable(close):
+                close()
+    return vs.document(columns, service=config_service, hidden_names=hidden_names)
 
 
 def model_fingerprint(model: mg.Model) -> str:
@@ -188,7 +358,10 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
                     connector: ReadOnlySqlConnector, gate: pg.PolicyGate, hidden_names: Sequence[str] = (),
                     members: Sequence[tuple[str, str]] | None = None, audit: AuditStore | None = None,
                     fingerprint: str | None = None, pending_fields: Collection[str] | Mapping[str, str] = (),
-                    proof_checked_at: str = "") -> ae.Catalogue:
+                    proof_checked_at: str = "", generated: Sequence[Any] = (),
+                    group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
+                    waiting_groups: Sequence[tuple[str, str]] = (), stored_values: Mapping[str, Any] | None = None,
+                    entries: Sequence[Any] = (), values_withheld: Callable[[], bool] = lambda: False) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
     proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
@@ -220,8 +393,19 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
             paths = mb.dependency_paths(found, model, source_id, places)  # n11 K1: tables AND columns
         pending_list += [(term, spec.name or spec.metric_id, paths)
                          for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in bound_words]
-    pending_terms = tuple(pending_list)
     metrics = mb.load_metrics(pack, metric_ids)
+    made, waiting = generated_metrics(generated, metrics, source_id, model)  # run-measures: the Build's own figures; a pack term wins
+    metrics = (*metrics, *made)
+    taken_words = {str(t).casefold() for spec in metrics for t in (spec.name, spec.metric_id, *spec.aliases, *spec.shared_aliases) if t}
+    pending_list += [entry for entry in waiting if entry[0].casefold() not in taken_words and entry[0].casefold() not in bound_words]
+    from autorag.engine import generated_measures as gm  # the one spoken form of a column name
+
+    for table, column in waiting_groups:  # a group that waits says "not confirmed", to a user with rights on its column only
+        path = _SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."), column))
+        name = gm.spoken(column)
+        pending_list += [(word, name, (path,)) for word in dict.fromkeys((name, column))
+                         if word.casefold() not in taken_words and word.casefold() not in bound_words]
+    pending_terms = tuple(pending_list)
     known = tuple(members) if members is not None else ()
     hidden = tuple(hidden_names)
 
@@ -230,21 +414,69 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
     def release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         return ae.release_result(rows, {}, policy=policy, audit=audit, config_service=config_service)
 
+    head = pack.get("pack", {}) or {}
+    known_words = _known_words(metrics, model, glossary_terms(pack, metric_ids), dimension_terms(pack))
+
     def reader(principal_id: str) -> tuple[tuple[str, str], ...]:
         return list_members(connector, model, gate=gate, principal_id=principal_id, source_id=source_id, hidden_names=hidden,
-                            release=release, max_members=int(config_service.load().get("sources.max_rows_per_query")))
+                            release=release, max_members=int(config_service.load().get("sources.max_rows_per_query")),
+                            stored=None if values_withheld() else vs.usable_columns(stored_values, service=config_service,
+                                                                                     hidden_names=hidden),
+                            question=vs.QUESTION.get(), known_words=known_words, service=config_service)
 
-    head = pack.get("pack", {}) or {}
     return ae.Catalogue(
         metrics=metrics, model=model, parameters=mb.load_parameters(pack), pack_id=str(head.get("id", "")),
         pack_version=str(head.get("version", "")), source_id=source_id,
         dimension_values=tuple(dict.fromkeys(value for _, value in known)),
-        glossary_terms=glossary_terms(pack, metric_ids), dimension_words=dimension_terms(pack), dimension_aliases=dimension_aliases(pack),
+        glossary_terms=glossary_terms(pack, metric_ids), dimension_words=dimension_terms(pack),
+        dimension_aliases=column_dimension_aliases(model, _with_words(dimension_aliases(pack), group_words or {})),
         hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
-        pending_terms=pending_terms, proof_checked_at=proof_checked_at,
+        pending_terms=pending_terms, proof_checked_at=proof_checked_at, entries=tuple(entries),
+        kept_paths=tuple(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."), column))
+                         for table, column in kept_paths),
     )
+
+
+def _known_words(metrics: Sequence[mb.MetricSpec], model: mg.Model, glossary: Sequence[str], dimensions: Sequence[str]) -> set[str]:
+    """The words a question may hold that are never looked up as a new value: measure and dimension names and the language's
+    own words."""
+    lang = language.load()
+    spoken = [item for name in vars(lang) if isinstance(getattr(lang, name), tuple)
+              for item in getattr(lang, name) if isinstance(item, str)]
+    names = [t for m in metrics for t in (m.name, *m.aliases, *m.shared_aliases) if t]
+    return vs.words_of([*spoken, *names, *glossary, *dimensions, *(d.id.replace("_", " ") for d in model.dimensions)])
+
+
+def generated_metrics(generated: Sequence[Any], pack_metrics: Sequence[mb.MetricSpec], source_id: str, model: mg.Model | None = None,
+                      ) -> tuple[tuple[mb.MetricSpec, ...], list[tuple[str, str, tuple[str, ...]]]]:
+    """run-measures: READY generated figures as metric specs (same path as pack KPIs: same planner, guards, rights); WAITING ones
+    as waiting words (refused with the true reason only for a user with rights on the column, like a pending pack binding).
+    A pack name or word always wins; a word two generated figures share names neither (ask back, never silently one).
+    A generated figure over a column that a pack figure already reads answers to its name but is listed after the pack's."""
+    from autorag.engine import generated_measures as gm  # the ranks of the generated figures
+
+    places = {m.id: (m.table, m.column) for m in (model.measures if model is not None else ())}
+    covered = {places[word] for s in pack_metrics for word in _TOKEN.findall(s.formula) if word in places}
+    pack_words = {str(t).casefold() for s in pack_metrics for t in (s.name, s.metric_id, *s.aliases, *s.shared_aliases) if t}
+    ready = [g for g in generated if g.state == "ready" and g.name.casefold() not in pack_words]
+    owners = Counter(w for g in ready for w in {w.casefold() for w in (g.name, *g.aliases)})  # one figure counts a word once
+    specs = []
+    for g in ready:
+        spellings = {w.casefold(): w for w in reversed((g.name, *g.aliases))}  # "in invoice" and "in Invoice" are one word
+        words = [w for w in reversed(spellings.values()) if w.casefold() not in pack_words]
+        specs.append(mb.MetricSpec(g.metric_id, "", g.formula, None, tuple(w for w in words if owners[w.casefold()] == 1), "",
+                                   g.name, tuple(w for w in words if owners[w.casefold()] > 1), definition=g.definition,
+                                   rank=gm.RANK_COUNT if g.rank == gm.RANK_OWN and (g.table, g.column) in covered else g.rank,
+                                   built_by_app=True))
+    waiting = []
+    for g in generated:
+        if g.state != "waiting":
+            continue
+        path = _SEPARATOR.join((*((source_id,) if source_id else ()), *g.table.split("."), g.column))
+        waiting += [(w, g.name, (path,)) for w in dict.fromkeys((g.name, *g.aliases)) if w and w.casefold() not in pack_words]
+    return tuple(specs), waiting
 
 
 def _empty_model(config_service: ConfigService) -> mg.Model:
@@ -260,12 +492,13 @@ class GenerationModels:
     def __init__(self, *, config_service: ConfigService, pack: Mapping[str, Any], source_id: str, store: KnowledgeStore,
                  connector: ReadOnlySqlConnector, gate: pg.PolicyGate, audit: AuditStore | None, hidden_names: Sequence[str] = (),
                  members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = (),
-                 hidden_names_reader: Callable[[int], Collection[str]] | None = None) -> None:
-        """`hidden_names_reader(generation)`: the hidden names in force for an answer on that generation, read on EVERY answer
+                 hidden_names_reader: Callable[[int], Collection[str]] | None = None, confirm_groups: bool = False) -> None:
+        """`confirm_groups`: EVERY group or filter column waits for the administrator (else only personal and doubtful ones).
+        `hidden_names_reader(generation)`: the hidden names in force for an answer on that generation, read on EVERY answer
         (a name hidden after the start applies at once). Default: the hidden-names file of that generation. `hidden_names` are
         always added. A reader that fails gives the empty model (no number)."""
         self._service, self._pack, self._source_id, self._store = config_service, pack, source_id, store
-        self._hidden_reader = hidden_names_reader
+        self._hidden_reader, self._confirm_groups = hidden_names_reader, confirm_groups
         self._connector, self._gate, self._audit = connector, gate, audit
         self._hidden, self._members, self._confirmations = tuple(hidden_names), members, tuple(confirmations)
         self._pack_hash = km.sha256_hex(km.canonical_json(json.loads(json.dumps(pack, default=str))))
@@ -276,11 +509,36 @@ class GenerationModels:
         return self._catalogue(_empty_model(self._service), None, hidden=hidden)
 
     def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] | Mapping[str, str] = (),
-                   hidden: Sequence[str] | None = None, checked_at: str = "") -> ae.Catalogue:
-        return build_catalogue(config_service=self._service, pack=self._pack, model=model, source_id=self._source_id,
+                   hidden: Sequence[str] | None = None, checked_at: str = "", generated: Sequence[Any] = (),
+                   group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
+                   pack: Mapping[str, Any] | None = None, waiting_groups: Sequence[tuple[str, str]] = (),
+                   stored_values: Mapping[str, Any] | None = None, entries: Sequence[Any] = ()) -> ae.Catalogue:
+        return build_catalogue(config_service=self._service, pack=self._pack if pack is None else pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
                                members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
-                               proof_checked_at=checked_at)
+                               proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths,
+                               waiting_groups=waiting_groups, stored_values=stored_values, entries=entries,
+                               values_withheld=lambda: vs.waiting(self._store))
+
+    def _read_at(self, generation: int, reader: Any) -> str:
+        """When this source was last read for the generation (ISO); "" when the generation does not say."""
+        from autorag.engine import knowledge_build as kb  # late import, see __call__
+
+        try:
+            if not (self._store.gen_dir(generation) / kb.READ_TIMES_FILE).exists():
+                return ""
+            return str(json.loads(reader.read_file(kb.READ_TIMES_FILE).decode("utf-8")).get(self._source_id) or "")
+        except Exception:
+            return ""
+
+    def _values(self, generation: int, reader: Any) -> Mapping[str, Any] | None:
+        """This source's value store of the generation; none, or unreadable: every column is read live."""
+        try:
+            if not (self._store.gen_dir(generation) / vs.VALUES_FILE).exists():
+                return None
+            return vs.load(self._store, reader.read_file(vs.VALUES_FILE)).get(self._source_id)
+        except Exception:
+            return None
 
     def hidden_now(self, generation: int) -> tuple[str, ...] | None:
         """The hidden names in force for `generation` (sorted, with the start list); None when they can not be read."""
@@ -322,6 +580,8 @@ class GenerationModels:
         with self._store.reader_for(generation) as reader:
             items = reader.read_items()
             snapshot, structured = self._snapshot(generation, reader)
+            stored_values = self._values(generation, reader)
+            read_at = self._read_at(generation, reader)
         if snapshot is None:
             catalogue = self.empty(hidden)
         else:
@@ -333,12 +593,21 @@ class GenerationModels:
             else:
                 classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
             stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
+            fits = am.pack_fits(self._pack, snapshot, float(self._service.engine_setting("generated_measures", "pack_min_fit")))
+            pack = self._pack if fits else {}
             proof = kb.read_proof(self._store, generation)
-            build = am.build_answer_model(items, snapshot, classes, self._pack, (*self._confirmations, *stored),
-                                          config_service=self._service, hidden_names=hidden, proof=proof)
+            build = am.build_answer_model(items, snapshot, classes, pack, (*self._confirmations, *stored),
+                                          config_service=self._service, hidden_names=hidden, proof=proof,
+                                          confirm_groups=self._confirm_groups)
             measured = proof.measured_on if proof is not None and isinstance(proof.measured_on, Mapping) else {}
             catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted), hidden=hidden,
-                                        checked_at=str(measured.get("at", "") or ""))
+                                        checked_at=str(measured.get("at", "") or ""), generated=build.generated,
+                                        group_words=build.group_words, kept_paths=build.kept_paths,
+                                        waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values,
+                                        entries=build.entries)
+            catalogue = dataclasses.replace(catalogue, confirmable=frozenset(
+                frozenset((s.child, s.parent)) for s in build.link_states if s.state == am.L_WAITING and s.can_accept))
+        catalogue = dataclasses.replace(catalogue, read_at=read_at)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue
@@ -350,7 +619,8 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], sour
                  entrypoint: rc.AnswerEntrypoint, model: mg.Model | None = None, hidden_names: Sequence[str] = (),
                  members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = (),
                  today: Callable[[], _dt.date] = _dt.date.today,
-                 hidden_names_reader: Callable[[int], Collection[str]] | None = None) -> ae.AnswerEngine:
+                 hidden_names_reader: Callable[[int], Collection[str]] | None = None,
+                 confirm_groups: bool = False) -> ae.AnswerEngine:
     """`model` given (tests, tools): that model for every answer. Left out (the app): the model of each published generation."""
     # M1c: a connector that fails its read-only probe never answers
     status = connector.test_connection()
@@ -363,7 +633,8 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], sour
     else:
         per_generation = GenerationModels(config_service=config_service, pack=pack, source_id=source_id, store=store,
                                           connector=connector, gate=gate, audit=audit, hidden_names=hidden_names, members=members,
-                                          confirmations=confirmations, hidden_names_reader=hidden_names_reader)
+                                          confirmations=confirmations, hidden_names_reader=hidden_names_reader,
+                                          confirm_groups=confirm_groups)
         catalogue = per_generation.empty()
     live: Callable[[], Collection[str]] | None = None
     if per_generation is not None:

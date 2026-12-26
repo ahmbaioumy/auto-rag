@@ -350,8 +350,9 @@ def qualifiers_ok(text: str, *, period: tuple[str, str] | None, filters: Sequenc
     applied = {str(v).casefold() for _, v in filters}
     allowed = applied | {n.casefold() for n in names}
     fillers = set(language.load().filler_words)
+    lowered = text.lower()
     for value in map(str, known_values):
-        if value.casefold() in allowed:
+        if value.casefold() in allowed or not language.may_stand(value, text, lowered):
             continue
         for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", text, re.IGNORECASE):
             if match.group(0).islower() and match.group(0).casefold() in fillers:
@@ -400,6 +401,18 @@ def _unit_ok(text: str, start: int, end: int, unit: str) -> bool:
     return canonical not in lang.time_units or any(time_units.get(word) == canonical for word in folded)
 
 
+def _sentences(text: str, labels: Sequence[str]) -> list[str]:
+    """The sentences of a draft. A full stop inside a claim's own label ("St. Martin") does not end a sentence."""
+    inside = [span for label in labels for span in _spans(text, label)]
+    out, start = [], 0
+    for cut in _SENTENCE.finditer(text):
+        if any(first < cut.start() and cut.end() < last for first, last in inside):
+            continue
+        out.append(text[start:cut.start()])
+        start = cut.end()
+    return [*out, text[start:]]
+
+
 def _pieces(sentence: str, claims: Sequence[ClaimRecord]) -> list[tuple[str, ClaimRecord | None]]:
     """One assertion per label; with a single claim the whole sentence is its assertion. Text before the first label of
     several claims belongs to none."""
@@ -435,8 +448,11 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
     if len(claims) > 1 and len({label.casefold() for label in labels}) != len(labels):
         return False
     seen = False
-    for sentence in _SENTENCE.split(text):
+    for sentence in _sentences(text, labels):
         for piece, claim in _pieces(sentence, claims):
+            if claim is not None and (scope_shown or not claim.filters) and piece.strip() == render([claim], settings).strip():
+                seen = True  # exactly the line the code writes for this claim: a label or number that is also a data value
+                continue  # ("enrollment k 12", a count of 17 beside a code 17) states no filter and no period
             bare = piece
             for label in sorted(labels, key=len, reverse=True):
                 bare = re.sub(_label_pattern(label), " ", bare, flags=re.IGNORECASE)

@@ -100,6 +100,21 @@ def own_figure(database: Path, question: str) -> tuple[float, str] | None:
 
 # ---- the page --------------------------------------------------------------------------------------------------------------
 
+# the demo user may see every table but staff_pay (data.GRANTED): exactly these names are forbidden to them, in every text.
+# staff_hours is theirs ("total hours worked" is a permitted figure), so the word "staff" alone says nothing.
+FORBIDDEN_NAMES = ("staff_pay", "pay_id", "pay_date", "pay_amount")
+
+
+def forbidden_in(page, reply: dict, typed: str) -> str:
+    """A forbidden name in anything this reply shows, saved and reloaded page included (the typed words themselves apart)."""
+    texts = [reply.get(key) or "" for key in ("visible", "saved", "reloaded")] + [f"{v} {label}" for v, label in buttons(page)]
+    for text in texts:
+        for name in FORBIDDEN_NAMES:
+            if name in text.replace(typed, "").casefold():
+                return name
+    return ""
+
+
 def buttons(page) -> list[tuple[str, str]]:
     found = page.locator("#answer article").last.locator(".choices button")
     return [(found.nth(i).get_attribute("value"), found.nth(i).inner_text()) for i in range(found.count())]
@@ -221,12 +236,18 @@ def owner_cases(page, url: str, database: Path, out: Path) -> None:
             # The listed names are ranked by likeness to the TYPED letters, among the permitted names only, so two different words
             # may list them in another order. The list is compared apart (no forbidden name in it); everything else word by word.
             listed = _LIST.search(got["visible"])
-            check(not listed or "staff" not in listed[1], f"'{name}': the list holds no forbidden name | {listed and listed[1]}")
+            typed = f"What is {name} in March 2025?"
+            check(not forbidden_in(page, got, typed), f"'{name}': no forbidden name in any text | {listed and listed[1]}")
             seen.append((_LIST.sub("LIST", got["visible"]).replace(name, "NAME"),
                          [(v.replace(name, "NAME"), label) for v, label in buttons(page)], got["message_id"]))
             both_sizes(page, out, f"c-norights{index + 1}-{'hidden' if name == forbidden else 'invented'}")
             check(not has_figure(got), f"no right / invented '{name}': no figure")
         check(seen[0] == seen[1], f"'{forbidden}' reads like the invented '{invented}': {seen[0]} / {seen[1]}")
+
+    for typed in ("What is number of rows in staff_pay?", "What is earliest pay_date?", "What can you tell me?"):
+        got = put(page, url, typed)
+        got.update(demo.saved_views(page, url))
+        check(not forbidden_in(page, got, typed) and not has_figure(got), f"no right '{typed}': no name of it, no figure")
 
     got = put(page, url, "How is business going?")
     offered = [label for _, label in buttons(page)]
@@ -260,7 +281,7 @@ def run(out: Path, ai_on: bool = False, ai_model: bool = False) -> None:
     data.make_pack(work / "packs" / data.PACK_ID)
     asked = questions.build(database)
     settings = {"sources": {"sql_connections": [{"id": data.SOURCE_ID, "dialect": "sqlite", "server": "local",
-                                                 "database": str(database)}]},
+                                                 "database": str(database), "domain_pack": data.PACK_ID}]},
                 "knowledge": {"domain_packs_folder": str(work / "packs"), "active_domain_pack": data.PACK_ID}}
     options: list[str] = []
     if hasattr(app_main, "settings_path"):

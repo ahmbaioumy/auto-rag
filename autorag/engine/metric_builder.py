@@ -37,6 +37,9 @@ class MetricSpec:
     unit: str = ""
     name: str = ""  # the pack name shown beside the value
     shared_aliases: tuple[str, ...] = ()  # names other loaded metrics carry too (askback3): never routed, never answered
+    definition: str = ""  # run-measures G2: the definition in words shown at the number (generated figures)
+    rank: int = 0  # order in every list: the company's own figures first (0), generated counts after them, extremes last
+    built_by_app: bool = False  # run-measures: the Build made this figure itself (it never goes over an unconfirmed found link)
 
 
 @dataclass(frozen=True)
@@ -157,6 +160,8 @@ def _resources(plan: exp.Expression, model: mg.Model, source_id: str) -> tuple[s
         _SEPARATOR.join((*((source_id,) if source_id else ()), *aliases[c.table].split("."), c.name))
         for c in plan.find_all(exp.Column) if c.table in aliases
     }
+    if any(isinstance(n.this, exp.Star) for n in plan.find_all(exp.Count)):  # counted rows name no column: the tables themselves
+        found |= {_SEPARATOR.join((*((source_id,) if source_id else ()), *name.split("."))) for name in aliases.values()}
     return tuple(sorted(found))
 
 
@@ -238,7 +243,11 @@ def plan_resources(spec: MetricSpec, model: mg.Model, *, source_id: str = "",
         table = tables_by_name.get(table_name)
         if table is not None:
             resources.update(resource(table_name, column) for column in table.grain)
-            if table.time_column:
+            if table.date_via:
+                column, parent, key, date = table.date_via
+                resources.update((resource(table_name, column), resource(parent, key), resource(parent, date)))
+                used_tables.add(parent)
+            elif table.time_column:
                 resources.add(resource(table_name, table.time_column))
     for link_index in used_links:
         link = model.links[link_index]
@@ -319,6 +328,9 @@ def _expected_aggregations(tree: Any, measures: Mapping[str, mg.Measure]) -> set
         if _is_aggregate(node):
             columns = _measure_columns(node, measures)
             if columns:
+                named = [measures.get(n.get("n")) for n in node.get("a", ()) if isinstance(n, dict) and n.get("t") == "col"]
+                if not node.get("d") and any(m is not None and m.aggregate == mg.ROW_COUNT for m in named):
+                    return  # the rows are counted (COUNT of the star): no column is read, so none is expected
                 out.add((_COUNT if node.get("d") else str(node["n"]), columns))
             return
         if not _any(node, _is_aggregate):
@@ -369,7 +381,10 @@ def _expectations(spec: MetricSpec, model: mg.Model, request: mg.Request) -> dic
             predicates.append(_plain(mg.member_filter_predicate(exp.column(dimension.column), item)))
     return {
         "expected_aggregations": aggregations,
-        "measure_columns": sorted({m.column for m in measures.values()}),
+        # the columns whose aggregations must be exactly the expected ones: the company's measures and what this formula uses. A
+        # figure the Build made over a key column does not count, or the plan's own link checks over that key look like extras
+        "measure_columns": sorted({m.column for i, m in measures.items()
+                                   if not m.generated or i in _measure_columns_ids(check.ast, measures)}),
         "expected_predicates": sorted(set(predicates)),
         "expected_row_filters": sorted([table, _plain(predicate)] for table, predicate in request.row_filters),
         "formula_ok": bool(check.ok and check.ast is not None),
@@ -469,8 +484,8 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
 class Dependencies:
     """Everything one metric depends on (B2): the measure and dimension ids its checked formula and saved filter refer to, plus
     the question's filter and group-by dimensions (`names`), and every model table it may read (`tables`): the homes of those
-    names (a table's time column belongs to it) and every table on any connection path between them (links in both directions,
-    an ambiguous or unconfirmed way included)."""
+    names (a table's time column belongs to it) and every table on any connection path between them (accepted links in both
+    directions, an ambiguous way included). A link that waits for the admin adds no table: the homes of the names stay."""
     names: frozenset[str]
     tables: tuple[str, ...]
 
@@ -500,6 +515,8 @@ def dependencies(spec: MetricSpec, model: mg.Model, *, parameters: Mapping[str, 
         return Dependencies(frozenset(names), tuple(sorted(tables)))
     neighbours: dict[str, set[str]] = {}
     for link in model.links:
+        if not link.accepted:  # a link that waits for the admin is never joined over: nothing on its way is read
+            continue
         neighbours.setdefault(link.child_table, set()).add(link.parent_table)
         neighbours.setdefault(link.parent_table, set()).add(link.child_table)
     budget = int(step_limit if step_limit is not None else get_engine_setting("answer_model", "route_step_limit"))
@@ -570,7 +587,8 @@ def visible_rows(model: mg.Model, table: str, *, period: tuple[_dt.date, _dt.dat
     known = {t.name: t for t in model.tables}
     if table not in known:
         raise ValueError(table)  # unreachable: the table comes from a certified plan of this model
-    select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(mg._table_node(table))
+    source = mg.dated_source(known[table], table.split(".")[-1]) if known[table].date_via else mg._table_node(table)
+    select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(source)
     time_column = known[table].time_column
     if period is not None and time_column is not None:
         start, end = period

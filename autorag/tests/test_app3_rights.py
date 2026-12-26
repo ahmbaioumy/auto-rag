@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -122,6 +123,17 @@ class RightsInTheAnswerTests(unittest.TestCase):
         self.assertEqual(world.ask("What is AHT?").text, "Average handle time: 82.00 seconds")
         other = world.engine.answer("What is AHT?", "bob")
         self.assertEqual((other.text, other.message_id), ("", "MSG-SEM-31"))  # forbidden reads like not existing
+
+    def test_with_the_setting_on_a_missing_right_is_said_and_nothing_is_named(self) -> None:
+        world, _auth_store = self.world()
+        self.assertEqual(world.ask("What is AHT?").text, "Average handle time: 82.00 seconds")  # the question is answerable
+        real = world.engine._service.engine_setting  # noqa: SLF001
+        with mock.patch.object(world.engine._service, "engine_setting",  # noqa: SLF001
+                               lambda section, key: True if key == "missing_right_reason" else real(section, key)):
+            other = world.engine.answer("What is AHT?", "bob")
+            self.assertEqual((other.text, other.message_id), ("", "MSG-ACL-01"))
+            self.assertEqual(other.message, "You do not have permission to access the data required for this question.")
+            self.assertEqual(world.engine.answer("What is zorble?", "bob").message_id, "MSG-SEM-31")
 
     def test_a_revoke_during_the_answer_releases_nothing(self) -> None:
         """The revoke arrives after the k-th read, for every read the answer makes. An early one is told like a figure that does

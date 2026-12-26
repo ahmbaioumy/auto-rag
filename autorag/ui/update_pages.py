@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from html import unescape
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -11,11 +12,17 @@ from starlette.concurrency import run_in_threadpool
 
 from autorag.ui.admin_pages import AdminContext, done, guard
 from autorag.engine.app_update import classify_update_action, classify_update_failure
+from autorag.engine.refresh_scheduler import SCHEDULE_DAILY, SCHEDULE_EVERY_HOURS, WEEKDAYS, Schedule
 from autorag.ui.server import _error_response, _escape, _text, _ui_setting
 
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:
     return _escape(_text(ctx.config, key, **values))
+
+
+def _plain_time(ctx: AdminContext, raw: str) -> str:
+    """`_date_time` before escaping, to be put into a text."""
+    return unescape(_date_time(ctx, raw))
 
 
 def _date_time(ctx: AdminContext, raw: str) -> str:
@@ -71,16 +78,56 @@ def _line(ctx: AdminContext, label: str, value: str) -> str:
     return "<p><strong>{}</strong> {}</p>".format(_t(ctx, label), value)
 
 
-def _details(ctx: AdminContext, run: Any) -> str:
+def _row_counts(ctx: AdminContext, run: Any, admin: str) -> str:
+    """Rows of each table now and before, only of tables this person may see. The counts say nothing about changed values:
+    values are read at each question."""
+    lines = []
+    for table, before, now in getattr(run, "table_rows", ()):
+        if ctx.knowledge is None or not ctx.knowledge.may_see_any(admin, ["", "/".join((run.source_id, *table.split(".", 1)))]):
+            continue
+        if now is None:
+            key = "UI-ADMIN-UPDATE-ROWS-NOT-COUNTED"
+        elif before is None:
+            key = "UI-ADMIN-UPDATE-ROWS-NEW"
+        else:
+            key = "UI-ADMIN-UPDATE-ROWS-SAME" if before == now else "UI-ADMIN-UPDATE-ROWS-CHANGED"
+        lines.append("<li>{}</li>".format(_t(ctx, key, table=table, now=now, before=before)))
+    if not lines:
+        return ""
+    return "<p><strong>{}</strong></p><ul>{}</ul>".format(
+        _t(ctx, "UI-ADMIN-UPDATE-ROWS", at=_plain_time(ctx, run.ended_at)), "".join(lines))
+
+
+def changes_notice(ctx: AdminContext, request: Request, changes: tuple[Any, ...]) -> str:
+    """What changed in the data under confirmed choices, and the one button that leads to what can be done."""
+    if not changes:
+        return ""
+    lines = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-UPDATE-LOST-" + item.why.upper(), place=item.place))
+                    for item in changes)
+    return ('<div class="error-card"><p>{}</p><ul>{}</ul><form method="post" action="/admin/update/changes">'
+            '<input type="hidden" name="csrf_token" value="{}"><button>{}</button></form></div>').format(
+        _t(ctx, "UI-ADMIN-UPDATE-LOST"), lines, _escape(request.cookies.get("csrf", "")),
+        _t(ctx, "UI-ADMIN-UPDATE-LOST-BUTTON"))
+
+
+def structure_button(ctx: AdminContext, failed: Any) -> str:
+    """The one button after a changed structure stopped an update: to where the tables are chosen."""
+    if failed.failure_kind != "structure_changed":
+        return ""
+    return '<p><a class="button" href="/admin/sources">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-STRUCTURE-BUTTON"))
+
+
+def _details(ctx: AdminContext, run: Any, admin: str = "") -> str:
     changed = "UI-ADMIN-UPDATE-NOTHING-CHANGED" if run.result == "ok" else "UI-ADMIN-UPDATE-NOT-READ"
     lines = (_line(ctx, "UI-ADMIN-UPDATE-LENGTH", _duration(ctx, run.started_at, run.ended_at))
              + _line(ctx, "UI-ADMIN-UPDATE-SOURCE", _source(ctx, run.source_id))
              + _line(ctx, "UI-ADMIN-UPDATE-TABLES-READ", _names(ctx, run.tables_read, "UI-ADMIN-UPDATE-NOT-READ"))
+             + _row_counts(ctx, run, admin)
              + _line(ctx, "UI-ADMIN-UPDATE-TABLES-CHANGED", _names(ctx, run.tables_changed, changed)))
     return "<details><summary>{}</summary>{}</details>".format(_t(ctx, "UI-ADMIN-UPDATE-DETAILS"), lines)
 
 
-def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
+def _rows(ctx: AdminContext, runs: tuple[Any, ...], admin: str = "") -> str:
     if not runs:
         return "<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-NO-RUNS"))
     rows = []
@@ -89,29 +136,69 @@ def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
     for run in runs:
         trigger_key = trigger_keys.get(run.trigger, "UI-ADMIN-UPDATE-TRIGGER-OTHER")
         rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
-            _result(ctx, run), _date_time(ctx, run.started_at), _t(ctx, trigger_key), _details(ctx, run)))
+            _result(ctx, run), _date_time(ctx, run.started_at), _t(ctx, trigger_key), _details(ctx, run, admin)))
     headers = ("UI-ADMIN-UPDATE-RESULT", "UI-ADMIN-UPDATE-START", "UI-ADMIN-UPDATE-TRIGGER", "UI-ADMIN-UPDATE-DETAILS")
     head = "".join("<th>{}</th>".format(_t(ctx, key)) for key in headers)
     return '<div class="table-scroll" tabindex="0"><table class="run-table"><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
         head, "".join(rows))
 
 
-async def update_body(ctx: AdminContext, request: Request) -> str:
+def _about(ctx: AdminContext, key: str) -> str:
+    """Default, recommended value and allowed range of one `refresh.*` setting, in one line."""
+    metadata = _ui_setting(ctx.config, "refresh", key)
+    return "<p>{} {} {}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-SETTING-DEFAULT", value=metadata["default"]),
+                                    _t(ctx, "UI-ADMIN-UPDATE-SETTING-RECOMMENDED", value=metadata["recommended"]),
+                                    _t(ctx, "UI-ADMIN-UPDATE-SETTING-RANGE", value=metadata["range"]))
+
+
+def _input(ctx: AdminContext, key: str, label: str, value: Any, attributes: str) -> str:
+    field = key.replace("_", "-")
+    return '<label for="{0}">{1}</label><input id="{0}" name="{2}" value="{3}" {4} required>{5}'.format(
+        field, _t(ctx, label), key, _escape(value), attributes, _about(ctx, key))
+
+
+def _schedule_form(ctx: AdminContext, request: Request, schedule: Schedule) -> str:
+    time_attributes = _text(ctx.config, "UI-ADMIN-UPDATE-TIME-ATTRIBUTE")
+    kinds = "".join('<option value="{}"{}>{}</option>'.format(value, " selected" if schedule.kind == value else "", _t(ctx, label))
+                    for value, label in ((SCHEDULE_DAILY, "UI-ADMIN-UPDATE-KIND-DAILY"),
+                                         (SCHEDULE_EVERY_HOURS, "UI-ADMIN-UPDATE-KIND-HOURS")))
+    days = "".join('<p><input id="day-{0}" type="checkbox" name="day_{0}"{1}><label for="day-{0}">{2}</label></p>'.format(
+        day, " checked" if day in (schedule.weekdays or WEEKDAYS) else "", _t(ctx, "UI-ADMIN-UPDATE-DAY-" + day.upper()))
+        for day in WEEKDAYS)
+    return ('<form method="post" action="/admin/update/schedule">'
+            '<input type="hidden" name="csrf_token" value="{}"><p>{}</p>'
+            '<label for="schedule-kind">{}</label><select id="schedule-kind" name="schedule_kind">{}</select>{}'
+            '{}{}{}{}'
+            '<fieldset><legend>{}</legend><input type="hidden" name="days_listed" value="1">{}{}</fieldset>'
+            '<div class="button-row"><button>{}</button><button name="reset" value="true">{}</button></div></form>').format(
+        _escape(request.cookies.get("csrf", "")), _t(ctx, "UI-ADMIN-UPDATE-TIME-HELP"),
+        _t(ctx, "UI-ADMIN-UPDATE-KIND"), kinds, _about(ctx, "schedule_kind"),
+        _input(ctx, "daily_time", "UI-ADMIN-UPDATE-TIME", schedule.daily_time, time_attributes),
+        _input(ctx, "every_hours", "UI-ADMIN-UPDATE-EVERY", schedule.every_hours, 'type="number" min="1" max="24"'),
+        _input(ctx, "window_from", "UI-ADMIN-UPDATE-FROM", schedule.window_from, time_attributes),
+        _input(ctx, "window_to", "UI-ADMIN-UPDATE-TO", schedule.window_to, time_attributes),
+        _t(ctx, "UI-ADMIN-UPDATE-DAYS"), days, _about(ctx, "weekdays"), _t(ctx, "UI-SAVE"), _t(ctx, "UI-RESET-DEFAULT"))
+
+
+def _schedule_values(data: dict[str, str]) -> dict[str, Any] | None:
+    """The `refresh.*` values the form sent; None: they can not be read, or no day is chosen. The settings check the rest."""
+    values: dict[str, Any] = {key: data[key] for key in ("schedule_kind", "daily_time", "window_from", "window_to") if key in data}
+    if "every_hours" in data:
+        if not data["every_hours"].isdecimal():
+            return None
+        values["every_hours"] = int(data["every_hours"])
+    if "days_listed" in data:
+        values["weekdays"] = [day for day in WEEKDAYS if data.get("day_" + day)]
+        if not values["weekdays"]:
+            return None
+    return values
+
+
+async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> str:
     if ctx.update is None or ctx.update.source is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)
-    metadata = _ui_setting(ctx.config, "refresh", "daily_time")
-    time_form = '<form method="post" action="/admin/update/schedule">{}<label for="daily-time">{}</label>' \
-                '<input id="daily-time" name="daily_time" value="{}" {} required>' \
-                '<p>{}</p><p>{}</p><p>{}</p><div class="button-row"><button>{}</button>' \
-                '<button name="reset" value="true">{}</button></div></form>'.format(
-                    '<input type="hidden" name="csrf_token" value="{}">'.format(_escape(request.cookies.get("csrf", ""))),
-                    _t(ctx, "UI-ADMIN-UPDATE-TIME"), _escape(snapshot["daily_time"]),
-                    _text(ctx.config, "UI-ADMIN-UPDATE-TIME-ATTRIBUTE"),
-                    _t(ctx, "UI-ADMIN-UPDATE-TIME-HELP"),
-                    _t(ctx, "UI-ADMIN-UPDATE-SETTING-DEFAULT", value=metadata["default"]),
-                    _t(ctx, "UI-ADMIN-UPDATE-SETTING-RANGE", value=metadata["range"]),
-                    _t(ctx, "UI-SAVE"), _t(ctx, "UI-RESET-DEFAULT"))
+    time_form = _schedule_form(ctx, request, snapshot["schedule"])
     action = '<form method="post" action="/admin/update/run"><input type="hidden" name="csrf_token" value="{}">' \
              '<button>{}</button></form>'.format(_escape(request.cookies.get("csrf", "")), _t(ctx, "UI-ADMIN-UPDATE-RUN"))
     active = snapshot["active_data"]
@@ -133,19 +220,19 @@ async def update_body(ctx: AdminContext, request: Request) -> str:
         next_step = _text(ctx.config, action_id, error_id=failed.message_id or "MSG-REF-04")
         failure = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
                              reason=reason,
-                             next_step=next_step))
+                             next_step=next_step)) + structure_button(ctx, failed)
     running = ""
     if snapshot.get("running_since"):
         running = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-RUNNING", at=_date_time(ctx, snapshot["running_since"])))
     poll = ctx.config.engine_setting("update", "poll_wait_seconds")
     attrs = _text(ctx.config, "UI-ADMIN-UPDATE-POLL-ATTRIBUTE", seconds=poll)
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
-        attrs, running, failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"]), active_text)
+        attrs, running, changes_notice(ctx, request, snapshot.get("changes") or ()) + failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"], admin), active_text)
     waiting = snapshot.get("new_columns") or 0
     new_columns = '<p class="notice"><a href="/admin/data">{}</a></p>'.format(
         _t(ctx, "UI-ADMIN-UPDATE-NEW-COLUMNS", count=waiting)) if waiting else ""
     panel = panel.replace('</section>', new_columns + '</section>') if new_columns else panel
-    return ('<script src="/static/htmx.min.js" defer></script><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p><p>{}</p>{}'
+    return ('<script src="/static/refresh.js" defer></script><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p><p>{}</p>{}'
             '<h2>{}</h2>{}{}').format(_t(ctx, "UI-ADMIN-BACK"),
         _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-HELP"),
         _t(ctx, "UI-ADMIN-UPDATE-NEXT", at=_date_time(ctx, snapshot["next_run"])), time_form,
@@ -158,8 +245,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
-        _principal, token, _data = checked
-        result = ctx.page(await update_body(ctx, request), 200)
+        principal, token, _data = checked
+        result = ctx.page(await update_body(ctx, request, principal), 200)
         ctx.keep_session(result, token)
         return result
 
@@ -168,8 +255,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
-        _principal, token, _data = checked
-        result = Response(await update_body(ctx, request), media_type="text/html")
+        principal, token, _data = checked
+        result = Response(await update_body(ctx, request, principal), media_type="text/html")
         ctx.keep_session(result, token)
         return result
 
@@ -182,16 +269,28 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if ctx.update is None:
             saved = False
         elif data.get("reset") == "true":
-            saved = await run_in_threadpool(ctx.update.reset_daily_time)
+            saved = await run_in_threadpool(ctx.update.reset_schedule)
         else:
-            saved = await run_in_threadpool(ctx.update.set_daily_time, data.get("daily_time", ""))
+            values = _schedule_values(data)
+            saved = bool(values) and await run_in_threadpool(ctx.update.set_schedule, values)
         if not saved:
             body = "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-INPUT"))
             result = ctx.page(body, 400)
             ctx.keep_session(result, token)
             return result
-        ctx.auth.audit_admin_action(admin, "refresh_schedule", "refresh.daily_time")
+        ctx.auth.audit_admin_action(admin, "refresh_schedule", "refresh.schedule")
         return done(ctx, token, "/admin/update")
+
+    @app.post("/admin/update/changes")
+    async def update_changes(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data = checked
+        if ctx.update is not None:
+            await run_in_threadpool(ctx.update.changes_seen)
+            ctx.auth.audit_admin_action(admin, "refresh_changes_seen", "configured_source")
+        return done(ctx, token, "/admin/data")
 
     @app.post("/admin/update/run")
     async def update_now(request: Request) -> Response:

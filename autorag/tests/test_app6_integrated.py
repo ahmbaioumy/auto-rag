@@ -312,13 +312,13 @@ class IntegratedApp(unittest.TestCase):
         self.assertIn(self.app.total("sale", "amount"), _numbers(allowed), allowed)
         other = _last_answer(_ask(self, self.client, _REFUND_Q))
         self.assertNotIn(self.app.total("refund", "refund_amount"), _numbers(other), other)
-        self.assertIn("MSG-SEM-31", other)  # T7: forbidden reads like a figure that does not exist; the refusal shows its id
+        self.assertIn("PLAN-SAY-NOT-FOUND", other)  # T7: forbidden reads like a figure that does not exist; the refusal shows its id
         self.assertIn('class="message-id"', other)
 
     def test_text_question_gets_a_clear_message_not_an_error(self) -> None:
         _sign_in(self, self.client, "ann")
         answer = _last_answer(_ask(self, self.client, _TEXT_Q))
-        self.assertTrue(any(mid in answer for mid in ("MSG-KNW-01", "MSG-SEM-")), answer)
+        self.assertTrue(any(mid in answer for mid in ("MSG-KNW-01", "MSG-SEM-", "PLAN-SAY-NOT-FOUND")), answer)
         shown = re.sub(r'<input type="hidden"[^>]*>', "", answer)  # the random form tokens can hold any digits
         self.assertNotIn(str(self.app.total("sale", "amount")), shown)
 
@@ -490,7 +490,7 @@ class PlanningRefusals(unittest.TestCase):
 
     def test_a_measure_reading_a_table_without_rights_gets_the_general_denial(self) -> None:
         out = self.answers.ask("cid", "c", _CROSS_Q)  # cid has the sale table only; the saved filter reads the refund table
-        self.assertIn(out.message_id, (pg.MSG_DENIED, "MSG-SEM-31"), out)  # B2/T7: the coordinator may refuse first (all tables)
+        self.assertIn(out.message_id, (pg.MSG_DENIED, "MSG-SEM-31", "PLAN-SAY-NOT-FOUND"), out)  # B2/T7: the coordinator may refuse first (all tables)
         shown = " ".join((out.text, out.message, out.scope, *(str(v) for v in out.refused_words))).lower()
         for name in ("refund", "refund_zone", "refund_amount", "total refund"):
             self.assertNotIn(name, shown)

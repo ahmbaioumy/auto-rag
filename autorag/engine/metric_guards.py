@@ -37,6 +37,7 @@ MSG_SEMI_ADDITIVE = "MSG-GRD-02"
 MSG_ROW_RATIO = "MSG-GRD-03"
 MSG_FAN_OUT = "MSG-GRD-04"
 MSG_LINK_UNCONFIRMED = "MSG-GRD-05"
+MSG_NO_LINK = "MSG-SEM-107"  # no way at all between the two tables: nothing an admin could confirm
 MSG_UNKNOWN_NAME = "MSG-GRD-06"
 MSG_CANNOT_PLAN = "MSG-GRD-07"
 MSG_BAD_PERIOD = "MSG-GRD-08"
@@ -58,6 +59,16 @@ REASON_ROW_RATIO = "row_ratio_average"
 REASON_ROW_RATIO_TOTAL = "row_ratio_aggregate"
 REASON_FAN_OUT = "fan_out"
 REASON_LINK = "link_not_confirmed"
+REASON_NO_LINK = "no_link"
+MEASURED_KEY_DUPLICATE_PREFIX = "__measured_key_duplicate_"
+WITHOUT_PARTNER_PREFIX = "__rows_without_partner_"
+UNMATCHED_PREFIX = "__unmatched_rows_"
+CHECK_DUPLICATE, CHECK_UNMATCHED = "duplicate_key", "unmatched_rows"
+EMPTY_PREFIX = "__empty_link_rows_"
+CHECK_EMPTY = "empty_link_value"
+REASON_WITHOUT_VALUE, REASON_LINK_FOUND = "rows_without_value", "link_found"
+REASON_USUAL_WAY = "usual_way"
+REASON_WITHOUT_PARTNER = "rows_without_partner"
 REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
 REASON_PERIOD = "bad_period"
@@ -83,7 +94,7 @@ _BIGINT = "BIGINT"
 # declared source column types (lower case, size suffix removed); any other declared type fails closed
 _INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "bit"})
 _NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
-_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
+_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "timestamp", "datetimeoffset", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
 _SUMMING = frozenset({"SUM", "AVG"})
 _COMPLETE, _SAMPLE, _UNKNOWN = "complete", "sample", "unknown"
 MSG_INCOMPLETE = "MSG-SEM-03"
@@ -121,6 +132,26 @@ class Table:
     label: str = ""
     completeness: str = _COMPLETE  # "complete" or "sample" (SEMANTIC_CONTRACT fact declaration, R7)
     entity_columns: tuple[str, ...] | None = None  # explicit proof of the stable entity grain for stock-level measures
+    # rows without a date of their own: (own link column, parent table, parent key, parent date column); time_column is then ROW_DATE
+    date_via: tuple[str, str, str, str] | None = None
+
+
+ROW_DATE = "gm_row_date"  # the column that carries the parent row's date (Table.date_via)
+
+
+def dated_source(table: Table, alias: str) -> exp.Expression:
+    """The rows of `table`, each with the date of the one row it belongs to. LEFT JOIN: a row without a parent has no date."""
+    column, parent, key, date = table.date_via  # type: ignore[misc]
+    rows = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier("gm_c")),
+                      exp.alias_(exp.column(date, table="gm_p"), ROW_DATE))
+    rows = rows.from_(_table_node(table.name).as_("gm_c")).join(
+        _table_node(parent).as_("gm_p"), on=exp.EQ(this=exp.column(column, table="gm_c"), expression=exp.column(key, table="gm_p")),
+        join_type="left")
+    return rows.subquery(alias)
+
+
+ROW_COUNT = "row_count"  # the rows of the table: COUNT(*), never the count of one column (a value left empty later)
+FOLDED = "folded"  # a text counted for its different values: letter case and outer spaces do not make a second one
 
 
 @dataclass(frozen=True)
@@ -131,6 +162,7 @@ class Measure:
     additivity: str  # always given (G-3): no measure is ever summed by default; unknown = "non_additive"
     aggregate: str | None = None  # "distinct_count" for a field whose base aggregate is a distinct count
     column_type: str | None = None  # declared source type; drives safe integer widening
+    generated: bool = False  # made by the Build itself (generated_measures): its own rules decide what may be summed or averaged
 
 
 @dataclass(frozen=True)
@@ -149,6 +181,16 @@ class Link:
     parent_table: str
     parent_column: str
     accepted: bool  # always given (G-3): a link is never confirmed by default
+    parent_key_origin: str | None = None
+    rel_id: str | None = None
+    orphans: bool = False  # a few child rows have no parent row (tolerated): kept, shown apart, never filtered over
+    # the admin accepted the link knowing rows have no partner: shown apart in a breakdown, a filter answered with their number
+    noted: bool = field(default=False, compare=False)
+    coverage: bool = field(default=False, compare=False)  # count the rows without a partner again with every query over this link
+    private: bool = field(default=False, compare=False)  # over a hidden column: no name and no count is ever shown
+    evidenced: bool = field(default=False, compare=False)  # a name, a view or a declaration of the database points here
+    chance: bool = field(default=False, compare=False)  # open, and dense running numbers explain the overlap by chance
+    found: bool = field(default=False, compare=False)  # live by the link search alone: the answer names it
 
 
 @dataclass(frozen=True)
@@ -158,6 +200,7 @@ class Model:
     dimensions: tuple[Dimension, ...]
     links: tuple[Link, ...]
     time_units: tuple[str, ...] = ()  # finest first
+    usual_ways: tuple[tuple[str, str, str], ...] = ()  # (from table, to table, way_key) the admin chose
 
 
 @dataclass(frozen=True)
@@ -212,6 +255,15 @@ class Request:
 
 
 @dataclass(frozen=True)
+class Check:
+    """A column of the final result that must be there and be read before a number is released."""
+    column: str
+    kind: str  # CHECK_DUPLICATE, CHECK_UNMATCHED or CHECK_EMPTY
+    link: Link
+    refuse: bool = True  # CHECK_UNMATCHED only: rows without a partner refuse; else they are noted with their number
+
+
+@dataclass(frozen=True)
 class Decision:
     allowed: bool
     message_id: str | None = None
@@ -222,6 +274,7 @@ class Decision:
     notes: tuple[str, ...] = ()
     side_ids: tuple[str, ...] = ()
     details: tuple[tuple[str, str], ...] = ()  # message fields or admin record: names and types, never values
+    checks: tuple[Check, ...] = ()
 
     def sql(self, dialect: str) -> str:
         if self.plan is None:
@@ -229,6 +282,93 @@ class Decision:
         if str(dialect).lower() in _TSQL_NAMES:
             return _for_tsql(self.plan).sql(dialect=dialect)
         return self.plan.sql(dialect=dialect)
+
+
+def _link_text(link: Link) -> str:
+    """A link as written into refusal details (they reach the audit): a hidden column is never named."""
+    if link.private:
+        return f"{link.child_table} -> {link.parent_table}"
+    return f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+
+
+def way_key(path: Sequence[Link]) -> str:
+    """One stretch of links as a digest: it is stored with the admin's choice, and a hidden column name is never written there."""
+    text = "|".join(f"{k.child_table}.{k.child_column}>{k.parent_table}.{k.parent_column}" for k in path)
+    return km.sha256_hex(text)
+
+
+def _stretch(path: Sequence[Link], source: str, target: str) -> str:
+    """The key of the part of `path` from table `source` to table `target`; "" when the path does not pass both in this order."""
+    starts = next((i for i, link in enumerate(path) if link.child_table == source), None)
+    if starts is None:
+        return ""
+    ends = next((i for i, link in enumerate(path) if i >= starts and link.parent_table == target), None)
+    return "" if ends is None else way_key(path[starts:ends + 1])
+
+
+def usual_way_questions(model: "Model") -> tuple[tuple[str, str, tuple[tuple[Link, ...], ...]], ...]:
+    """(from table, to table, the certain ways) wherever two ways share no table in between: the places where the admin can say
+    which one is meant. Every longer way through such a place follows the same choice."""
+    world = _World(model)
+    out = []
+    tables = sorted({link.child_table for link in model.links if link.accepted})
+    goals = sorted({link.parent_table for link in model.links if link.accepted})
+    for start in tables:
+        for goal in goals:
+            if start == goal:
+                continue
+            paths, _complete = world._up_paths(start, goal, every=True)  # noqa: SLF001
+            between = [{link.parent_table for link in path[:-1]} for path in paths]
+            if any(not between[i] & between[j] for i in range(len(paths)) for j in range(i + 1, len(paths))):
+                out.append((start, goal, tuple(tuple(path) for path in paths)))
+    return tuple(out)
+
+
+def recommended_ways(model: "Model") -> tuple[tuple[str, str], ...]:
+    """(subject, way key) wherever one way of declared or confirmed links is strictly the shortest: "accept all recommended"
+    stores it as the usual way, so that no guess and no longer way competes with it. A link found by values is never part of it."""
+    world = _World(model)
+    links = [link for link in model.links if link.accepted]
+    chosen = {(source, target) for source, target, _ in model.usual_ways}
+    out = []
+    for start in sorted({link.child_table for link in links}):
+        for goal in sorted({link.parent_table for link in links}):
+            if start == goal or (start, goal) in chosen:
+                continue
+            paths, complete = world._up_paths(start, goal, every=True)  # noqa: SLF001
+            certain = sorted((path for path in paths if not any(link.found for link in path)), key=len)
+            if not complete or not certain or (len(certain) > 1 and len(certain[0]) == len(certain[1])):
+                continue
+            out.append((f"{start}>{goal}", way_key(certain[0])))
+    return tuple(out)
+
+
+def _without_partner_note(link: Link) -> str:
+    return _link_note(REASON_WITHOUT_PARTNER, link)
+
+
+def _link_note(reason: str, link: Link) -> str:
+    return f"{reason}:{link.child_table}.{link.child_column}->{link.parent_table}"
+
+
+def check_result(decision: Decision, rows: Sequence[Any]) -> tuple[Check | None, tuple[str, ...]]:
+    """(the check that forbids releasing these rows, the notes to show). A check column that is missing or empty forbids it too."""
+    notes = list(decision.notes)
+    for check in decision.checks:
+        values = [row[check.column] if check.column in row.keys() else None for row in rows]
+        if any(value is None for value in values):
+            return check, tuple(notes)
+        found = max((int(value) for value in values), default=0)
+        if not found:
+            continue
+        if check.kind == CHECK_EMPTY:  # not a fault: rows that name no parent at all, said as a number of their own
+            notes.append(f"{_link_note(REASON_WITHOUT_VALUE, check.link)}:{found}")
+            continue
+        if check.kind == CHECK_DUPLICATE or check.refuse or check.link.private:
+            return check, tuple(notes)
+        plain = _without_partner_note(check.link)
+        notes = [note for note in notes if note != plain] + [f"{plain}:{found}"]
+    return None, tuple(notes)
 
 
 class _Refusal(Exception):
@@ -379,6 +519,10 @@ class _World:
         self.up: dict[str, list[Link]] = {}
         self.down: dict[str, list[Link]] = {}
         self.step_limit = int(get_engine_setting("answer_model", "route_step_limit"))
+        self.joined: dict[Link, None] = {}  # every link any part of the plan joins over
+        # the admin's usual way where two certain ways exist: (from table, to table, key of that stretch); unknown keys count for nothing
+        self.usual = tuple(model.usual_ways)
+        self.usual_taken: list[tuple[str, str, list[Link]]] = []
         for link in dict.fromkeys(model.links):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
@@ -394,6 +538,9 @@ class _World:
         """The FROM / JOIN item of a physical table (a fresh node each call), aliased when `alias_of` differs from its name."""
         node = _table_node(table)
         alias = self.alias_of(table)
+        dated = self.tables.get(table)
+        if dated is not None and dated.date_via:
+            return dated_source(dated, alias)  # type: ignore[return-value]
         return node if alias == table else node.as_(alias)
 
     def column_home(self, name: str) -> tuple[str, str]:
@@ -417,7 +564,7 @@ class _World:
                     pending.append((nxt, [*path, link]))
         return None
 
-    def _up_paths(self, start: str, goal: str) -> tuple[list[list[Link]], bool]:
+    def _up_paths(self, start: str, goal: str, *, every: bool = False) -> tuple[list[list[Link]], bool]:
         """Accepted up-paths from `start` to `goal` (no table twice), stopping at the second: (paths, searched to the end). The search
         takes at most `answer_model.route_step_limit` steps; a search cut short proves nothing."""
         found: list[list[Link]] = []
@@ -425,7 +572,7 @@ class _World:
 
         def walk(here: str, path: list[Link], seen: frozenset[str]) -> None:
             for link in self.up.get(here, ()):
-                if len(found) > 1 or budget[0] <= 0:
+                if (len(found) > 1 and not every) or budget[0] <= 0:
                     return
                 if not link.accepted or link.parent_table in seen:
                     continue
@@ -436,6 +583,37 @@ class _World:
                     walk(link.parent_table, [*path, link], seen | {link.parent_table})
 
         walk(start, [], frozenset({start}))
+        return found, budget[0] > 0 or (len(found) > 1 and not every)
+
+    def _by_usual_way(self, paths: list[list[Link]]) -> list[list[Link]]:
+        """The one path that follows every usual way the admin chose; anything else leaves all paths (the question stays open)."""
+        kept = paths
+        for source, target, key in self.usual:
+            kept = [path for path in kept if (_stretch(path, source, target) or key) == key]
+        return kept if len(kept) == 1 else paths
+
+    def _unconfirmed_up_paths(self, start: str, goal: str, *, chance_ignored: bool) -> tuple[list[list[Link]], bool]:
+        """Find bounded upward alternatives containing at least one link the admin has not confirmed. `chance_ignored`: every step
+        of the live way has name, view or declared evidence, so an open step that chance explains is not an alternative."""
+        found: list[list[Link]] = []
+        budget = [self.step_limit]
+
+        def walk(here: str, path: list[Link], seen: frozenset[str], unconfirmed: bool) -> None:
+            for link in self.up.get(here, ()):
+                if len(found) > 1 or budget[0] <= 0:
+                    return
+                if link.parent_table in seen or (chance_ignored and link.chance and not link.accepted):
+                    continue
+                budget[0] -= 1
+                candidate = [*path, link]
+                has_unconfirmed = unconfirmed or not link.accepted
+                if link.parent_table == goal:
+                    if has_unconfirmed:
+                        found.append(candidate)
+                else:
+                    walk(link.parent_table, candidate, seen | {link.parent_table}, has_unconfirmed)
+
+        walk(start, [], frozenset({start}), False)
         return found, budget[0] > 0 or len(found) > 1
 
     def route(self, start: str, goal: str) -> tuple[str, list[Link]]:
@@ -444,11 +622,40 @@ class _World:
         none. For "ambiguous" the list holds the first link of each way found."""
         if start == goal:
             return "same", []
-        paths, complete = self._up_paths(start, goal)
+        # no upward way at all, confirmed or not: nothing to search, so a search limit can not turn this into a waiting link
+        if self._walk(start, goal, self.up, accepted_only=False, forward=True) is None:
+            downward = self._walk(start, goal, self.down, accepted_only=False, forward=False)
+            return ("down" if downward is not None else "none"), []
+        paths, complete = self._up_paths(start, goal, every=bool(self.usual))
+        if self.usual and complete and len(paths) > 1:
+            paths = self._by_usual_way(paths)
+            if len(paths) == 1:
+                self.usual_taken.append((start, goal, paths[0]))
+        if len(paths) == 1 and complete and (start, goal, way_key(paths[0])) in self.usual:
+            return "up", paths[0]  # this very way is the chosen one: a way nobody confirmed is no rival to it
+        # the confirmed way of this request: upward, or (no upward one) the downward way the fan-out refusal names
+        down = None if paths else self._walk(start, goal, self.down, accepted_only=True, forward=False)
+        live = paths or ([down] if down else [])
+        unconfirmed, unconfirmed_complete = self._unconfirmed_up_paths(
+            start, goal, chance_ignored=bool(live) and all(link.evidenced for path in live for link in path)
+        )
+        if down and not unconfirmed and unconfirmed_complete:
+            return "down", []
+        if len(paths) > 1:
+            return "ambiguous", list(dict.fromkeys([*(path[0] for path in paths), *(path[0] for path in unconfirmed)]))
+        if paths and unconfirmed:
+            first_links = [paths[0][0], *(path[0] for path in unconfirmed)]
+            return "unconfirmed", list(dict.fromkeys(first_links))
+        if paths and not unconfirmed_complete:
+            return "unconfirmed", [paths[0][0]]
         if len(paths) == 1 and complete:
             return "up", paths[0]
         if paths:
             return "ambiguous", [path[0] for path in paths]
+        if unconfirmed:
+            return "unconfirmed", list(dict.fromkeys(path[0] for path in unconfirmed))
+        if not unconfirmed_complete:
+            return "unconfirmed", []
         if self._walk(start, goal, self.up, accepted_only=False, forward=True) is not None:
             return "unconfirmed", []
         if self._walk(start, goal, self.down, accepted_only=False, forward=False) is not None:
@@ -567,26 +774,63 @@ class _Scope:
 
     def ref(self, name: str, *, purpose: str = "filter") -> exp.Expression:
         table, column = self.world.column_home(name)
+        if table == self.table and any(m.id == name and m.aggregate == ROW_COUNT for m in self.world.model.measures):
+            return exp.Star()
+        if any(m.id == name and m.aggregate == FOLDED for m in self.world.model.measures):
+            return exp.Lower(this=exp.Trim(this=exp.column(column, table=self.world.alias_of(table))))
         if self.aliased is not None and name in self.aliased:
             return exp.column(self.aliased[name], table=self.world.alias_of(self.table))
         if table == self.table:
             return exp.column(column, table=self.world.alias_of(table))
         how, path = self.world.route(self.table, table)
         if how == "up":
+            if purpose != "group" and any(link.orphans for link in path):
+                raise self._without_partner(name, table, path)
             for link in path:
                 self.joins.setdefault(link.parent_table, link)
             return exp.column(column, table=self.world.alias_of(table))
         if how == "ambiguous":  # admin record: table and column names only, never a value
-            ways = "; ".join(f"{k.child_table}.{k.child_column} -> {k.parent_table}.{k.parent_column}" for k in path)
+            ways = "; ".join(_link_text(k) for k in path)
             text = get_message(MSG_PATH_AMBIGUOUS, metric=self.metric, other=name, table_a=self.table, table_b=table)
             raise _Refusal(Decision(False, MSG_PATH_AMBIGUOUS, text, REASON_AMBIGUOUS,
                                     details=(("table_a", self.table), ("table_b", table), ("first_links", ways))))
+        if how == "unconfirmed":
+            candidates = "; ".join(_link_text(link) for link in path)
+            text = get_message(MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+            raise _Refusal(Decision(
+                False, MSG_LINK_UNCONFIRMED, text, REASON_LINK,
+                details=(("table_a", self.table), ("table_b", table),
+                         ("candidate_links", candidates), ("missing_link", candidates)),
+            ))
         label = self.world.tables[self.table].label or ", ".join(self.world.tables[self.table].grain)
         if how == "down":
             if purpose == "group":
                 raise _refuse(REASON_FINER, MSG_FINER_GRAIN, metric=self.metric, source_grain=label, requested_grain=name)
             raise _refuse(REASON_FAN_OUT, MSG_FAN_OUT, metric=self.metric, source_grain=label, other=table)
+        if how == "none":
+            raise _refuse(REASON_NO_LINK, MSG_NO_LINK, metric=self.metric, other=name, table_a=self.table, table_b=table)
         raise _refuse(REASON_LINK, MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+
+    def _without_partner(self, name: str, table: str, path: list[Link]) -> "_Refusal":
+        """A filter or calculation over a link with tolerated orphan rows cannot keep those rows: refused."""
+        missing = "; ".join(_link_text(k) for k in path if k.orphans)
+        text = get_message(MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+        return _Refusal(Decision(False, MSG_LINK_UNCONFIRMED, text, REASON_WITHOUT_PARTNER,
+                                 details=(("table_a", self.table), ("table_b", table), ("links", missing))))
+
+    def without_partner(self, select: exp.Select) -> tuple[exp.Select, list[exp.Expression]]:
+        """For a breakdown: one marker per joined link with orphans (the group of the rows without a partner) and their count."""
+        markers: list[exp.Expression] = []
+        for index, link in enumerate(link for link in self.joins.values() if link.orphans or link.noted):
+            child = exp.column(link.child_column, table=self.world.alias_of(link.child_table))
+            parent = exp.column(link.parent_column, table=self.world.alias_of(link.parent_table))
+            marker = exp.If(
+                this=exp.and_(exp.Not(this=exp.Is(this=child, expression=exp.Null())), exp.Is(this=parent, expression=exp.Null())),
+                true=exp.Literal.number(1), false=exp.Literal.number(0),
+            )
+            markers.append(marker)
+            select = select.select(exp.Sum(this=marker.copy()).as_(f"{WITHOUT_PARTNER_PREFIX}{index}"))
+        return select, markers
 
     def attach(self, select: exp.Select) -> exp.Select:
         world = self.world
@@ -596,6 +840,7 @@ class _Scope:
                 expression=exp.column(link.child_column, table=world.alias_of(link.child_table)),
             )
             select = select.join(world.source(parent), on=on, join_type="left")
+        world.joined.update(dict.fromkeys(self.joins.values()))
         return select
 
 
@@ -808,6 +1053,7 @@ def _finish(decision: Decision, hidden_names: Collection[str], *, message_done: 
     return dataclasses.replace(
         decision, message=decision.message if message_done else hide(decision.message),
         notes=tuple(hide(n) for n in decision.notes), side_ids=tuple(hide(i) for i in decision.side_ids),
+        details=tuple((key, hide(value)) for key, value in decision.details),
     )
 
 
@@ -868,16 +1114,96 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     blocks, terms = _blocks(world, request, lifted)
     completeness = _check_completeness(world, request, blocks, check.ast)
     where_ast = check.where_ast
+    open_links = _group_orphan_links(world, request, blocks)
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
     _check_row_filter_reach(world, request, blocks, plan_blocks)
     notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
+    notes += tuple(_without_partner_note(k) for k in open_links if not k.private)
     group_output_names = tuple(world.names.indexed(_GROUP_PREFIX, 1)
                                if name.casefold() == VALUE_COLUMN.casefold() else name for name in request.group_by)
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted, group_output_names)
-        return Decision(True, plan=_quote_reserved(select), columns=(*group_output_names, VALUE_COLUMN), notes=notes)
-    combined = _quote_reserved(_combine(request, lifted, blocks, plan_blocks, world.names, group_output_names))
-    return Decision(True, plan=combined, columns=(*group_output_names, VALUE_COLUMN), notes=notes)
+    else:
+        select = _combine(request, lifted, blocks, plan_blocks, world.names, group_output_names)
+    select, checks = _result_checks(world, request, blocks, check.ast, select)
+    notes += tuple(_link_note(REASON_LINK_FOUND, k) for k in world.joined if k.found and not k.private)
+    notes += tuple(dict.fromkeys(f"{REASON_USUAL_WAY}:{start}->{', '.join(link.parent_table for link in path)}"
+                                 for start, _goal, path in world.usual_taken if all(link in world.joined for link in path)))
+    return Decision(True, plan=_quote_reserved(select), columns=(*group_output_names, VALUE_COLUMN), notes=notes, checks=checks)
+
+
+def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: Any,
+                   select: exp.Select) -> tuple[exp.Select, tuple[Check, ...]]:
+    """What the data must still show NOW, as independent scalar columns of the final result, so no step of the plan can lose
+    them: a measured key is still unique, and how many child rows of a joined link have no parent row."""
+    # Rows without a partner fall out of the calculation itself when: several facts are put side by side, a first / last row
+    # is picked per entity, or the formula reads a column over the link (a share of a total).
+    whole = len(blocks) > 1 or any(block.semi is not None for block in blocks)
+    for name in _names(ast):
+        if name in world.dimensions:
+            table = world.column_home(name)[0]
+            whole = whole or any(block.table != table for block in blocks)
+    checks: list[Check] = []
+    for index, link in enumerate(world.joined):
+        suffix = link.rel_id if link.rel_id is not None else str(index)
+        if link.parent_key_origin == "measured":
+            twice = (
+                exp.select(exp.Literal.number(1)).from_(world.source(link.parent_table))
+                .group_by(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
+                .having(exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1)))
+            )
+            guard = exp.If(this=exp.Exists(this=twice), true=exp.Literal.number(1), false=exp.Literal.number(0))
+            checks.append(Check(MEASURED_KEY_DUPLICATE_PREFIX + suffix, CHECK_DUPLICATE, link))
+            select = select.select(exp.alias_(guard, checks[-1].column))
+        if link.coverage:
+            checks.append(Check(f"{UNMATCHED_PREFIX}{index}", CHECK_UNMATCHED, link, refuse=whole))
+            select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link)), checks[-1].column))
+            if not link.private:
+                checks.append(Check(f"{EMPTY_PREFIX}{index}", CHECK_EMPTY, link, refuse=False))
+                select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link, empty=True)), checks[-1].column))
+    return select, tuple(checks)
+
+
+def _unmatched(world: _World, request: Request, link: Link, *, empty: bool = False) -> exp.Select:
+    """How many rows of the child table hold a value that has no parent row (`empty`: hold no value at all), within the asked
+    period and the row rule."""
+    child = world.alias_of(link.child_table)
+    value = exp.column(link.child_column, table=child)
+    parents = (
+        exp.select(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
+        .from_(world.source(link.parent_table))
+        .where(exp.Not(this=exp.Is(this=exp.column(link.parent_column, table=world.alias_of(link.parent_table)), expression=exp.Null())))
+    )
+    conditions = [exp.Is(this=value.copy(), expression=exp.Null()) if empty
+                  else exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
+    table = world.tables[link.child_table]
+    if request.period is not None and table.time_column is not None:
+        column = exp.column(table.time_column, table=child)
+        conditions.append(exp.GTE(this=column, expression=_day(request.period[0])))
+        conditions.append(exp.LT(this=column.copy(), expression=_day(request.period[1])))
+    for name, predicate in request.row_filters:
+        if name == link.child_table:
+            own = predicate.copy()
+            for found in own.find_all(exp.Column):
+                found.set("table", exp.to_identifier(child))
+            conditions.append(exp.Paren(this=own))
+    if not empty:
+        conditions.insert(0, exp.Not(this=exp.Is(this=value, expression=exp.Null())))
+    return exp.select(exp.Count(this=exp.Star())).from_(world.source(link.child_table)).where(*conditions)
+
+
+def _group_orphan_links(world: _World, request: Request, blocks: list[_Block]) -> list[Link]:
+    """The links with orphan rows that a breakdown goes over. Only one plain block can show those rows as an own group."""
+    found: dict[Link, None] = {}
+    for block in blocks:
+        for name in request.group_by:
+            table = world.column_home(name)[0]
+            how, path = world.route(block.table, table) if table != block.table else ("same", [])
+            open_links = [link for link in path if how == "up" and (link.orphans or link.noted)]
+            if open_links and (len(blocks) > 1 or block.semi is not None):
+                raise _Scope(world, block.table, request.metric)._without_partner(name, table, path)
+            found.update(dict.fromkeys(open_links))
+    return list(found)
 
 
 def _blocks(world: _World, request: Request, lifted: Any) -> tuple[list[_Block], dict[int, _Term]]:
@@ -992,7 +1318,10 @@ class _Built:
             select = scope.attach(select)
             if conditions:
                 select = select.where(*conditions)
-            return select.group_by(*[ref.copy() for ref in group_refs]) if group_refs else select
+            if not group_refs:
+                return select
+            select, markers = scope.without_partner(select)
+            return select.group_by(*[ref.copy() for ref in group_refs], *markers)
         return self._semi(scope, conditions, projections, needed, group_names)
 
     def _semi(

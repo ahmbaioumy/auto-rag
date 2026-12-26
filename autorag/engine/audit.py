@@ -297,7 +297,8 @@ def _release_cell(value: Any, cls: str, known: _Known | None, on: bool, config: 
     if isinstance(value, (bytes, bytearray, memoryview)):
         return token
     if isinstance(value, str):
-        return mask_released(value, known.values if known is not None else (), config=config, config_service=svc) if on else _known_only(value, known)
+        # `on` was read once for the whole batch: the setting is not read again for every cell (no `config`)
+        return mask_released(value, known.values if known is not None else ()) if on else _known_only(value, known)
     if isinstance(value, Number) and not isinstance(value, bool):
         # Typed plain numbers skip pattern checks; an explicitly registered known value still hides.
         return _known_only(value, known)

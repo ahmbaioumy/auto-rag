@@ -137,6 +137,11 @@ def confirm_data(admin, url: str, options: list[str]) -> None:
             note("the administrator confirmed the data review with the button on the admin page")
         else:
             note("the admin page Confirm data had nothing to confirm")
+        recommended = admin.locator("form[action='/admin/data/recommended'] button[type=submit]")
+        if recommended.count():
+            with admin.expect_navigation():
+                recommended.click()
+            note("the administrator pressed Use the recommended choices")
         return
     done = subprocess.run([sys.executable, "-m", "autorag.app_main", *options, "--confirm-review"], cwd=REPO, capture_output=True,
                           text=True, timeout=300, env=dict(os.environ, PYTHONPATH=str(REPO)))
@@ -229,7 +234,7 @@ def run(out: Path, rows: list[dict]) -> None:
         from autorag.engine.config import ConfigService
 
         settings = {"sources": {"sql_connections": [{"id": data.SOURCE_ID, "dialect": "sqlite", "server": "local",
-                                                     "database": str(database)}]},
+                                                     "database": str(database), "domain_pack": data.PACK_ID}]},
                     "knowledge": {"domain_packs_folder": str(work / "packs"), "active_domain_pack": data.PACK_ID}}
         options: list[str] = []
         if hasattr(app_main, "settings_path"):

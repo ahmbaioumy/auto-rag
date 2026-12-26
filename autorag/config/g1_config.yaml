@@ -21,6 +21,9 @@ paths:
     description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
+  # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
+  question_plan_prompt:
+    default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
   loop_system_prompt:
     default: "autorag/config/prompts/loop_system.md"
@@ -276,6 +279,11 @@ update:
     recommended: 4
     range: [1, 10]
     topic: daily_update
+  question_tries_during_update:
+    default: 3
+    recommended: 3
+    range: [1, 10]
+    topic: daily_update
   retry_base_wait_minutes:
     default: 5
     recommended: 5
@@ -406,6 +414,7 @@ sql_guard:
     - dateadd
     - datediff
     - datepart
+    - datalength
     - datetime
     - day
     - extract
@@ -505,6 +514,10 @@ discovery_catalog:
   non_comparable_types:
     tsql: [xml, text, ntext, image, geography, geometry, hierarchyid, sql_variant]
     sqlite: []
+  # Binary storage types only; SQL Server timestamp is rowversion, while SQLite timestamp is a date/time type.
+  binary_types:
+    tsql: [binary, varbinary, image, rowversion, timestamp]
+    sqlite: [blob, tinyblob, mediumblob, longblob, bytea]
   audit_rule_id: CORE-DISC-01
   mask_known_value_min_length: 4
   mask_config_key: privacy.mask_customer_data
@@ -588,6 +601,58 @@ join_evidence:
   id_length: 10
   # Pairs of one child table answered by one statement (one table scan per statement).
   pairs_per_statement: 20
+  max_seconds_per_pair:
+    label: Time limit for checking one possible table link (seconds)
+    help: A link whose check takes longer is reported as not checked. The SQL query timeout and the total discovery time still apply.
+    default: 30
+  max_orphan_share:
+    label: Rows without a partner allowed in an automatic link (share, 0 = none)
+    help: 0.001 allows one row in a thousand. Such rows stay in totals and are an own group in breakdowns; filtering over the link is refused.
+    default: 0
+  max_question_groups:
+    label: Question groups shown first
+    help: Every group remains in question_groups; this sets the visible review queue size.
+    default: 10
+  min_parent_rows_for_measured_key:
+    label: Minimum parent rows for measured keys
+    help: A measured unique parent key needs this many whole-table rows before it can support an automatic link.
+    default: 20
+  dense_key_min_share:
+    label: Numbers count as a running number from this share of used values
+    help: If a key uses more than this share of the numbers between its smallest and largest value, another column with numbers in the same range can fit it by chance. Such an unnamed, unconfirmed second way no longer blocks a way that has a name, view or declared proof.
+    default: 0.9
+    recommended: 0.9
+    range: "0 to 1 (1 = never)"
+    topic: Knowledge layer
+  ask_unnamed_min_share:
+    label: Ask about columns with unrelated names from this share of values found
+    help: Two columns whose names say nothing are still asked about (never used by themselves) when at least this share of the values is found in the key and chance cannot explain it.
+    default: 0.8
+    recommended: 0.8
+    range: "0 to 1 (1 = only when every value is found)"
+    topic: Knowledge layer
+  use_found_connections:
+    label: Use found connections
+    help: automatically = a connection found by the app is used at once and named in the answer. after_confirmation = it is used only after you confirm it. Connections declared in the database are always used.
+    default: automatically
+    recommended: automatically
+    range: "automatically or after_confirmation"
+    topic: Knowledge layer
+  further_questions_first:
+    label: Further possible connections shown first
+    help: Columns listed at first under "Show more" (connections that are not used and were not asked); all others stay in the list.
+    default: 10
+    recommended: 10
+    range: "1 or more"
+    topic: Knowledge layer
+  # Order of offered connections only (never decides use, blocking or a number): weight of each signal, 0 = off.
+  further_rank_weights:
+    label: Weights for the order of offered connections
+    help: Signals used to sort the questions, most likely first. They change only the order, never what is used.
+    default: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}
+    recommended: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}
+    range: "0 or more per signal"
+    topic: Knowledge layer
   # Exact integer arithmetic for the chance-overlap p-value up to this population size; log-space series above it.
   exact_p_max_population: 5000
   # SEMANTIC_CONTRACT.md:176 fixed mathematical bounds of the estimator (not operational settings):
@@ -596,7 +661,7 @@ join_evidence:
   text_domain_exponent: 9
   # Key types only (R6): number and text keys. Float, real, decimal, numeric and money columns are measures and match no family.
   type_families:
-    integer: [int, integer, bigint, smallint, tinyint]
+    integer: [int, integer, bigint, smallint, tinyint, mediumint, int2, int4, int8]
     text: [char, nchar, varchar, nvarchar, text, ntext]
 
 answer:
@@ -634,12 +699,144 @@ answer:
   ask_back_typo_min_letters: 4
   # Plain name: "Letters a one-word name's mistyped word needs to be answered at once". Default 5, recommended 5, range 4-12.
   ask_back_typo_min_letters_single_word: 5
-  # Plain name: "Words that are never left out of a question". They change what is calculated or meant: a suggestion without them
-  # is never offered, and they are never corrected. Editable list.
-  ask_back_never_drop_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean", "median",
-    "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast", "predict", "trend",
-    "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more", "less", "over", "under",
-    "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+  # Topic: answers. Plain name: "Words never read as a typing mistake". Default and recommended: this list. Range: any words.
+  # A word of this list is never changed into a similar name without asking. Editable list.
+  ask_back_never_correct_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean",
+    "median", "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast",
+    "predict", "trend", "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more",
+    "less", "over", "under", "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+  # Topic: answers. Plain name: "Words that narrow a question". Default and recommended: this list. Range: any words.
+  # Such a word counts only when it stands in the name of a figure or in a stored value: a reading by meaning never explains
+  # it away, and a typing mistake is never guessed from it or into it. Editable list.
+  condition_words: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
+    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "only", "my", "mine", "our", "other",
+    "than", "over", "under", "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this",
+    "next", "previous", "active", "inactive", "new", "old"]
+  # Topic: answers. Plain name: "Words that open a question". Default and recommended: this list. Range: any words. Used with
+  # the joining words below to see two questions in one. Editable list.
+  second_question_openings: ["how", "what", "which", "who", "when", "where", "why", "show", "give", "list", "tell", "count"]
+  # Topic: answers. Plain name: "Words that join a second question". Default and recommended: and, also, then, plus.
+  second_question_joiners: ["and", "also", "then", "plus"]
+  # Topic: answers. Plain name: "Say when a right is missing". Default false, recommended false, range true or false. True: a
+  # person without the right to the data a question needs is told so, without any name; this lets that person tell a hidden
+  # figure name from an invented word. False: the same reply as for a figure that does not exist.
+  missing_right_reason: false
+  # Topic: answers. Plain name: "Words for the data as a whole". Default and recommended: database, data, system. Range: nouns
+  # that mean the whole connected database. After one of the openings below (with or without the connection name) they change
+  # no number. Editable list.
+  whole_store_words: ["database", "data", "system"]
+  # Topic: answers. Plain name: "Openings before the words for the data as a whole". Default and recommended: in the, of the,
+  # from the. Range: short openings. Editable list.
+  whole_store_openings: ["in the", "of the", "from the"]
+  # Topic: answers. Plain name: "Words that stand for a part of a calculation". A word of a question counts as used only when
+  # the plan has that part. Editable lists.
+  question_plan_words:
+    operations:
+      rows: ["how many", "number of", "count"]
+      different: ["different", "distinct", "unique"]
+      sum: ["total", "sum", "how much", "overall"]
+      average: ["average", "mean", "avg"]
+      smallest: ["smallest", "lowest", "minimum", "cheapest", "earliest"]
+      largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
+      last: ["latest", "newest", "current", "last"]
+      share: ["share", "percentage", "percent", "proportion"]
+    split: ["each", "per", "by", "broken down"]
+    rank: ["most", "top", "least", "best", "worst"]
+    # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
+    rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
+    # words that name a thing's summed figure ("order value", "invoice total")
+    figure_words: ["value", "total", "totals", "amount"]
+    # words beside "name" in a column that names a row ("CompanyName")
+    label_words: ["company", "full"]
+    # a column ending in one of these also splits "by country" (an order's "ShipCountry")
+    place_words: ["country", "city", "region"]
+    # columns taken off a figure: offered only when the question says the word
+    deduction_words: ["discount"]
+    # a table with such a column is about persons: its "title" names nobody
+    person_words: ["birth", "hire", "courtesy", "reports"]
+    # most group columns tried for one "by ..."
+    splits_tried: 5
+    time: ["year", "years", "month", "months", "monthly", "yearly"]
+    numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    # words that carry no part of a calculation
+    harmless: ["single", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
+      "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
+    # words a column of one role is understood by; shown to the person in the sentence
+    roles:
+      amount: ["sales", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
+      quantity: ["units", "sold"]
+      price_or_rate: ["price", "cost", "expensive", "cheapest", "rate"]
+    # words that ask for a detail about a person: never shown, and the refusal says so
+    personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary",
+      "pin"]
+  # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
+  question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
+    "MSG-SEM-94", "MSG-SEM-66"]
+  # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
+  question_plan_nothing_after: ["MSG-SEM-31"]
+  # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year
+  # before today's, "this month" as today's month. previous_year and previous_month count only in a first question.
+  relative_periods:
+    this_year: ["this year"]
+    last_year: ["last year"]
+    this_month: ["this month"]
+    last_month: ["last month"]
+    previous_year: ["the previous year", "the year before"]
+    previous_month: ["the previous month", "the month before"]
+  # Topic: answers. Plain name: "Words that leave something out". A reading cannot express it and says so. Editable list.
+  leave_out_words: ["without", "except", "excluding", "apart from", "other than", "but not"]
+  # Topic: answers. Plain name: "Replies that mean a period holds no data". The newest period with data is then named.
+  # Range: message ids.
+  question_plan_no_data: ["MSG-SEM-15", "MSG-SEM-26", "MSG-SEM-29"]
+  # Topic: answers. Plain name: "Follow-up questions in a chat". The next sentence after a confirmed reading changes it
+  # ("and in 2012?"). A sentence that is a question of its own takes over nothing. All lists are editable.
+  followup:
+    # Plain name: "Minutes a confirmed reading can be continued". Default 30, recommended 30, range 1-240.
+    max_age_minutes: 30
+    # words that point back to the last question
+    markers: ["and", "only", "just", "now", "also", "then", "but", "instead"]
+    # openings that ask for the same figure about something else
+    switch: ["what about", "how about", "the same for", "same for"]
+    # openings of a question of its own
+    openers: ["how", "what", "which", "who", "when", "where", "why", "list", "count", "number of", "show", "give", "tell",
+      "is", "are", "was", "were", "do", "does", "did", "can"]
+    # words with no effect besides the usual filler words
+    harmless: ["same", "one", "ones"]
+    top_words: ["top", "biggest", "largest", "highest", "most", "best"]
+    # asked with a number they would keep the smallest groups, which a plan can not: refused
+    bottom_words: ["bottom", "smallest", "lowest", "least", "worst", "fewest"]
+    earlier_year: ["the year before", "year before", "the previous year", "previous year", "the year earlier"]
+    later_year: ["the year after", "year after", "next year", "the following year", "following year"]
+    earlier_month: ["the month before", "month before", "the previous month", "previous month"]
+    later_month: ["the month after", "month after", "next month", "the following month", "following month"]
+    all_dates: ["all dates", "all time", "all years"]
+  # Topic: answers. Plain name: "Refusals that are replaced by saying why the figure cannot be split". Range: message ids.
+  question_plan_no_split_after: ["MSG-SEM-10"]
+  # Topic: answers. Plain name: "Refusals that are replaced by the reason the best reading cannot be calculated". Range: message ids.
+  question_plan_reason_after: ["MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-09"]
+  # Topic: answers. Plain name: "Reasons of the calculation that are shown as they are". Range: message ids.
+  question_plan_core_reasons: ["MSG-GRD-05", "CAT-REFUSE-OPERATION", "CAT-REFUSE-GROUP", "CAT-REFUSE-NO-DATE"]
+  # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
+  # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
+  question_plan_ai: "plan"
+  # Topic: answers. Plain name: "Thinking while reading a question into a plan". Default automatic (without thinking first;
+  # with thinking after "None of these" or when the checks reject the plan). Range: automatic | always | off.
+  question_plan_thinking: "automatic"
+  # Topic: answers. Plain name: "Longest wait for the model's reading (seconds)". Default 180, recommended 180, range 5-600. The first
+  # question after a start is slow: the model reads the list once.
+  question_plan_ai_seconds: 180
+  # Topic: answers. Plain name: "Longest reading form of the model (tokens)". Default 400, recommended 400, range 100-2000.
+  question_plan_ai_tokens: 400
+  # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 256, recommended 256, range 64-4096.
+  question_plan_think_tokens: 256
+  # Topic: answers. Plain name: "Longest wait for a reading with thinking (seconds)". Default 60, recommended 60, range 5-600.
+  question_plan_think_seconds: 60
+  # Topic: answers. Plain names: first and last year, most filters, splits and unknown words, longest filter value, largest
+  # "top" number of the model's form. Range: year 1900-2100; counts 1-20; value_length 10-200; top_most 1-1000.
+  question_plan_limits: {year_first: 1995, year_last: 2040, most_filters: 3, most_splits: 2, most_unknown: 6, value_length: 60,
+    top_most: 100}
+  # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
+  question_plan_choices: 3
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
@@ -661,11 +858,14 @@ answer:
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
-  route_step_limit: 200
+  route_step_limit: 20000
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
   # Declared column types (lower case, size removed) that count as a date column.
-  time_types: [date, datetime, datetime2, smalldatetime]
+  # run-measures G8: timestamp (SQLite, PostgreSQL) and datetimeoffset (SQL Server; the date as written in the value) too.
+  time_types: [date, datetime, datetime2, smalldatetime, timestamp, datetimeoffset]
+  # Type names that are a row version on SQL Server (never a date, number or measure there; SQLite's timestamp stays a date).
+  row_version_types: [timestamp, rowversion]
   # Declared column types that may become a dimension (text only: a number or date member would be read as a filter value).
   dimension_types: [char, nchar, varchar, nvarchar, text]
   # Ranked column proposals per unbound pack field in the admin queue.
@@ -691,6 +891,8 @@ discovery_report:
   default_base_env: LOCALAPPDATA
   default_subfolder: [AutoRAG, discovery]
   default_audit_file: [AutoRAG, discovery_audit.sqlite]
+  # Texts the app adds itself (the kit's text file is not changed).
+  app_strings_file: autorag/ui/strings.proposal.yaml
   keyring_service: autorag-sql
   sections: [summary, tables, relationships, questions, blind_spots, glossary]
   label_order: [verified-proof, inferred, corroboration_needed, ambiguous, rejected]
@@ -1070,3 +1272,209 @@ app_main:
     recommended: 10
     range: [0, 60]
     topic: source_admin
+
+# run-measures (CARD 2): the Build makes measures itself from the discovered model. Topic: Measures.
+# Names and ranges: autorag/ui/settings.proposal.yaml. Word lists match whole words of a column name (snake and camel split).
+generated_measures:
+  enabled:
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: measures
+  rate_words:
+    default: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    recommended: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    range: "words"
+    topic: measures
+  stock_words:
+    default: [balance, stock, level, inventory, onhand, headcount]
+    recommended: [balance, stock, level, inventory, onhand, headcount]
+    range: "words"
+    topic: measures
+  amount_words:
+    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds, freight]
+    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds, freight]
+    range: "words"
+    topic: measures
+  no_measure_words:
+    default: [id, key, code, "no", nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    recommended: [id, key, code, "no", nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    range: "words"
+    topic: measures
+  doubtful_words:
+    default: [unit, per, each, standard, list, limit, target, plan, planned, budget, forecast, min, minimum, max, maximum, cumulative, running, ytd, mtd, qtd, quota, cap, threshold]
+    recommended: [unit, per, each, standard, list, limit, target, plan, planned, budget, forecast, min, minimum, max, maximum, cumulative, running, ytd, mtd, qtd, quota, cap, threshold]
+    range: "words"
+    topic: measures
+  average_words:
+    default: [avg, average, mean]
+    recommended: [avg, average, mean]
+    range: "words"
+    topic: measures
+  money_words:
+    default: [amount, cost, revenue, sales, value, price, total, fee, tax, discount, payment, charge, balance, income]
+    recommended: [amount, cost, revenue, sales, value, price, total, fee, tax, discount, payment, charge, balance, income]
+    range: "words"
+    topic: measures
+  currency_words:
+    default: [currency, curr, ccy, cur]
+    recommended: [currency, curr, ccy, cur]
+    range: "words"
+    topic: measures
+  personal_words:
+    default: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
+    recommended: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
+    range: "words"
+    topic: measures
+  identity_words:
+    default: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    recommended: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    range: words
+    topic: measures
+  person_tables:
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
+    range: words
+    topic: measures
+  person_columns:
+    default: [name, notes, note, photo, photopath, extension, nickname]
+    recommended: [name, notes, note, photo, photopath, extension, nickname]
+    range: words
+    topic: measures
+  key_words:
+    default: [id, key]
+    recommended: [id, key]
+    range: words
+    topic: measures
+  thing_words:
+    default: [company, product, city, country, album, category]
+    recommended: [company, product, city, country, album, category]
+    range: words
+    topic: measures
+  person_name_words:
+    default: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    range: words
+    topic: measures
+  name_words:
+    default: [name, title]
+    recommended: [name, title]
+    range: words
+    topic: measures
+  unit_words:
+    default: [unit, uom]
+    recommended: [unit, uom]
+    range: words
+    topic: measures
+  score_words:
+    default: [score, rating, rank, grade]
+    recommended: [score, rating, rank, grade]
+    range: words
+    topic: measures
+  quantity_words:
+    default: [qty, quantity, units]
+    recommended: [qty, quantity, units]
+    range: words
+    topic: measures
+  price_words:
+    default: [price]
+    recommended: [price]
+    range: words
+    topic: measures
+  discount_words:
+    default: [discount]
+    recommended: [discount]
+    range: words
+    topic: measures
+  bookkeeping_date_words:
+    default: [update, updated, modified, created, create, inserted, changed]
+    recommended: [update, updated, modified, created, create, inserted, changed]
+    range: words
+    topic: measures
+  yesno_types:
+    default: [bit, bool, boolean]
+    recommended: [bit, bool, boolean]
+    range: words
+    topic: measures
+  integer_types_without_fraction:
+    default: [int, integer, bigint, smallint, tinyint]
+    recommended: [int, integer, bigint, smallint, tinyint]
+    range: words
+    topic: measures
+  address_value_pattern:
+    default: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    recommended: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    range: text
+    topic: measures
+  address_value_share:
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: measures
+  max_time_parts:
+    default: 120
+    recommended: 120
+    range: [1, 1200]
+    topic: measures
+  table_prefixes:
+    default: [dim, fact, tbl, t, vw, v, stg]
+    recommended: [dim, fact, tbl, t, vw, v, stg]
+    range: "words"
+    topic: measures
+  plural_endings:
+    default: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    range: "words"
+    topic: measures
+  address_words:
+    default: [city, country, postal, postcode, zip, address, street]
+    recommended: [city, country, postal, postcode, zip, address, street]
+    range: "words"
+    topic: measures
+  region_words:
+    default: [state]
+    recommended: [state]
+    range: "words"
+    topic: measures
+  status_words:
+    default: [status, state, stage]
+    recommended: [status, state, stage]
+    range: "words"
+    topic: measures
+  confirm_groups:
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: measures
+  search_from:
+    default: 30
+    recommended: 30
+    range: [1, 100000]
+    topic: measures
+  pack_min_fit:
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: measures
+  audit_rule_id:
+    default: CORE-MEA-01
+    recommended: CORE-MEA-01
+    range: "rule id"
+    topic: measures
+
+value_store:
+  # run-speed. The values of the text columns are read once at Build and at each update; a question searches that copy.
+  # Topic: answers. Plain name: "Most different values of one column kept for word search". Default 50000, recommended 50000,
+  # range 100-1000000. A column with more is not kept; its words are looked up in the source when asked.
+  max_values_per_column: 50000
+  # Topic: answers. Plain name: "Most values kept for word search, all columns together". Default 500000, recommended 500000,
+  # range 1000-5000000. Columns past this are looked up in the source when asked.
+  max_values_total: 500000
+  # Topic: answers. Plain name: "Longest name looked up in the source, in words". Default 6, recommended 6, range 1-12.
+  lookup_max_words: 6
+  # Topic: answers. Plain name: "Most word groups of one question looked up in the source". Default 40, recommended 40,
+  # range 1-200. Longer groups are looked up first.
+  lookup_max_phrases: 40
+  # Topic: answers. Plain name: "Most columns searched in the source for a new word". Default 100, recommended 100,
+  # range 0-500. 0 = only the kept copy is searched.
+  lookup_max_columns: 100

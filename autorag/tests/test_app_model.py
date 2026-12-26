@@ -220,6 +220,18 @@ class AppModelTests(unittest.TestCase):
         self.assertEqual(service.vault.get(service.api_key_slot), typed)
         self.assertNotIn(typed, repr(service.snapshot()))
 
+    def test_the_company_server_lock_holds_for_a_hand_made_choice(self):
+        """Sol r9s point 4 (PM ruling): off as delivered, and a choice sent without the page's field is still refused."""
+        self.assertIs(ConfigService().load().get("model.company_api_enabled"), False)
+        guard, asked = mock.Mock(), []
+        service = AppModelService(config_service=_Config({"model.company_api_enabled": False}), egress_guard=guard,
+                                  audit_store=None, vault=_Vault(), data_dir=Path("/app"), server_factory=_Server,
+                                  adapter_factory=_Adapter, company_candidate_factory=lambda **kw: asked.append(kw))
+        self.addCleanup(service.stop)
+        self.assertFalse(service.test_choice(source="company", endpoint="https://10.0.0.5:443",
+                                             api_key=secrets.token_urlsafe()))
+        self.assertEqual((asked, guard.resolve_host_ipv4.call_count, service.vault.values), ([], 0, {}))
+
     def test_restart_limit_and_zero_context_are_rejected(self):
         service = AppModelService(config_service=_Config({"model.context_tokens": 0}),
                                   egress_guard=mock.Mock(), audit_store=None, vault=_Vault(),

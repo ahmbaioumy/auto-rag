@@ -86,6 +86,9 @@ def classes(store: KnowledgeStore, generation: int, source_id: str, snapshot: di
     return out
 
 
+DOUBTFUL_KEY = "doubtful"  # review entry: proposed bindings the one button never accepts
+
+
 def build_review(source_id: str, columns: Mapping[str, str], records: Sequence[am.AdminRecord]) -> dict[str, Any]:
     bindings = {r.subject: r.choices[0] for r in records if r.kind == am.Q_BINDING and r.reason == am.R_NO_PROOF and r.choices}
     review: dict[str, Any] = {"source_id": source_id, "columns": dict(sorted(columns.items())), "bindings": dict(sorted(bindings.items()))}
@@ -97,6 +100,14 @@ def _signed(review: Mapping[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in review.items() if k != "fingerprint"}
     out["fingerprint"] = km.sha256_hex(km.canonical_json(out))
     return out
+
+
+def with_doubts(review: Mapping[str, Any], doubtful: Collection[str]) -> dict[str, Any]:
+    """The review with the bindings named that lack evidence; unchanged when there is none."""
+    found = sorted(set(doubtful) & set(review.get("bindings") or {}))
+    if not found:
+        return dict(review)
+    return _signed({**review, DOUBTFUL_KEY: sorted({*found, *(review.get(DOUBTFUL_KEY) or ())})})
 
 
 def mark_new_columns(raw: bytes, source_id: str, previous: discovery.Snapshot, current: discovery.Snapshot) -> bytes:
@@ -182,6 +193,11 @@ def review_item(review: Mapping[str, Any]) -> km.KnowledgeItem:
                          trust_level=None, source=km.ItemSource(kind="admin", locator=KIND), inputs=(), content=dict(review))
 
 
+def redacted(name: str, hidden_names: Collection[str]) -> bool:
+    """Whether a column or table name is on the hide list (THE rule of `on_page`)."""
+    return km.normalize_hidden_name(name) in {km.normalize_hidden_name(str(n)) for n in hidden_names}
+
+
 def on_page(review: Mapping[str, Any], hidden_names: Collection[str]) -> tuple[dict[str, str], dict[str, str]]:
     """(columns, bindings) of a proposal that the "Confirm data" page shows: an entry that names a hidden table, column or field
     is left out. The same rule decides what `confirm` accepts: nobody confirms what he can not see."""
@@ -195,7 +211,8 @@ def on_page(review: Mapping[str, Any], hidden_names: Collection[str]) -> tuple[d
     return columns, bindings
 
 
-def confirm(store: KnowledgeStore, source_id: str, *, expected_fingerprint: str | None = None) -> PublishResult:
+def confirm(store: KnowledgeStore, source_id: str, *, expected_fingerprint: str | None = None,
+            also: Collection[str] = ()) -> PublishResult:
     """THE admin call: accept the proposal of `source_id` in the active generation, as far as the page shows it (`on_page`); a
     column or binding it does not show stays undecided. `expected_fingerprint` (what the admin saw) must still match. Publishes the active generation again (files kept); refused with MSG-SEC-13 if another generation became active
     meanwhile (nothing lost)."""
@@ -206,4 +223,8 @@ def confirm(store: KnowledgeStore, source_id: str, *, expected_fingerprint: str 
     if not review or (expected_fingerprint is not None and review.get("fingerprint") != expected_fingerprint):
         raise ReviewMissing(source_id)
     columns, bindings = on_page(review, kb.read_hidden_names(store, generation))
+    with store.reader_for(generation) as reader:
+        before = accepted(reader.read_items(), source_id).get("bindings") or {}
+    doubtful = set(review.get(DOUBTFUL_KEY) or ()) - set(also) - set(before)  # one by one, never with the rest
+    bindings = {f: place for f, place in bindings.items() if f not in doubtful}
     return kb.republish(store, generation, add_items=[review_item({**review, "columns": columns, "bindings": bindings})])

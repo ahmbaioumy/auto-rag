@@ -79,13 +79,13 @@ def make_database(path: Path) -> dict[str, int]:
     conn.executescript("""
         CREATE TABLE depot (depot_id INTEGER PRIMARY KEY, zone_label TEXT, depot_label TEXT);
         CREATE TABLE item (item_id INTEGER PRIMARY KEY, group_label TEXT, item_label TEXT);
-        CREATE TABLE shipment (shipment_id INTEGER PRIMARY KEY, ship_date DATE, depot_id INTEGER REFERENCES depot(depot_id),
-                               item_id INTEGER REFERENCES item(item_id), units INTEGER, charge_amount INTEGER);
-        CREATE TABLE return_note (return_id INTEGER PRIMARY KEY, return_date DATE, depot_id INTEGER REFERENCES depot(depot_id),
+        CREATE TABLE shipment (shipment_id INTEGER PRIMARY KEY, ship_date DATE, depot_id INTEGER,
+                               item_id INTEGER, units INTEGER, charge_amount INTEGER);
+        CREATE TABLE return_note (return_id INTEGER PRIMARY KEY, return_date DATE, depot_id INTEGER,
                                   returned_units INTEGER);
-        CREATE TABLE staff_cost (cost_id INTEGER PRIMARY KEY, cost_date DATE, depot_id INTEGER REFERENCES depot(depot_id),
+        CREATE TABLE staff_cost (cost_id INTEGER PRIMARY KEY, cost_date DATE, depot_id INTEGER,
                                  cost_amount INTEGER);
-        CREATE TABLE stock_level (level_date DATE, item_id INTEGER REFERENCES item(item_id), stock_units INTEGER,
+        CREATE TABLE stock_level (level_date DATE, item_id INTEGER, stock_units INTEGER,
                                   PRIMARY KEY (item_id, level_date));
     """)
     conn.executemany("INSERT INTO depot VALUES (?,?,?)", [(i, zones[i % 4], f"Depot {chr(64 + i)}") for i in range(1, 13)])
@@ -135,7 +135,8 @@ def make_pack(folder: Path) -> None:
 
 def admin_settings(database: Path, packs: Path) -> dict:
     """Settings WITH the source (ui_shots.py); the real start itself begins without one (`pack_settings`)."""
-    return {"sources": {"sql_connections": [{"id": SOURCE_ID, "dialect": "sqlite", "server": "local", "database": str(database)}]},
+    return {"sources": {"sql_connections": [{"id": SOURCE_ID, "dialect": "sqlite", "server": "local", "database": str(database),
+                                             "domain_pack": PACK_ID}]},
             **pack_settings(packs)}
 
 
@@ -587,6 +588,9 @@ def main(out_dir: str) -> int:
         counts = make_database(database)
         make_pack(work / "packs" / PACK_ID)
         run.step("invented database", True, json.dumps(counts))
+        with contextlib.closing(sqlite3.connect(database)) as conn:  # the connections between tables are to be found
+            declared = [t for t in counts if conn.execute(f"PRAGMA foreign_key_list({t})").fetchall()]  # noqa: S608
+        run.step("the database declares no link between tables", not declared, ", ".join(declared))
 
         settings = pack_settings(work / "packs")
         from autorag.engine.config import ConfigService
@@ -609,6 +613,14 @@ def main(out_dir: str) -> int:
         asked_back = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "askback")],
                                     cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
         run.step("ask back in the started app (20 demo questions and the owner's cases)", asked_back.returncode == 0)
+        # run-columns: use / keep hidden on the Confirm data page, no pack (its own app data folder and database)
+        columns = subprocess.run([sys.executable, str(REPO / "scripts" / "web" / "columns_real.py"), str(out / "columns")],
+                                 cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
+        run.step("confirm data: hide and show a column, other words, no pack", columns.returncode == 0)
+        # core2: links confirmed through the page and the clicks to the first right answer, on chinook and on 60 columns
+        linked = subprocess.run([sys.executable, str(REPO / "scripts" / "web" / "links_real.py"), str(out / "links")],
+                                cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
+        run.step("confirm data: the links between tables, at most 25 clicks to the first right answer", linked.returncode == 0)
         try:
             measure(run, work, url, passwords["chosen"])
         except Exception as exc:  # noqa: BLE001
@@ -760,14 +772,8 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
     choices = user.locator("#answer article").last.locator(".choices button")
     shown = user.locator("#answer article").last.inner_text()
     pictures(run, user, "92c-do-you-mean")
-    run.step("an unclear question is asked back", "Do you mean" in shown and choices.count() > 0, shown[:300])
-    if choices.count():
-        with user.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=90000):
-            choices.first.click()
-        user.wait_for_timeout(1000)
-        shown = user.locator("#answer article").last.inner_text()
-        pictures(run, user, "92d-do-you-mean-answered")
-        run.step("the click gives the right number", shows(shown, sql(statement)[0][0]), shown[:300])
+    run.step("a word that leaves something out is named and gets no number",
+             "excluding" in shown and "Do you mean" not in shown and choices.count() == 0, shown[:300])
 
     # 2 the daily time, a minute ahead: nobody presses anything
     raise_units(500)
@@ -940,6 +946,11 @@ def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> No
     pictures(run, page, tag + "-3-tables-chosen")
     chosen = page.locator("form[action='/admin/sources/choice'] input[type=checkbox]:checked").count()
     run.step(tag + " choose tables and save", chosen == 6, f"{chosen} tables checked")
+    assign = page.locator("form[action='/admin/sources/pack'] select")
+    if assign.count():  # the pack run: the administrator assigns the industry pack to this database
+        assign.first.select_option(PACK_ID)
+        press(page, "form[action='/admin/sources/pack'] button")
+        run.step(tag + " the industry pack is assigned to this database", assign.first.input_value() == PACK_ID)
 
 
 def press_build(page, url: str) -> None:
@@ -1222,7 +1233,9 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             page.goto(url + "/admin/sources")
             submit(page, "a[href='/admin/data']")
             pictures(run, page, "04b-confirm-data")
-            submit(page, "form[action='/admin/data/confirm'] button")
+            if page.locator("form[action='/admin/data/confirm'] button").count():
+                submit(page, "form[action='/admin/data/confirm'] button")
+            submit(page, "form[action='/admin/data/recommended'] button")
             pictures(run, page, "04c-data-confirmed")
             run.step(step, text("UI-ADMIN-DATA-NOTHING") in page.inner_text("body"), page.inner_text("body")[:300])
         except Exception as exc:  # noqa: BLE001
@@ -1236,6 +1249,7 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
                 rows = sql(statement)
                 note = ""
                 if name == "09-refused":
+                    # the reply may repeat the person's own words, never a name of ours (PM ruling words p3)
                     named = [n for n in FORBIDDEN_NAMES if n in got["all"].lower()]
                     equal = got["status"] == 200 and not got["card"] and bool(got["message_id"]) and not named \
                         and not shows(got["all"], rows[0][0])
