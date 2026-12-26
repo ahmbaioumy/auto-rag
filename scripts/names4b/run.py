@@ -119,7 +119,7 @@ def build_again(name: str, work: Path, password: str) -> None:
     from autorag import app_main
     from autorag.engine.config import ConfigService
 
-    url = f"http://127.0.0.1:{int(ConfigService().get('network.engine_port'))}"
+    url = f"http://127.0.0.1:{int(ConfigService().load().get('network.engine_port'))}"
     app = real.App(work / name / "server2.log", url)
     app.start(float(SETTINGS["startup_timeout_seconds"]))
     try:

@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         database: [northwind, chinook]
-        variant: [before, after, alone]
+        variants: ["before after", "alone pretty"]
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"
@@ -47,22 +47,19 @@ jobs:
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
-      - name: The learning as it was (e94f96b8)
-        if: matrix.variant == 'before'
-        run: git checkout e94f96b8 -- autorag/engine/layer_learn.py autorag/config/prompts autorag/config/g1_config.yaml
-      - name: One call per table
-        if: matrix.variant == 'alone'
-        shell: pwsh
-        run: |
-          python -c "from pathlib import Path; p=Path('autorag/config/g1_config.yaml'); t=p.read_text(encoding='utf-8'); assert 'batch_columns: 12' in t; p.write_text(t.replace('batch_columns: 12','batch_columns: 0'), encoding='utf-8')"
       - name: Build and learn with the pinned 4B model
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -u scripts/layer/learn_proof.py ${{ matrix.database }} --out out
+        run: |
+          foreach ($v in "${{ matrix.variants }}".Split(" ")) {
+            python -u scripts/layer/learn_variant.py $v e94f96b8
+            Write-Output "VARIANT $v"
+            python -u scripts/layer/learn_proof.py ${{ matrix.database }} --out "out/$v"
+          }
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: layer3-${{ matrix.database }}-${{ matrix.variant }}
-          path: out/*.md
+          name: layer3-${{ matrix.database }}-${{ matrix.variants }}
+          path: out/**/*.md
           if-no-files-found: ignore

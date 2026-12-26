@@ -108,15 +108,8 @@ def main(database: str, out: Path) -> None:
     sums = {k: sum((r.get("timings") or {}).get(k) or 0 for r in raws) for k in ("cache_n", "prompt_n", "predicted_n")}
     for table in tables:
         print(f"WORDS {database} {table} {words[table]}", flush=True)
-    made = len(calls)
-    names4b.build_again(database, work, built["password"])
-    ll.Learner(lambda: knowledge, runner, svc).step()  # the model server is stopped; a call would still be counted
-    again = gm.current_build(store, sid, config_service=svc, pack={})
-    kept = sum(len(learned(e)) for e in again.entries if e.kind in (gm.TABLE, gm.COLUMN))
-    print(f"SECOND {database} calls={len(calls) - made} words_kept={kept} of {sum(words.values())}", flush=True)
-    print(f"SUMMARY {database} tables={len(tables)} minutes={total / 60:.1f} minutes_per_table={total / 60 / len(tables):.2f} "
-          f"words={sum(words.values())} words_per_table={sum(words.values()) / len(tables):.1f} calls={made} "
-          f"seconds={seconds} tokens={sums} {status['text']}", flush=True)
+    for entry in asked:
+        print(f"NAMES {database} {entry.id}: {', '.join(learned(entry)) or '-'}", flush=True)
     lines = [f"# {database}: {status['text']}", "",
              f"tables published {published}; WHOLE LEARNING {total / 60:.1f} minutes ({len(calls)} calls; seconds: {seconds}); "
              f"build {built['build_seconds']} s", "",
@@ -132,6 +125,15 @@ def main(database: str, out: Path) -> None:
         lines += [f"### {call['kind']}: {call['table']} ({call['seconds']} s)", "", "Sent:", "```", call["sent"], "```", "Reply:",
                   "```json", json.dumps(call["reply"], ensure_ascii=False), "```", ""]
     (out / f"NAMES-{database}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    made = len(calls)
+    names4b.build_again(database, work, built["password"])
+    ll.Learner(lambda: knowledge, runner, svc).step()  # the model server is stopped; a call would still be counted
+    again = gm.current_build(store, sid, config_service=svc, pack={})
+    kept = sum(len(learned(e)) for e in again.entries if e.kind in (gm.TABLE, gm.COLUMN))
+    print(f"SECOND {database} calls={len(calls) - made} words_kept={kept} of {sum(words.values())}", flush=True)
+    print(f"SUMMARY {database} tables={len(tables)} minutes={total / 60:.1f} minutes_per_table={total / 60 / len(tables):.2f} "
+          f"words={sum(words.values())} words_per_table={sum(words.values()) / len(tables):.1f} calls={made} "
+          f"seconds={seconds} tokens={sums} {status['text']}", flush=True)
     print(f"DONE {database} {status['text']} seconds={total}")
 
 
