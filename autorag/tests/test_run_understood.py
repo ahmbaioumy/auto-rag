@@ -52,6 +52,15 @@ class _Case(unittest.TestCase):
     def answer(self, key: str, choice: str) -> str:
         return up.answer(self.admin, "admin", key, choice, str(self.data()["generation"]))
 
+    def yes(self, doubt: dict[str, Any]) -> str:
+        """Yes on one card: a single question, or one table's proposal with every item ticked."""
+        if "items" not in doubt:
+            return self.answer(doubt["key"], "yes")
+        fields = {"key": doubt["key"], "choice": "yes"}
+        for n, item in enumerate(doubt["items"]):
+            fields.update({f"s_{n}": item["subject"], f"m_{n}": item["mark"], f"t_{n}": "1"})
+        return up.answer_sums(self.admin, "admin", fields)
+
 
 class ReadOnlyTest(_Case):
     def test_the_page_only_reads_the_stored_list(self) -> None:
@@ -376,8 +385,9 @@ class TakeBackAndNewTest(_Case):
     def test_every_decision_of_the_page_returns_to_the_automatic_state(self) -> None:
         before, doubts = self.shape(), [d["key"] for d in self.data()["doubts"]]
         self.assertEqual(self.data()["taken"], [])
-        product = next(d for d in self.data()["doubts"] if d["cause"] == "sums" and "*" in d["subject"])
-        self.assertEqual(self.answer(product["key"], "yes"), "saved")
+        product = next(d for d in self.data()["doubts"] if d["cause"] == "sums"
+                       and any("*" in i["subject"] for i in d.get("items", (d,))))
+        self.assertEqual(self.yes(product), "saved")
         self.assertEqual(self.change("link:legs.trip_id>trips.id", choice="reject"), "saved")
         self.assertEqual(self.change("trips", meaning="Every run.", row="run", names="runs", date="trip_date"), "saved")
         self.assertEqual(self.change("trips.freight", choice="hidden"), "saved")
@@ -486,7 +496,7 @@ class TakeBackAndNewTest(_Case):
 
         world = self.world
         doubt = self.data()["doubts"][0]
-        self.assertTrue(self.answer(doubt["key"], "yes"))
+        self.assertEqual(self.yes(doubt), "saved")
         taken = self.data()["taken"][0]
         up.take_back(self.admin, "admin", taken["kind"], taken["subject"], str(self.data()["generation"]))
         with contextlib.closing(sqlite3.connect(world.db)) as conn, conn:
