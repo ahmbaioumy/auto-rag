@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Collection, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 
 class WorkbookReadError(ValueError):
@@ -336,7 +336,12 @@ def _shown(row: Sequence[Any]) -> list[str]:
             for value in row]
 
 
-def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int) -> dict[str, Any] | None:
+def _masked(row: Sequence[Any], hidden: Mapping[int, str]) -> list[str]:
+    return [hidden[i] if i in hidden and text else text for i, text in enumerate(_shown(row))]
+
+
+def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int,
+                   mask: Callable[[str, list[Any]], str] | None = None) -> dict[str, Any] | None:
     from openpyxl.utils import range_boundaries
 
     visible = [c for c in range(1, sheet["width"] + 1) if c not in sheet["hidden_columns"]]
@@ -358,23 +363,30 @@ def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int) -> di
     total_set = set(totals)
     plain = [(number, row) for number, row in data if number not in total_set]
     columns = []
+    hidden: dict[int, str] = {}  # preview only: the text shown in the place of a personal value
     for offset, column_number in enumerate(visible):
         values = [row[offset] for _number, row in plain]
         uncached = any((number, column_number) in sheet["uncached"] for number, _row in plain)
         if not uncached and not _filled(header_values[offset]) and not any(_filled(value) for value in values):
             continue
         kind, reason, format_review, number_format = _type_and_reason(values, uncached)
+        if mask is not None:
+            said = mask(str(header_values[offset] or ""), values)
+            if said:
+                hidden[offset] = said
+
         columns.append({"name": _safe_name(header_values[offset], column_number), "type": kind, "reason": reason,
                         "format_review": format_review, "number_format": number_format, "source_column": column_number})
     return {"name": name, "sheet": sheet["title"],
             "range": f"rows {header_row}-{populated[-1][0]}, columns 1-{sheet['width']}", "header_row": header_row,
             "total_row": None, "total_candidate": totals[0] if totals else None, "total_rows": totals,
             "columns": columns, "hidden_rows": sorted(sheet["hidden_rows"]),
-            "preview_first": [_shown(row) for _number, row in data[:preview_rows]],
-            "preview_last": [_shown(row) for _number, row in data[-preview_rows:]]}
+            "preview_first": [_masked(row, hidden) for _number, row in data[:preview_rows]],
+            "preview_last": [_masked(row, hidden) for _number, row in data[-preview_rows:]]}
 
 
-def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_bytes: int, preview_rows: int) -> dict[str, Any]:
+def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_bytes: int, preview_rows: int,
+                     mask: Callable[[str, list[Any]], str] | None = None) -> dict[str, Any]:
     """Read one xlsx/csv snapshot and propose visible sheets, ranges, headers, types and exclusions."""
     source = Path(path)
     try:
@@ -400,7 +412,7 @@ def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_b
         if len(rows) > max_rows or width > max_columns:
             raise WorkbookReadError("UI-SOURCE-EXCEL-LIMIT")
         table = _propose_table({"title": source.stem, "rows": rows, "width": width, "uncached": set(), "summed": set(),
-                                "hidden_rows": set(), "hidden_columns": set(), "merged": []}, source.stem, preview_rows)
+                                "hidden_rows": set(), "hidden_columns": set(), "merged": []}, source.stem, preview_rows, mask)
         if table is None:
             raise WorkbookReadError("UI-SOURCE-EXCEL-EMPTY")
         header_width = max((index + 1 for index, value in enumerate(rows[table["header_row"] - 1]) if value.strip()),
@@ -413,7 +425,7 @@ def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_b
         for sheet in sheets:
             hidden_rows.extend(f"{sheet['title']}:{index}" for index in sorted(sheet["hidden_rows"]))
             hidden_columns.extend(f"{sheet['title']}:{index}" for index in sorted(sheet["hidden_columns"]))
-            table = _propose_table(sheet, _safe_name(sheet["title"], len(tables) + 1), preview_rows)
+            table = _propose_table(sheet, _safe_name(sheet["title"], len(tables) + 1), preview_rows, mask)
             if table is not None:
                 tables.append(table)
     else:

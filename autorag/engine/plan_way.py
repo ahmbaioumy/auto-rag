@@ -14,6 +14,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
@@ -71,6 +72,21 @@ class _Pending:
     mark: str  # the catalogue the readings were made from
     thought: bool = False  # the model has already thought about this question
     follow: bool = False  # the reading continues the last confirmed one: its sentence stands above the number
+
+
+@dataclass(frozen=True)
+class _Direct:
+    """A question answered at once, without a card: read into a plan only if the next sentence continues it."""
+
+    question: str
+    numbers: tuple[Any, ...]
+    access: object
+    mark: str
+    at: _dt.datetime
+
+
+def _as_numbers(found: Sequence[Any]) -> list[str]:
+    return sorted("" if v is None else format(Decimal(str(v)).normalize(), "f") for v in found)
 
 
 def _mark(catalogue: Any) -> str:
@@ -573,6 +589,7 @@ class PlanWay:
         self.engine = engine
         self._pending: collections.OrderedDict[tuple[str, str], _Pending] = collections.OrderedDict()
         self._confirmed: collections.OrderedDict[tuple[str, str], followup.Confirmed] = collections.OrderedDict()
+        self._direct: collections.OrderedDict[tuple[str, str], _Direct] = collections.OrderedDict()
         # the last question of a conversation that got no reading: a sentence continuing it gets the same answer
         self._refused: collections.OrderedDict[tuple[str, str], Any] = collections.OrderedDict()
 
@@ -1038,8 +1055,43 @@ class PlanWay:
         return out
 
     def take_confirmed(self, principal_id: str, conversation_id: str) -> Any:
-        """The last confirmed reading; every other answer of the conversation ends it."""
-        return self._confirmed.pop((principal_id, conversation_id), None)
+        """The last answered reading; every other answer of the conversation ends it."""
+        direct = self._direct.pop((principal_id, conversation_id), None)
+        return self._confirmed.pop((principal_id, conversation_id), None) or direct
+
+    def answered(self, question: str, principal_id: str, conversation_id: str, numbers: Sequence[Any]) -> None:
+        """A number was shown without a card: the next sentence may continue it."""
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        catalogue = e.catalogue_now()
+        e._tls.catalogue = None  # noqa: SLF001
+        if not catalogue.entries:
+            return
+        self._direct[(principal_id, conversation_id)] = _Direct(
+            question, tuple(numbers), e._ask_back._access(principal_id), _mark(catalogue), e._wall())  # noqa: SLF001
+        while len(self._direct) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
+            self._direct.popitem(last=False)
+
+    def _plan_of(self, direct: _Direct, principal_id: str, conversation_id: str, catalogue: Any,
+                 entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> Any:
+        """The plan of a direct answer: a reading of its question that gives exactly the numbers shown. Else None."""
+        e = self.engine
+        if (direct.access, direct.mark) != (e._ask_back._access(principal_id), _mark(catalogue)):  # noqa: SLF001
+            return None
+        asked = dated(direct.question, e._wall().date(), first=True)  # noqa: SLF001
+        values = self._values(catalogue, entries, asked, principal_id)
+        wanted = _as_numbers(direct.numbers)
+        e._tls.quiet = True  # noqa: SLF001
+        try:
+            for form, _ in candidates(asked, entries, values, words)[: int(self._set("question_plan_choices")) ** 2]:
+                e._tls.catalogue = None  # noqa: SLF001
+                got = e.calculate(form, principal_id)
+                if got.answer.message_id is None and _as_numbers([value for _, value in got.rows]) == wanted:
+                    return followup.Confirmed(dict(form), principal_id, conversation_id, direct.mark, direct.at)
+        finally:
+            e._tls.quiet = False  # noqa: SLF001
+            e._tls.catalogue = catalogue  # noqa: SLF001
+        return None
 
     def follow(self, question: str, principal_id: str, conversation_id: str, last: Any) -> Any:
         """The reply to a sentence that continues the last confirmed reading; None: a question of its own."""
@@ -1047,7 +1099,8 @@ class PlanWay:
 
         e = self.engine
         refused = self._refused.get((principal_id, conversation_id))
-        if last is None and refused is None:
+        settings = self._set("followup")
+        if last is None and refused is None and not followup.opens_back(question, settings):
             return None
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
@@ -1060,6 +1113,20 @@ class PlanWay:
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
         asked = dated(question, e._wall().date(), first=False)  # noqa: SLF001
         values = self._values(catalogue, entries, asked, principal_id)
+        def said(message_id: str, text: str, **more: Any) -> Any:
+            out = e._hidden_now_pass(e._worded(Answer(  # noqa: SLF001
+                more.pop("route", ar.REFUSAL), message_id=message_id, message=text, **more)))
+            e._record(principal_id, out, _Call(), {"follow_up": True})  # noqa: SLF001
+            return out
+
+        if isinstance(last, _Direct):
+            last = None if followup.own_question(asked, entries, values, words, settings) else \
+                self._plan_of(last, principal_id, conversation_id, catalogue, entries, words)
+        if last is None and refused is None:  # nothing answered before: a fragment is never read on its own
+            e._tls.catalogue = None  # noqa: SLF001
+            if not self._is_fragment(question, entries, words, values):
+                return None
+            return said("FOLLOW-SAY-NOTHING-BEFORE", get_message("FOLLOW-SAY-NOTHING-BEFORE"))
         if last is None:  # nothing was shown: a continuation of a refused question is refused for the same reason
             e._tls.catalogue = None  # noqa: SLF001
             out, was, then = refused
@@ -1074,12 +1141,6 @@ class PlanWay:
         e._tls.catalogue = None  # noqa: SLF001
         if got.kind == followup.NEW or (got.said and km.find_restricted(got.said, e._hidden())):  # noqa: SLF001
             return None
-
-        def said(message_id: str, text: str, **more: Any) -> Any:
-            out = e._hidden_now_pass(e._worded(Answer(  # noqa: SLF001
-                more.pop("route", ar.REFUSAL), message_id=message_id, message=text, **more)))
-            e._record(principal_id, out, _Call(), {"follow_up": True})  # noqa: SLF001
-            return out
 
         if got.kind == followup.UNCLEAR:
             why = _cannot(question, words)
