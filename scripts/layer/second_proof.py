@@ -190,7 +190,9 @@ def one_round(name: str, source: Path, number: int) -> None:
         build(client)
         same("second Build after Yes", after_yes, state())
         chosen, tried = None, []
-        for table in sorted((t for t in tables if count(db, t) >= 5), key=lambda t: count(db, t)):
+        # a table of fewer rows than this is withheld by the privacy rule (too few values), so the change must leave as many
+        smallest = int(app_data()[0].load().get("auto_build.min_value_check_rows")) + 3
+        for table in sorted((t for t in tables if count(db, t) >= smallest), key=lambda t: count(db, t)):
             for question in (f"How many {words(table)} are there?", f"How many {words(table)} rows are there?"):
                 found, seen = ask(client, question)
                 if shows(found, count(db, table)):
