@@ -1,0 +1,6 @@
+# Snapshot file list for ci/join-layer5b-2 (from plan-target 66330e2e7472fcf071cfc8f4b4fda629fea3d7e1)
+autorag/tests/test_layer_rules.py
+autorag/tests/test_layer_chat.py
+autorag/tests/test_plan_way.py
+autorag/tests/test_question_plan.py
+autorag/tests/test_followup.py
