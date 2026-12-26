@@ -513,11 +513,11 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
         rows = [(i, f"2026-03-{i % 20 + 1:02d}", f"2026-04-{i % 20 + 1:02d}", f"2026-05-{i % 20 + 1:02d}") for i in range(1, 41)]
         days = [(i, 20260301 + i % 20) for i in range(1, 41)]
         _w, _e, tables = _made(self, [
-            ("CREATE TABLE visit (id INTEGER PRIMARY KEY, seen_on DATE, booked_in DATE, closed_on DATE)", "visit", rows),
+            ("CREATE TABLE visit (id INTEGER PRIMARY KEY, seen_on DATE, entered_on DATE, ended_on DATE)", "visit", rows),
             ("CREATE TABLE run (id INTEGER PRIMARY KEY, happened INTEGER)", "run", days)])
         self.assertEqual(tables["visit"].table_judgment["usual_date"], "seen_on")
         self.assertEqual(_columns(tables["run"])["happened"].looks, "date_number")
-        self.assertEqual(tables["run"].table_judgment["usual_date"], "happened")
+        self.assertEqual(tables["run"].table_judgment["named_date"]["column"], "happened")
 
 
 if __name__ == "__main__":

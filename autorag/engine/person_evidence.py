@@ -269,7 +269,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                  and (c.distinct_count or 0) >= rules.distinct * rows}
         # people: a birthday, a part of a person's name, or two columns of names
         people = person and (any(_born(c, rules) or gm._name_parts(c.name) & settings.person_part_words for c in t.columns)  # noqa: SLF001
-                             or len(names) > 1)
+                             or sum(NAME_LIKE in kinds[(*place, t.columns[i].name)] for i in names) > 1)
         born_here = any(_born(c, rules) for c in t.columns)
         for i, c in enumerate(t.columns):
             low, high = gm._as_number(c.min_value), gm._as_number(c.max_value)  # noqa: SLF001

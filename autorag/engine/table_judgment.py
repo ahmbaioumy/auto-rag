@@ -469,11 +469,11 @@ def _judge_usual_date(
         if not gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words):  # noqa: SLF001
             evidence[col] = sources
     # when it happened: never later in the rows than the other dates; of the names, the one that is no storing, end or payment
-    first = [col for col in evidence if columns[col].get("first_date") is True]
-    for col in first:
-        evidence[col].add("rows")
-    if len(date_candidates) == 1 and evidence or len(date_candidates) > 1 and len(evidence) == 1:
-        next(iter(evidence.values())).add("only")
+    # both must agree: every other date is a storing, end or payment by its name, and no row has it before this one
+    if len(date_candidates) > 1 and len(evidence) == 1 and all(
+            gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words)  # noqa: SLF001
+            for col in date_candidates if col not in evidence):
+        evidence = {col: found | ({"rows"} if columns[col].get("first_date") is True else set()) for col, found in evidence.items()}
     scored = {col: len(sources) for col, sources in evidence.items() if sources}
     if scored:
         strongest = max(scored.values())
@@ -598,10 +598,6 @@ def judge(
     elif shape == "persons":
         sure = table_is_person_word and (explicit_person_cols or name_like_columns or has_birth)
         kind, state, origin = "persons", "sure" if sure else "doubtful", "code"
-        # people only with a part of a person's name or a birthday: one contact of a firm makes it no person
-        if not (table_is_person_word or has_birth or len(name_like_columns - own_title_cols) >= 2
-                or any(gm._name_parts(c) & cfg.person_part_words for c in columns)):  # noqa: SLF001
-            kind, state = "organisation", "doubtful"
     elif shape == "thing":
         if table_is_lookup_word and not outgoing_items and not date_candidates:
             kind = "list"
@@ -729,6 +725,13 @@ def judge(
         evidence_ids.append("temporal-nondecreasing")
     elif running_cols:
         evidence_ids.append("consecutive-integers")
+
+    # people only with a part of a person's name or a birthday: one contact of a firm makes it no person. The kind only:
+    # what is protected above stays protected
+    if (kind == "persons" and origin == "code" and not (table_is_person_word or has_birth
+            or len(name_like_columns - own_title_cols) >= 2
+            or any(gm._name_parts(c) & cfg.person_part_words for c in columns))):  # noqa: SLF001
+        kind, state = "organisation", "doubtful"
 
     safe_for_fingerprint = {k: v for k, v in facts.items() if k != "samples"}
     fingerprint = hashlib.sha256(json.dumps(safe_for_fingerprint, sort_keys=True, default=str).encode("utf-8")).hexdigest()
