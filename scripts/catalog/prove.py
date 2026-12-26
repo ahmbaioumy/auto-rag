@@ -6,6 +6,7 @@ Writes catalog-output/<database>.json: how many plans are right / refused / WRON
 (after "use the recommended choices" only, and after the admin also confirmed the other figures), and which groups changed."""
 from __future__ import annotations
 
+import collections
 import datetime as _dt
 import hashlib
 import json
@@ -20,7 +21,9 @@ from pathlib import Path
 import yaml
 
 import world as w
+from autorag.engine import answer_model as am
 from autorag.engine import catalogue as cg
+from autorag.engine import generated_measures as gm
 from autorag.engine import metric_guards as mg
 
 HERE = Path(__file__).resolve().parent
@@ -120,6 +123,29 @@ def run(engine, db: Path, item: dict) -> dict:
             "rows": [len(got), len(want)], "notes": [n.message_id for n in result.answer.answer_notes]}
 
 
+def questions(world) -> dict:
+    """What the admin is asked after a Build: every tick and every Yes, folded ones too; the one click counts once."""
+    build = world.model()
+    asked: collections.Counter = collections.Counter()
+    for p in gm.list_proposals(build):
+        if p.decision or (p.certainty == gm.CLEAR):  # clear ones are the one click; clear protected ones are only listed
+            continue
+        asked[f"column:{p.kind}"] += 1
+    easy = am.recommended_links(build.link_states)
+    for s in build.link_states:
+        if s not in easy and (s.state == am.L_WAITING or (s.state == am.L_UNCONFIRMED and s.can_accept)):
+            asked[f"link:{s.why}"] += 1
+    ways = len(mg.usual_way_questions(build.model)) - len(mg.recommended_ways(build.model))
+    if ways > 0:
+        asked["way"] = ways
+    clear = any(p.certainty == gm.CLEAR and p.proposal not in ("", gm.HIDDEN) and not p.decision for p in gm.list_proposals(build))
+    if clear or easy:
+        asked["one_click"] = 1
+    tables = len(build.model.tables)
+    total = sum(asked.values())
+    return {"tables": tables, "total": total, "per_20_tables": round(total * 20 / max(tables, 1), 1), "kinds": dict(asked.most_common())}
+
+
 def shown(mode: str, result: dict) -> dict:
     print(mode, result["outcome"], result.get("seconds"), json.dumps(result["plan"]), flush=True)
     return result
@@ -133,6 +159,7 @@ def main(name: str) -> int:
     built = round(time.monotonic() - started, 1)
     report: dict = {"database": name, "made": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
                     "build_seconds": built}
+    report["questions"] = questions(world)
     for mode in MODES:  # the recommended choices; then the name cards; then every other figure one by one
         if mode == "cards":
             w.say_yes_to_name_cards(world)
@@ -165,6 +192,7 @@ def main(name: str) -> int:
     print("groups added", report["groups_added"])
     print("products", report["products"])
     print("build seconds", report["build_seconds"])
+    print("questions", report["questions"])
     return 1 if bad else 0
 
 
