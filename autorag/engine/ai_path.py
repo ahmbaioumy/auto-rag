@@ -211,6 +211,10 @@ class AiRunner:
         for token in tokens:
             token.cancel()
 
+    def words_on(self) -> bool:
+        """The switch for result texts, read now."""
+        return admin_choice(self._service, "words_results") is True
+
     def word(self, principal_id: str, write: Callable[[Any], Any]) -> Any:
         """Runs `write(adapter)` in this model's line, one at a time; None when there is no model, no turn or it was ended."""
         adapter = self.ready_adapter()

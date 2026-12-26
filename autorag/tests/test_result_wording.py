@@ -49,6 +49,35 @@ class ReviewOneTests(unittest.TestCase):
         item = _item(("North", 30), ("South", 10))
         self.assertIsNone(word_result(NeverCalled(), item, _ON, still_on=lambda: False))
 
+    def test_the_app_asks_the_model_only_while_the_switch_is_on(self) -> None:
+        from autorag import app_main
+        asked = []
+
+        class Adapter:
+            def complete_json(self, *args, **kwargs):
+                asked.append(1)
+                return {"parsed": {"o": "", "m": []}}
+
+        class Runner:
+            on = True
+
+            def words_on(self):
+                return self.on
+
+            def word(self, principal_id, write):
+                return write(Adapter())
+
+        answers = app_main.Answers(None, None, max_records=5)
+        runner = Runner()
+        answers._ai = runner
+        for on, calls in ((False, 0), (True, 1)):
+            runner.on = on
+            answers._released[("alice", "r")] = SimpleNamespace(texts=())
+            answers._to_word[("alice", "r")] = (_item(("North", 30), ("South", 10)), _ON, "")
+            with mock.patch.object(app_main.dataclasses, "replace", lambda record, **more: record):
+                answers.word("alice", "r")
+            self.assertEqual(len(asked), calls)
+
     def test_a_difference_shown_as_nothing_is_no_fact_and_equal_shown_values_tie(self) -> None:
         rows = tuple({"label": name, "value": "1.00", "raw_value": raw, "unit": "", "metric": "average price",
                       "additive": False, "summable": False} for name, raw in (("North", 1.004), ("South", 1.003)))

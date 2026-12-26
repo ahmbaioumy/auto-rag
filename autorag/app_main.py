@@ -354,7 +354,7 @@ class Answers:
             return ""
         item, settings, question = waiting
         result = runner.word(principal_id, lambda adapter: rw.word_result(
-            adapter, item, settings, question, still_on=lambda: ai_path.admin_choice(self._svc, "words_results") is True))
+            adapter, item, settings, question, still_on=runner.words_on))
         if result is None:
             return ""
         try:
