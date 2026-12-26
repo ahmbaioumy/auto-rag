@@ -1,0 +1,1040 @@
+{
+ "database": "chinook",
+ "entries": [
+  {
+   "id": "Album",
+   "kind": "table",
+   "table": "Album",
+   "name": "album",
+   "meaning": "One line per album.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Album.AlbumId",
+   "kind": "column",
+   "table": "Album",
+   "name": "album id",
+   "meaning": "A number or code that identifies: album id of each album.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Album.Title",
+   "kind": "column",
+   "table": "Album",
+   "name": "title",
+   "meaning": "The title of each album, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Album.ArtistId",
+   "kind": "column",
+   "table": "Album",
+   "name": "artist id",
+   "meaning": "A number or code that identifies: artist id of each album.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Artist",
+   "kind": "table",
+   "table": "Artist",
+   "name": "artist",
+   "meaning": "One line per artist.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Artist.ArtistId",
+   "kind": "column",
+   "table": "Artist",
+   "name": "artist id",
+   "meaning": "A number or code that identifies: artist id of each artist.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Artist.Name",
+   "kind": "column",
+   "table": "Artist",
+   "name": "name",
+   "meaning": "The name of each artist, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customer",
+   "kind": "table",
+   "table": "Customer",
+   "name": "customer",
+   "meaning": "One line per customer.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customer.CustomerId",
+   "kind": "column",
+   "table": "Customer",
+   "name": "customer id",
+   "meaning": "A number or code that identifies: customer id of each customer.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customer.FirstName",
+   "kind": "column",
+   "table": "Customer",
+   "name": "first name",
+   "meaning": "The first name of each customer, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customer.LastName",
+   "kind": "column",
+   "table": "Customer",
+   "name": "last name",
+   "meaning": "The last name of each customer, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customer.Company",
+   "kind": "column",
+   "table": "Customer",
+   "name": "company",
+   "meaning": "The company of each customer, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customer.Address",
+   "kind": "column",
+   "table": "Customer",
+   "name": "address",
+   "meaning": "The address of each customer, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customer.City",
+   "kind": "column",
+   "table": "Customer",
+   "name": "city",
+   "meaning": "The city of each customer, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customer.State",
+   "kind": "column",
+   "table": "Customer",
+   "name": "state",
+   "meaning": "The state of each customer, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customer.Country",
+   "kind": "column",
+   "table": "Customer",
+   "name": "country",
+   "meaning": "The country of each customer, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customer.PostalCode",
+   "kind": "column",
+   "table": "Customer",
+   "name": "postal code",
+   "meaning": "The postal code of each customer, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customer.SupportRepId",
+   "kind": "column",
+   "table": "Customer",
+   "name": "support rep id",
+   "meaning": "A number or code that identifies: support rep id of each customer.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee",
+   "kind": "table",
+   "table": "Employee",
+   "name": "employee",
+   "meaning": "One line per employee.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee.EmployeeId",
+   "kind": "column",
+   "table": "Employee",
+   "name": "employee id",
+   "meaning": "A number or code that identifies: employee id of each employee.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee.LastName",
+   "kind": "column",
+   "table": "Employee",
+   "name": "last name",
+   "meaning": "The last name of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee.FirstName",
+   "kind": "column",
+   "table": "Employee",
+   "name": "first name",
+   "meaning": "The first name of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee.Title",
+   "kind": "column",
+   "table": "Employee",
+   "name": "title",
+   "meaning": "The title of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employee.ReportsTo",
+   "kind": "column",
+   "table": "Employee",
+   "name": "reports to",
+   "meaning": "A number or code that identifies: reports to of each employee.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee.BirthDate",
+   "kind": "column",
+   "table": "Employee",
+   "name": "birth date",
+   "meaning": "The birth date of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee.HireDate",
+   "kind": "column",
+   "table": "Employee",
+   "name": "hire date",
+   "meaning": "The date hire date of each employee.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee.Address",
+   "kind": "column",
+   "table": "Employee",
+   "name": "address",
+   "meaning": "The address of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employee.City",
+   "kind": "column",
+   "table": "Employee",
+   "name": "city",
+   "meaning": "The city of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employee.State",
+   "kind": "column",
+   "table": "Employee",
+   "name": "state",
+   "meaning": "The state of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employee.Country",
+   "kind": "column",
+   "table": "Employee",
+   "name": "country",
+   "meaning": "The country of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employee.PostalCode",
+   "kind": "column",
+   "table": "Employee",
+   "name": "postal code",
+   "meaning": "The postal code of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Genre",
+   "kind": "table",
+   "table": "Genre",
+   "name": "genre",
+   "meaning": "One line per genre.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Genre.GenreId",
+   "kind": "column",
+   "table": "Genre",
+   "name": "genre id",
+   "meaning": "A number or code that identifies: genre id of each genre.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Genre.Name",
+   "kind": "column",
+   "table": "Genre",
+   "name": "name",
+   "meaning": "The name of each genre, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Invoice",
+   "kind": "table",
+   "table": "Invoice",
+   "name": "invoice",
+   "meaning": "One line per invoice.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.InvoiceId",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "invoice id",
+   "meaning": "A number or code that identifies: invoice id of each invoice.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.CustomerId",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "customer id",
+   "meaning": "A number or code that identifies: customer id of each invoice.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.InvoiceDate",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "invoice date",
+   "meaning": "The date invoice date of each invoice.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.BillingAddress",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "billing address",
+   "meaning": "The billing address of each invoice, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.BillingCity",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "billing city",
+   "meaning": "The billing city of each invoice, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.BillingState",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "billing state",
+   "meaning": "The billing state of each invoice, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.BillingCountry",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "billing country",
+   "meaning": "The billing country of each invoice, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.BillingPostalCode",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "billing postal code",
+   "meaning": "The billing postal code of each invoice, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "Invoice.Total",
+   "kind": "column",
+   "table": "Invoice",
+   "name": "total",
+   "meaning": "The total of each invoice, an amount.",
+   "role": "amount",
+   "operations": [
+    "different",
+    "sum",
+    "average",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "last"
+   ],
+   "group": false,
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "InvoiceLine",
+   "kind": "table",
+   "table": "InvoiceLine",
+   "name": "invoice line",
+   "meaning": "One line per invoice line.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "InvoiceLine.InvoiceLineId",
+   "kind": "column",
+   "table": "InvoiceLine",
+   "name": "invoice line id",
+   "meaning": "A number or code that identifies: invoice line id of each invoice line.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "InvoiceLine.InvoiceId",
+   "kind": "column",
+   "table": "InvoiceLine",
+   "name": "invoice id",
+   "meaning": "A number or code that identifies: invoice id of each invoice line.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "InvoiceLine.TrackId",
+   "kind": "column",
+   "table": "InvoiceLine",
+   "name": "track id",
+   "meaning": "A number or code that identifies: track id of each invoice line.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "InvoiceLine.UnitPrice",
+   "kind": "column",
+   "table": "InvoiceLine",
+   "name": "unit price",
+   "meaning": "The unit price of each invoice line, a price or rate: never added up.",
+   "role": "price_or_rate",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "InvoiceLine.Quantity",
+   "kind": "column",
+   "table": "InvoiceLine",
+   "name": "quantity",
+   "meaning": "The quantity of each invoice line, a quantity.",
+   "role": "quantity",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "InvoiceLine.UnitPrice*Quantity",
+   "kind": "product",
+   "table": "InvoiceLine",
+   "name": "unit price times quantity",
+   "meaning": "unit price times quantity, worked out for each invoice line.",
+   "role": "amount",
+   "operations": [
+    "sum",
+    "average",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "MediaType",
+   "kind": "table",
+   "table": "MediaType",
+   "name": "media type",
+   "meaning": "One line per media type.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "MediaType.MediaTypeId",
+   "kind": "column",
+   "table": "MediaType",
+   "name": "media type id",
+   "meaning": "A number or code that identifies: media type id of each media type.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "MediaType.Name",
+   "kind": "column",
+   "table": "MediaType",
+   "name": "name",
+   "meaning": "The name of each media type, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Playlist",
+   "kind": "table",
+   "table": "Playlist",
+   "name": "playlist",
+   "meaning": "One line per playlist.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Playlist.PlaylistId",
+   "kind": "column",
+   "table": "Playlist",
+   "name": "playlist id",
+   "meaning": "A number or code that identifies: playlist id of each playlist.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Playlist.Name",
+   "kind": "column",
+   "table": "Playlist",
+   "name": "name",
+   "meaning": "The name of each playlist, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "PlaylistTrack",
+   "kind": "table",
+   "table": "PlaylistTrack",
+   "name": "playlist track",
+   "meaning": "One line per playlist track.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "PlaylistTrack.PlaylistId",
+   "kind": "column",
+   "table": "PlaylistTrack",
+   "name": "playlist id",
+   "meaning": "A number or code that identifies: playlist id of each playlist track.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "PlaylistTrack.TrackId",
+   "kind": "column",
+   "table": "PlaylistTrack",
+   "name": "track id",
+   "meaning": "A number or code that identifies: track id of each playlist track.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Track",
+   "kind": "table",
+   "table": "Track",
+   "name": "track",
+   "meaning": "One line per track.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Track.TrackId",
+   "kind": "column",
+   "table": "Track",
+   "name": "track id",
+   "meaning": "A number or code that identifies: track id of each track.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Track.Name",
+   "kind": "column",
+   "table": "Track",
+   "name": "name",
+   "meaning": "The name of each track, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Track.AlbumId",
+   "kind": "column",
+   "table": "Track",
+   "name": "album id",
+   "meaning": "A number or code that identifies: album id of each track.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Track.MediaTypeId",
+   "kind": "column",
+   "table": "Track",
+   "name": "media type id",
+   "meaning": "A number or code that identifies: media type id of each track.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Track.GenreId",
+   "kind": "column",
+   "table": "Track",
+   "name": "genre id",
+   "meaning": "A number or code that identifies: genre id of each track.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Track.Composer",
+   "kind": "column",
+   "table": "Track",
+   "name": "composer",
+   "meaning": "The composer of each track, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Track.Milliseconds",
+   "kind": "column",
+   "table": "Track",
+   "name": "milliseconds",
+   "meaning": "The milliseconds of each track; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Track.Bytes",
+   "kind": "column",
+   "table": "Track",
+   "name": "bytes",
+   "meaning": "The bytes of each track; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Track.UnitPrice",
+   "kind": "column",
+   "table": "Track",
+   "name": "unit price",
+   "meaning": "The unit price of each track, a price or rate: never added up.",
+   "role": "price_or_rate",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  }
+ ]
+}
