@@ -643,7 +643,8 @@ def word_result(adapter: Any, item: ResultInput, settings: WordingSettings, ques
         effective_deadline = deadline if deadline is not None else time.monotonic() + settings.timeout_ms / 1000
         reply = adapter.complete_json(
             prompt, {"lead", "more"}, system_prompt=system, schema_name="result_wording", deadline=effective_deadline,
-            retry_limit=settings.retry_limit, schema=schema_of(facts, leads, joins))
+            retry_limit=settings.retry_limit, schema=schema_of(facts, leads, joins),
+            template_args={"enable_thinking": False})  # a choice from a list: no thinking time
         parsed = reply.get("parsed", {})
         chosen = [(m["words"], m["fact"]) for m in parsed.get("more", [])][:max(settings.max_sentences - 1, 0)]
         text = compose(parsed.get("lead", ""), chosen, facts, leads, joins)
