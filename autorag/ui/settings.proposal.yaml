@@ -156,6 +156,50 @@ answer:
     range: ["on", "off"]
     topic: "Answers"
     help: "Two model readings are checked against the original question. A matching reading still needs a click."
+  read_order:
+    name: "Order in which the model writes the reading"
+    default: "figure"
+    recommended: "figure"
+    range: ["figure", "parts"]
+    topic: "Answers"
+    help: "parts: the model first says what every phrase of the question does."
+    advanced: true
+  read_hints:
+    name: "Tell the model what was found in the data and the question"
+    default: "off"
+    recommended: "off"
+    range: ["on", "off"]
+    topic: "Answers"
+    advanced: true
+  read_instructions:
+    name: "Instructions of the whole-question reading"
+    default: "list"
+    recommended: "list"
+    range: ["list", "fixed"]
+    topic: "Answers"
+    help: "list: examples from your own list. fixed: field explanations and examples of another firm."
+    advanced: true
+  read_think:
+    name: "One short thought before the reading"
+    default: "off"
+    recommended: "off"
+    range: ["on", "off"]
+    topic: "Answers"
+    advanced: true
+  read_think_tokens:
+    name: "Longest short thought (tokens)"
+    default: 220
+    recommended: 220
+    range: [50, 400]
+    topic: "Answers"
+    advanced: true
+  read_think_chars:
+    name: "Longest short thought (characters)"
+    default: 600
+    recommended: 600
+    range: [100, 1500]
+    topic: "Answers"
+    advanced: true
   one_reader:
     name: "When one whole sentence reader is unavailable"
     default: "ask"

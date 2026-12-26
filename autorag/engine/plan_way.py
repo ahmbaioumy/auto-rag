@@ -26,6 +26,7 @@ from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import plan_list
 from autorag.engine import plan_rules
+from autorag.engine import read_form
 from autorag.engine import question_plan as qp
 from autorag.engine import read_words
 from autorag.engine.config import get_engine_setting, get_message
@@ -754,13 +755,22 @@ class PlanWay:
             return ModelRead()
         began = time.monotonic()
         whole_sentence = deadline is not None
+        # read8: the four switches of the whole-sentence reading; all off = as before
+        parts = whole_sentence and str(self._set("read_order")) == "parts"
+        hinted = whole_sentence and str(self._set("read_hints")) == "on"
+        fixed = whole_sentence and str(self._set("read_instructions")) == "fixed"
         prompt = e._service.load_prompt("read_whole_prompt" if whole_sentence else "question_plan_prompt")  # noqa: SLF001
+        if fixed:  # the same beginning for every question: instructions, examples; the list follows
+            prompt = "\n".join(part for part in (
+                e._service.load_prompt("read_fixed_prompt"),  # noqa: SLF001
+                e._service.load_prompt("read_fixed_parts_prompt") if parts else "",  # noqa: SLF001
+                read_form.fixed_examples(e._service.load_prompt("read_fixed_examples"), parts)) if part)  # noqa: SLF001
         list_limit = self._set("whole_sentence_list_tokens") if whole_sentence else self._set("question_plan_list_tokens")
         budget_prompt = ("\n".join((prompt, e._service.load_prompt("read_rewrite_prompt")))
                          if whole_sentence else "")  # noqa: SLF001
         event_required = tuple(_event_keys(question, seen, words))
         fitted = plan_list.fit(question, seen, planner.count_tokens, int(list_limit), values=values if whole_sentence else (),
-                               required=event_required, prompt=budget_prompt, include_examples=whole_sentence)
+                               required=event_required, prompt=budget_prompt, include_examples=whole_sentence and not fixed)
         _LOG.warning("PLAN-MODEL time list_seconds=%.2f", time.monotonic() - began)
         if fitted is None:
             return ModelRead(too_big=True)
@@ -769,9 +779,29 @@ class PlanWay:
         # never thinking on the first reading (it rarely answered in time): only after "None of these"
         tries = (False,) if deadline is not None else {"always": (True,), "off": (False,)}.get(
             mode, (True,) if again else (False,))
-        system = ("\n".join(part for part in (prompt, listed, plan_list.examples(shown)) if part) if whole_sentence
-                  else prompt + "\n" + listed)
-        schema = plan_list.schema(seen, shown, self._set("question_plan_limits"), whole_sentence=whole_sentence)
+        system = ("\n".join(part for part in (prompt, listed, "" if fixed else plan_list.examples(shown)) if part)
+                  if whole_sentence else prompt + "\n" + listed)
+        limits = self._set("question_plan_limits")
+        schema = plan_list.schema(seen, shown, limits, whole_sentence=whole_sentence)
+        asked = question  # what the model is given: what depends on the question stands at the very end
+        if hinted:
+            known = read_form.hints(question, seen, values, words, lambda text: km.find_restricted(text, hidden))
+            schema = read_form.narrowed(schema, known, int(limits["most_filters"]))
+            block = read_form.said(known)
+            asked = f"{block}\nQUESTION: {question}" if block else question
+        if parts:
+            schema = read_form.in_parts(schema, int(limits["value_length"]))
+        if whole_sentence and str(self._set("read_think")) == "on":
+            left_time = min(float(seconds_cap or self._set("question_plan_think_seconds")), deadline - time.monotonic())
+            thought = planner.plan_form(
+                f"{asked}\nBefore the plan, think in one short step: what is counted or calculated, and which words restrict it.",
+                principal_id, system_prompt=system, think=False, seconds=left_time,
+                max_tokens=int(self._set("read_think_tokens")),
+                schema={"type": "object", "properties": {"thought": {"type": "string", "maxLength": int(
+                    self._set("read_think_chars"))}}, "required": ["thought"], "additionalProperties": False}) \
+                if left_time > 0 else None
+            if thought and thought.get("thought"):
+                asked = f"{asked}\nTHOUGHT: {thought['thought']}"
         left: tuple[str, ...] = ()
         for think in tries:
             tokens = int(self._set("question_plan_ai_tokens")) + (int(self._set("question_plan_think_tokens")) if think else 0)
@@ -785,13 +815,14 @@ class PlanWay:
             if seconds <= 0:
                 break
             began = time.monotonic()
-            form = planner.plan_form(question, principal_id, system_prompt=system, schema=schema, think=think,
+            form = planner.plan_form(asked, principal_id, system_prompt=system, schema=schema, think=think,
                                      seconds=seconds, max_tokens=tokens)
             explained = bound = None
             if form is not None:
-                form = plan_rules.completed(question, plan_list.filled(form), seen, words)
+                against = read_form.parts_against(form) if parts else []
+                form = plan_rules.completed(question, plan_list.filled(read_form.merged(form)), seen, words)
                 bound = plan_list.bound(question, form, seen, whole=whole_sentence)
-                if whole_sentence and plan_rules.validate_reading(question, form, seen, values, words):
+                if against or whole_sentence and plan_rules.validate_reading(question, form, seen, values, words):
                     explained = None
                 else:
                     explained = accepted(question, form, shown, words, bound.words)

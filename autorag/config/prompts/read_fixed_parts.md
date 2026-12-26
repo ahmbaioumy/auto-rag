@@ -1,0 +1,1 @@
+parts: first, every phrase of the question in its order, each with one job: "thing counted", "figure", "value" (restricts to a stored value or to records of one kind), "time", "broken down by", "order or number of rows", "comparison", "filler" (carries no part of the calculation), "not understood". A "value" must appear in filters; a "time" must appear in year or month.
