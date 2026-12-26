@@ -221,7 +221,7 @@ def main() -> int:
     parser.add_argument("mode", choices=("facts", "app"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--index", type=int)
-    parser.add_argument("--set", default="bird", choices=("bird", "fresh"))
+    parser.add_argument("--set", default="bird", choices=("bird", "fresh", "new"))
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("databases are loaded on the GitHub runner only")
@@ -233,7 +233,8 @@ def main() -> int:
     public = sys.stdout
     try:
         material: list = []  # per database: (SQLite file, name, descriptions, authors' keys)
-        if args.set == "fresh":
+        if args.set != "bird":
+            os.environ["LAYER_SET"] = args.set
             import fresh
 
             rt = _result_module()
@@ -241,7 +242,7 @@ def main() -> int:
             wanted = range(len(fresh.SOURCES)) if args.mode == "facts" else [args.index]
             for number in wanted:
                 database, digest = fresh.build(number, work, lambda a, p: rt._download(a, p, settings))
-                material.append((number, database, f"fresh-{number}", {}, ([], []), digest))
+                material.append((number, database, f"{args.set}-{number}", {}, ([], []), digest))
         else:
             data = fetch(work)
             found = databases(data)
