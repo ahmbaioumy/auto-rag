@@ -175,7 +175,7 @@ def main(name: str) -> int:
     report["products"] = [(e.id, e.meaning) for e in catalogue.entries if e.kind == "product"]
     report["listing"] = cg.listing(catalogue, lambda table, column: True)
     final = world.model()
-    columns = [e for e in final.layer if e.kind == gm.COLUMN] if final.layer else []
+    columns = [e for e in final.entries if e.kind == gm.COLUMN]
     report["figures"] = {"layer_states": dict(collections.Counter(e.state for e in columns)),
                          "personal": [e.id for e in columns if e.role == gm.R_PERSONAL],
                          "open_names_and_texts": [e.id for e in columns if e.role in (gm.R_NAME, gm.R_TEXT, gm.R_GROUP)]}
