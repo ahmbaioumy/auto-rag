@@ -54,10 +54,17 @@ def start(db: Path) -> tuple[World, object]:
     return world, auth
 
 
+def say_yes_to_name_cards(world: World) -> None:
+    """The admin's one Yes per card "show these names in answers?"."""
+    for card in [p for p in gm.list_proposals(world.model()) if p.kind == gm.P_NAMES and not p.decision]:
+        gm.confirm_one(world.store, world.model(), card.subject, gm.USE, by="admin")
+
+
 def confirm(world: World, *, everything: bool) -> None:
     """"Use the recommended choices"; `everything`: the admin then confirms each other column that is not personal for what it
     may be used for (amount: total, price or score: average, a product: total), one by one as on the page."""
     gm.confirm_all_clear(world.store, world.model(), by="admin")
+    am.accept_recommended(world.store, world.model, by="admin")
     if not everything:
         return
     links = [am.Confirmation("link", s.subject, "accept", by="admin") for s in world.model().link_states
@@ -68,7 +75,7 @@ def confirm(world: World, *, everything: bool) -> None:
     roles = {e.id: e.role for e in build.entries}
     records = []
     for p in gm.list_proposals(build):
-        if p.decision or p.kind == gm.P_PERSONAL or not p.allowed:
+        if p.decision or p.kind in (gm.P_PERSONAL, gm.P_NAMES) or not p.allowed:
             continue
         choice = next((c for c in (gm.SUM, gm.AVG, gm.LAST, gm.USE) if c in p.allowed), "")
         if roles.get(p.subject) in (gm.R_ID, gm.R_PERSONAL) or not choice:

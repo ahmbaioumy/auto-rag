@@ -601,7 +601,8 @@ class AdminKnowledge:
             # price times quantity of this table: offered beside its columns, only when both columns are listed
             names = {e["proposal"].column for e in entries}
             for proposal in listed.values():
-                if proposal.kind == gm.P_PRODUCT and proposal.table == plan and set(proposal.column.split("*")) <= names:
+                if proposal.table == plan and (proposal.kind == gm.P_NAMES or (
+                        proposal.kind == gm.P_PRODUCT and set(proposal.column.split("*")) <= names)):
                     stored = proposal.decision
                     entries.append({"proposal": proposal, "type": "decimal", "words": (), "time_column": "", "choice": stored})
             if entries:
@@ -705,10 +706,7 @@ class AdminKnowledge:
         id. Doubtful and personal ones stay as they are."""
         try:
             figures = len(gm.confirm_all_clear(self.store, self._build(), by=by, config_service=self._svc))
-            links = [am.Confirmation(am.Q_LINK, s.subject, am.ACCEPT) for s in self._build().link_states if s.clear]
-            if links:
-                kb.save_confirmations(self.store, links)
-            return figures + len(links)
+            return figures + am.accept_recommended(self.store, self._build, by=by)
         except StoreRefusedError as exc:
             return exc.message_id
         except ValueError:
