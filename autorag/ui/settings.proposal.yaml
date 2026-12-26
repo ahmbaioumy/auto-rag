@@ -247,8 +247,8 @@ generated_measures:
     topic: "Measures"
   lookup_words:
     name: "Words of small lists of places and branches (their few values stay usable)"
-    default: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site]
-    recommended: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site]
+    default: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    recommended: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
     range: words
     topic: "Measures"
   name_words:
