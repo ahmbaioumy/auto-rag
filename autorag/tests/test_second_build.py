@@ -6,6 +6,7 @@ items and never stops a whole Build; the first Build is judged like the second. 
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 import unittest
@@ -15,7 +16,10 @@ from unittest.mock import patch
 
 from autorag.engine import item_gate, sensitive
 from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_refresh as kref
+from autorag.engine.app_update import create_update_service
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as rm
 
@@ -122,6 +126,25 @@ class SecondBuildIsReady(_Case):
         self.assertNotIn("example.org", json.dumps(second[:2]))
         self.build(world)
         self.assertEqual(self.stored(world), second)
+
+
+class UpdateAndReopenAreReady(_Case):
+    def test_the_daily_update_and_an_app_opened_again_keep_the_same(self) -> None:
+        world = self.world(_same_name)
+        self.build(world)
+        first = self.stored(world)
+        for _ in range(2):
+            service = create_update_service(store=world.store, source=world.source, pack={}, config_service=world.svc,
+                                            audit=world.audit)
+            self.addCleanup(service.stop)
+            self.assertTrue(service.supervisor.run_now("by_hand"), service.scheduler.list_runs()[:1])
+            self.assertEqual(self.stored(world), first)
+            world.store = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(world.svc),
+                                                             store_folder=str(world.root / "store")))
+            kl.attach(world.store, rm.SRC, world.svc, {})
+            world.store.recover()  # what the app does when it starts
+        self.build(world)
+        self.assertEqual(self.stored(world), first)
 
 
 class TheGateStaysClosed(_Case):
