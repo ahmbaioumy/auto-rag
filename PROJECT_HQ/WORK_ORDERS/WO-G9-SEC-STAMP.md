@@ -15,3 +15,11 @@
 - OD-06 wording in the plan and in this stamp changed to "not in G9; owned by G10; destination awaiting owner". No G9 build change; sequencing and approval unchanged.
 - Plan SHA-256 before: `c5a99265a2f532694a59f74980aaa37d27188201bd2e5ba1a3da50a169f1ff06`.
 - Plan SHA-256 after: `60844ba27ea0f470182b56c5206c389f46a08cb5a94a32bcb611d4ca3f5dff17`.
+
+## Top PM notes 2026-12-22 (stamp notes only, no plan edit)
+- S-B binding items: bounded fair writer access at C+Q load; plain refusal message on commit-lock timeout; step-5 hold mixed-generation test tests-first before `knowledge_store.py` changes; S-B targets reader p95 <= 2 s / worst <= 5 s with 8 readers at normal load (17.33 s / 9.59 s are measured worst cases, not targets); publish has a clear upper limit < 30 s lock wait.
+- Open security item: llama-server child preventive blocking (what a standard user can do: AppContainer + loopback limits); the top PM decides before G9 exit.
+- New item S1-N (not in fix round 1): `.sock` transport, built-in runner default (`OWN-24`), only `llama-server.exe` by hash. Round-3 recovery design, rulings N1-N3, OWN ledger key, MSG-SEC-11/12/13 (one G9 kit step): see `07_DECISIONS_LOG.md`. `G9 audit after fix1`: Sol re-audit + Neon second auditor; result challenge by claude-alt Opus after 10:00 local.
+- Merge rule: G9 takes in the current master right before its first test run (one merge commit, conflicts listed).
+- S-B1 (top PM): the full G3 proof set also runs with the held pin as part of S-B1's exit (G3 evidence untouched); only ONE mode ships: if "held" passes, `per_read` is an internal fallback for separate processes, NOT an admin setting; S-B1 plan v2 at most 3 pages; if Neon/Sol still find a blocker in v2, the prototype numbers decide before any v3.
+- Round-3 details (top PM): SQL path and company API use ONE shared masking function; a planned key change = a signed handover entry; recovery leaves untrusted rights disabled until an admin confirms; cut-off end / old copy = vault counter in S-B2 (named limit until then); a backup restore also needs the recovery code; "start again with an empty sign-in store" never gives access to old data under a new admin; "wrong password" only for a wrong password.
