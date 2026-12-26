@@ -34,6 +34,7 @@ _IN_MONTH, _IN_YEAR, _ON_DAY, _BETWEEN = "MSG-SEM-85", "MSG-SEM-86", "MSG-SEM-87
 _MEAN, _WHICH, _NOT_APPLIED, _ALL_DATES_PART, _UNKNOWN = "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-72", "MSG-SEM-76", "MSG-SEM-77"
 NOTE_CONFIRMED, NOTE_READ_AS, NOTE_YEAR_TAKEN = "MSG-SEM-73", "MSG-SEM-74", "MSG-SEM-75"
 _YES, _NO, _NONE, _CHANGE = "MSG-SEM-90", "MSG-SEM-91", "MSG-SEM-92", "MSG-SEM-93"
+_MORE_READINGS = "MSG-SEM-98"
 # what happened to the period of a question: the newest month offered, an asked period missing, not read, or without data
 _NEWEST_TAKEN, _ASKED_FOR, _UNREAD_PERIOD, _NO_DATA_THERE = "MSG-SEM-63", "MSG-SEM-65", "MSG-SEM-68", "MSG-SEM-69"
 _SAY_IT = "answer_and_say"
@@ -334,12 +335,18 @@ class AskBack:
             parts.append(get_message(_WHICH))
         return " ".join(parts)
 
-    def _asking(self, out: Any, offers: Sequence[_Offer], said: str = "") -> Any:
+    def _asking(self, out: Any, offers: Sequence[_Offer], said: str = "", *, more: bool = False,
+                complete_readings_only: bool = False) -> Any:
         """The original refusal (same id, same reason) with the question back and its buttons."""
         message = f"{out.message} {self._sentence(offers)} {said}".strip()
+        if more:
+            message = f"{message} {get_message(_MORE_READINGS)}".strip()
         resources = tuple(dict.fromkeys([*out.resources, *(r for o in offers for r in o.resources)]))
+        choices = self._buttons(offers)
+        if complete_readings_only:
+            choices = tuple(choice for choice in choices if choice.value in {offer.question for offer in offers})
         return self.engine._hidden_now_pass(dataclasses.replace(  # noqa: SLF001
-            out, message=message, choices=self._buttons(offers), resources=resources))
+            out, message=message, choices=choices, resources=resources))
 
     def _list_reply(self, principal_id: str, question: str) -> Any:
         e = self.engine
@@ -827,14 +834,13 @@ class AskBack:
 
     def _shared_offers(self, question: str, principal_id: str, vocabulary: _Vocabulary, *, why: bool = False) -> list[_Offer] | None:
         """None: no shared name in the question. Otherwise one complete question per visible figure carrying it, each with that
-        figure's own name in its place; [] when that can not be done for all readings (two shared names, more figures than
-        buttons): the engine's refusal stands."""
+        figure's own name in its place; [] when more than one shared name occurs or a complete reading cannot be built."""
         found = self.engine._shared_spans(question)  # noqa: SLF001
         if not found:
             return None
         start, end, carriers = found[0]
         specs = [s for s in vocabulary.specs if s in carriers]
-        if len(found) > 1 or len(specs) > int(self._set("ask_back_max_choices")):
+        if len(found) > 1:
             return []
         offers: list[_Offer] = []
         for spec in specs:
@@ -856,10 +862,13 @@ class AskBack:
         offers = [o for o in offers if o.question not in state.declined.get(asked.casefold(), set())]
         if len(offers) < 2:
             return None
+        limit = int(self._set("ask_back_max_choices"))
+        more = len(offers) > limit
+        offers = offers[:limit]
         state.asked, state.shown_buttons, state.in_row = asked, tuple(o.question for o in offers), state.in_row + 1
         if self._changed(question, _Vocabulary(self, question, principal_id), offers):
             return None  # a period or value the buttons would not carry: no number behind them
-        return self._asking(out, offers)
+        return self._asking(out, offers, more=more, complete_readings_only=True)
 
     # ---- month without a year ------------------------------------------------------------------------------------------------
 

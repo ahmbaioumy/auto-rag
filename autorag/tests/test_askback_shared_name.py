@@ -110,6 +110,43 @@ class SharedName(unittest.TestCase):
         self.assertEqual(len(chat.buttons()), 3)
         self.assertTrue(all("units sold" in value for value, _ in chat.buttons()[:-1]), chat.buttons())
 
+    def test_three_figures_with_one_protected_offer_only_the_two_visible_readings(self) -> None:
+        visible = tuple(mb.MetricSpec(key, "v", "SUM(points)", None, ("sales", label.casefold()), "count", label)
+                        for key, label in (("A", "Sales alpha"), ("B", "Sales beta")))
+        hidden = mb.MetricSpec("HIDDEN", "v", "SUM(talk)", None, ("sales", "secret sales"), "count", "Secret sales")
+        chat = _chat(self, (*visible, hidden))
+        _deny(chat)
+        card = chat.ask("What are sales for Tier1 in December 2026?")
+        self._asked(chat, card)
+        self.assertEqual(len(chat.buttons()), 2)  # only the two visible readings
+        self.assertNotIn("Secret sales", card)
+
+    def test_four_readings_offer_three_and_keep_the_filter_when_clicked(self) -> None:
+        readings = tuple(mb.MetricSpec(f"READING_{index}", "points", "SUM(points)", None,
+                                       ("sales", f"sales reading {index}"), "count", f"Sales reading {index}")
+                         for index in range(4))
+        chat = _chat(self, readings)
+        card = chat.ask("What are sales for Tier1 in December 2026?")
+        self.assertFalse(tp._number(chat), card)
+        buttons = [value for value, _ in chat.buttons()]
+        self.assertEqual(len(buttons), 3, buttons)
+        self.assertTrue(all("Tier1" in value and "December 2026" in value for value in buttons), buttons)
+        self.assertIn("more", card.casefold())
+        chat.ask(buttons[0])
+        self.assertEqual(chat.answers.out.filters, (("team", "Tier1"),))
+
+    def test_a_vague_shared_word_with_a_filter_is_carried_by_each_button(self) -> None:
+        readings = tuple(mb.MetricSpec(key, "points", "SUM(points)", None, ("sales", label.casefold()), "count", label)
+                         for key, label in (("A", "Sales alpha"), ("B", "Sales beta"), ("C", "Sales gamma")))
+        chat = _chat(self, readings)
+        card = chat.ask("What are sales for Tier1 in December 2026?")
+        self.assertFalse(tp._number(chat), card)
+        buttons = [value for value, _ in chat.buttons()]
+        self.assertEqual(len(buttons), 3, buttons)
+        self.assertTrue(all("Tier1" in value and "December 2026" in value for value in buttons), buttons)
+        chat.ask(buttons[-1])
+        self.assertEqual(chat.answers.out.filters, (("team", "Tier1"),))
+
 
 class ButtonRights(unittest.TestCase):
     def test_after_a_right_is_taken_away_the_reload_shows_no_such_button(self) -> None:

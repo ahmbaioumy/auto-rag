@@ -257,3 +257,93 @@ def choices(question: str, ranked: Sequence[str], entries: Sequence[Mapping[str,
         if operation and form not in out:
             out.append(form)
     return out
+
+
+# ----- vague words: the named thing ordered by its own figures, for a click (OWN-28) -----
+
+def thing_named(question: str, entries: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any] | None, str]:
+    """The ONE table the question names and the word that names it; (None, "") when it names none or more than one."""
+    found = []
+    for entry in entries:
+        if entry["kind"] != gm.TABLE:
+            continue
+        whole = " ".join(gm.words_of(entry["name"]))  # the whole name: "lines" alone is no "shipment lines"
+        for text in (whole, whole + "s", whole.removesuffix("s"), whole.removesuffix("y") + "ies"):
+            said = re.search(rf"(?<![\w-]){re.escape(text)}(?![\w-])", question, re.IGNORECASE)
+            if said:
+                found.append((entry, said[0]))
+                break
+    return found[0] if len(found) == 1 else (None, "")
+
+
+def _below(thing: str, entries: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The tables whose records belong to `thing`, and how many links away they are."""
+    tables = [e for e in entries if e["kind"] == gm.TABLE]
+    depth: dict[str, int] = {}
+    reached = {thing}
+    for step in range(1, len(tables) + 1):
+        reached = {e["table"] for e in tables if set(e.get("parents", ())) & reached and e["table"] not in {thing, *depth}}
+        depth.update(dict.fromkeys(reached, step))
+    return depth
+
+
+def vague(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]], words: Mapping[str, Any],
+          settings: Mapping[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """(readings, the vague words) for a word of size or quality with no figure: the named thing ordered by the sums of the
+    records that belong to it, then by how many there are. No limit on a value is ever invented. Every other word of the
+    question must be explained; a filter or period stands in every reading. ([], "") when that is not so."""
+    said = [w for w in settings["size"] if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", question, re.IGNORECASE)]
+    spoken = language.blank(question, language.phrase_spans(question, [v for _, v in values], []))
+    thing, noun = thing_named(spoken, entries)  # "Depot North" is a value, not the thing asked about
+    if not said or thing is None:
+        return [], ""
+    asked = {op for op, group in words["operations"].items()
+             if language.phrase_spans(question, group, [])}
+    if asked - {gm.OP_MAX}:
+        return [], ""
+    by_value: dict[str, set[str]] = {}
+    for column, value in values:
+        by_value.setdefault(value, set()).add(column)
+    if any(len(columns) > 1 for columns in by_value.values()):
+        return [], ""  # which column is meant is another question
+    filters = [{"column": next(iter(columns)), "value": value} for value, columns in by_value.items()]
+    number = next((int(n) for n, group in words["numbers"].items()
+                   if language.phrase_spans(question, [n, *group], [])), 0)
+    top = number or (int(settings["rows"]) if noun.casefold().endswith("s") else 1)
+    years = [int(y) for y in _YEAR.findall(question)]
+    months = _months_named(question)
+    from autorag.engine import plan_list  # it imports this module
+
+    usable = listed(entries)
+    group = thing["id"] if thing["group"] else plan_list.name_column(usable, thing["table"])
+    if group and not any(e["id"] == group and e["group"] for e in usable):
+        group = ""
+    below = _below(thing["table"], usable)
+
+    def able(entry: Mapping[str, Any], operation: str) -> bool:
+        return operation in (*entry["operations"], *entry["waiting"])
+
+    found: list[tuple[int, int, str, str, str]] = []  # (kind of figure, links away, operation, column, group)
+    for entry in usable:
+        money = entry["kind"] == gm.PRODUCT or entry["role"] == "amount"
+        rank = 0 if money else 1 if entry["role"] == "quantity" else 2
+        away = below.get(entry["table"], 0)
+        if group and away and entry["kind"] == gm.TABLE and able(entry, gm.ROWS):
+            found.append((2, away, gm.ROWS, entry["id"], group))
+        elif group and away and entry["kind"] != gm.TABLE and rank < 2 and able(entry, gm.OP_SUM):
+            found.append((rank, away, gm.OP_SUM, entry["id"], group))
+    if not found and not below:  # nothing belongs to it: its own largest amount (never in the place of its records)
+        found = [(0, 0, gm.OP_MAX, e["id"], "") for e in usable if e["table"] == thing["table"] and e["role"] == "amount"
+                 and able(e, gm.OP_MAX)]
+    out = []
+    harmless = [*settings["size"], *settings["carriers"], noun]
+    blanked = language.blank(question, language.phrase_spans(question, harmless, []))
+    for _, _, operation, column, split in sorted(found, key=lambda item: item[:2]):
+        if any(f["column"] == split for f in filters):
+            continue
+        form = {"operation": operation, "column": column, "filters": filters, "split": [split] if split else [],
+                "year": years[0] if years else 0, "month": months[0] if months and years else 0,
+                "top": top if split else 0, "words_not_understood": [], "sure": "no"}
+        if not unused(blanked, form, entries, words):
+            out.append(form)
+    return out, ", ".join(said)

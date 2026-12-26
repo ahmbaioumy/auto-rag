@@ -795,6 +795,14 @@ class PlanWay:
         held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
         free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held
         meant: tuple[list[dict[str, str]], list[str], list[str]] | None = None  # readings, conditions, words for nothing
+        vaguely = ""  # the vague words the offered readings stand for
+        if not plans and not best and not why and rule is None:
+            forms, vaguely = qp.vague(question, entries, values, words, self._set("question_plan_vague"))
+            plans = [(form, ()) for form in forms]
+            if plans:
+                free = False  # the readings are the layer's own: no model is asked
+            else:
+                vaguely = ""
         if reads and free and (rule is None or rule.allowed):
             meant = self._read_words(question, principal_id, catalogue, entries, words, values, planner)
         if meant is not None and meant[1]:  # a condition is never dropped: asked about, or refused with the word
@@ -825,7 +833,7 @@ class PlanWay:
             # a count with two meanings is offered as both of them or not at all
             if rule is not None and first["column"] in rule.figures and first["column"] not in rule.allowed:
                 continue
-            readings = plan_rules.pieces(question, first, entries, words)
+            readings = [first] if vaguely else plan_rules.pieces(question, first, entries, words)  # vague: ordered, not counted
             if len(readings) > 1 and any(plan_rules.counts_already(f, readings[0]["of"], entries) for f, _ in shown.values()):
                 readings = [first]  # the thing is offered already, counted from its own table: no second pair beside it
             if len(shown) + len(readings) > most:
@@ -905,6 +913,8 @@ class PlanWay:
         buttons = tuple(ask_back.Choice(v, v) for v in shown) + (ask_back.Choice(none, none),)
         text = (get_message("PLAN-SAY-ONE", sentence=sentences[0]) if len(sentences) == 1
                 else get_message(ASK))
+        if vaguely:
+            text = f"{text} {get_message('PLAN-SAY-NO-LIMIT', words=e._clean(vaguely))}"  # noqa: SLF001
         return e._hidden_now_pass(Answer(  # noqa: SLF001
             ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
 
@@ -926,6 +936,10 @@ class PlanWay:
         elif plan_rules.undefined(question, entries, [v for _, v in values]):
             undefined = plan_rules.undefined(question, entries, [v for _, v in values])
             message_id, fields = "PLAN-SAY-NO-DEFINITION", {"words": ", ".join(undefined)}
+            thing = qp.thing_named(question, entries)[0]
+            if thing is not None and set(map(str.casefold, undefined)) <= set(self._set("question_plan_vague")["date_compare"]) \
+                    and len([x for x in entries if x["table"] == thing["table"] and x["role"] == gm.R_DATE]) > 1:
+                message_id = "PLAN-SAY-NO-DATE-COMPARE"
         elif rule is not None and not rule.allowed and rule.why in ("waits", "not_summable"):
             message_id, fields = _blocked(rule)
         elif why:
