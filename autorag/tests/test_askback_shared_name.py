@@ -90,12 +90,14 @@ class SharedName(unittest.TestCase):
         out = tp._world(self, same).engine._once(_ASK, "ann", None, (), None, False)[0]  # noqa: SLF001
         self.assertEqual(out.message_id, "MSG-SEM-94")
 
-    def test_more_figures_than_choices_is_refused(self) -> None:
+    def test_more_figures_than_choices_offers_the_nearest_and_says_there_are_more(self) -> None:
         same = tuple(mb.MetricSpec(f"N{n}", "v", "SUM(points)", None, ("total sales", f"kind {word}"), "count", "Total sales")
                      for n, word in enumerate(("red", "blue", "green", "black")))
         chat = _chat(self, same)
-        self._asked(chat, chat.ask(_ASK))
-        self.assertEqual(chat.buttons(), [])
+        card = chat.ask(_ASK)
+        self._asked(chat, card)
+        self.assertEqual(len(chat.buttons()), 4)  # three readings and "None of these"
+        self.assertIn("more readings", card.casefold())
 
     def test_a_corrected_typing_mistake_is_asked(self) -> None:
         chat = _chat(self)
