@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-j3 (from j3 2ca0ae8dc665efda7bd5336c5c35c995770d69bc)
+ALL
