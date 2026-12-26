@@ -166,6 +166,8 @@ class AiRunner:
         reader = getattr(self._models, "answering_adapter", None)
         try:
             return reader() if callable(reader) else self._models.get_adapter()
+        except EgressBlockedError:
+            raise
         except Exception:
             return None
 

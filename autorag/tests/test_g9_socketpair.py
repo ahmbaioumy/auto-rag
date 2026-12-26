@@ -564,5 +564,18 @@ class TestWatchdogRule(unittest.TestCase):
                     s.connect(listener.getsockname())
 
 
+class TestTemporaryModelPortPermission(unittest.TestCase):
+    def test_stopping_model_server_revokes_its_loopback_permission(self) -> None:
+        from types import SimpleNamespace
+
+        guard = EgressGuard.__new__(EgressGuard)
+        guard.engine_host = _LOOP
+        guard.allowlisted_ports = {8123}
+        guard.socket_guard = SimpleNamespace(allowlist={(_LOOP, 8123)})
+        guard.revoke_loopback_port(8123)
+        self.assertEqual(guard.allowlisted_ports, set())
+        self.assertEqual(guard.socket_guard.allowlist, set())
+
+
 if __name__ == "__main__":
     unittest.main()
