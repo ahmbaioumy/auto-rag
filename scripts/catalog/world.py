@@ -60,7 +60,8 @@ def confirm(world: World, *, everything: bool) -> None:
     gm.confirm_all_clear(world.store, world.model(), by="admin")
     if not everything:
         return
-    links = [am.Confirmation("link", s.subject, "accept", by="admin") for s in world.model().link_states if s.clear]
+    links = [am.Confirmation("link", s.subject, "accept", by="admin") for s in world.model().link_states
+             if s.clear or s.state == am.L_UNCONFIRMED]
     if links:
         kb.save_confirmations(world.store, links)
     build = world.model()
