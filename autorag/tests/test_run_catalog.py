@@ -65,6 +65,13 @@ class PersonalColumnsTest(unittest.TestCase):
 
 
 class CompanyNameTest(unittest.TestCase):
+    def test_every_word_list_is_read_into_its_own_setting(self) -> None:
+        service = ConfigService()
+        settings = gm.Settings.read(service)
+        for key in ("unit_words", "name_words", "person_name_words", "lookup_words"):
+            want = {str(w).casefold() for w in service.engine_setting("generated_measures", key)}
+            self.assertEqual(set(getattr(settings, key)), want, key)
+
     def test_the_name_of_a_company_is_a_group_and_the_name_of_its_contact_is_not(self) -> None:
         settings = gm.Settings.read(ConfigService())
         self.assertFalse(gm.is_personal("name", settings, "suppliers"))

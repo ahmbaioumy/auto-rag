@@ -245,6 +245,12 @@ generated_measures:
     recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
     range: words
     topic: "Measures"
+  lookup_words:
+    name: "Words of small lists of places and branches (their few values stay usable)"
+    default: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site]
+    recommended: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site]
+    range: words
+    topic: "Measures"
   name_words:
     name: "Words of a column that names a thing (without one, its number names it)"
     default: [name, title]
