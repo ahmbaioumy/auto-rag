@@ -13,3 +13,6 @@ Never use these words in a name: table, list, record, data, database, info, deta
 One worked example, from a library:
 table "member": table_names ["reader", "borrower"].
 table "loan", column "fine_amt": everyday_names ["late fee"]; asked_as ["fines", "late fees"] (from "how much did we collect in fines").
+
+The input may also be a list of several tables: then give one entry for each, under its table name, and treat each table on its own.
+Write the JSON on one line, with no line breaks and no indentation.

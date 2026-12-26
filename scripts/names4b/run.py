@@ -67,7 +67,8 @@ def build_one(name: str, work: Path) -> dict:
     try:
         client = rt.HttpPerson(url, SETTINGS)
         client.get("/first-run")
-        rt._new_admin(client, token, "Aa1-" + secrets.token_urlsafe(18), str(SETTINGS["admin_username"]))
+        password = "Aa1-" + secrets.token_urlsafe(18)
+        rt._new_admin(client, token, password, str(SETTINGS["admin_username"]))
         _page, connected = rt._connect(client, db, name)
         assert connected, "not connected"
         rt._save_all_tables(client)
@@ -108,9 +109,28 @@ def build_one(name: str, work: Path) -> dict:
                     if isinstance(value, str) and value.strip() and not value.strip()[0].isdigit():
                         stored.add(value.strip())
     print(f"BUILD {name} tables={len(tables)} links={len(links)} entries={len(entries)} seconds={time.monotonic() - began:.0f}", flush=True)
-    return {"database": name, "tables": tables, "links": links, "entries": entries, "stored": sorted(stored),
+    return {"database": name, "password": password, "tables": tables, "links": links, "entries": entries, "stored": sorted(stored),
             "build_seconds": seconds,
             "dimensions": [[plain(d.table), d.column] for d in build.model.dimensions]}
+
+
+def build_again(name: str, work: Path, password: str) -> None:
+    """A second Build of the same connection in the started app."""
+    from autorag import app_main
+    from autorag.engine.config import ConfigService
+
+    url = f"http://127.0.0.1:{int(ConfigService().get('network.engine_port'))}"
+    app = real.App(work / name / "server2.log", url)
+    app.start(float(SETTINGS["startup_timeout_seconds"]))
+    try:
+        client = rt.HttpPerson(url, SETTINGS)
+        page = client.get("/login")
+        client.submit(page, rt._find_form(rt.parse(page), "/login"),
+                      {"username": str(SETTINGS["admin_username"]), "password": password})
+        _page, _seconds, state = rt._build(client, SETTINGS, STRINGS)
+        assert state == "ready", f"second build {state}"
+    finally:
+        app.stop()
 
 
 def table_input(data: dict, table: str, variant: str) -> str:

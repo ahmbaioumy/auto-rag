@@ -13,3 +13,5 @@ An empty list is better than an invented word. Do not guess. Describe only the t
 Example, from a library:
 Input: {"thing": "member", "fields": [{"name": "member_id", "type": "INTEGER"}, {"name": "member_name", "type": "TEXT"}, {"name": "joined_on", "type": "DATE", "kind": "date"}, {"name": "fines_paid", "type": "DECIMAL(8,2)", "kind": "figure"}]}
 Answer: {"one": ["reader", "borrower"], "many": ["readers", "borrowers"], "figures": [{"column": "fines_paid", "questions": ["How much did we collect in fines?", "What did late fees bring in?", "Who paid the most in fines?"], "words": ["fines", "late fees"]}], "groups": [{"column": "joined_on", "words": ["joining date", "signed up"]}]}
+
+Write the JSON on one line, with no line breaks and no indentation.
