@@ -1,0 +1,71 @@
+{
+  "model_page": [
+    "app-core 7ba0856",
+    "app-ai 55ff8d7",
+    "app-wording 55ff8d7",
+    "app-path2 029c1f2",
+    "app-members f2d9117"
+  ],
+  "ai_answers": [
+    "app-core 7ba0856",
+    "app-ai 55ff8d7",
+    "app-wording 55ff8d7",
+    "app-members f2d9117"
+  ],
+  "columns_page": [
+    "app-ask-plan ade9077",
+    "app-core 7ba0856",
+    "app-words eb53055",
+    "app-catalog 90f1b84",
+    "app-form3 c4ceb94",
+    "app-followup e166a8b",
+    "app-update2 4cb760c",
+    "app-excel 6d51cac",
+    "app-manual 6d51cac",
+    "app-package 6d51cac",
+    "app-definitions bef7e6e",
+    "app-setupguide bef7e6e",
+    "app-columns 9f1e704"
+  ],
+  "words_field": [
+    "app-ask-plan ade9077",
+    "app-core 7ba0856",
+    "app-words eb53055",
+    "app-catalog 90f1b84",
+    "app-form3 c4ceb94",
+    "app-followup e166a8b",
+    "app-update2 4cb760c",
+    "app-excel 6d51cac",
+    "app-manual 6d51cac",
+    "app-package 6d51cac",
+    "app-definitions bef7e6e",
+    "app-setupguide bef7e6e",
+    "app-columns 9f1e704"
+  ],
+  "links_page": [
+    "app-ask-plan ade9077",
+    "app-core 7ba0856",
+    "app-words eb53055",
+    "app-catalog 90f1b84",
+    "app-form3 c4ceb94",
+    "app-followup e166a8b",
+    "app-update2 4cb760c",
+    "app-excel 6d51cac",
+    "app-manual 6d51cac",
+    "app-package 6d51cac",
+    "app-definitions bef7e6e",
+    "app-setupguide bef7e6e"
+  ],
+  "hourly_schedule": [
+    "app-update2 4cb760c"
+  ],
+  "settings_page": [
+    "app-core 7ba0856",
+    "app-ai 55ff8d7",
+    "app-wording 55ff8d7",
+    "app-path2 029c1f2",
+    "app-members f2d9117",
+    "app-sources 2deb74b",
+    "app-settings 0cabc51"
+  ]
+}
