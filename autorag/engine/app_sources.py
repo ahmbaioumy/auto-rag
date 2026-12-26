@@ -24,6 +24,7 @@ from autorag.engine.audit import AuditStore
 from autorag.engine.config import NO_TABLES_SELECTED, ConfigService, EngineConfig, is_loopback_server, resolve_sql_connection_port
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.path_allow import PathRejectedError, validate_path
+from autorag.engine.sensitive import RELEASE_PLAIN, build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.engine.excel_source import (WorkbookReadError, managed_refresh_lock, materialize_workbook,
                                          propose_workbook as _propose_workbook, publish_workbook,
@@ -45,7 +46,15 @@ MSG_PATH_PROTECTED = "UI-SOURCE-PROTECTED-PATH"
 
 def propose_workbook(path: str | Path, svc: ConfigService | None = None) -> dict[str, Any]:
     service = svc or ConfigService()
-    return _propose_workbook(path, max_rows=int(service.engine_setting("sources_admin", "excel_max_rows")),
+    policy = build_policy(service.load(), service)
+
+    def mask(header: str, values: list[Any]) -> str:
+        """Personal columns are never shown in the preview: by name, else by the pattern of the values."""
+        if policy.release_class(header, values) == RELEASE_PLAIN:
+            return ""
+        return service.get_message("UI-SOURCE-PREVIEW-HIDDEN")
+
+    return _propose_workbook(path, mask=mask, max_rows=int(service.engine_setting("sources_admin", "excel_max_rows")),
                              max_columns=int(service.engine_setting("sources_admin", "excel_max_columns")),
                              max_bytes=int(service.engine_setting("sources_admin", "excel_max_file_bytes")),
                              preview_rows=int(service.engine_setting("sources_admin", "excel_preview_rows")))

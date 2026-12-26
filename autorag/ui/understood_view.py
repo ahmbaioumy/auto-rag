@@ -383,7 +383,7 @@ class _View:
                                                self.tag(e.origin, e.state)) for e in perhaps]
             out.append("<ul>{}</ul>".format("".join(lines)))
         used = [e for e in columns if e.kind == gm.COLUMN and e.state == kl.DOUBTFUL and e.role != gm.R_DATE
-                and (e.ready or e.click) and not self.personal(e) and e.id not in self.data["ids"]
+                and (e.ready or e.click) and not self.personal(e) and e.id not in self.data["ids"] and e.id not in self.data["waits"]
                 and not any(op in (*e.click, *e.needs_yes) for op in (gm.OP_SUM, gm.OP_LAST))]
         if used:  # answers use these today: nothing to decide, only to know
             out.append('<p class="muted">{} {}</p>'.format(self.say("UI-UNDERSTOOD-USED"), ", ".join(map(self.name, used))))
