@@ -28,6 +28,7 @@ import yaml
 
 from autorag.engine import value_store
 from autorag.engine import answer_engine as ae
+from autorag.engine import answer_router as ar
 from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import answer_factory as af
 from autorag.engine import answer_model as am
@@ -42,6 +43,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import metric_guards as mg
 from autorag.engine import pack_validator
+from autorag.engine import plan_way
 from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
@@ -108,6 +110,7 @@ class _Release:
     choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
     access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
     kept: Any = frozenset()  # the columns kept hidden before the answer was made: it can not have read or named those
+    quoted: tuple[tuple[str, tuple[Any, ...]], ...] = ()  # the PDF files quoted, with the reading they were quoted from
 
 
 class _Unknown:
@@ -117,6 +120,13 @@ class _Unknown:
         return False
 
     __hash__ = object.__hash__
+
+
+@dataclasses.dataclass(frozen=True)
+class _PdfAnswer(ae.Answer):
+    """An answer of quoted passages, with the readings they come from (for the history's "changed since")."""
+
+    quoted: tuple[tuple[str, tuple[Any, ...]], ...] = ()
 
 
 class Answers:
@@ -133,8 +143,8 @@ class Answers:
 
     @property
     def connected(self) -> bool:
-        """A database is connected (an engine answers questions)."""
-        return self._engine is not None
+        """At least one numeric or document source can answer questions."""
+        return self._engine is not None or self._pdf_index_ready()
 
     @property
     def max_records(self) -> int:
@@ -195,11 +205,16 @@ class Answers:
             self._fixed.pop((principal_id, release_id), None)
 
     def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
-                 max_records: int | None = None) -> None:
+                 max_records: int | None = None, config_service: ConfigService | None = None,
+                 documents_index_path: Path | None = None, pdf_selection: Callable[[], Any] | None = None, pdf_changed: Callable[[], Any] | None = None) -> None:
         """`entrypoint`: the app's AnswerOrchestrator (fresh release identity, hide list in force, the store). Without it an answer
         that carries a handoff is never shown again (nothing to compare it with). `max_records`: release records kept (default:
         engine setting app_main.release_records_max); the oldest is dropped first and its answer is then no longer shown."""
         self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
+        self._config_service = config_service
+        self._pdf_selection = pdf_selection
+        self._pdf_changed = pdf_changed
+        self._documents_index_path = Path(documents_index_path) if documents_index_path is not None else None
         self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
         self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
         self._lock = threading.Lock()
@@ -248,7 +263,7 @@ class Answers:
         return settings.may_choose, settings.policy.admin_level, settings.policy.max_level
 
     def ask(self, principal_id: str, conversation_id: str, question: str, *, without_ai: bool = False,
-            thinking: str | None = None) -> ae.Answer:
+            thinking: str | None = None, search_documents: bool = False) -> ae.Answer:
         with self._lock:
             engine, entrypoint, refusal, ai = self._engine, self._entry, self._refusal, self._ai
             if engine is not None:
@@ -256,7 +271,8 @@ class Answers:
                 self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
         try:
             return self._ask_locked(principal_id, conversation_id, question, engine, entrypoint, refusal,
-                                    ai=ai, without_ai=without_ai, thinking=thinking)
+                                    ai=ai, without_ai=without_ai, thinking=thinking,
+                                    search_documents=search_documents)
         finally:
             if engine is not None:
                 connector = None
@@ -272,7 +288,7 @@ class Answers:
 
     def _ask_locked(self, principal_id: str, conversation_id: str, question: str, engine: Any,
                     entrypoint: Any, refusal: str | None, *, ai: Any = None, without_ai: bool = False,
-                    thinking: str | None = None) -> ae.Answer:
+                    thinking: str | None = None, search_documents: bool = False) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
         try:
@@ -280,7 +296,9 @@ class Answers:
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
             kept = frozenset()
         self._remember_asked(principal_id, question, entrypoint)
-        if engine is None:  # no usable source in the settings: never a number
+        if search_documents or (engine is None and self._pdf_index_ready()):
+            out = self._pdf_answer(principal_id, question)
+        elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
         else:
             # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
@@ -289,6 +307,10 @@ class Answers:
             if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
                 more.update(ai=ai, without_ai=without_ai, thinking=thinking)
             out = engine.answer(question, principal_id, **more)
+            # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
+            # "nothing in the data is called that" is the reply a question about the documents gets
+            if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
+                out = self._pdf_answer(principal_id, question, fallback=True) or out
         handoff = getattr(out, "handoff", None)
         columns: str | None = None
         if handoff is not None:
@@ -312,7 +334,8 @@ class Answers:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
                                                                   once, notes,
                                                                   tuple(c.value for c in getattr(out, "choices", ())),
-                                                                  access, kept)
+                                                                  access, kept,
+                                                                  getattr(out, "quoted", ()))
             fixed = _fixed_form(out) if once else ""
             if fixed:
                 self._fixed[(principal_id, release_id)] = fixed
@@ -327,6 +350,64 @@ class Answers:
                 with contextlib.suppress(Exception):
                     listener(*key)
         return dataclasses.replace(out, release_id=release_id)
+
+    def _pdf_index_ready(self) -> bool:
+        return (self._documents_index_path is not None and self._documents_index_path.is_file()
+                and self._pdf_selection is not None and self._pdf_selection() is not None)
+
+    def _pdf_answer(self, principal_id: str, question: str, *, fallback: bool = False) -> ae.Answer | None:
+        """Quoted passages with file and page; never calculated, never given to a model. The right is the same kind of grant as
+        for a table (rights page). `fallback`: only an answer with passages, else None (the engine's own answer stays)."""
+        from autorag.engine import doc_index, pdf_library
+
+        service = self._config_service
+        nothing = None if fallback or service is None else ae.Answer(
+            ar.TEXT, message_id="UI-PDF-NO-PASSAGES", text=service.get_message("UI-PDF-NO-PASSAGES"))
+        if service is None:
+            return None if fallback else ae.Answer(ar.REFUSAL, message_id="MSG-ACL-01")
+        try:
+            chosen = self._pdf_selection() if self._pdf_selection is not None else None
+            if chosen is None or self._documents_index_path is None:
+                return nothing
+            if self._gate is None or not self._gate.check(principal_id, (chosen.resource,)).allowed:
+                # the same words for every question: nothing about the files can be probed
+                return None if fallback else ae.Answer(ar.REFUSAL, message_id="MSG-ACL-01",
+                                                       message=service.get_message("MSG-ACL-01"))
+            index_path = self._documents_index_path
+            stale: dict[Path, bool] = {}
+            read: dict[Path, tuple[Any, ...]] = {}
+
+            def current(hit: Any, stamps: Mapping[str, tuple[Any, ...]]) -> bool:
+                """Ticked, still there and still the file that was read. A changed one is remembered and never quoted."""
+                if not hit.source_path:
+                    return False
+                path = Path(hit.source_path).resolve(strict=False)
+                if path not in chosen.paths or not path.is_file():
+                    return False
+                if path not in stale:
+                    read[path] = stamps.get(str(path), ())
+                    stale[path] = not pdf_library.still_read(path, read[path] or None)
+                return not stale[path]
+
+            hits = pdf_library.search_pdf_passages(index_path, question, svc=service, keep=current,
+                                                   principal=doc_index.Principal(principal_id, frozenset(), True))
+            later = any(stale.values()) and self._pdf_changed is not None and self._pdf_changed() is False
+            notes = [service.get_message("UI-PDF-CHANGED-LATER" if later else "UI-PDF-CHANGED", file=path.name)
+                     for path, old in stale.items() if old]
+            used = [Path(hit.source_path).resolve(strict=False) for hit in hits]
+            lines = [service.get_message("UI-PDF-PASSAGE", file=path.name, page=hit.section_label, passage=hit.text,
+                                         read=pdf_library.date_time_text(read[path][3], service.get_message))
+                     for hit, path in zip(hits, used)]
+            if not lines and not notes:
+                return nothing
+            found = [service.get_message("UI-PDF-FOUND-IN-DOCUMENTS"), *lines] if lines else []
+            # the right travels with the answer: checked again before the first display and at every later one
+            return _PdfAnswer(ar.TEXT, text="\n\n".join(found + notes), resources=(chosen.resource,),
+                              quoted=tuple((str(path), read[path]) for path in dict.fromkeys(used)))
+        except Exception as exc:  # noqa: BLE001 - said as a fault, never as "nothing found"
+            _LOG.warning("pdf_search_failed error_type=%s", type(exc).__name__)
+            return None if fallback else ae.Answer(ar.REFUSAL, message_id="UI-PDF-SEARCH-FAILED",
+                                                   message=service.get_message("UI-PDF-SEARCH-FAILED"))
 
     def can_release(self, principal_id: str, answer: Any) -> bool:
         def value(name: str) -> str:
@@ -350,6 +431,19 @@ class Answers:
             return self._still_valid(principal_id, record)
         except Exception:  # anything that can not be read now: not shown
             return False
+
+    def since_notes(self, principal_id: str, answer: Any) -> list[str]:
+        """What has happened to the quoted files since this answer (changed, moved, gone): the passage stays as a record and
+        says so. Looking starts no new reading."""
+        from autorag.engine import pdf_library
+
+        release_id = str((answer.get("release_id", "") if isinstance(answer, Mapping) else getattr(answer, "release_id", "")) or "")
+        with self._lock:
+            record = self._released.get((principal_id, release_id))
+        if record is None or self._config_service is None:
+            return []
+        return [self._config_service.get_message("UI-PDF-CHANGED-SINCE", file=Path(path).name)
+                for path, stamp in record.quoted if not pdf_library.still_read(Path(path), stamp)]
 
     def fixed_text(self, principal_id: str, answer: Any) -> str:
         """n12 F6: for a "shown once" refusal (it named something but has no dependencies) the fixed catalogue text of its id, with
@@ -813,7 +907,7 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
     entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=config_service)
     connector = source.connect(list(src.answer_tables(config, snapshot, hidden_names)))
     pack = src.assigned_pack(config_service.load(), config_service, pack)
-    kl.attach(store, source.source_id, config_service, pack,
+    kl.attach(store, source.source_id, config_service, pack, workbook=source.workbook,
               hidden=lambda: (*hidden_names, *entrypoint.current_hidden_names()))
     kl.refresh(store)  # another program version or an older generation: the layer is made before the first question
     engine = af.build_engine(config_service=config_service, pack=pack, source_id=source.source_id, store=store,
@@ -1164,14 +1258,26 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             if first_run:
                 bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
                 _LOG.warning("first_run message_id=MSG-ACC-05")
+            from autorag.engine import pdf_library
+
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
-                              max_records=int(svc.engine_setting(_APP, "release_records_max")))
+                              max_records=int(svc.engine_setting(_APP, "release_records_max")),
+                              config_service=svc, documents_index_path=pdf_library.pdf_index_path(root, svc),
+                              pdf_selection=lambda: pdf_library.pdf_selection(Path(store.root), svc),
+                              pdf_changed=lambda: pdf_updater.request())
             update_service = create_update_service(store=store, source=source, pack=pack or None,
                                                    config_service=svc, audit=audit)
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path
             stack.callback(answers.close_engines)
+            from autorag.engine.pdf_library import PdfDailyUpdater
+
+            pdf_updater = PdfDailyUpdater(store=store, config_service=svc, data_root=root)
+            if update_service is not None:
+                update_service.also = pdf_updater
+            stack.callback(pdf_updater.stop)
+            pdf_updater.start()
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
                              pack, gate, entrypoint, root, update_service, model_service)
             server = server_factory(parts)

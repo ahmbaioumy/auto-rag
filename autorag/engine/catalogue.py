@@ -264,16 +264,22 @@ def _form(e: gm.Entry) -> dict[str, Any]:
     return {"names": [list(n) for n in e.names if n[2] != _REJECTED], "origin": e.origin, "state": e.state,
             "evidence": e.evidence, "depends_on": list(e.depends_on), "fingerprint": e.fingerprint, "version": e.version,
             "ready": list(e.ready), "click": list(e.click), "needs_yes": list(e.needs_yes), "row": e.row, "shape": e.shape,
-            "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time, "basis": e.basis}
+            "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time, "basis": e.basis,
+            "source": list(e.source)}
 
 
-def layer(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
+def layer(catalogue: Any, allowed: Any, may_read: Any = None) -> list[dict[str, Any]]:
     """The whole layer as one person may see it: the entries of `listing`, then the links, figures and value names whose every
-    column that person may see. The chat, the AI's list and pages read the layer here or through `listing`, nowhere else."""
+    column that person may see. The chat, the AI's list and pages read the layer here or through `listing`, nowhere else.
+    `may_read(resource)`: that person's right on the PDF files; without it no document is handed out."""
     out = listing(catalogue, allowed)
     seen = {e["id"] for e in out}
     for e in catalogue.layer:
-        if all(need in seen for need in e.depends_on) and (e.kind != gm.FIGURE or allowed(e.table, e.column)):
+        if e.kind == gm.DOCUMENT:
+            if may_read is not None and may_read(e.table):
+                out.append({"id": e.id, "kind": e.kind, "name": e.name, "meaning": e.meaning, "role": e.role, **_form(e),
+                            "pages": e.pages, "unread": list(e.unread), "state_of_reading": e.doc_state})
+        elif all(need in seen for need in e.depends_on) and (e.kind != gm.FIGURE or allowed(e.table, e.column)):
             out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
                         **_form(e), "to": e.to, "count": e.count, "usual": e.usual, "formula": e.formula,
                         "per": [p for p in e.per if p in seen]})

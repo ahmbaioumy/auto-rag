@@ -122,7 +122,7 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
     csv_form = form(ctx, request, "/admin/users/import", '<label for="admin-csv">{}</label><textarea id="admin-csv" name="csv" '
                     'required></textarea>'.format(_t(ctx, "UI-CSV-HEADER")), "UI-ADMIN-IMPORT")
     new_role = form(ctx, request, "/admin/roles/create", field(ctx, "role", "UI-ROLE"), "UI-ADMIN-CREATE-ROLE")
-    resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
+    resources = _resources(ctx)
     allowed = {(role, res) for role, res, effect in rules if effect == "allow"}
     source_id, tables = _source_tables(ctx, resources)
     rights = []
@@ -172,6 +172,13 @@ def _new_tables(ctx: AdminContext, source_id: str, tables: list[tuple[str, str]]
         return ""
     key = "UI-ADMIN-NEW-TABLE" if len(new) == 1 else "UI-ADMIN-NEW-TABLES"
     return '<p class="notice">{}</p>'.format(_escape(_text(ctx.config, key, count=len(new), names=", ".join(new))))
+
+
+def _resources(ctx: AdminContext) -> list[tuple[str, str]]:
+    """Everything a role can be given: the tables of the data source, then the PDF source."""
+    tables = ctx.knowledge.resources() if ctx.knowledge is not None else []
+    pdfs = getattr(ctx.sources, "pdf_resources", None)
+    return list(tables) + (list(pdfs()) if callable(pdfs) else [])
 
 
 def rights_notice(ctx: AdminContext) -> str:
@@ -484,7 +491,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         role = data.get("role", "")
         if role not in ctx.auth.role_names():
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
-        resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
+        resources = _resources(ctx)
         offered = {path for path, _label in resources}
         wanted = {key[len(_BOX):] for key in data if key.startswith(_BOX)} & offered  # a box outside the knowledge layer: ignored
         source_id, listed = _source_tables(ctx, resources)

@@ -104,6 +104,7 @@ class KnowledgeSource:
     catalog_tables: tuple[str, ...] = ()
     network: Callable[[], ContextManager[Any]] = contextlib.nullcontext
     denied: Callable[[], Collection[str]] = tuple  # resource ids some role is denied: their values are never stored
+    workbook: Callable[[], Mapping[str, Any]] = dict  # an Excel source: file name, reading time, sheet and title per table
 
 
 @dataclasses.dataclass(frozen=True)
@@ -195,6 +196,8 @@ def _build_knowledge_locked(
 
     if source.source_id not in store.layer_sources:  # the app attached its own (with the answers' hidden names)
         kl.attach(store, source.source_id, config_service, pack)
+    store.layer_sources[source.source_id] = dataclasses.replace(  # the same id may now be another file, or no file
+        store.layer_sources[source.source_id], workbook=source.workbook)
     total = len(STEPS)
     step = STEPS[0]
     try:
