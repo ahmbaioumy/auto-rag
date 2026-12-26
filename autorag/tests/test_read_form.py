@@ -93,7 +93,7 @@ class PureParts(unittest.TestCase):
         for parts in (True, False):
             lines = read_form.fixed_examples(text, parts).splitlines()
             plans = [json.loads(line[len("PLAN: "):]) for line in lines if line.startswith("PLAN: ")]
-            self.assertEqual(len(plans), 7)
+            self.assertEqual(len(plans), 9)
             for plan in plans:
                 self.assertEqual(next(iter(plan)), "parts" if parts else "operation")
 

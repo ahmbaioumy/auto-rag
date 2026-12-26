@@ -755,10 +755,12 @@ class PlanWay:
             return ModelRead()
         began = time.monotonic()
         whole_sentence = deadline is not None
-        # read8: the four switches of the whole-sentence reading; all off = as before
-        parts = whole_sentence and str(self._set("read_order")) == "parts"
-        hinted = whole_sentence and str(self._set("read_hints")) == "on"
-        fixed = whole_sentence and str(self._set("read_instructions")) == "fixed"
+        # read8: switches of the reading; all off = as before. They reach the plan of the word way only with read_in_plan.
+        switched = whole_sentence or str(self._set("read_in_plan")) == "on"
+        order = str(self._set("read_order")) if switched else "figure"
+        parts = order == "parts"
+        hinted = switched and str(self._set("read_hints")) == "on"
+        fixed = switched and str(self._set("read_instructions")) == "fixed"
         prompt = e._service.load_prompt("read_whole_prompt" if whole_sentence else "question_plan_prompt")  # noqa: SLF001
         if fixed:  # the same beginning for every question: instructions, examples; the list follows
             prompt = "\n".join(part for part in (
@@ -789,16 +791,16 @@ class PlanWay:
             schema = read_form.narrowed(schema, known, int(limits["most_filters"]))
             block = read_form.said(known)
             asked = f"{block}\nQUESTION: {question}" if block else question
-        most_values = int(self._set("read_value_lists")) if whole_sentence else 0
+        most_values = int(self._set("read_value_lists")) if switched else 0
         if most_values:  # per person, the same for every question: stays in the unchanged beginning
             columns = {d.id: f"{d.table}.{d.column}" for d in e.catalogue_now().model.dimensions}
             held = [(columns[d], value) for d, value in e._ask_back._members(principal_id) if d in columns]  # noqa: SLF001
             lists = read_form.value_lists(seen, held, most_values, lambda text: km.find_restricted(text, hidden))
             system = "\n".join(part for part in (system, read_form.lists_said(lists)) if part)
             schema = read_form.only_listed(schema, lists)
-        if parts:
-            schema = read_form.in_parts(schema, int(limits["value_length"]))
-        if whole_sentence and str(self._set("read_think")) == "on":
+        if order != "figure":  # every field written, in a fixed order; "parts": the sentence taken apart first
+            schema = read_form.in_parts(schema, int(limits["value_length"]), parts)
+        if switched and deadline is not None and str(self._set("read_think")) == "on":
             left_time = min(float(seconds_cap or self._set("question_plan_think_seconds")), deadline - time.monotonic())
             thought = planner.plan_form(
                 f"{asked}\nBefore the plan, think in one short step: what is counted or calculated, and which words restrict it.",
@@ -827,7 +829,7 @@ class PlanWay:
             explained = bound = None
             if form is not None:
                 against = read_form.parts_against(form) if parts else []
-                form = plan_rules.completed(question, plan_list.filled(read_form.merged(form)), seen, words)
+                form = plan_rules.completed(question, plan_list.filled(read_form.merged(form) if switched else form), seen, words)
                 bound = plan_list.bound(question, form, seen, whole=whole_sentence)
                 if against or whole_sentence and plan_rules.validate_reading(question, form, seen, values, words):
                     explained = None
