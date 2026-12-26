@@ -1,0 +1,47 @@
+{
+ "product_commit": "e7fa76d93fd1f76fdb9ebed134e404fec3c8a727",
+ "model": "4b",
+ "way": "2",
+ "subset": "all",
+ "overrides": {
+  "read_whole_sentence": "on"
+ },
+ "databases": [
+  "car_retails",
+  "beer_factory"
+ ],
+ "shards": 4,
+ "diagnose": true,
+ "variants": {
+  "v0": {},
+  "v1": {
+   "read_order": "parts",
+   "whole_sentence_direct_tokens": 512
+  },
+  "v2": {
+   "read_hints": "on"
+  },
+  "v3": {
+   "read_instructions": "fixed",
+   "whole_sentence_list_tokens": 6500
+  },
+  "v123": {
+   "read_order": "parts",
+   "whole_sentence_direct_tokens": 512,
+   "read_hints": "on",
+   "read_instructions": "fixed",
+   "whole_sentence_list_tokens": 6500
+  },
+  "v4": {
+   "read_think": "on"
+  },
+  "v1234": {
+   "read_order": "parts",
+   "whole_sentence_direct_tokens": 512,
+   "read_hints": "on",
+   "read_instructions": "fixed",
+   "whole_sentence_list_tokens": 6500,
+   "read_think": "on"
+  }
+ }
+}
