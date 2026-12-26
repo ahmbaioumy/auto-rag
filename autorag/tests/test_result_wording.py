@@ -29,6 +29,63 @@ def _item(*pairs, unit="orders", metric="orders", additive=True, **more):
     return ResultInput(rows=rows, verifier_settings=_CHECK, **more)
 
 
+class ReviewOneTests(unittest.TestCase):
+    """reviews/wording1: true numbers, false statement. One test per point, with the example of the review."""
+
+    def test_stock_overlap_or_cut_list_gives_no_total_or_share(self) -> None:
+        self.assertTrue(ae._addable("SUM(x)", "sqlite", ("additive",)))
+        self.assertTrue(ae._addable("COUNT(x)", "sqlite", ("additive",)))
+        self.assertFalse(ae._addable("SUM(units)", "sqlite", ("semi_additive:last",)))  # the same stock on two days
+        self.assertFalse(ae._addable("SUM(x)", "sqlite", ("additive",), overlap=True))  # a film in two categories
+        self.assertFalse(ae._addable("COUNT(DISTINCT x)", "sqlite", ("additive",)))
+        self.assertFalse(ae._addable("AVG(x)", "sqlite", ("additive",)))
+        stock = _item(("2026-01-01", 100), ("2026-01-02", 100), unit="units", metric="stock", additive=False, dated=True)
+        self.assertFalse({"total", "share", "half"} & {f.kind for f in facts_of(stock)})
+
+    def test_switch_off_before_the_call_means_no_model_call(self) -> None:
+        class NeverCalled:
+            def complete_json(self, *args, **kwargs):
+                raise AssertionError("model must not be called")
+        item = _item(("North", 30), ("South", 10))
+        self.assertIsNone(word_result(NeverCalled(), item, _ON, still_on=lambda: False))
+
+    def test_a_difference_shown_as_nothing_is_no_fact_and_equal_shown_values_tie(self) -> None:
+        rows = tuple({"label": name, "value": "1.00", "raw_value": raw, "unit": "", "metric": "average price",
+                      "additive": False, "summable": False} for name, raw in (("North", 1.004), ("South", 1.003)))
+        facts = facts_of(ResultInput(rows=rows, verifier_settings=_CHECK))
+        self.assertFalse([f.text for f in facts if "0.00" in f.text])
+        self.assertNotIn("gap", [f.kind for f in facts])
+        self.assertEqual(facts[0].text, "North and South share the highest average price: 1.00 each")
+        dated = ResultInput(rows=tuple({**row, "label": day} for row, day in zip(rows, ("2025", "2024"))),
+                            verifier_settings=_CHECK, dated=True)
+        self.assertFalse({"overall", "latest", "step"} & {f.kind for f in facts_of(dated)})
+
+    def test_time_facts_only_for_a_date_column(self) -> None:
+        departments = _item(("2024", 10), ("2025", 20), unit="employees", metric="employees", groups=("department",))
+        self.assertFalse({"overall", "latest", "step", "turn"} & {f.kind for f in facts_of(departments)})
+        self.assertNotIn("From 2024", " ".join(f.text for f in facts_of(departments)))
+        dims = (SimpleNamespace(id="department", table="staff", column="department", column_type="TEXT"),
+                SimpleNamespace(id="hired", table="staff", column="hired", column_type="DATE"))
+        self.assertFalse(ae._by_date(("department",), dims, ()))
+        self.assertTrue(ae._by_date(("hired",), dims, ()))
+
+    def test_figures_are_written_as_the_card_writes_them_and_a_name_is_not_said_three_times(self) -> None:
+        rows = tuple({"label": name, "value": value, "raw_value": raw, "unit": "", "metric": "total fee", "additive": True,
+                      "summable": True, "grouped": True}
+                     for name, value, raw in (("Dental", "41400.00", 41400), ("Skin", "1000.00", 1000), ("Ear", "500.00", 500)))
+        item = ResultInput(rows=rows, verifier_settings=_CHECK, groups=("department",))
+        facts = facts_of(item)
+        said = {f.kind: f.text for f in facts}
+        self.assertEqual(said["highest"], "Dental has the highest total fee: 41,400.00")
+        self.assertEqual(said["total"], "all departments together come to 42,900")
+        kinds = [f.kind for f in facts]
+        more = [("Also,", f"F{kinds.index('share') + 1}"), ("", f"F{kinds.index('gap') + 1}")]
+        text = compose("", more, facts, ("",), ("", "Also,"))
+        self.assertEqual(text, "Dental has the highest total fee: 41,400.00. Also, it holds 96.50% of the total. "
+                               "It is 40,400 ahead of Skin.")
+        self.assertEqual(code_sentence(_item(("Customers", 5900), unit="customers")), "There are 5900 customers.")
+
+
 class ResultWordingTests(unittest.TestCase):
     def setUp(self) -> None:
         self.item = _item(("North", 30), ("South", 15), ("East", 5), groups=("region",), period="all dates", source="sales")
@@ -75,7 +132,7 @@ class ResultWordingTests(unittest.TestCase):
         self.assertFalse(validate_wording("North has 30 orders. " * 5, self.item, 4))
 
     def test_time_rows_rise_and_fall_only_as_calculated(self) -> None:
-        item = _item(("2024", 10), ("2025", 14), ("2026", 9), groups=("year",))
+        item = _item(("2024", 10), ("2025", 14), ("2026", 9), groups=("year",), dated=True)
         for text in ("Orders rose by 4 from 2024 to 2025.", "Orders fell from 14 in 2025 to 9 in 2026.",
                      "From 2025 to 2026, orders decreased by 5 orders.", "2025 has the most orders with 14."):
             with self.subTest(text=text):
@@ -86,10 +143,10 @@ class ResultWordingTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(validate_wording(text, item, 4))
         self.assertFalse(validate_wording("Orders rose by 4 from 2024 to 2025.", _item(
-            ("2024", 10), ("2025", 14), groups=("year",), partial=True), 4))
+            ("2024", 10), ("2025", 14), groups=("year",), dated=True, partial=True), 4))
 
     def test_sentences_the_local_model_wrote(self) -> None:
-        months = _item(("2005-05", 1156), ("2005-06", 2311), ("2005-07", 6709), ("2005-08", 5686), groups=("month",))
+        months = _item(("2005-05", 1156), ("2005-06", 2311), ("2005-07", 6709), ("2005-08", 5686), groups=("month",), dated=True)
         said = ('The highest value is "2005-07" with 6709, and the lowest is "2005-05" with 1156. From "2005-05" to "2005-06", '
                 'the value rose by 1155.00, then increased by 4398.00 to "2005-07", but fell by 1023.00 to "2005-08".')
         self.assertTrue(validate_wording(said, months, 4))
@@ -106,7 +163,7 @@ class ResultWordingTests(unittest.TestCase):
         for text in wrong:
             with self.subTest(text=text):
                 self.assertFalse(validate_wording(text, self.item, 4))
-        years = _item(("2012", 83), ("2013", 80), groups=("year",))
+        years = _item(("2012", 83), ("2013", 80), groups=("year",), dated=True)
         self.assertTrue(validate_wording('The value for "2013" is the lowest at 80, showing a decrease of 3 from "2012".', years, 4))
         self.assertTrue(validate_wording("2013 has the lowest value at 80, which is 3 less than 2012's 83.", years, 4))
         self.assertFalse(validate_wording("2013 has the lowest value at 80, which is 3 less than 2012's 84.", years, 4))
@@ -172,13 +229,13 @@ class ResultWordingTests(unittest.TestCase):
         self.assertFalse([f.text for f in blank if "(no group name)" in f.text])
 
     def test_time_facts_say_only_what_the_rows_say(self) -> None:
-        item = _item(("2024", 10), ("2025", 14), ("2026", 9), groups=("year",))
+        item = _item(("2024", 10), ("2025", 14), ("2026", 9), groups=("year",), dated=True)
         said = {f.kind: f.text for f in facts_of(item, "How many orders were there by year?")}
         self.assertEqual(said["overall"], "from 2024 to 2026, orders fell by 1")
         self.assertEqual(said["turn"], "orders turned down after 2025")
         self.assertEqual(said["step"], "the biggest single change was a fall of 5 orders from 2025 to 2026")
         self.assertNotIn("share", said)
-        partial = {f.kind for f in facts_of(_item(("2024", 10), ("2025", 14), groups=("year",), partial=True))}
+        partial = {f.kind for f in facts_of(_item(("2024", 10), ("2025", 14), groups=("year",), dated=True, partial=True))}
         self.assertFalse(partial & {"overall", "latest", "step", "turn"})
 
     def test_no_rank_share_or_total_where_it_is_not_proven(self) -> None:
