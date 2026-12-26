@@ -1,0 +1,17 @@
+{
+ "product_commit": "10da269a453f871be4c489bc901c917d693733c1",
+ "model": "4b",
+ "way": "2",
+ "subset": "all",
+ "overrides": {
+  "read_whole_sentence": "on",
+  "whole_sentence_call_seconds": 120,
+  "whole_sentence_deadline_seconds": 260
+ },
+ "databases": [
+  "car_retails",
+  "beer_factory"
+ ],
+ "shards": 4,
+ "diagnose": true
+}
