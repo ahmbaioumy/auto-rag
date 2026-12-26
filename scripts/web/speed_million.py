@@ -26,12 +26,19 @@ sys.path.insert(0, str(TREE))
 RUN.mkdir(parents=True)
 
 
+_SYL = [c + v for c in "bdfgklmnprstvz" for v in "aeiou"]
+
+
+def word(n):
+    return (_SYL[n // 4900] + _SYL[n // 70 % 70] + _SYL[n % 70]).capitalize()
+
+
 def make_database(path):
     con = sqlite3.connect(path)
-    con.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, category TEXT NOT NULL, depot TEXT NOT NULL, parcel TEXT NOT NULL, "
+    con.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, category TEXT NOT NULL, product TEXT NOT NULL, label TEXT NOT NULL, "
                 "amount INTEGER NOT NULL)")
     con.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?)",
-                    ((i, f"Category{i % 20:02d}", f"Depot{i % 500:03d}", f"Parcel{i % 100000:06d}", i % 97 + 1) for i in range(1, 1000001)))
+                    ((i, f"Category{i % 20:02d}", word(100000 + i % 500), word(i % 100000), i % 97 + 1) for i in range(1, 1000001)))
     con.commit()
     con.close()
 
@@ -165,9 +172,11 @@ try:
     store = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder)))
 
     def size():
-        path = store.gen_dir(store.active_generation()) / "member_values.json"
-        if not path.is_file():
+        pointer = store.gen_dir(store.active_generation()) / "member_values.json"
+        if not pointer.is_file():
             return "no value file"
+        held = json.loads(pointer.read_bytes())
+        path = folder / "member_values" / f"{held['ref']}.json" if "ref" in held else pointer
         columns = [f"{key.split(chr(31))[-1]}={'over' if c.get('over') else len(c['values'])}"
                    for doc in json.loads(path.read_bytes()).values() for key, c in doc["columns"].items()]
         return f"{path.stat().st_size} bytes; columns {columns}"
@@ -181,7 +190,7 @@ try:
             ("How many orders?", "SELECT COUNT(*) FROM orders"),
             ("What is the total amount in orders?", "SELECT SUM(amount) FROM orders"),
             (f"What is the total amount in orders for {category}?", f"SELECT SUM(amount) FROM orders WHERE category = '{category}'"),
-            ("What is the total amount in orders for Parcel054321?", "SELECT SUM(amount) FROM orders WHERE parcel = 'Parcel054321'"),
+            (f"What is the total amount in orders for {word(54321)}?", f"SELECT SUM(amount) FROM orders WHERE label = '{word(54321)}'"),
             ("What is the total amount in orders for Qvortal?", "SELECT 0"),
         ]
         for n, (question, sql) in enumerate(questions, 1):
@@ -191,8 +200,8 @@ try:
             print(f"{label} Q{n} {question}\n    OWN {con.execute(sql).fetchall()}\n    APP {status} {text}", flush=True)
 
     run("FIRST", "Category07")
-    con.executemany("INSERT INTO orders (category, depot, parcel, amount) VALUES (?, ?, ?, ?)",
-                    [("Category99", "Depot001", "Parcel000001", 5)] * 1000)
+    con.executemany("INSERT INTO orders (category, product, label, amount) VALUES (?, ?, ?, ?)",
+                    [("Category99", word(100001), word(1), 5)] * 1000)
     con.commit()
     before_generation = store.active_generation()
     hidden, _ = form_data(get(admin, "/admin/update"), "/admin/update/run")
