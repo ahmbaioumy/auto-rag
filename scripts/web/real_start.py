@@ -552,7 +552,7 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
         browser.close()
 
 
-JOB_SECONDS = 18 * 60  # this test script only: the workflow stops the job after 20 minutes
+JOB_SECONDS = 28 * 60  # this test script only: the workflow stops the job after 30 minutes
 
 
 def main(out_dir: str) -> int:
