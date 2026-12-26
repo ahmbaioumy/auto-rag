@@ -764,6 +764,14 @@ def _stage_model(name: str, data_root: Path, work: Path, settings: dict[str, Any
 
 def _choose_model(client: HttpPerson, file: str) -> None:
     """The admin picks the model on its page and presses Test."""
+    from autorag import app_main
+    from autorag.engine import ai_path
+    from autorag.engine.config import ConfigService
+
+    # "AI answers questions" is off by default and has no page yet: written in the options file the app reads
+    path = Path(ConfigService(user_config_path=app_main.settings_path(None, ConfigService())).settings_file())
+    side = path.with_name(path.name + str(ai_path.setting(ConfigService(), "options_file_suffix")))
+    side.write_text("ai.answers_questions: true\n", encoding="utf-8")
     page = client.get("/admin/model")
     form = _find_form(parse(page), "/admin/model/test")
     if form is None:
