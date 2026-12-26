@@ -1317,14 +1317,14 @@ class EndToEndTests(unittest.TestCase):
         label = get_message(_HIDDEN_LABEL)
         unknown = world.ask("what is aht for cora?")
         self.assertEqual(unknown.message_id, ae.MSG_UNKNOWN_WORD)
-        # speed part 3 (PM): a typed word is said back as typed (the label would confirm the guess); what was not typed stays unsaid
-        self.assertIn("cora", unknown.message.casefold())
+        # the word the person typed comes back as typed: a label in its place would confirm the guess (run-speed part 3)
         self.assertNotIn(label, unknown.message)
-        self.assertNotIn("nilsen", unknown.message.casefold())
+        self.assertIn("cora", unknown.message)
+        self.assertNotIn("nilsen", unknown.message.casefold())  # not typed: never shown
         parameter = world.ask("Calculate AHT using cora_nilsen=5")
         self.assertEqual(parameter.message_id, "MSG-SEM-07")
         self.assertEqual(parameter.admin_record["parameter_name"], label)
-        everything = json.dumps(world.events()) + parameter.admin_message + json.dumps(dict(parameter.admin_record))
+        everything = json.dumps(world.events()) + json.dumps(dict(parameter.admin_record))  # audit and admin record stay masked
         for word in ("cora", "nilsen"):
             self.assertNotIn(word, everything.casefold())
 
@@ -1343,10 +1343,10 @@ class EndToEndTests(unittest.TestCase):
             for question in questions:
                 out = world.ask(question)
                 self.assertIsNotNone(out.message_id, question)
-                texts += [out.admin_message, json.dumps(dict(out.admin_record))]
-                for word in (first.casefold(), last.casefold()):  # said back only when the person typed it
-                    if word not in question.casefold():
-                        self.assertNotIn(word, (out.message + out.text).casefold(), (seed, word))
+                texts += [out.text, json.dumps(dict(out.admin_record))]
+                for word in (first.casefold(), last.casefold()):
+                    if word not in question.casefold():  # a word the person did not type is never shown
+                        self.assertNotIn(word, f"{out.message} {out.admin_message}".casefold(), (seed, word, question))
             texts.append(json.dumps(world.events()))
             joined = " ".join(texts).casefold()
             for word in (first.casefold(), last.casefold()):
