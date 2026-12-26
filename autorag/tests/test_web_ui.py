@@ -451,7 +451,7 @@ class WebUiTests(unittest.TestCase):
         expected_routes = {
             ("GET", "/first-run"), ("POST", "/first-run"), ("GET", "/login"), ("POST", "/login"),
             ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
-            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"),
+            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"), ("GET", "/help"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
