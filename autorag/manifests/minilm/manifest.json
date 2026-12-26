@@ -1,0 +1,14 @@
+{
+  "format": "onnx",
+  "dimension": 384,
+  "model_file": "model_optimized.onnx",
+  "tokenizer_file": "tokenizer.json",
+  "files": {
+    "config.json": {"sha256": "c8ec081fdad2df991bf5abbf18418fec7a5cdaa421f60ffb060a30040b8c376f", "size": 673},
+    "model_optimized.onnx": {"sha256": "634d0f66c29dc934c8fa72b8a4fe91dd4d420a22f1d82a241058d4316e659a99", "size": 235052644},
+    "README.md": {"sha256": "c96c17d91a9e83ec840da5a517277f5164315bd765e21da4216a568008c4f74e", "size": 855},
+    "special_tokens_map.json": {"sha256": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835", "size": 964},
+    "tokenizer.json": {"sha256": "fa685fc160bbdbab64058d4fc91b60e62d207e8dc60b9af5c002c5ab946ded00", "size": 17083009},
+    "tokenizer_config.json": {"sha256": "0666eebf692422757e1dddf3c9fb1ded73ba3dc726c5828671fc89e45bf3609f", "size": 1416}
+  }
+}
