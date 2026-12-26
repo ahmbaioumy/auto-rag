@@ -225,8 +225,11 @@ def _library(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE towns (town_id INTEGER PRIMARY KEY, town TEXT NOT NULL)")
         conn.executemany("INSERT INTO towns VALUES (?, ?)", list(enumerate(towns, 1)))
-        conn.execute("CREATE TABLE branches (branch_id INTEGER PRIMARY KEY, town_id INTEGER NOT NULL REFERENCES towns(town_id))")
-        conn.executemany("INSERT INTO branches VALUES (?, ?)", [(1, 2), (2, 5)])
+        conn.execute("CREATE TABLE branches (branch_id INTEGER PRIMARY KEY, town_id INTEGER NOT NULL REFERENCES towns(town_id), "
+                     "city TEXT NOT NULL)")
+        conn.executemany("INSERT INTO branches VALUES (?, ?, ?)", [(1, 2, "Northgate"), (2, 5, "Southmill")])
+        conn.execute("CREATE TABLE staff (staff_id INTEGER PRIMARY KEY, home_city TEXT NOT NULL)")
+        conn.executemany("INSERT INTO staff VALUES (?, ?)", [(1, "Eastwold"), (2, "Westbury")])
         conn.execute("CREATE TABLE readers (reader_id INTEGER PRIMARY KEY, town_id INTEGER NOT NULL REFERENCES towns(town_id), "
                      "branch_id INTEGER NOT NULL REFERENCES branches(branch_id))")
         conn.executemany("INSERT INTO readers VALUES (?, ?, ?)", [(i, (i * 5) % 12 + 1, i % 2 + 1) for i in range(1, 61)])
@@ -263,6 +266,26 @@ class DeclaredLinksTest(unittest.TestCase):
             want = dict(conn.execute("SELECT t.town, COUNT(*) FROM loans l JOIN readers r ON r.reader_id=l.reader_id "
                                      "JOIN towns t ON t.town_id=r.town_id GROUP BY 1"))
         self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
+
+
+class SmallLookupTest(unittest.TestCase):
+    """Item 1 / P6: a place name in a lookup table of two rows is a group; the same in a table about persons stays hidden."""
+
+    def test_a_place_in_a_tiny_lookup_table_is_a_group_and_one_about_persons_is_not(self) -> None:
+        world = _Library(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        am.accept_recommended(world.store, world.model, by="admin")
+        result = world.engine(auth).calculate(_plan("rows", "readers", split=["branches.city"]), "ann")
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        with sqlite3.connect(world.db) as conn:
+            want = dict(conn.execute("SELECT b.city, COUNT(*) FROM readers r JOIN branches b ON b.branch_id=r.branch_id GROUP BY 1"))
+        self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
+        groups = {(d.table, d.column) for d in world.model().model.dimensions}
+        self.assertNotIn(("staff", "home_city"), groups)
+        stored = b"".join(p.read_bytes() for p in Path(world.store.root).rglob("*") if p.is_file())
+        self.assertNotIn(b"Eastwold", stored)
 
 
 class CalculateTest(unittest.TestCase):

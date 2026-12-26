@@ -694,7 +694,7 @@ class _Scanner:
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
         elif t.row_count is None:
             t.row_count = total
-        min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        min_rows = self._min_rows(t, total)
         for i, c in infer:
             self._apply_value_type(c, aggregate, i)
         value_rows = int(self.cat("value_check_rows"))
@@ -791,7 +791,7 @@ class _Scanner:
             failed = type(exc).__name__
         if failed is not None:
             rows = []  # one column that cannot be read must not hide the others: each is read on its own below
-        min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        min_rows = self._min_rows(t, int(aggregate["n"]))
         for pos, (i, c) in enumerate(candidates):
             sample = [r[c.name] for r in rows if r.get(c.name) is not None]
             filled = int(aggregate[f"c{i}"])
@@ -1215,6 +1215,16 @@ class _Scanner:
             self.samples(conn, t, raw, exempt)
         self.drop_personal_values(tables)
         return exempt
+
+    def _min_rows(self, t: TableInfo, total: int) -> int:
+        """How many filled values a column needs to be checked. A whole lookup table (with a primary key, not about persons)
+        smaller than that: its few values are the groups; the name and value patterns still apply."""
+        needed = int(self.cfg.get("auto_build.min_value_check_rows"))
+        if not (0 < total < needed and t.primary_key):
+            return needed
+        from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
+
+        return needed if gm.about_persons(t.name, gm.Settings.read(self.svc)) else 1
 
     def drop_personal_values(self, tables: list[TableInfo]) -> None:
         """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest

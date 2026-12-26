@@ -248,6 +248,11 @@ def is_personal(column: str, settings: Any, table: str = "", address_values: boo
         return True
     if not table or not parts & settings.person_columns or parts & settings.thing_words:
         return False
+    return about_persons(table, settings)
+
+
+def about_persons(table: str, settings: Any) -> bool:
+    """Whether the rows of a table are persons, by its name."""
     persons = _name_parts(table.rsplit(".", 1)[-1])
     persons |= {form for word in persons for form in _other_number(word, settings.plural_endings)}
     return bool(persons & settings.person_tables)
