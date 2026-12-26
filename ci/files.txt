@@ -1,0 +1,13 @@
+# Snapshot file list for ci/join-readwords-1 (from plan-target 45f6f3eee3db8b1b6fb100184bfd7081d81a15c7)
+autorag/tests/test_read_words.py
+autorag/tests/test_app_model.py
+autorag/tests/test_share_words.py
+autorag/tests/test_no_substitute.py
+autorag/tests/test_layer_rules.py
+autorag/tests/test_layer_chat.py
+autorag/tests/test_plan_way.py
+autorag/tests/test_question_plan.py
+autorag/tests/test_followup.py
+autorag/tests/test_web_ui.py
+autorag/tests/test_app5_review.py
+autorag/tests/test_app6_integrated.py
