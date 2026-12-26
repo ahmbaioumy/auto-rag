@@ -160,6 +160,8 @@ def _resources(plan: exp.Expression, model: mg.Model, source_id: str) -> tuple[s
         _SEPARATOR.join((*((source_id,) if source_id else ()), *aliases[c.table].split("."), c.name))
         for c in plan.find_all(exp.Column) if c.table in aliases
     }
+    if any(isinstance(n.this, exp.Star) for n in plan.find_all(exp.Count)):  # counted rows name no column: the tables themselves
+        found |= {_SEPARATOR.join((*((source_id,) if source_id else ()), *name.split("."))) for name in aliases.values()}
     return tuple(sorted(found))
 
 
@@ -322,6 +324,9 @@ def _expected_aggregations(tree: Any, measures: Mapping[str, mg.Measure]) -> set
         if _is_aggregate(node):
             columns = _measure_columns(node, measures)
             if columns:
+                named = [measures.get(n.get("n")) for n in node.get("a", ()) if isinstance(n, dict) and n.get("t") == "col"]
+                if not node.get("d") and any(m is not None and m.aggregate == mg.ROW_COUNT for m in named):
+                    return  # the rows are counted (COUNT of the star): no column is read, so none is expected
                 out.add((_COUNT if node.get("d") else str(node["n"]), columns))
             return
         if not _any(node, _is_aggregate):
