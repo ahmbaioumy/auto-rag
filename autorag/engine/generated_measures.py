@@ -331,7 +331,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             definition = (_text(config_service, "MEA-DEF-ROWS-STATUS", table=table, status=status) if status
                           else _text(config_service, "MEA-DEF-ROWS", table=table)) + date_words
             measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name,
-                                       generated=True))
+                                       generated=True, aggregate=mg.ROW_COUNT))
             names_of = [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
             specs.append(GeneratedSpec(ident, names_of[0], f"COUNT({ident})", tuple(dict.fromkeys(names_of[1:])), definition, READY,
                                        plan, row_column, RANK_COUNT))

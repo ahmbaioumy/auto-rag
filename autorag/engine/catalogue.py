@@ -228,7 +228,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         if operation == gm.OP_LAST:
             additivity = mg._SEMI_PREFIX + mg._SEMI_LAST  # noqa: SLF001
         measures = (mg.Measure(_PLAN_MEASURE, entry.table, column, additivity=additivity, column_type=column_type, generated=True,
-                               aggregate=mg.FOLDED if operation == gm.DIFFERENT and str(column_type).split("(")[0].strip().lower() in _TEXT_TYPES else None),)
+                               aggregate=mg.ROW_COUNT if operation == gm.ROWS else
+                               mg.FOLDED if operation == gm.DIFFERENT and str(column_type).split("(")[0].strip().lower() in _TEXT_TYPES else None),)
         inner = _PLAN_MEASURE
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", entry.name, definition=entry.meaning,
                          built_by_app=True)
