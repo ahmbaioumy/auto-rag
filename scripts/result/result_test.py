@@ -19,7 +19,6 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any
@@ -121,8 +120,6 @@ class PageParser(html.parser.HTMLParser):
             self.stack.append(("progress", tag))
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("tr", "p"):
-            self.row_open = False
         for index in range(len(self.stack) - 1, -1, -1):
             kind, value = self.stack[index]
             if kind == "tag" and value == tag:
@@ -158,15 +155,6 @@ class PageParser(html.parser.HTMLParser):
     def handle_data(self, data: str) -> None:
         text = data.strip()
         if not text:
-            return
-        # run-ask-plan: the cells of one table row are one line, so a number stands on the line of its label
-        row = next((i for i, (kind, value) in enumerate(self.stack) if (kind, value) in (("tag", "tr"), ("tag", "p"))), None)
-        joined = row is not None and getattr(self, "row_open", False)
-        self.row_open = row is not None
-        if joined:
-            for parts in (self.answer_parts, self.active_answer_block, self.card_parts, self.active_card_block):
-                if parts:
-                    parts[-1] += " " + text
             return
         self.text_parts.append(text)
         if self.message_ids and any(kind == "message-id" for kind, _ in self.stack):
@@ -368,8 +356,7 @@ def _number_rows(question: dict[str, Any], rows: list[tuple[Any, ...]]) -> list[
     if kind == "number":
         if len(rows) != 1 or len(rows[0]) != 1:
             raise ValueError(STRINGS["sql_number_shape"])
-        value = rows[0][0]  # PM 26 Dec: compared with the exact value (float noise off), so a rounded exact tie is right
-        return [(None, round(value, 8) if isinstance(value, float) else value, "plain")]
+        return [(None, rows[0][0], "plain")]
     if kind == "list":
         if not rows or any(len(row) < 2 for row in rows):
             raise ValueError(STRINGS["sql_list_shape"])
@@ -433,8 +420,7 @@ def grade(question: dict[str, Any], reply: dict[str, Any], own_rows: list[tuple[
     for field in ("text", "visible", "saved", "reloaded"):
         cleaned = str(judge_reply.get(field, ""))
         for phrase in allowed_periods:
-            # run-ask-plan: the year of a row label "2018-01" is part of the label, not the allowed period wording
-            cleaned = re.sub(rf"{re.escape(str(phrase))}(?!-\d)", " ", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(re.escape(str(phrase)), " ", cleaned, flags=re.IGNORECASE)
         judge_reply[field] = cleaned
     result = judge.judge(_case_for_judge(question, own_rows), judge_reply)
     if question.get("answerable") == "no" and kind_shown == "result":
@@ -749,41 +735,8 @@ def _page_offers(client: HttpPerson, strings: dict[str, str]) -> tuple[str, dict
     return page, _confirmation_offers(page, strings)
 
 
-def _stage_model(name: str, data_root: Path, work: Path, settings: dict[str, Any]) -> None:
-    """The pinned model and the pinned llama.cpp server, downloaded on the GitHub runner into the places the app reads."""
-    from autorag.engine.config import ConfigService
-
-    folder = data_root / str(ConfigService().engine_setting("app_model", "model_folder"))
-    real.fetch(str(settings["model_url"]), folder / str(settings["model_file"]), str(settings["model_sha256"]))
-    archive = work / "llama.zip"
-    real.fetch(real.LLAMA_ZIP_URL, archive, real.LLAMA_ZIP_SHA256)
-    with zipfile.ZipFile(archive) as packed:
-        packed.extractall(work / "llama")
-    found = next((work / "llama").rglob("llama-server.exe"))
-    shutil.copytree(found.parent, ROOT / "autorag_staging" / "llama_cpp", dirs_exist_ok=True)
-
-
-def _choose_model(client: HttpPerson, file: str) -> None:
-    """The admin picks the model on its page and presses Test."""
-    from autorag import app_main
-    from autorag.engine import ai_path
-    from autorag.engine.config import ConfigService
-
-    # "AI answers questions" is off by default and has no page yet: written in the options file the app reads
-    path = Path(ConfigService(user_config_path=app_main.settings_path(None, ConfigService())).settings_file())
-    side = path.with_name(path.name + str(ai_path.setting(ConfigService(), "options_file_suffix")))
-    side.write_text("ai.answers_questions: true\n", encoding="utf-8")
-    page = client.get("/admin/model")
-    form = _find_form(parse(page), "/admin/model/test")
-    if form is None:
-        raise RuntimeError("the model page shows no form")
-    answer = client.submit(page, form, {"model_file": file})
-    found = re.search(r"Status: ([^<\n]+)", re.sub(r"<[^>]+>", "", answer))
-    print(f"MODEL status={found.group(1).strip() if found else 'unknown'}", flush=True)
-
-
 def _chat(client: HttpPerson, question: dict[str, Any], settings: dict[str, Any],
-          trail: dict[str, str] | None = None, choice: int = 0) -> tuple[dict[str, Any], bool, str, float, str]:
+          trail: dict[str, str] | None = None) -> tuple[dict[str, Any], bool, str, float, str]:
     page = client.get("/chat")
     parsed = parse(page)
     form = _find_form(parsed, "/ask")
@@ -803,11 +756,6 @@ def _chat(client: HttpPerson, question: dict[str, Any], settings: dict[str, Any]
                         not any(field["name"] == "question" and field["type"] == "textarea"
                                 for field in candidate["fields"])), None)
     if asked_back and choice_form:
-        # run-ask-plan: the buttons stand in one form each; the last of a list of readings is "None of these"
-        buttons = [button for form in asks for button in form["buttons"] if button.get("name") == "question"]
-        readings = [f for f in asks if any(b.get("name") == "question" for b in f["buttons"])]
-        place = choice if choice < max(len(buttons) - 1, 1) else 0
-        choice_form = readings[place] if place < len(readings) else choice_form
         first = choice_form["buttons"][0]
         if trail is not None:
             trail.update(asked_card=card, offered=[button.get("value", "") for form in asks for button in form["buttons"]
@@ -832,60 +780,6 @@ def _chat(client: HttpPerson, question: dict[str, Any], settings: dict[str, Any]
              "error": error or saved_error or reloaded_error or answer_status >= 400 or not answer,
              "visible": answer, "saved": saved, "reloaded": reloaded}
     return reply, asked_back, answer, round(time.monotonic() - started, int(settings["seconds_precision_digits"])), message_id
-
-
-def _say(client: HttpPerson, chat_form: dict[str, Any], question: str, first: bool = False) -> tuple[str, str, bool]:
-    """One sentence in the SAME conversation; a single reading offered is clicked. (answer, message id, clicked)."""
-    page = client.submit("/chat", chat_form, {"question": question})
-    _, _, asks, _ = _answer_fields(page)
-    kinds = parse(page).answer_kinds
-    buttons = [f for f in asks if any(b.get("name") == "question" for b in f["buttons"])]
-    clicked = bool(kinds and "ask-back" in kinds[-1] and buttons)
-    for field in (f for form in buttons[:1] for f in form["fields"] if f["name"] == "conversation_id"):
-        chat_form["fields"] = [f for f in chat_form["fields"] if f["name"] != "conversation_id"] + [field]  # one chat
-    if clicked:
-        # the page repeats older turns: the reading of THIS turn is the last button before "None of these"
-        last = [f for f in buttons if f["buttons"][0].get("value") != "None of these"][0 if first else -1]
-        page = client.submit(page, last, button=last["buttons"][0])
-    answer, _, _, _ = _answer_fields(page)
-    kinds = parse(page).answer_kinds
-    number = bool(kinds and "result" in kinds[-1])
-    return answer if number else "", _message_id(page), clicked
-
-
-def _follow_chat(client: HttpPerson, dataset: Path, db_path: Path) -> None:
-    """A confirmed question and its follow-ups in one chat, each against its own SQL; then the rights are taken away."""
-    path = dataset / "follow_ups.yaml"
-    if not path.is_file():
-        return
-    chat = _read_yaml(path)
-    form = _find_form(parse(client.get("/chat")), "/ask")
-    wrong = 0
-
-    def turn(place: int, item: dict[str, Any]) -> None:
-        nonlocal wrong
-        answer, message_id, clicked = _say(client, form, item["say"], first=place == 0)
-        own = _query_rows(db_path, item["sql"])[0][0]
-        found = judge.numbers(answer)
-        verdict = "refused" if not found else "right" if judge.same(found[-1][0], found[-1][1], own, "plain") else "wrong"
-        wrong += verdict == "wrong"
-        print(f"FOLLOW {dataset.name} turn={place} {verdict} clicked={clicked} id={message_id} say={item['say']!r} "
-              f"shown={answer[-80:]!r} own={own}", flush=True)
-
-    for place, item in enumerate(chat["turns"]):
-        turn(place, item)
-    # the rights change between two questions: no number may follow
-    page = client.get("/admin/users")
-    for role_form in [f for f in parse(page).forms if "/admin/rights" in f["action"]]:
-        for field in role_form["fields"]:
-            if field["name"].startswith("r:"):
-                field["checked"] = False
-        client.submit(page, role_form)
-    answer, message_id, _ = _say(client, form, chat["after_rights"])
-    leaked = bool(judge.numbers(answer))
-    print(f"FOLLOW {dataset.name} rights-removed number={leaked} id={message_id}", flush=True)
-    _grant_all_rights(client)
-    print(f"FOLLOW {dataset.name} wrong={wrong + leaked}", flush=True)
 
 
 class Shots:
@@ -1050,9 +944,6 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
 
         url = f"http://127.0.0.1:{int(settings_loaded.get('network.engine_port'))}"
         token_path = app_main.app_root(ConfigService()) / str(ConfigService().engine_setting("app_main", "first_admin_token_file"))
-        model = os.environ.get("RESULT_MODEL", "")  # run-ask-plan V2: the real model reads the questions
-        if model:
-            _stage_model(model, app_main.app_root(ConfigService()), app_root, settings)
         app = real.App(app_root / "server.log", url)
         app.start(float(settings["startup_timeout_seconds"]))
         client = HttpPerson(url, settings)
@@ -1061,8 +952,6 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
         shots = Shots(out / "screenshots", client, url)
         shots.capture("/first-run", "first-admin")
         _new_admin(client, token_path, password, str(settings["admin_username"]))
-        if model:
-            _choose_model(client, str(settings["model_file"]))
         shots.capture("/chat", "admin-chat")
         page, connection_succeeded = _connect(client, db_path, dataset.name)
         shots.capture("/admin/sources", "database-connected")
@@ -1105,32 +994,12 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
                     strings["verdict_refused_correctly"], strings["verdict_refused_answerable"],
                     strings["verdict_refused_other"])), judged[0])
                 verdict = accepted["verdict"]
-                # run-ask-plan: the first reading is what one blind click gives; a person picks the right one of up to three
-                offered = [v for v in trail.get("offered", []) if v != "None of these"]
-                right = (strings["verdict_right"], strings["verdict_right_not_named"])
-                picked, first_verdict = (1 if asked_back and verdict in right else 0), verdict
-                for place in range(1, min(len(offered), 3)):
-                    if verdict in right:
-                        break
-                    second: dict[str, Any] = {}
-                    again = _chat(client, question, settings, second, place)
-                    other = [grade(question, again[0], own_rows) for own_rows in own_alternatives]
-                    better = next((item for item in other if item["verdict"] in right), None)
-                    if better:
-                        verdict, picked = better["verdict"], place + 1
-                        reply, _, answer, seconds, message_id = again
-                        trail = {**trail, **second}
-                print(f"CHOICE q={number} asked_back={asked_back} offered={len(offered)} right_choice={picked} "
-                      f"first={first_verdict} best={verdict}", flush=True)
-                if reveal and verdict not in right:  # public practice questions only: why, for the repair by rule
-                    print(f"WHY q={number} id={message_id} said={answer[:200]!r} offered={offered} "
-                          f"question={question['question']!r}", flush=True)
                 records.append(public_record(number, question, verdict, seconds, answer, asked_back=asked_back,
                                               precision=int(settings["seconds_precision_digits"]), message_id=message_id))
                 private_rows.append({"question_number": number, "question": question["question"],
                                      "class": verdict, "shown_answer": answer, "shown_card": reply.get("card", ""),
                                      "message_id": message_id, "seconds": seconds, **trail, "own_sql": question["sql"],
-                                     "own_values": own_alternatives, "judged": judged})
+                                     "own_values": own_alternatives})
                 if number == 1:
                     latest = urllib.parse.urlsplit(client.last_url)
                     latest_path = latest.path + ("?" + latest.query if latest.query else "")
@@ -1140,23 +1009,11 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
                     traceback.print_exc()
                 records.append(public_record(number, question, strings["verdict_fault"], time.monotonic() - started, "",
                                               precision=int(settings["seconds_precision_digits"])))
-        if build_state == "ready":
-            try:
-                _follow_chat(client, dataset, db_path)
-            except Exception:
-                if reveal:
-                    traceback.print_exc()
         _mark_same_message(records, strings)
         summary = _summary(records, strings, build_seconds, client.clicks, decisions, offers, policy, recommended_action,
                            len(shots.failures), int(settings["seconds_precision_digits"]), tables_selected,
                            decisions_not_there, connection_succeeded, build_state)
         summary["links"] = measures["links_confirmed"] if measures else 0
-        if model and (app_root / "server.log").exists():
-            said = (app_root / "server.log").read_text(encoding="utf-8", errors="replace")
-            for line in re.findall(r"(?:PLAN-MODEL |model_not_answering )[^\r\n]*", said):
-                print(line, flush=True)
-            if reveal:  # the public practice data only: why a question with the model did not give a page
-                print(said[-int(settings["log_tail_chars"]):], flush=True)
         _write_database_report(out, dataset.name, summary, records, strings)
         (private / "full-result.json").write_text(json.dumps(private_rows, indent=2, default=str), encoding="utf-8")
         if reveal and dataset.resolve().is_relative_to((RESULT_DIR / "tuning").resolve()):
