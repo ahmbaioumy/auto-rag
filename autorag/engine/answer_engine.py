@@ -2592,9 +2592,10 @@ class AnswerEngine:
                 if call.plan is not None and message_id == mg.MSG_LINK_UNCONFIRMED:
                     details = dict(built.decision.details)
                     ends = frozenset((details.get("table_a", ""), details.get("table_b", "")))
-                    if ends not in cat.confirmable:  # no link waits for a Yes: never send the admin to look for one
-                        message_id, message = cg.WAY, get_message(cg.WAY, table_a=details.get("table_a", ""),
-                                                                  table_b=details.get("table_b", ""))
+                    two = built.decision.reason == mg.REASON_AMBIGUOUS  # two ways in use: a choice, not a Yes
+                    if two or ends not in cat.confirmable:  # no link waits for a Yes: never send the admin to look for one
+                        message_id = cg.TWO_WAYS if two else cg.WAY
+                        message = get_message(message_id, table_a=details.get("table_a", ""), table_b=details.get("table_b", ""))
                 for other in cat.metrics:  # an internal figure id is never shown: its readable name stands for it
                     message = message and message.replace(other.metric_id, other.name or other.metric_id) \
                         if other.built_by_app else message

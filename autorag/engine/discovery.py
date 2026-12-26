@@ -244,6 +244,9 @@ class _Budget:
         self.used += 1
 
 
+_TEXT_DAY = "text_day"  # a declared text column counted for the values that are a day
+
+
 def _norm_ident(name: str) -> str:
     return str(name).strip().strip(_IDENT_STRIP).lower()
 
@@ -649,9 +652,9 @@ class _Scanner:
                 counted = [(f"blob_{i}", f"typeof({self._q(c.name)}) = 'blob'") for i, c in enumerate(readable)]
             counted += [(f"{family}_{i}", self._type_predicate(c.name, family))
                         for i, c in infer for family in ("integer", "number", "date", "text")]
-            textual = [(i, c) for i, c in enumerate(readable)
-                       if str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
-            counted += [(f"date_{i}", self._type_predicate(c.name, "date")) for i, c in textual]
+            textual = [(i, c) for i, c in enumerate(readable)  # never a column hidden by its name
+                       if not by_name[c.name] and not c.not_comparable and str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
+            counted += [(f"date_{i}", self._type_predicate(c.name, _TEXT_DAY)) for i, c in textual]
             for alias, test in counted:
                 parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
@@ -735,6 +738,11 @@ class _Scanner:
 
     def _type_predicate(self, column: str, family: str) -> str:
         name = self._q(column)
+        if family == _TEXT_DAY and self.dialect != "sqlite":  # no "IS NULL": that marks the one value-check query of a table
+            converted = f"TRY_CONVERT(nvarchar(max), {name})"
+            return (f"TRY_CONVERT(date, {name}, 23) >= '0001-01-01' AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
+                    f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
+        family = "date" if family == _TEXT_DAY else family
         if self.dialect == "sqlite":
             if family == "integer":
                 return f"typeof({name}) = 'integer'"
@@ -1229,9 +1237,9 @@ class _Scanner:
         return exempt
 
     def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str]) -> int:
-        """How many filled values a column needs to be checked. A whole lookup table (with a primary key) smaller than that:
-        its few values are the groups, and in a table about persons only its id columns (a number that points at a row says
-        nothing about one). The name and value patterns still apply."""
+        """How many filled values a column needs to be checked. A whole lookup table of places or branches (with a primary
+        key, not about persons) smaller than that: its few values are the groups; the name and value patterns still apply.
+        The same holds for a key that points at such a table (its words name it). Every other short column stays hidden."""
         needed = int(self.cfg.get("auto_build.min_value_check_rows"))
         if not (0 < total < needed and t.primary_key):
             return needed
@@ -1239,9 +1247,11 @@ class _Scanner:
 
         settings = gm.Settings.read(self.svc)
         words = gm.words_of(column)
-        is_id = (column in declared and bool(words) and words[-1].casefold() in settings.key_words
-                 and not gm._has(column, settings.address_words))  # noqa: SLF001 - the way to a person's address stays hidden
-        return needed if gm.about_persons(t.name, settings) and not is_id else 1
+        if (column in declared and bool(words) and words[-1].casefold() in settings.key_words
+                and gm.names_one_of(column, settings.lookup_words, settings)):
+            return 1
+        about_a_lookup = any(gm.names_one_of(name, settings.lookup_words, settings) for name in (t.name, *(c.name for c in t.columns)))
+        return 1 if about_a_lookup and not gm.about_persons(t.name, settings) else needed
 
     def drop_personal_values(self, tables: list[TableInfo]) -> None:
         """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest

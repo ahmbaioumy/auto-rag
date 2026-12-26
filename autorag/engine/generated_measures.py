@@ -95,8 +95,9 @@ class Settings:
     yesno_types: frozenset[str] = frozenset()
     integer_discount_types: frozenset[str] = frozenset()
     unit_words: frozenset[str] = frozenset()
-    person_name_words: frozenset[str] = frozenset()
     name_words: frozenset[str] = frozenset()
+    person_name_words: frozenset[str] = frozenset()
+    lookup_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -116,7 +117,7 @@ class Settings:
                    words("key_words"), words("thing_words"), words("score_words"),
                    words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
                    words("yesno_types"), words("integer_types_without_fraction"),
-                   words("unit_words"), words("name_words"), words("person_name_words"))
+                   words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"))
 
 
 @dataclass(frozen=True)
@@ -258,9 +259,14 @@ def is_personal(column: str, settings: Any, table: str = "", address_values: boo
 
 def about_persons(table: str, settings: Any) -> bool:
     """Whether the rows of a table are persons, by its name."""
-    persons = _name_parts(table.rsplit(".", 1)[-1])
-    persons |= {form for word in persons for form in _other_number(word, settings.plural_endings)}
-    return bool(persons & settings.person_tables)
+    return names_one_of(table, settings.person_tables, settings)
+
+
+def names_one_of(name: str, words: Collection[str], settings: Any) -> bool:
+    """Whether a table or column name holds one of the words, in either number ("branches" holds "branch")."""
+    parts = _name_parts(name.rsplit(".", 1)[-1])
+    parts |= {form for word in parts for form in _other_number(word, settings.plural_endings)}
+    return bool(parts & set(words))
 
 
 def clear_date(table: str, dated: Sequence[str], settings: Any) -> str | None:
