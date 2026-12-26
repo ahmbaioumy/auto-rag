@@ -118,9 +118,9 @@ def _figure(entry: Mapping[str, Any]) -> bool:
     return entry["kind"] == gm.PRODUCT or (entry["kind"] == gm.COLUMN and entry["role"] in _FIGURES)
 
 
-def _own_name(question: str, entry: Mapping[str, Any], words: Mapping[str, Any]) -> str:
+def _own_name(question: str, entry: Mapping[str, Any], words: Mapping[str, Any], tables: str = "") -> str:
     """The word of the question that the figure's own name, or a name somebody confirmed or taught, holds; else ""."""
-    table = " ".join((entry["table"], " ".join(gm.words_of(entry["table"]))))
+    table = " ".join((entry["table"], " ".join(gm.words_of(entry["table"])), tables))
     plain = set(plan_list.stems(" ".join((table, " ".join(words["figure_words"]), *language.load().filler_words))))
     names = [entry.get("name", ""), *(" ".join(gm.words_of(p)) for p in entry["id"].split(".")[-1].split("*"))]
     names += [w for w, origin, state in entry.get("names", ()) if state == "confirmed" or origin in ("learned", "admin")]
@@ -136,10 +136,13 @@ def no_substitute(question: str, everything: Sequence[Mapping[str, Any]], entrie
         return None
     operation = next((op for op in asked), gm.OP_SUM)
     figures = [e for e in everything if _figure(e)]
+    # a table's name said in a question names the table, never a figure that happens to hold the same word
+    tables = " ".join(f"{e['table']} {e['name']} {' '.join(gm.words_of(e['table']))}" for e in everything
+                      if e["kind"] == gm.TABLE)
 
     def fit(entry: Mapping[str, Any]) -> tuple[bool, bool, bool]:
         role = bool(_said(question, words["roles"].get(entry["role"], ())))
-        return bool(_own_name(question, entry, words)), role, entry["kind"] == gm.PRODUCT
+        return bool(_own_name(question, entry, words, tables)), role, entry["kind"] == gm.PRODUCT
 
     best = max((fit(e) for e in figures), default=(False, False, False))
     if not best[0] and not best[1]:
@@ -160,8 +163,8 @@ def no_substitute(question: str, everything: Sequence[Mapping[str, Any]], entrie
             why = "waits" if operation in needs else "not_summable"
         said = _said(question, words["roles"].get(target["role"], ()))
         allowed = frozenset(e["id"] for e in figures
-                            if e["id"] in mine and can(e) and _own_name(question, e, words))
-        return NoSubstitute(target, why, said[0] if said else _own_name(question, target, words), operation,
+                            if e["id"] in mine and can(e) and _own_name(question, e, words, tables))
+        return NoSubstitute(target, why, said[0] if said else _own_name(question, target, words, tables), operation,
                             frozenset(e["id"] for e in figures), allowed)
     return None
 

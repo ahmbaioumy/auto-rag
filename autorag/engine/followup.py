@@ -154,6 +154,15 @@ def _points_back(text: str, values: Sequence[tuple[str, str]], words: Mapping[st
                 or probe.match(rf"(?<![\w-])(?:{lang.alternatives(words['split'])})(?![\w-])"))
 
 
+def fragment(sentence: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
+             words: Mapping[str, Any], settings: Mapping[str, Any]) -> bool:
+    """A sentence that only continues another one: it begins with a word that points back and is no question of its own."""
+    opening = [*settings.get("markers", ()), *settings.get("switch", ())]
+    lead = language.load().alternatives(opening)
+    return bool(opening) and bool(re.match(rf"\s*(?:{lead})(?![\w-])", sentence, re.IGNORECASE)) \
+        and not _is_new(sentence, values, _phrases(entries, words), words, settings)
+
+
 def _period(text: _Text, form: dict[str, Any], settings: Mapping[str, Any]) -> None:
     lang = language.load()
     units = lang.alternatives(lang.relative_units)

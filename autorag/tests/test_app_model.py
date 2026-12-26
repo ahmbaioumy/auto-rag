@@ -32,7 +32,7 @@ class _Config:
                 "restart_limit": 2, "port_attempts": 3, "log_limit_bytes": 256,
                 "cpu_threads": 2, "health_timeout_sec": 3,
                 "health_poll_sec": 0.01, "shutdown_timeout_sec": 1,
-                "health_freshness_sec": 30, "health_check_every_sec": 10,
+                "health_freshness_sec": 30, "health_check_every_sec": 10, "health_failures_before_dead": 3,
                 "fingerprint_file_name": "model-test-fingerprint.json",
                 "win32_create_suspended_flag": 4,
                 "kill_wait_sec": 1, "log_file_name": "model-server.log",
@@ -188,6 +188,19 @@ class AppModelTests(unittest.TestCase):
         self.assertIsNone(service.answering_adapter())
         self.assertEqual(service.snapshot()["state"], "failed")
         self.assertEqual(service.snapshot()["reason_id"], "UI-ADMIN-MODEL-NOT-ANSWERING")
+
+    def test_a_running_model_that_misses_a_check_is_busy_and_not_dead(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None, vault=_Vault(),
+                                                data_dir=Path(folder))
+            running = mock.Mock(proc=mock.Mock(poll=lambda: None))
+            service._state = "ready"
+            self.assertFalse(service._not_answered(running))
+            self.assertFalse(service._not_answered(running))
+            self.assertEqual(service._state, "ready")
+            self.assertTrue(service._not_answered(running))  # silent check after check: seen on the status page
+            self.assertEqual(service._state, "failed")
+            self.assertTrue(service._not_answered(mock.Mock(proc=mock.Mock(poll=lambda: 1))))
 
     def test_local_model_start_refuses_when_file_differs_from_saved_test_fingerprint(self):
         with tempfile.TemporaryDirectory() as folder:
