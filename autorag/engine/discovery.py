@@ -78,6 +78,8 @@ class ColumnInfo(_SnapModel):
     key_few_values: bool = False
     # S8-M3: a type the database cannot compare or sort (xml, text, image, geography...): counted, never DISTINCT/MIN/MAX/joined.
     not_comparable: bool = False
+    # most sample values look like a street address: the column waits for the admin like a personal one
+    address_values: bool = Field(default=False, exclude_if=lambda value: not value)
     fill_rate: float | None = None
     distinct_count: int | None = None
     max_length: int | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1042,6 +1044,16 @@ class _Scanner:
                 )
                 for c in shown
             })
+        self._address_values(shown, rows)
+
+    def _address_values(self, shown: list[ColumnInfo], rows: list[dict[str, Any]]) -> None:
+        """Value pattern of a street address on the sample rows (only the yes/no is kept, never a value)."""
+        pattern = re.compile(str(self.svc.engine_setting("generated_measures", "address_value_pattern")), re.IGNORECASE)
+        share = float(self.svc.engine_setting("generated_measures", "address_value_share"))
+        for c in shown:
+            values = [v for v in (r.get(c.name) for r in rows) if isinstance(v, str) and v.strip()]
+            if values and sum(bool(pattern.search(v)) for v in values) >= share * len(values):
+                c.address_values = True
 
     # ---- run ----------------------------------------------------------------------------------
     def run(self) -> Snapshot:
@@ -1201,7 +1213,21 @@ class _Scanner:
             self.min_max(conn, t)
         for t in live:
             self.samples(conn, t, raw, exempt)
+        self.drop_personal_values(tables)
         return exempt
+
+    def drop_personal_values(self, tables: list[TableInfo]) -> None:
+        """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest
+        (`generated_measures.is_personal`, the one rule)."""
+        from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
+
+        settings = gm.Settings.read(self.svc)
+        for t in tables:
+            for c in t.columns:
+                if gm.is_personal(c.name, settings, t.name, c.address_values):
+                    c.min_value = c.max_value = None
+                    for row in t.samples:
+                        row.pop(c.name, None)
 
     def _flags(self, tables: list[TableInfo], raw: _RawCatalog) -> None:
         for t in tables:

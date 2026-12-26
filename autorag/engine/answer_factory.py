@@ -28,6 +28,7 @@ from sqlglot import expressions as exp
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_model as am
 from autorag.engine import discovery
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import language
@@ -282,15 +283,19 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
                    hidden_names: Collection[str], config_service: ConfigService, *, source_id: str = "",
                    denied: Collection[str] = ()) -> dict[str, Any]:
     """run-speed: the value store of one source for the generation being made (value_store.document). Only text columns the
-    answer model may use: public or restricted and no hidden name, so no hidden, secret or customer-data column is ever stored.
+    answer model may use: public or restricted and no hidden name, so no hidden, secret or customer-data column is ever stored,
+    and no personal one (`generated_measures.is_personal`; one the admin lets in use is read at the question).
     Each value passes THE release and the hidden-name removal first. A column over the limit, or past the total limit, is
     marked "over" and looked up live. No rights are applied here: the store belongs to no user. But a column some role is
     DENIED (`denied`: resource ids) is never stored either: it is marked "over", so who may read it finds its values live."""
     refused = tuple(tuple(part.casefold() for part in resource.split(_SEPARATOR)) for resource in denied)
     names, usable = am.usable_columns(snapshot, classes, tuple(hidden_names))
     types = am._Settings.read(config_service).dimension_types  # noqa: SLF001 - the model's own text types
+    personal = gm.Settings.read(config_service)
+    spoken_table = {plan: info.name for plan, info in names.values()}
     wanted = [(table, column) for (table, column), info in usable.items()
-              if mg._base_type(info.type_name) in types and not info.not_comparable]  # noqa: SLF001
+              if mg._base_type(info.type_name) in types and not info.not_comparable  # noqa: SLF001
+              and not gm.is_personal(column, personal, spoken_table[table], info.address_values)]
     columns: dict[str, dict[str, Any]] = {}
     if wanted:
         per_column = vs.setting(config_service, "max_values_per_column")
@@ -356,7 +361,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
                     proof_checked_at: str = "", generated: Sequence[Any] = (),
                     group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
                     waiting_groups: Sequence[tuple[str, str]] = (), stored_values: Mapping[str, Any] | None = None,
-                    values_withheld: Callable[[], bool] = lambda: False) -> ae.Catalogue:
+                    entries: Sequence[Any] = (), values_withheld: Callable[[], bool] = lambda: False) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
     proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
@@ -428,7 +433,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
-        pending_terms=pending_terms, proof_checked_at=proof_checked_at,
+        pending_terms=pending_terms, proof_checked_at=proof_checked_at, entries=tuple(entries),
         kept_paths=tuple(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."), column))
                          for table, column in kept_paths),
     )
@@ -507,12 +512,12 @@ class GenerationModels:
                    hidden: Sequence[str] | None = None, checked_at: str = "", generated: Sequence[Any] = (),
                    group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
                    pack: Mapping[str, Any] | None = None, waiting_groups: Sequence[tuple[str, str]] = (),
-                   stored_values: Mapping[str, Any] | None = None) -> ae.Catalogue:
+                   stored_values: Mapping[str, Any] | None = None, entries: Sequence[Any] = ()) -> ae.Catalogue:
         return build_catalogue(config_service=self._service, pack=self._pack if pack is None else pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
                                members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
                                proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths,
-                               waiting_groups=waiting_groups, stored_values=stored_values,
+                               waiting_groups=waiting_groups, stored_values=stored_values, entries=entries,
                                values_withheld=lambda: vs.waiting(self._store))
 
     def _read_at(self, generation: int, reader: Any) -> str:
@@ -598,7 +603,8 @@ class GenerationModels:
             catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted), hidden=hidden,
                                         checked_at=str(measured.get("at", "") or ""), generated=build.generated,
                                         group_words=build.group_words, kept_paths=build.kept_paths,
-                                        waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values)
+                                        waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values,
+                                        entries=build.entries)
         catalogue = dataclasses.replace(catalogue, read_at=read_at)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again

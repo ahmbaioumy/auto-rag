@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from autorag import app_main
 from autorag.engine import answer_factory as af
 from autorag.engine import auth_store
 from autorag.engine import generated_measures as gm
@@ -26,6 +27,7 @@ from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import policy_gate as pg
 from autorag.engine import value_store as vs
+from autorag.engine.config import get_message
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.rights import AuthAcl, AuthPolicySource
 from autorag.engine.sql_connector import ReadOnlySqlConnector
@@ -287,6 +289,21 @@ class AHiddenNameIsAnsweredLikeAnInventedOne(unittest.TestCase):
                              tuple(c.label.replace(name, "<name>") for c in out.choices)))
                 self.assertNotIn("(hidden field)", out.message)
             self.assertEqual(seen[0], seen[1], hidden)
+
+
+class TheHistoryShowsWhatWasTyped(unittest.TestCase):
+    def test_only_a_name_hidden_after_the_question_is_cleaned(self) -> None:
+        names: list[str] = ["secret_note"]
+
+        class Entry:
+            def current_hidden_names(self) -> tuple[str, ...]:
+                return tuple(names)
+
+        answers = app_main.Answers(None, "UI-SOURCE-NOT-CONNECTED", entrypoint=Entry())
+        answers.ask("ann", "c", "total for secret_note in West")
+        self.assertEqual(answers.shown_question("ann", "total for secret_note in West"), "total for secret_note in West")
+        names.append("West")  # hidden after it was asked
+        self.assertEqual(answers.shown_question("ann", "total for secret_note in West"), get_message("MSG-KRP-HIDDEN-FIELD"))
 
 
 class NewSpellingsAreCounted(unittest.TestCase):

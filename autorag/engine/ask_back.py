@@ -544,6 +544,8 @@ class AskBack:
                 folded, target = typed.casefold(), entry.words[differ[0]].casefold()
                 if folded in vocabulary.known or len(folded) < shortest or any(ch.isdigit() for ch in folded + target):
                     continue
+                if {folded, target} & {w.casefold() for w in self._set("condition_words")}:
+                    continue  # a condition word is never guessed from or into another word
                 edit = _one_edit(folded, target)
                 if not edit and (folded.endswith(target) or folded.startswith(target)):
                     continue  # "unpaid" is not a mistyped "paid": the typed word holds the name and says something else
