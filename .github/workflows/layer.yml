@@ -1,0 +1,115 @@
+name: Layer proof
+on:
+  push:
+    branches: ['ci/layer-**']
+permissions:
+  contents: read
+jobs:
+  facts:
+    if: ${{ contains(github.ref_name, 'facts') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+      - name: Outside material of the key
+        shell: pwsh
+        run: python scripts/layerproof/layer_probe.py facts --out out --set ${{ contains(github.ref_name, 'new') && 'new' || contains(github.ref_name, 'fresh') && 'fresh' || 'bird' }}
+      - name: Encrypt (the repository is public)
+        if: always()
+        shell: bash
+        run: bash scripts/layerproof/seal.sh out sealed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: sealed-facts
+          path: sealed/*
+          retention-days: 5
+  layer:
+    if: ${{ contains(github.ref_name, 'app') }}
+    runs-on: windows-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        db: ${{ fromJSON(contains(github.ref_name, 'new') && '[0,1,2,3,4,5]' || contains(github.ref_name, 'fresh') && '[0,1,2,3]' || '[0,1,2,3,4,5,6,7]') }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+      - name: htmx asset (pinned SHA-384, build time only)
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: Build one database, nothing confirmed
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python scripts/layerproof/layer_probe.py app --index ${{ matrix.db }} --out out --set ${{ contains(github.ref_name, 'new') && 'new' || contains(github.ref_name, 'fresh') && 'fresh' || 'bird' }}
+      - name: Encrypt (the repository is public)
+        if: always()
+        shell: bash
+        run: bash scripts/layerproof/seal.sh out sealed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: sealed-layer-${{ matrix.db }}
+          path: sealed/*
+          retention-days: 5
+  leak:
+    if: ${{ contains(github.ref_name, 'leak') }}
+    runs-on: windows-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+      - name: htmx asset (pinned SHA-384, build time only)
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: Ask, group and filter every personal column of one fresh database
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python scripts/layerproof/leak.py ${{ matrix.db }} out
+      - name: Encrypt (the repository is public)
+        if: always()
+        shell: bash
+        run: bash scripts/layerproof/seal.sh out sealed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: sealed-leak-${{ matrix.db }}
+          path: sealed/*
+          retention-days: 5
