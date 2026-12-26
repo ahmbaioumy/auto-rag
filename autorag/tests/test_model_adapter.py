@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import tempfile
+import sys
 import threading
 import time
 import unittest
@@ -31,6 +32,12 @@ from autorag.engine.model_adapter import (
 from autorag.proofs.prove_g1_model_swap import parse_args as parse_swap_args
 
 
+# Event waits only: these are safety caps for a hung test, never the thing the test measures. A slow or busy PC must
+# not turn "the event has not happened yet" into a pass or a failure (WO-G9 fix round 1, finding 8).
+_EVENT_WAIT_SEC = 180.0
+_QUEUE_WAIT_SEC = 180.0  # polling for "t2 is queued" only; the G9 mutation test shortens just this one
+
+
 def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, AuditStore]:
     svc = ConfigService()
     cfg = svc.load()
@@ -46,7 +53,7 @@ def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, Au
 
 
 class TestModelAdapter(unittest.TestCase):
-    def test_f4_model_success_audit_halt_discards_result(self) -> None:
+    def test_f4_halt_before_the_release_decision_discards_result_and_writes_no_ok_status(self) -> None:
         from autorag.engine.egress_guard import EgressBlockedError
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -63,34 +70,15 @@ class TestModelAdapter(unittest.TestCase):
                     "content": '{"intent":"metric_query","confidence":"high"}'
                 }}]})),
             )
-            locker = sqlite3.connect(audit.db_path, timeout=0)
-            locker.execute("BEGIN IMMEDIATE")
-            entered = threading.Event()
-            result: list[object] = []
-            original_record = audit.record_event
+            real_mask = adapter._mask_final
 
-            def _signal_then_record(**kwargs: object) -> None:
-                entered.set()
-                original_record(**kwargs)
+            def _halt_then_mask(result: dict[str, object]) -> dict[str, object]:
+                guard.halt(reason="f4_halt_before_release")  # after the early checks, before the release decision
+                return real_mask(result)
 
-            def _complete() -> None:
-                try:
-                    result.append(adapter.complete_json("question", {"intent", "confidence"}))
-                except Exception as exc:
-                    result.append(exc)
-
-            with patch.object(audit, "record_event", side_effect=_signal_then_record):
-                worker = threading.Thread(target=_complete, daemon=True)
-                worker.start()
-                self.assertTrue(entered.wait(timeout=2.0))
-                time.sleep(0.1)
-                guard.state = "EGRESS_HALTED"
-                locker.rollback()
-                worker.join(timeout=3.0)
-            locker.close()
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(len(result), 1)
-            self.assertIsInstance(result[0], EgressBlockedError)
+            adapter._mask_final = _halt_then_mask  # type: ignore[method-assign]
+            with self.assertRaises(EgressBlockedError):
+                adapter.complete_json("question", {"intent", "confidence"})
             self.assertTrue(audit.verify_chain())
             conn = sqlite3.connect(audit.db_path)
             try:
@@ -100,12 +88,10 @@ class TestModelAdapter(unittest.TestCase):
             finally:
                 conn.close()
             kinds = [r[0] for r in rows]
-            self.assertIn("model_inference", kinds)
+            self.assertNotIn("model_inference", kinds)  # status "ok" is written only for an answer that was released
             self.assertIn("result_discarded_on_halt", kinds)
-            inf_details = json.loads(next(r[1] for r in rows if r[0] == "model_inference"))
             comp_details = json.loads(next(r[1] for r in rows if r[0] == "result_discarded_on_halt"))
-            self.assertTrue(inf_details.get("correlation_id"))
-            self.assertEqual(comp_details.get("correlation_id"), inf_details.get("correlation_id"))
+            self.assertTrue(comp_details.get("correlation_id"))
             self.assertEqual(comp_details.get("reason"), "EGRESS_HALTED")
 
     def test_rejects_non_loopback_endpoint_off_host_007(self) -> None:
@@ -222,7 +208,7 @@ class TestModelAdapter(unittest.TestCase):
 
             def _blocking_handler(request: httpx.Request) -> httpx.Response:
                 entered.set()
-                release.wait(timeout=5.0)
+                release.wait(timeout=_EVENT_WAIT_SEC)
                 return httpx.Response(
                     200,
                     json={
@@ -264,25 +250,40 @@ class TestModelAdapter(unittest.TestCase):
                 except Exception as exc:
                     errors.append(exc)
 
-            t1 = threading.Thread(target=_worker)
-            t1.start()
-            self.assertTrue(entered.wait(timeout=2.0))
+            started: list[threading.Thread] = []
+            try:
+                t1 = threading.Thread(target=_worker)
+                started.append(t1)
+                t1.start()
+                self.assertTrue(entered.wait(timeout=_EVENT_WAIT_SEC))
 
-            t2 = threading.Thread(target=_worker)
-            t2.start()
-            # Give t2 a brief moment to enter the pending wait
-            time.sleep(0.05)
+                t2 = threading.Thread(target=_worker)
+                started.append(t2)
+                t2.start()
+                # Wait for the event "t2 is queued" (not a fixed sleep): saturation is then certain
+                deadline = time.monotonic() + _QUEUE_WAIT_SEC
+                while adapter._waiting < 1 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(adapter._waiting, 1)
 
-            # 3rd request must be rejected immediately with MSG-OFF-06
-            with self.assertRaises(ModelAdapterError) as ctx:
-                adapter.complete_json("overflow", {"intent", "confidence"})
-            self.assertIn("MSG-OFF-06", str(ctx.exception))
+                # 3rd request must be rejected immediately with MSG-OFF-06
+                with self.assertRaises(ModelAdapterError) as ctx:
+                    adapter.complete_json("overflow", {"intent", "confidence"})
+                self.assertIn("MSG-OFF-06", str(ctx.exception))
 
-            release.set()
-            t1.join(timeout=3.0)
-            t2.join(timeout=3.0)
-            self.assertEqual(len(errors), 0, f"Unexpected worker errors: {errors}")
-            self.assertEqual(len(results), 2)
+                release.set()
+                t1.join(timeout=3.0)
+                t2.join(timeout=3.0)
+                self.assertEqual(len(errors), 0, f"Unexpected worker errors: {errors}")
+                self.assertEqual(len(results), 2)
+            finally:
+                # Whatever failed above: let the blocked request go and stop every thread before the temp dir (audit.sqlite) is removed.
+                release.set()
+                for th in started:
+                    th.join(timeout=10.0)
+                still_alive = [th.name for th in started if th.is_alive()]
+                if still_alive and sys.exc_info()[0] is None:  # never hide an assertion that is already failing
+                    raise AssertionError(f"worker threads still alive after release: {still_alive}")
 
     def test_timeout_handling_raises_model_adapter_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -442,7 +443,7 @@ class TestModelAdapter(unittest.TestCase):
                 if length:
                     self.rfile.read(length)
                 entered.set()
-                allow_reply.wait(timeout=3.0)
+                allow_reply.wait(timeout=_EVENT_WAIT_SEC)
                 body = json.dumps(
                     {
                         "choices": [
@@ -482,16 +483,21 @@ class TestModelAdapter(unittest.TestCase):
                 )
                 adapter = LocalModelAdapter(slot, guard, audit_store=audit, config_service=svc)
 
+                halt_requested = threading.Event()
+
                 def _halt_when_inflight() -> None:
-                    if entered.wait(timeout=3.0):
+                    # wait for the real event (request is in flight); never give up silently
+                    if entered.wait(timeout=_EVENT_WAIT_SEC):
                         guard.halt(reason="r08_model_inflight_test")
-                        allow_reply.set()
+                        halt_requested.set()
+                    allow_reply.set()
 
                 halter = threading.Thread(target=_halt_when_inflight, daemon=True)
                 halter.start()
                 with self.assertRaises(EgressBlockedError):
                     adapter.complete_json("slow in-flight request", {"intent", "confidence"})
-                halter.join(timeout=2.0)
+                halter.join(timeout=_EVENT_WAIT_SEC)
+                self.assertTrue(halt_requested.is_set())  # the halt really was requested while in flight
         finally:
             allow_reply.set()
             srv.shutdown()
