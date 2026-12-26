@@ -189,6 +189,7 @@ class Catalogue:
     # B5: when the binding proof of this generation was measured ("at" of measured_on); "" = no measured proof
     proof_checked_at: str = ""
     entries: tuple[gm.Entry, ...] = ()  # run-catalog: tables, permitted columns and proposed products (engine.catalogue)
+    layer: tuple[gm.Entry, ...] = ()  # the knowledge layer beside them: links, figures, value names (`catalogue.layer`)
 
 
 @dataclass(frozen=True)

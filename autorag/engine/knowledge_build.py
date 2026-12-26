@@ -191,6 +191,10 @@ def _build_knowledge_locked(
     tell = progress or _no_progress
     started = time.time()
     cfg = config or config_service.load()
+    from autorag.engine import knowledge_layer as kl  # late import: it imports this module
+
+    if source.source_id not in store.layer_sources:  # the app attached its own (with the answers' hidden names)
+        kl.attach(store, source.source_id, config_service, pack)
     total = len(STEPS)
     step = STEPS[0]
     try:

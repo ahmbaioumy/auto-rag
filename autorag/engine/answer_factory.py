@@ -550,20 +550,6 @@ class GenerationModels:
         except Exception:
             return None
 
-    def _snapshot(self, generation: int, reader: Any) -> tuple[discovery.Snapshot | None, bool]:
-        """(snapshot, from the G5 structure): this source's structure snapshot (g5-step2, no values); else the older single
-        `snapshot.json`; missing or unreadable = None (empty model, fail closed)."""
-        folder = self._store.gen_dir(generation)
-        try:
-            if (folder / kref._STRUCTURE_SNAPSHOTS_NAME).exists():  # noqa: SLF001 - the one stored name
-                found = kref._structure_snapshots(reader.read_file(kref._STRUCTURE_SNAPSHOTS_NAME)).get(self._source_id)  # noqa: SLF001
-                return found, found is not None
-            if (folder / kref._DISCOVERY_SNAPSHOT_NAME).exists():  # noqa: SLF001
-                return discovery.read_snapshot(reader.read_file(kref._DISCOVERY_SNAPSHOT_NAME)), False  # noqa: SLF001
-        except Exception:  # a damaged snapshot proves nothing: no model, never a partial one
-            return None, False
-        return None, False
-
     def __call__(self, generation: int) -> ae.Catalogue:
         metric_ids = tuple(self._service.load().get(_METRICS_KEY) or ())
         hidden = self.hidden_now(generation)
@@ -575,37 +561,33 @@ class GenerationModels:
         if found is not None:
             return found
         from autorag.engine import knowledge_build as kb  # late import: the build module imports the factory's neighbours
+        from autorag.engine import knowledge_layer as kl
         from autorag.engine import source_review as sr
 
         with self._store.reader_for(generation) as reader:
             items = reader.read_items()
-            snapshot, structured = self._snapshot(generation, reader)
             stored_values = self._values(generation, reader)
             read_at = self._read_at(generation, reader)
-        if snapshot is None:
+        # the model is only READ from the generation (the layer written at publish); calculated here just for an older
+        # generation, another program or settings, or confirmations passed in by a tool
+        fits_key = {"config_service": self._service, "pack": self._pack, "hidden": hidden, "confirm_groups": self._confirm_groups}
+        build = None if self._confirmations else kl.read(self._store, generation, self._source_id, **fits_key)
+        if build is None:
+            build = kl.compute(self._store, generation, self._source_id, confirmations=self._confirmations, **fits_key)
+        if build is None:
             catalogue = self.empty(hidden)
         else:
-            accepted = sr.accepted(items, self._source_id)  # the admin's confirmed review of this source (carried across builds)
+            pack = kl._effective_pack(self._pack, kb.read_structure(self._store, generation, self._source_id), self._service)  # noqa: SLF001
+            accepted = sr.accepted(items, self._source_id)
             review = sr.read_reviews(self._store, generation).get(self._source_id) or {}
-            if structured:  # the G5 per-column tags, `unchecked` replaced only by the admin's accepted tags
-                classes = sr.classes(self._store, generation, self._source_id, snapshot, accepted.get("columns"),
-                                     new=frozenset(review.get(sr.NEW_KEY) or ()))
-            else:
-                classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
-            stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
-            fits = am.pack_fits(self._pack, snapshot, float(self._service.engine_setting("generated_measures", "pack_min_fit")))
-            pack = self._pack if fits else {}
             proof = kb.read_proof(self._store, generation)
-            build = am.build_answer_model(items, snapshot, classes, pack, (*self._confirmations, *stored),
-                                          config_service=self._service, hidden_names=hidden, proof=proof,
-                                          confirm_groups=self._confirm_groups)
             measured = proof.measured_on if proof is not None and isinstance(proof.measured_on, Mapping) else {}
             catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted), hidden=hidden,
                                         checked_at=str(measured.get("at", "") or ""), generated=build.generated,
                                         group_words=build.group_words, kept_paths=build.kept_paths,
                                         waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values,
                                         entries=build.entries)
-            catalogue = dataclasses.replace(catalogue, confirmable=frozenset(
+            catalogue = dataclasses.replace(catalogue, layer=build.layer, confirmable=frozenset(
                 frozenset((s.child, s.parent)) for s in build.link_states
                 if s.state == am.L_UNCONFIRMED or (s.state == am.L_WAITING and s.can_accept)))
         catalogue = dataclasses.replace(catalogue, read_at=read_at)

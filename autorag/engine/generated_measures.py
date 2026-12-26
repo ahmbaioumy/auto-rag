@@ -46,6 +46,8 @@ P_PRODUCT = "product"  # price times quantity (less discount) inside one table: 
 TABLE, COLUMN, PRODUCT = "table", "column", "product"
 R_AMOUNT, R_QUANTITY, R_PRICE, R_SCORE, R_STOCK = "amount", "quantity", "price_or_rate", "score", "stock"
 R_DATE, R_GROUP, R_YESNO, R_ID, R_PERSONAL, R_UNKNOWN, R_TABLE = "date", "group", "yes_no", "id", "personal", "unknown", "table"
+R_LINK, R_FIGURE, R_VALUE = "link", "figure", "value"
+LINK, FIGURE, VALUE = "LINK", "FIGURE", "VALUE"  # entry kinds beside the calculable ones (`ModelBuild.layer`)
 ROWS, DIFFERENT, SHARE = "rows", "different", "share"
 OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST = "sum", "average", "smallest", "largest", "last"
 OPERATIONS = (ROWS, DIFFERENT, OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST, SHARE)
@@ -170,6 +172,38 @@ class Entry:
     one: str = ""  # a table: what one of its rows is called
     numbered: bool = False  # a table of things without a name column: its key number is the group ("store 1")
     automatic: tuple[str, ...] = ()  # operations ready because the Build recognised the column, not yet confirmed by the admin
+    # the knowledge layer (LAYER-FORM.md), filled by `knowledge_layer.enrich`; nothing below changes what can be calculated
+    names: tuple[tuple[str, str, str], ...] = ()  # (everyday word, origin, state)
+    origin: str = ""  # database | code | ai | learned | admin
+    state: str = ""  # sure | doubtful | confirmed | rejected
+    evidence: str = ""
+    depends_on: tuple[str, ...] = ()
+    fingerprint: str = ""  # of what it was learned from
+    version: str = ""  # of the program that made it
+    row: str = ""  # a table: what ONE ROW is
+    shape: str = ""  # a table: thing | event | list_of_values
+    date: str = ""  # the usual date (entry id)
+    unit: str = ""
+    over_things: bool = False  # may be summed over things
+    over_time: bool = False  # may be summed over time
+    to: str = ""  # a link: the entry it points at
+    count: str = ""  # a link: many-to-one | one-to-one
+    usual: bool = False  # a link: the admin's usual way
+    formula: str = ""  # a figure
+    per: tuple[str, ...] = ()  # a figure: what it may be split by
+
+    @property
+    def ready(self) -> tuple[str, ...]:
+        return tuple(op for op, ready in self.operations if ready and op not in self.automatic)
+
+    @property
+    def click(self) -> tuple[str, ...]:
+        """Offered with a click and "not yet confirmed by your admin"."""
+        return tuple(op for op, ready in self.operations if ready and op in self.automatic)
+
+    @property
+    def needs_yes(self) -> tuple[str, ...]:
+        return tuple(op for op, ready in self.operations if not ready)
 
 
 @dataclass(frozen=True)
@@ -871,25 +905,13 @@ def current_build(store: Any, source_id: str, *, config_service: ConfigService, 
                   hidden_names: Sequence[str] = (), generation: int | None = None) -> Any:
     """The answer model of the active generation exactly as the answers build it (`answer_factory.GenerationModels`: structure
     snapshot, G5 tags with the admin's accepted review, stored admin decisions, binding proof, hidden names). None = no build yet."""
-    from autorag.engine import answer_model as am  # late imports: these modules import this one
-    from autorag.engine import knowledge_build as kb
-    from autorag.engine import source_review as sr
+    from autorag.engine import knowledge_layer as kl  # late import: this module is imported by it
 
     if generation is None:
         generation = store.active_generation()
     if generation is None:
         return None
-    snapshot = kb.read_structure(store, generation, source_id)
-    if snapshot is None:
-        return None
-    with store.reader_for(generation) as reader:
-        items = reader.read_items()
-    accepted = sr.accepted(items, source_id)
-    review = sr.read_reviews(store, generation).get(source_id) or {}
-    classes = sr.classes(store, generation, source_id, snapshot, accepted.get("columns"), new=frozenset(review.get(sr.NEW_KEY) or ()))
-    hidden = tuple(sorted({*hidden_names, *kb.read_hidden_names(store, generation)}))
-    return am.build_answer_model(items, snapshot, classes, pack or {}, (*sr.confirmations(accepted), *kb.confirmations_from_items(items)),
-                                 config_service=config_service, hidden_names=hidden, proof=kb.read_proof(store, generation))
+    return kl.current(store, generation, source_id, config_service=config_service, pack=pack, hidden_names=hidden_names)
 
 
 def list_proposals(build: Any) -> tuple[Proposal, ...]:

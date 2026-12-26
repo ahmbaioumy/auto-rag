@@ -131,6 +131,7 @@ class ModelBuild:
     waiting_groups: tuple[tuple[str, str], ...] = ()  # (plan table, column) a group or filter column that waits for "use"
     link_states: tuple[LinkState, ...] = ()  # every link this build uses, asks about or was told to leave
     entries: tuple[gm.Entry, ...] = ()  # the catalogue (generated_measures): tables, permitted columns, products
+    layer: tuple[gm.Entry, ...] = ()  # links, figures and value names (the knowledge layer beside `entries`)
 
 
 @dataclass(frozen=True)
@@ -396,9 +397,12 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     said = {(c.table, c.column): tuple(w for w in (c.name, *c.words) if w) for c in confirmations
             if c.kind == gm.Q_MEASURE and c.choice == gm.USE}
     group_words = {d.id: said[(d.table, d.column)] for d in dimensions if said.get((d.table, d.column))}
-    return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
+    from autorag.engine import knowledge_layer as kl  # late import: it imports this module
+
+    result = ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
                       generated, made.proposals, tuple(sorted(found_links, key=lambda e: e.subject)), group_words, tuple(sorted(kept)),
                       tuple(sorted((d.table, d.column) for d in waiting)), _one_state_each(link_states), entries=made.entries)
+    return kl.enrich(result, snapshot, items, confirmations, config_service=config_service, hidden=tuple(hidden_names))
 
 
 def _pack_words(pack: Mapping[str, Any]) -> set[str]:

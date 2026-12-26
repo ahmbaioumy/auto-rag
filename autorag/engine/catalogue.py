@@ -36,6 +36,7 @@ _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM:
 _ADDING = frozenset({gm.OP_SUM, gm.OP_AVG})
 _SECOND_STEPS = {gm.OP_AVG: exp.Avg, gm.OP_MIN: exp.Min, gm.OP_MAX: exp.Max}
 _PER_GROUP = "gm_per"
+_REJECTED = "rejected"  # knowledge_layer.REJECTED
 _NEVER_SUM = frozenset({gm.R_PRICE, gm.R_SCORE, gm.R_ID})
 
 # reasons of a refused plan: ids of the strings file
@@ -245,7 +246,28 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
                     "operations": [op for op, ready in e.operations if ready], "not_confirmed": list(e.automatic),
                     "waiting": [op for op, ready in e.operations if not ready],
                     "group": e.numbered if e.kind == gm.TABLE else (e.table, e.column) in groups,
-                    "date": dates.get(e.table, "")})
+                    "date": dates.get(e.table, ""), **_form(e)})
+    return out
+
+
+def _form(e: gm.Entry) -> dict[str, Any]:
+    """The fields of the knowledge layer (LAYER-FORM.md) of one entry, as they are stored; a rejected name is not handed out."""
+    return {"names": [list(n) for n in e.names if n[2] != _REJECTED], "origin": e.origin, "state": e.state,
+            "evidence": e.evidence, "depends_on": list(e.depends_on), "fingerprint": e.fingerprint, "version": e.version,
+            "ready": list(e.ready), "click": list(e.click), "needs_yes": list(e.needs_yes), "row": e.row, "shape": e.shape,
+            "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time}
+
+
+def layer(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
+    """The whole layer as one person may see it: the entries of `listing`, then the links, figures and value names whose every
+    column that person may see. The chat, the AI's list and pages read the layer here or through `listing`, nowhere else."""
+    out = listing(catalogue, allowed)
+    seen = {e["id"] for e in out}
+    for e in catalogue.layer:
+        if all(need in seen for need in e.depends_on) and (e.kind != gm.FIGURE or allowed(e.table, e.column)):
+            out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
+                        **_form(e), "to": e.to, "count": e.count, "usual": e.usual, "formula": e.formula,
+                        "per": [p for p in e.per if p in seen]})
     return out
 
 

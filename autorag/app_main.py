@@ -34,6 +34,7 @@ from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import app_sources as src
 from autorag.engine import discovery
+from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
@@ -732,6 +733,9 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
     entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=config_service)
     connector = source.connect(list(src.answer_tables(config, snapshot, hidden_names)))
     pack = src.assigned_pack(config_service.load(), config_service, pack)
+    kl.attach(store, source.source_id, config_service, pack,
+              hidden=lambda: (*hidden_names, *entrypoint.current_hidden_names()))
+    kl.refresh(store)  # another program version or an older generation: the layer is made before the first question
     engine = af.build_engine(config_service=config_service, pack=pack, source_id=source.source_id, store=store,
                              confirm_groups=bool(config_service.engine_setting("generated_measures", "confirm_groups")),
                              connector=connector, egress=egress, audit=audit, gate=gate, entrypoint=entrypoint,
