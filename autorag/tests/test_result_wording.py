@@ -90,7 +90,8 @@ class ResultWordingTests(unittest.TestCase):
         self.assertFalse(validate_wording(said.replace("4398", "4397"), months, 4))
         self.assertFalse(validate_wording(said.replace("but fell", "but rose"), months, 4))
         right = ('North accounts for 60.00% of the total, making it the largest contributor.',
-                 'North is more than South by 15 and more than East by 25.', 'North accounts for 60%, while East accounts for 10%.')
+                 'North is more than South by 15 and more than East by 25.', 'North accounts for 60%, while East accounts for 10%.',
+                 'North has 30 orders, accounting for 60% of the total, while East has 5, accounting for 10%.')
         for text in right:
             with self.subTest(text=text):
                 self.assertTrue(validate_wording(text, self.item, 4))
@@ -101,6 +102,9 @@ class ResultWordingTests(unittest.TestCase):
                 self.assertFalse(validate_wording(text, self.item, 4))
         years = _item(("2012", 83), ("2013", 80), groups=("year",))
         self.assertTrue(validate_wording('The value for "2013" is the lowest at 80, showing a decrease of 3 from "2012".', years, 4))
+        self.assertTrue(validate_wording("2013 has the lowest value at 80, which is 3 less than 2012's 83.", years, 4))
+        self.assertFalse(validate_wording("2013 has the lowest value at 80, which is 3 less than 2012's 84.", years, 4))
+        self.assertFalse(validate_wording("2012 has 83, 3 less than 2013's 80.", years, 4))
         self.assertTrue(validate_wording("2013 fell by 3 from 2012.", years, 4))
         self.assertFalse(validate_wording("2012 fell by 3 from 2013.", years, 4))
         self.assertFalse(validate_wording("2013 rose by 3 from 2012.", years, 4))
