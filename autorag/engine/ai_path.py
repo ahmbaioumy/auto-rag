@@ -280,6 +280,13 @@ class AiRunner:
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
 
+    def count_tokens(self, text: str) -> int:
+        """The length of a text for the model, by the model's own tokenizer; a company server has none: a generous estimate."""
+        adapter = self.ready_adapter()
+        counter = getattr(adapter, "count_tokens", None)
+        found = counter(text) if callable(counter) else None
+        return found if found is not None else len(text) // int(self._service.engine_setting("answer", "chars_per_token")) + 1
+
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
                   seconds: float, max_tokens: int) -> dict[str, Any] | None:
         """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
