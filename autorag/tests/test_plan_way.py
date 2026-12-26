@@ -3,6 +3,7 @@ not see is not in the list and so can never be offered."""
 
 from __future__ import annotations
 
+import datetime as _dt
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -129,6 +130,31 @@ class FaultsFromOutside(unittest.TestCase):
         self.assertEqual({f["column"] for f in _plans("What is the total?", entries)}, {"bills.net", "bills.gross"})
 
 
+class FollowUpRulings(unittest.TestCase):
+    def test_a_period_from_today_is_read_as_real_dates(self) -> None:
+        today = _dt.date(2026, 1, 15)
+        self.assertEqual(plan_way.dated("total sales last year", today, first=True), "total sales in 2025")
+        self.assertEqual(plan_way.dated("and for last month?", today, first=False), "and in December 2025?")
+        self.assertEqual(plan_way.dated("and the month before?", today, first=False), "and the month before?")
+
+    def test_what_no_reading_expresses_has_its_own_reason(self) -> None:
+        self.assertEqual(plan_way._cannot("total sales without Canada", WORDS), "PLAN-SAY-NO-EXCLUDE")
+        self.assertEqual(plan_way._cannot("the five smallest countries", WORDS), "PLAN-SAY-NO-BOTTOM")
+        self.assertEqual(plan_way._cannot("the lowest total", WORDS), "")
+
+    def test_only_one_thing_said_letter_for_letter_needs_no_click(self) -> None:
+        entries = [{"id": "Invoice.Country", "name": "Country"}]
+        last = {"operation": "sum", "column": "Invoice.Total", "filters": [{"column": "Invoice.Country", "value": "USA"}],
+                "split": [], "year": 2013, "month": 3, "top": 0}
+        year = {**last, "year": 2012}
+        self.assertTrue(plan_way._letter_for_letter("and in 2012?", last, year, entries))
+        self.assertFalse(plan_way._letter_for_letter("and the year before?", last, year, entries))
+        other = {**last, "filters": [{"column": "Invoice.Country", "value": "Canada"}]}
+        self.assertTrue(plan_way._letter_for_letter("what about Canada?", last, other, entries))
+        self.assertFalse(plan_way._letter_for_letter("Canada in 2012", last, {**other, "year": 2012}, entries))
+        self.assertTrue(plan_way._letter_for_letter("by country", last, {**last, "split": ["Invoice.Country"]}, entries))
+
+
 class WordsAlone(unittest.TestCase):
     def test_units_on_order_are_not_units_sold(self) -> None:
         entries = [_entry("products", "unknown", ["rows"], kind="table", date=""),
@@ -144,7 +170,7 @@ class _Offer(unittest.TestCase):
         self.access = ("role", 1)
         self.hidden: tuple = ()
         engine = SimpleNamespace(
-            _tls=SimpleNamespace(), catalogue_now=lambda: self.catalogue,
+            _tls=SimpleNamespace(), catalogue_now=lambda: self.catalogue, _wall=lambda: _dt.datetime(2026, 1, 15),
             _service=SimpleNamespace(engine_setting=lambda section, key: {
                 "question_plan_choices": 3, "release_records_max": 10}.get(key, WORDS)),
             _ask_back=SimpleNamespace(_access=lambda pid: self.access, _members=lambda pid: ()),

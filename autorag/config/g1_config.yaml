@@ -764,6 +764,20 @@ answer:
     "MSG-SEM-94", "MSG-SEM-66"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]
+  # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year
+  # before today's, "this month" as today's month. previous_year and previous_month count only in a first question.
+  relative_periods:
+    this_year: ["this year"]
+    last_year: ["last year"]
+    this_month: ["this month"]
+    last_month: ["last month"]
+    previous_year: ["the previous year", "the year before"]
+    previous_month: ["the previous month", "the month before"]
+  # Topic: answers. Plain name: "Words that leave something out". A reading cannot express it and says so. Editable list.
+  leave_out_words: ["without", "except", "excluding", "apart from", "other than", "but not"]
+  # Topic: answers. Plain name: "Replies that mean a period holds no data". The newest period with data is then named.
+  # Range: message ids.
+  question_plan_no_data: ["MSG-SEM-15", "MSG-SEM-26", "MSG-SEM-29"]
   # Topic: answers. Plain name: "Follow-up questions in a chat". The next sentence after a confirmed reading changes it
   # ("and in 2012?"). A sentence that is a question of its own takes over nothing. All lists are editable.
   followup:

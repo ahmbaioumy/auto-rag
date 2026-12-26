@@ -7,6 +7,7 @@ one place where the answer of a confirmed reading leaves (wording of the result,
 from __future__ import annotations
 
 import collections
+import datetime as _dt
 import hashlib
 import logging
 import re
@@ -17,6 +18,7 @@ from typing import Any, Mapping, Sequence
 from autorag.engine import answer_router as ar
 from autorag.engine import ask_back
 from autorag.engine import catalogue as cg
+from autorag.engine import followup
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
@@ -38,6 +40,7 @@ class _Pending:
     access: object
     mark: str  # the catalogue the readings were made from
     thought: bool = False  # the model has already thought about this question
+    follow: bool = False  # the reading continues the last confirmed one: its sentence stands above the number
 
 
 def _mark(catalogue: Any) -> str:
@@ -134,6 +137,62 @@ def _subject(question: str, unknown: str, words: Mapping[str, Any]) -> str:
     while last + 1 < len(typed) and joins(last + 1) and question[typed[last].end():typed[last + 1].start()].isspace():
         last += 1
     return question[typed[first].start():typed[last].end()]
+
+
+def dated(question: str, today: Any, *, first: bool) -> str:
+    """"last year", "this month": the real dates, in the words a question with a date uses. One reader for a first question
+    and a follow-up; "the month before" is a first question's only (a follow-up counts it from its last reading)."""
+    lang = language.load()
+    before = today.replace(day=1) - _dt.timedelta(days=1)
+    said = {"this_year": f"in {today.year}", "last_year": f"in {today.year - 1}",
+            "this_month": f"in {lang.months[today.month - 1].capitalize()} {today.year}",
+            "last_month": f"in {lang.months[before.month - 1].capitalize()} {before.year}"}
+    if first:
+        said.update(previous_year=said["last_year"], previous_month=said["last_month"])
+    for key, phrases in get_engine_setting("answer", "relative_periods").items():
+        if key in said:
+            question = re.sub(rf"(?<![\w-])(?:(?:in|for|during)\s+)?(?:{lang.alternatives(phrases)})(?![\w-])", said[key],
+                              question, flags=re.IGNORECASE)
+    return question
+
+
+def _cannot(question: str, words: Mapping[str, Any]) -> str:
+    """What no reading can express, said as it is: leaving values out, the smallest groups."""
+    if _said(question, get_engine_setting("answer", "leave_out_words")):
+        return "PLAN-SAY-NO-EXCLUDE"
+    lang = language.load()
+    numbers = lang.alternatives([w for n, group in words["numbers"].items() for w in (n, *group)])
+    bottom = lang.alternatives(get_engine_setting("answer", "followup")["bottom_words"])
+    number = rf"(?:\d+|{numbers})"
+    if re.search(rf"(?<![\w-])(?:(?:{bottom})\s+{number}|{number}\s+(?:{bottom}))(?![\w-])", question, re.IGNORECASE):
+        return "PLAN-SAY-NO-BOTTOM"
+    return ""
+
+
+def _letter_for_letter(question: str, last: Mapping[str, Any], form: Mapping[str, Any],
+                       entries: Sequence[Mapping[str, Any]]) -> bool:
+    """One thing changed, and it stands in the sentence as it is written: a year, a month, a stored value, a column name."""
+    changed = [k for k in ("operation", "column", "filters", "split", "year", "month", "top") if last[k] != form[k]]
+    if len(changed) != 1:
+        return False
+    names = {e["id"]: e["name"] for e in entries}
+
+    def named(identifier: str) -> list[str]:
+        table = identifier.rsplit(".", 1)[0]
+        label = identifier.rsplit(".", 1)[-1].casefold() in ("name", "title")
+        return _said(question, [names.get(identifier, identifier), *([names.get(table, table)] if label else [])])
+
+    key = changed[0]
+    if key == "year":
+        return bool(form["year"]) and bool(_said(question, [str(form["year"])]))
+    if key == "month":
+        return bool(form["month"]) and bool(_said(question, [language.load().months[form["month"] - 1]]))
+    if key == "filters":
+        new = [f for f in form["filters"] if f not in last["filters"]]
+        return len(new) == 1 and len(form["filters"]) >= len(last["filters"]) and bool(_said(question, [new[0]["value"]]))
+    if key == "split":
+        return len(form["split"]) == 1 and bool(named(form["split"][0]))
+    return key == "column" and bool(named(form["column"]))
 
 
 def _tokens(text: str) -> list[str]:
@@ -381,6 +440,7 @@ class PlanWay:
     def __init__(self, engine: Any) -> None:
         self.engine = engine
         self._pending: collections.OrderedDict[tuple[str, str], _Pending] = collections.OrderedDict()
+        self._confirmed: collections.OrderedDict[tuple[str, str], followup.Confirmed] = collections.OrderedDict()
 
     def _set(self, key: str) -> Any:
         return self.engine._service.engine_setting("answer", key)  # noqa: SLF001
@@ -488,6 +548,7 @@ class PlanWay:
             return e._worded(Answer(ar.REFUSAL, message_id="MSG-SEM-115", message=get_message("MSG-SEM-115")))  # noqa: SLF001
         entries = self._listing(catalogue, principal_id)
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
+        typed, question = question, dated(question, e._wall().date(), first=True)  # noqa: SLF001
         values = self._values(catalogue, entries, question, principal_id)
         shown: dict[str, tuple[dict[str, Any], str]] = {}
         resources: list[str] = []
@@ -537,9 +598,9 @@ class PlanWay:
             resources += [p + (f"/{column}" if column else "") for table, column in columns
                           for p in mb.table_paths((table,), catalogue.source_id)]
             resources += getattr(e._tls, "trial_resources", [])  # noqa: SLF001 - link, count and date columns too
-            dated = known[form["column"]]["date"]
-            if dated:
-                resources += [f"{p}/{dated}" for p in mb.table_paths((known[form["column"]]["table"],), catalogue.source_id)]
+            by_date = known[form["column"]]["date"]
+            if by_date:
+                resources += [f"{p}/{by_date}" for p in mb.table_paths((known[form["column"]]["table"],), catalogue.source_id)]
         key = (principal_id, conversation_id)
         self._pending.pop(key, None)
         if not shown:
@@ -548,7 +609,7 @@ class PlanWay:
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
         thought = again or (planner is not None and str(self._set("question_plan_thinking")) == "always")
-        self._pending[key] = _Pending(shown, question, access, mark, thought)
+        self._pending[key] = _Pending(shown, typed, access, mark, thought)
         while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._pending.popitem(last=False)
         none = get_message("PLAN-SAY-NONE")
@@ -568,6 +629,8 @@ class PlanWay:
         said = " ".join(value for _, value in values).casefold()
         if [w for w in _said(question, words["personal"]) if w not in said]:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
+        elif _cannot(question, words):
+            message_id, fields = _cannot(question, words), {}
         elif why:
             message_id, fields = why[0]
         elif core_said and after in set(self._set("question_plan_reason_after")):
@@ -637,9 +700,87 @@ class PlanWay:
                                    message=get_message("PLAN-SAY-NOTHING")))
             e._record(principal_id, out, _Call(), {"declined_suggestions": True})  # noqa: SLF001
             return out
-        form, _sentence = pending.shown[word]
-        result = e.calculate(form, principal_id)
-        if result.answer.message_id:
-            return result.answer
+        form, sentence = pending.shown[word]
+        out = self._confirm(form, principal_id, conversation_id)
+        if out.message_id:
+            return out
+        if pending.follow:
+            return replace(out, read_note=sentence)
         read_as = get_message("PLAN-SAY-READ-AS", plan=word)
-        return replace(result.answer, note_texts=(read_as, *result.answer.note_texts))
+        return replace(out, note_texts=(read_as, *out.note_texts))
+
+    # ---- follow-up -----------------------------------------------------------------------------------------------------------
+
+    def _confirm(self, form: Mapping[str, Any], principal_id: str, conversation_id: str) -> Any:
+        """The answer of a confirmed reading; with a number it is what the next sentence may continue."""
+        from autorag.engine.answer_engine import Answer
+
+        e = self.engine
+        out = e.calculate(form, principal_id).answer
+        if form["year"] and out.message_id in set(self._set("question_plan_no_data")):
+            newest = e.newest_day(form, principal_id)
+            if newest is not None:
+                months = language.load().months
+                period, latest = (str(form["year"]), str(newest.year)) if not form["month"] else (
+                    f"{months[form['month'] - 1].capitalize()} {form['year']}",
+                    f"{months[newest.month - 1].capitalize()} {newest.year}")
+                return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-NO-PERIOD",  # noqa: SLF001
+                                        message=get_message("PLAN-SAY-NO-PERIOD", period=period, newest=latest)))
+        if out.message_id is None:
+            key = (principal_id, conversation_id)
+            self._confirmed[key] = followup.Confirmed(dict(form), principal_id, conversation_id,
+                                                      _mark(e.catalogue_now()), e._wall())  # noqa: SLF001
+            e._tls.catalogue = None  # noqa: SLF001
+            while len(self._confirmed) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
+                self._confirmed.popitem(last=False)
+        return out
+
+    def take_confirmed(self, principal_id: str, conversation_id: str) -> Any:
+        """The last confirmed reading; every other answer of the conversation ends it."""
+        return self._confirmed.pop((principal_id, conversation_id), None)
+
+    def follow(self, question: str, principal_id: str, conversation_id: str, last: Any) -> Any:
+        """The reply to a sentence that continues the last confirmed reading; None: a question of its own."""
+        from autorag.engine.answer_engine import Answer, _Call
+
+        if last is None:
+            return None
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        catalogue = e.catalogue_now()
+        if not catalogue.entries:
+            return None
+        e._tls.catalogue = catalogue  # noqa: SLF001
+        e._tls.ask_members = None  # noqa: SLF001
+        access, mark = e._ask_back._access(principal_id), _mark(catalogue)  # noqa: SLF001
+        entries = self._listing(catalogue, principal_id)
+        words = qp.words_of_the_app(e._service)  # noqa: SLF001
+        asked = dated(question, e._wall().date(), first=False)  # noqa: SLF001
+        got = followup.read(last, asked, principal_id=principal_id, conversation_id=conversation_id, mark=mark,
+                            now=e._wall(), entries=entries, values=self._values(catalogue, entries, asked, principal_id),
+                            words=words, settings=self._set("followup"))  # noqa: SLF001
+        e._tls.catalogue = None  # noqa: SLF001
+        if got.kind == followup.NEW or (got.said and km.find_restricted(got.said, e._hidden())):  # noqa: SLF001
+            return None
+
+        def said(message_id: str, text: str, **more: Any) -> Any:
+            out = e._hidden_now_pass(e._worded(Answer(  # noqa: SLF001
+                more.pop("route", ar.REFUSAL), message_id=message_id, message=text, **more)))
+            e._record(principal_id, out, _Call(), {"follow_up": True})  # noqa: SLF001
+            return out
+
+        if got.kind == followup.UNCLEAR:
+            why = _cannot(question, words)
+            return said(why or "FOLLOW-SAY-UNCLEAR", get_message(why) if why else got.said)
+        form = dict(got.form or {})
+        if _letter_for_letter(question, last.form, form, entries):
+            out = self._confirm(form, principal_id, conversation_id)
+            return out if out.message_id else replace(out, read_note=got.said)
+        refusal = self._computes(form, principal_id)
+        if refusal is not None:
+            return said(refusal.message_id, refusal.message)
+        value, none = qp.plan_words(form, entries), get_message("PLAN-SAY-NONE")
+        self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,
+                                                                 thought=True, follow=True)
+        return said(ASK, get_message("PLAN-SAY-ONE", sentence=got.said), route=ar.METRIC,
+                    choices=(ask_back.Choice(value, value), ask_back.Choice(none, none)))

@@ -355,6 +355,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
         "note_texts": [str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)],
         "day_notice": str(_answer_value(answer, "day_notice", "") or ""),
+        "read_note": str(_answer_value(answer, "read_note", "") or ""),
         # ai-wire W3: the asking user's own history only (the turn is kept per user); never logged or audited
         "thoughts": str(_answer_value(answer, "thoughts", "") or ""),
         "thoughts_note": str(_answer_value(answer, "thoughts_note", "") or ""),
@@ -1046,8 +1047,9 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         body = '<h2 class="card-title">{}</h2>{}{}{}'.format(t("UI-NOT-ANSWERED"), said, notes_html, id_html)
         kind = "refusal"
     else:
-        body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}'.format(
-            t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source)), _day_html(answer), notes_html,
+        read_note = str(_answer_value(answer, "read_note", "") or "")
+        body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}{}'.format(
+            t("UI-ANSWER"), '<p class="notice read-note">{}</p>'.format(_escape(read_note)) if read_note else "", _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source)), _day_html(answer), notes_html,
             '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config),
             _thoughts_html(answer, config))
         kind = "result"

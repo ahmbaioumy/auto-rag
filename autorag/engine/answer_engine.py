@@ -245,6 +245,7 @@ class Answer:
     amount_labels: tuple[str, ...] = ()  # names of the values that are amounts (value_kind); any other value is shown as written
     answer_notes: tuple[AnswerNote, ...] = ()
     note_texts: tuple[str, ...] = ()  # the notes as finished sentences (`note_sentences`), for numbers and refusals
+    read_note: str = ""  # follow-up: the full reading and what was kept, shown above the number
     day_notice: str = ""  # MSG_OLD_DAY as a finished sentence, shown at the number itself; "" = no such warning
     choices: tuple[ask_back.Choice, ...] = ()  # OWN-28: the buttons of a question back (label shown, value sent)
     # ai-wire W3: for the ASKING user's page only (closed fold-out "not checked"); never in the audit record, the cache or a
@@ -699,7 +700,10 @@ class AnswerEngine:
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
         self._tls.planner = planner
+        last = self._plan_way.take_confirmed(principal_id, conversation_id)
         confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
+        if confirmed is None:
+            confirmed = self._plan_way.follow(question, principal_id, conversation_id, last)
         if confirmed is not None:
             return confirmed
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
@@ -800,6 +804,18 @@ class AnswerEngine:
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
+
+    def newest_day(self, plan: Mapping[str, Any], principal_id: str) -> _dt.date | None:
+        """The newest day with data of a plan's figure and filters, in any period, through the guarded path."""
+        try:
+            asked = cg.read_plan({**plan, "year": 0, "month": 0, "split": [], "top": 0})
+            catalogue = self.catalogue_now()
+            self._plan_rights(catalogue, asked, principal_id)
+            prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
+        except cg.Refused:
+            return None
+        _, call = self._calculate_one(replace(prepared, range_only=True), principal_id, None)
+        return call.date_range[1] if call.date_range else None
 
     def _one_release(self, result: Calculation, access: object, principal_id: str,
                      resources: tuple[str, ...]) -> Calculation:
