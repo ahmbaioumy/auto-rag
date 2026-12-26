@@ -330,6 +330,60 @@ generated_measures:
     recommended: [discount]
     range: words
     topic: "Measures"
+  discount_hint_words:
+    name: "Words that may mean a share taken off a price"
+    default: [rebate, share, percent, pct]
+    recommended: [rebate, share, percent, pct]
+    range: words
+    topic: "Measures"
+  per_piece_words:
+    name: "Words of a figure of one piece (price, cost, weight)"
+    default: [price, cost, weight]
+    recommended: [price, cost, weight]
+    range: words
+    topic: "Measures"
+  whole_amount_words:
+    name: "Words of a whole amount (never per piece)"
+    default: [total, amount, sum]
+    recommended: [total, amount, sum]
+    range: words
+    topic: "Measures"
+  later_date_words:
+    name: "Words of a date that comes after the event"
+    default: [stored, entered, ended, end, paid]
+    recommended: [stored, entered, ended, end, paid]
+    range: words
+    topic: "Measures"
+  person_part_words:
+    name: "Words of a part of a person name"
+    default: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]
+    range: words
+    topic: "Privacy"
+  person_fact_words:
+    name: "Words of a fact about one person"
+    default: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    range: words
+    topic: "Privacy"
+  person_role_words:
+    name: "Words of a column that names a person in a role"
+    default: [by, author, contact, owner, manager, writer]
+    recommended: [by, author, contact, owner, manager, writer]
+    range: words
+    topic: "Privacy"
+  group_distinct_share:
+    name: "Most different values, as a share of rows, of a sure group"
+    default: 0.5
+    recommended: 0.5
+    range: [0.01, 1.0]
+    topic: "Privacy"
+  group_max_length:
+    name: "Longest text of a sure group"
+    default: 60
+    recommended: 60
+    range: [1, 1000]
+    topic: "Privacy"
   bookkeeping_date_words:
     name: "Words of a date about the record itself (not the event)"
     default: [update, updated, modified, created, create, inserted, changed]

@@ -1407,6 +1407,51 @@ generated_measures:
     recommended: [discount]
     range: words
     topic: measures
+  discount_hint_words:
+    default: [rebate, share, percent, pct]
+    recommended: [rebate, share, percent, pct]
+    range: words
+    topic: measures
+  per_piece_words:
+    default: [price, cost, weight]
+    recommended: [price, cost, weight]
+    range: words
+    topic: measures
+  whole_amount_words:
+    default: [total, amount, sum]
+    recommended: [total, amount, sum]
+    range: words
+    topic: measures
+  later_date_words:
+    default: [stored, entered, ended, end, paid]
+    recommended: [stored, entered, ended, end, paid]
+    range: words
+    topic: measures
+  person_part_words:
+    default: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]
+    range: words
+    topic: measures
+  person_fact_words:
+    default: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    range: words
+    topic: measures
+  person_role_words:
+    default: [by, author, contact, owner, manager, writer]
+    recommended: [by, author, contact, owner, manager, writer]
+    range: words
+    topic: measures
+  group_distinct_share:
+    default: 0.5
+    recommended: 0.5
+    range: [0.01, 1.0]
+    topic: measures
+  group_max_length:
+    default: 60
+    recommended: 60
+    range: [1, 1000]
+    topic: measures
   bookkeeping_date_words:
     default: [update, updated, modified, created, create, inserted, changed]
     recommended: [update, updated, modified, created, create, inserted, changed]

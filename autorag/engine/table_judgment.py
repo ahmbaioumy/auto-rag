@@ -288,7 +288,7 @@ def collect_facts(
         base = gm.base_type(type_str) if type_str else None
         date_form = _get(column, "date_form") or None
         is_month = bool(date_form and date_form in gm.MONTH_FORMS)
-        is_date = (base in cfg.time_types) if base else None
+        is_date = (base in cfg.time_types or _get(column, "looks") == gm.DATE_NUMBER) if base else None
         if is_month:
             month_candidates.append(col_name)
         if is_date is True or is_month:
@@ -342,6 +342,7 @@ def collect_facts(
             "running": running,
             "cumulative_nondecreasing": cum,
             "bad_values": bad_values,
+            "first_date": True if _get(column, "first_date") is True else None,
             "type_inferred": _as_bool_or_none(_get(column, "type_inferred")),
             "type_inference_mixed": _as_bool_or_none(_get(column, "type_inference_mixed")),
             "type_inference_shares": shares,
@@ -465,8 +466,14 @@ def _judge_usual_date(
         if (isinstance(column_comment, str) and column_comment.strip()) or named_in_description:
             if not item.get("date_form"):
                 sources.add("description")
-        if not gm._name_parts(col) & settings.bookkeeping_words:  # noqa: SLF001
+        if not gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words):  # noqa: SLF001
             evidence[col] = sources
+    # when it happened: never later in the rows than the other dates; of the names, the one that is no storing, end or payment
+    first = [col for col in evidence if columns[col].get("first_date") is True]
+    for col in first:
+        evidence[col].add("rows")
+    if len(date_candidates) == 1 and evidence or len(date_candidates) > 1 and len(evidence) == 1:
+        next(iter(evidence.values())).add("only")
     scored = {col: len(sources) for col, sources in evidence.items() if sources}
     if scored:
         strongest = max(scored.values())
@@ -591,6 +598,10 @@ def judge(
     elif shape == "persons":
         sure = table_is_person_word and (explicit_person_cols or name_like_columns or has_birth)
         kind, state, origin = "persons", "sure" if sure else "doubtful", "code"
+        # people only with a part of a person's name or a birthday: one contact of a firm makes it no person
+        if not (table_is_person_word or has_birth or len(name_like_columns - own_title_cols) >= 2
+                or any(gm._name_parts(c) & cfg.person_part_words for c in columns)):  # noqa: SLF001
+            kind, state = "organisation", "doubtful"
     elif shape == "thing":
         if table_is_lookup_word and not outgoing_items and not date_candidates:
             kind = "list"

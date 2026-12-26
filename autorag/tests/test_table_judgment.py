@@ -8,6 +8,12 @@ from autorag.engine.generated_measures import Settings, _products
 from autorag.engine import knowledge_model as km
 from autorag.engine.join_evidence import JoinEdge
 from autorag.engine.table_judgment import collect_facts, derive_columns, judge
+from autorag.engine import knowledge_build as kb
+from autorag.tests import test_app3_rights as tr
+from autorag.tests import test_run_measures as trm
+
+setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
+tearDownModule = tr.tearDownModule  # noqa: N816
 
 
 def column(name: str, kind: str = "varchar", **kwargs: object) -> ColumnInfo:
@@ -410,6 +416,108 @@ class FastSkeletonTest(unittest.TestCase):
                     walked.append((item, trailing, index, index + 1))
             chars, flags, starts, stops = km._skeleton(text, False)
             self.assertEqual(list(zip(chars, flags, starts, stops)), walked, repr(text))
+
+
+_PEOPLE = ["Anna Ahrens", "Bernd Brandt", "Clara Celik", "Dirk Dorn", "Elif Engel", "Farid Fuchs", "Greta Graf", "Hamza Haas",
+           "Ines Iver", "Jonas Jung", "Karim Kaya", "Lena Lang", "Mona Moser", "Nils Nagel", "Olga Otte", "Pavel Pohl",
+           "Rosa Roth", "Sven Sommer", "Tara Thiel", "Uwe Ulrich"]
+
+
+def _made(case: unittest.TestCase, tables: list) -> tuple:
+    """A real SQLite file through the real scan, judgement and Build."""
+    world, _auth = trm._shaped(case, tables)  # noqa: SLF001
+    build = world.model()
+    entries = {e.id: e for e in build.entries}
+    snapshot = kb.read_structure(world.store, world.store.active_generation(), trm.SRC)
+    return world, entries, {t.name: t for t in snapshot.tables}
+
+
+def _ready(entry: object) -> set:
+    return {op for op, ready in entry.operations if ready}
+
+
+def _columns(info: object) -> dict:
+    return {c.name: c for c in info.columns}
+
+
+class MeasuredOnRealFilesTest(unittest.TestCase):
+    def test_a_only_repeating_short_values_are_a_sure_group(self) -> None:
+        rows = [(i, f"A long story number {i} about how this thing was found, repaired and sent back to the owner again",
+                 f"https://example.org/{i}", f"big box {i}", ("red", "blue")[i % 2]) for i in range(1, 41)]
+        _w, _e, tables = _made(self, [("CREATE TABLE part (id INTEGER PRIMARY KEY, story TEXT, address TEXT, label TEXT, "
+                                       "colour TEXT)", "part", rows)])
+        found = _columns(tables["part"])
+        self.assertEqual([found[c].unclear for c in ("story", "address", "label", "colour")],
+                         ["values", "values", "varied", ""])
+
+    def test_b_facts_about_one_person_are_protected_and_membership_stays_open(self) -> None:
+        rows = [(i + 1, p.split()[0], p.split()[1], f"{1950 + i}-03-1{i % 9}", None if i % 2 else f"20{10 + i}-01-01",
+                 ("Kiel", "Bonn")[i % 2], ("ace", "bo")[i % 2], f"u{i}x", ("sales", "lab")[i % 2])
+                for i, p in enumerate(_PEOPLE)]
+        _w, _e, tables = _made(self, [("CREATE TABLE resident (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, "
+                                       "birth_date DATE, death_date DATE, birth_place TEXT, nickname TEXT, account TEXT, "
+                                       "department TEXT)", "resident", rows)])
+        protected = set(tables["resident"].table_judgment["protect_columns"])
+        self.assertTrue({"first_name", "last_name", "birth_date", "death_date", "birth_place", "nickname", "account"} <= protected,
+                        protected)
+        self.assertNotIn("department", protected)
+
+    def test_b_a_firm_with_one_contact_is_not_people(self) -> None:
+        rows = [(i + 1, f"Firm {i} Ltd", p, f"+49 30 55{i:05d}") for i, p in enumerate(_PEOPLE)]
+        _w, _e, tables = _made(self, [("CREATE TABLE carriers (id INTEGER PRIMARY KEY, company_name TEXT, contact_name TEXT, "
+                                       "phone TEXT)", "carriers", rows)])
+        self.assertNotEqual(tables["carriers"].table_judgment["kind"], "persons")
+
+    def test_c_running_total_and_per_piece_have_no_ready_sum(self) -> None:
+        meters = [(m, f"2026-03-{d:02d}", 100 * m + 7 * d) for m in range(1, 5) for d in range(1, 11)]
+        goods = [(i, f"good{i}", 3 + i % 7, 10 + i % 5) for i in range(1, 21)]
+        _w, entries, tables = _made(self, [
+            ("CREATE TABLE reading (meter INTEGER, day DATE, total_volume INTEGER, PRIMARY KEY (meter, day))", "reading", meters),
+            ("CREATE TABLE goods (id INTEGER PRIMARY KEY, label TEXT, cost INTEGER, weight INTEGER)", "goods", goods)])
+        self.assertTrue(_columns(tables["reading"])["total_volume"].cumulative)
+        for subject in ("reading.total_volume", "goods.cost", "goods.weight"):
+            with self.subTest(subject=subject):
+                self.assertNotIn("sum", _ready(entries[subject]))
+
+    def test_c_a_state_is_added_over_things_and_over_days_only_for_one_day(self) -> None:
+        shelf = [(i, f"2026-0{1 + i % 6}-10", i + 3, 2) for i in range(1, 21)]
+        daily = [(p, f"2026-03-0{d}", (p * 7 + d * 5) % 11 + 1) for p in range(1, 11) for d in range(1, 4)]
+        world, entries, _t = _made(self, [
+            ("CREATE TABLE shelf (id INTEGER PRIMARY KEY, last_changed DATE, parts_in_stock INTEGER, fill_rate INTEGER)",
+             "shelf", shelf),
+            ("CREATE TABLE count_sheet (part INTEGER, count_date DATE, stock_level INTEGER, PRIMARY KEY (part, count_date))",
+             "count_sheet", daily)])
+        self.assertIn("sum", _ready(entries["shelf.parts_in_stock"]))
+        self.assertNotIn("sum", _ready(entries["shelf.fill_rate"]))
+        self.assertEqual(entries["count_sheet.stock_level"].holds, "daily")
+        self.assertIn("sum", _ready(entries["count_sheet.stock_level"]))
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        engine = world.engine(auth)
+        result = engine.calculate({"operation": "sum", "column": "count_sheet.stock_level", "filters": [], "split": [],
+                                   "year": 0, "month": 0, "top": 0, "per": ""}, "ann")
+        self.assertEqual([float(v) for _, v in result.rows],
+                         [float(world.sql("SELECT SUM(stock_level) FROM count_sheet WHERE count_date='2026-03-03'"))])
+
+    def test_c_a_discount_that_is_not_applied_is_said_on_the_product(self) -> None:
+        whole = [(i, i % 9 + 1, i % 40 + 5, 0 if i % 3 else 15) for i in range(1, 41)]
+        parts = [(i, i % 9 + 1, i % 40 + 5, 0 if i % 3 else 0.15) for i in range(1, 41)]
+        _w, entries, _t = _made(self, [
+            ("CREATE TABLE a_line (id INTEGER PRIMARY KEY, quantity INTEGER, price INTEGER, rebate_percent INTEGER)", "a_line", whole),
+            ("CREATE TABLE b_line (id INTEGER PRIMARY KEY, quantity INTEGER, price INTEGER, discount INTEGER)", "b_line", parts)])
+        self.assertIn("Is it already taken off?", entries["a_line.price*quantity"].meaning)
+        self.assertNotIn("Is it already taken off?", entries["b_line.price*quantity"].meaning)
+        self.assertIn("discount", [c for c, _ in entries["b_line.price*quantity"].parts])
+
+    def test_d_the_date_it_happened_and_a_day_stored_as_a_number(self) -> None:
+        rows = [(i, f"2026-03-{i % 20 + 1:02d}", f"2026-04-{i % 20 + 1:02d}", f"2026-05-{i % 20 + 1:02d}") for i in range(1, 41)]
+        days = [(i, 20260301 + i % 20) for i in range(1, 41)]
+        _w, _e, tables = _made(self, [
+            ("CREATE TABLE visit (id INTEGER PRIMARY KEY, seen_on DATE, booked_in DATE, closed_on DATE)", "visit", rows),
+            ("CREATE TABLE run (id INTEGER PRIMARY KEY, happened INTEGER)", "run", days)])
+        self.assertEqual(tables["visit"].table_judgment["usual_date"], "seen_on")
+        self.assertEqual(_columns(tables["run"])["happened"].looks, "date_number")
+        self.assertEqual(tables["run"].table_judgment["usual_date"], "happened")
 
 
 if __name__ == "__main__":

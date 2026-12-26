@@ -315,6 +315,11 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         adding = plan.operation in (gm.OP_SUM, gm.SHARE)  # an average may be refused for another reason
         raise no(NEVER_SUM if adding and entry.role in _NEVER_SUM else NOT_ALLOWED)
     operation = gm.OP_SUM if plan.per else plan.operation
+    if entry.role == gm.R_STOCK and operation == gm.OP_SUM and not plan.per:
+        if entry.holds == "daily" and ready.get(gm.OP_LAST):
+            operation = gm.OP_LAST  # a state is never added over days: the newest one, named on the card
+        elif entry.holds == "single" and (plan.year or plan.time_split):
+            raise no(NOT_ALLOWED)  # one row per thing holds no history
     if operation == gm.SHARE:
         operation = gm.ROWS if entry.kind == gm.TABLE else gm.OP_SUM
         if operation not in ready:

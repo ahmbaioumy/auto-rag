@@ -60,6 +60,7 @@ _FIGURE = "gf"  # figure (metric) ids: gf_...
 _PREFIX = "gm"  # measure ids: gm_<table>_<column>[_<role>]; an identifier the formula check reads as a measure name
 _ROLE_ROWS, _ROLE_KEYS, _ROLE_LAST = "rows", "keys", "last"
 _ADDITIVE, _NON_ADDITIVE, _SEMI_LAST = "additive", "non_additive", mg._SEMI_PREFIX + mg._SEMI_LAST  # noqa: SLF001
+DATE_NUMBER = "date_number"  # `ColumnInfo.looks`: every value of a whole number is a day written as yyyymmdd
 _FEW_VALUES_REASON = "too_few_values"  # discovery's sensitive_reason of the privacy rule (min_value_check_rows), never lowered here
 _SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _IDENT = re.compile(r"[^A-Za-z0-9_]+")
@@ -105,6 +106,11 @@ class Settings:
     count_number_words: frozenset[str] = frozenset()
     count_joiners: frozenset[str] = frozenset()
     singular_endings: tuple[str, ...] = ()
+    discount_hint_words: frozenset[str] = frozenset()
+    per_piece_words: frozenset[str] = frozenset()
+    whole_amount_words: frozenset[str] = frozenset()
+    person_part_words: frozenset[str] = frozenset()
+    later_date_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -125,7 +131,9 @@ class Settings:
                    words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
                    words("yesno_types"), words("integer_types_without_fraction"),
                    words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
-                   words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))))
+                   words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))),
+                   words("discount_hint_words"), words("per_piece_words"), words("whole_amount_words"),
+                   words("person_part_words"), words("later_date_words"))
 
 
 @dataclass(frozen=True)
@@ -213,6 +221,7 @@ class Entry:
     @property
     def needs_yes(self) -> tuple[str, ...]:
         return tuple(op for op, ready in self.operations if not ready)
+    holds: str = ""  # a stock: "single" or "daily" (`_state_of`)
 
 
 @dataclass(frozen=True)
@@ -414,7 +423,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             if is_coded(c.name, settings):
                 continue  # ids, codes, years, phone and postal numbers: no measure
             date, number = _is_date(column_info, settings), _is_number(column_info)
-            if not (date or number):
+            if not (date or number) or column_info.looks == DATE_NUMBER:
                 continue
             subject = f"{plan}.{c.name}"
             decision = chosen.get(subject)
@@ -427,7 +436,10 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(column_info.type_name)
             confirmed = decision.choice if decision is not None and kind_ok else ""
             role = (table_projection or {}).get(c.name, {}).get("role", "")
-            allowed = _allowed(c.name, settings, number, role)
+            if number and _per_piece(c.name, info, settings):
+                role = R_PRICE
+            single = _state_of(plan, info, usable, settings) == "single"
+            allowed = _allowed(c.name, settings, number, role, single, column_info.cumulative)
             if confirmed and confirmed not in allowed:
                 confirmed = ""  # a choice the rules forbid (sum of a rate) is never used, whatever is stored
             additivity = _ADDITIVE if confirmed in (SUM, AVG) else _NON_ADDITIVE
@@ -436,7 +448,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             extra = status_words + (_text(config_service, "MEA-DEF-OFFSET", column=c.name) if offset else "")
             own = decision if confirmed else None
             proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
-                                 currency, role)
+                                 currency, role, single)
             proposals.append(proposal)
             if proposal.kind == P_PERSONAL and not confirmed:
                 continue
@@ -550,13 +562,36 @@ def is_coded(column: str, settings: Settings) -> bool:
     return True
 
 
+def _state_of(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, str], discovery.ColumnInfo],
+              settings: Settings) -> str:
+    """How a figure that describes a state (a stock, a balance) stands in this table: "single" (one row per thing, no date of
+    its own), "daily" (one row per thing and date), "" (neither is proven by a key)."""
+    dates = {c.name for c in info.columns if (plan, c.name) in usable
+             and (_is_date(usable[(plan, c.name)], settings) or usable[(plan, c.name)].looks == DATE_NUMBER)
+             and not _name_parts(c.name) & settings.bookkeeping_words}
+    keys = [tuple(k) for k in (info.primary_key, *info.unique_keys) if k]
+    if not dates:
+        return "single" if keys else ""
+    return "daily" if any(len(k) > 1 and dates & set(k) for k in keys) else ""
+
+
+def _per_piece(column: str, info: discovery.TableInfo, settings: Settings) -> bool:
+    """A price, cost or weight of one piece: one row per thing (a key, no event) and no quantity beside it."""
+    parts = _name_parts(column)
+    if not parts & settings.per_piece_words or parts & settings.whole_amount_words:
+        return False
+    judgment = getattr(info, "table_judgment", None) or {}
+    return bool(info.primary_key) and judgment.get("kind") not in ("", None, "event", "link_table") and not any(
+        _has(c.name, settings.quantity_words) or _has(c.name, settings.stock_words) for c in info.columns if c.name != column)
+
+
 def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal: bool, linked: bool, keyed: bool = False) -> str:
     """Delegate column role derivation to ``table_judgment._role_for_column`` as the single source of truth."""
     from autorag.engine import table_judgment as tj
 
     item = {
         "type": info.type_name,
-        "date_candidate": _is_date(info, settings) or info.date_form in MONTH_FORMS,
+        "date_candidate": _is_date(info, settings) or info.date_form in MONTH_FORMS or info.looks == DATE_NUMBER,
         "looks": info.looks or None,
     }
     return tj._role_for_column(  # noqa: SLF001
@@ -615,7 +650,8 @@ def _as_number(value: Any) -> float | None:
 
 
 def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, decision: Any,
-                       personal: bool, mixed: bool = False, basis: str = "both") -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
+                       personal: bool, mixed: bool = False, basis: str = "both",
+                       state: str = "") -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
     """The operations of one column, as `_allowed` and the admin's one decision say: counting different values at once (a personal
     column only after "use"), everything that shows or adds a value after the confirmation."""
     kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(info.type_name)
@@ -624,9 +660,9 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
         return (), ()
     found = [(DIFFERENT, not personal or bool(confirmed))]
     date, number = _is_date(info, settings), _is_number(info)
-    if role in (R_ID, R_YESNO) or is_coded(column, settings) or not (date or number):
+    if role in (R_ID, R_YESNO) or is_coded(column, settings) or not (date or number) or info.looks == DATE_NUMBER:
         return tuple(found), ()
-    allowed = _allowed(column, settings, number and not date, role)
+    allowed = _allowed(column, settings, number and not date, role, state == "single", info.cumulative)
     confirmed = confirmed if confirmed in allowed else ""
     for choice, operation in ((SUM, OP_SUM), (AVG, OP_AVG), (LAST, OP_LAST)):
         if choice in allowed:
@@ -644,6 +680,14 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     if decision is None and SUM in allowed and basis in ("both", "declared") and not _has(column, settings.doubtful_words) \
             and not (mixed and role == R_QUANTITY):
         plain.add(OP_SUM)
+    # a state (stock, balance) proven by its key: added over things, in a daily table only on one day (the newest)
+    if (role == R_STOCK and state and decision is None and not info.negative and not info.cumulative
+            and not _has(column, settings.doubtful_words)):
+        if state == "single":
+            plain.add(OP_SUM)
+        else:
+            found.append((OP_SUM, False))  # "the total": `catalogue.prepare` reads it on one day
+            plain |= {OP_SUM, OP_LAST}
     automatic = tuple(op for op, ready in found if not ready and op in plain)
     return tuple((op, ready or op in plain) for op, ready in found), automatic
 
@@ -672,6 +716,7 @@ def _products(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, s
                and _is_number(usable[(plan, c.name)]) and not usable[(plan, c.name)].not_comparable
                and not is_coded(c.name, settings)]
     discounts = [c for c in numbers if _has(c, settings.discount_words)]
+    numbers = [c for c in numbers if not usable[(plan, c)].cumulative and usable[(plan, c)].looks != DATE_NUMBER]
     if projected is not None:
         prices = [c for c in numbers if c not in discounts and projected.get(c, {}).get("role") == R_PRICE
                   and projected.get(c, {}).get("bad_values") in (None, 0)
@@ -686,8 +731,22 @@ def _products(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, s
                    and not _has(c, settings.stock_words) and not _has(c, settings.doubtful_words)]
     if len(prices) != 1 or len(amounts) != 1:
         return []
-    fraction = [c for c in discounts if base_type(usable[(plan, c)].type_name) not in settings.integer_discount_types]
+    # the stored values decide whether a discount is a part of 1, never the declared type
+    fraction = [c for c in discounts if usable[(plan, c)].part_of_one]
     return [(prices[0], amounts[0], *(fraction if len(discounts) == 1 else ()))]
+
+
+def _left_out(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, str], discovery.ColumnInfo],
+              settings: Settings, factors: Sequence[str]) -> list[str]:
+    """Columns that by name or values can be a discount, rebate or share and are not part of the product."""
+    out = []
+    for column in info.columns:
+        found = usable.get((plan, column.name))
+        if found is None or column.name in factors or not _is_number(found) or is_coded(column.name, settings):
+            continue
+        if found.part_of_one or _name_parts(column.name) & (settings.discount_words | settings.discount_hint_words):
+            out.append(column.name)
+    return out
 
 
 def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, tuple[str, discovery.TableInfo]],
@@ -718,11 +777,14 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             personal = is_personal(c.name, settings, table, found.about_a_person, found.cleared)
             is_key_col = place in keyed or c.name in info.primary_key
             role = _role(c.name, found, settings, personal, place in linked or c.name in info.primary_key, place in keyed)
+            if role in (R_AMOUNT, R_PRICE, R_UNKNOWN) and _per_piece(c.name, info, settings):
+                role = R_PRICE
+            state = _state_of(plan, info, usable, settings) if role == R_STOCK else ""
             basis = role_basis(c.name, found, settings, role, info.row_count,
                                int(service.load().get("auto_build.min_value_check_rows")))
             operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings),
-                                                       basis)
-            if (OP_SUM in dict(operations)):
+                                                       basis, state)
+            if (OP_SUM in dict(operations)) and state != "daily":
                 operations += ((SHARE, dict(operations)[OP_SUM]),)
             name = str(getattr(decision, "name", "") or "") or spoken(c.name)
             said = R_UNKNOWN if basis == "facts" else role  # the sentence claims no more than is known
@@ -730,7 +792,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             if OP_SUM in automatic:
                 automatic += (SHARE,)
             entries.append(Entry(f"{plan}.{c.name}", COLUMN, plan, c.name, name, meaning, role, operations, found.type_name,
-                                 automatic=automatic, basis=basis, table_kind=t_kind, key_member=is_key_col))
+                                 automatic=automatic, basis=basis, table_kind=t_kind, key_member=is_key_col, holds=state))
         for factors in _products(plan, info, usable, settings, ()):
             subject = f"{plan}.{'*'.join(factors[:2])}"
             decision = chosen.get(subject)
@@ -743,6 +805,9 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             if len(factors) > 2:
                 words["discount"] = spoken(factors[2])
             formula = _text(service, "CAT-PRODUCT-DISCOUNT" if len(factors) > 2 else "CAT-PRODUCT", **words)
+            left = _left_out(plan, info, usable, settings, factors)
+            if left:
+                formula += " " + _text(service, "CAT-PRODUCT-LEFT-OUT", columns=", ".join(spoken(n) for n in left))
             name = str(getattr(decision, "name", "") or "") or _text(service, "CAT-PRODUCT-NAME", **words)
             entries.append(Entry(subject, PRODUCT, plan, "*".join(factors[:2]), name, formula, R_AMOUNT,
                                  tuple((op, ready or bool(automatic)) for op in (OP_SUM, OP_AVG, OP_MIN, OP_MAX, SHARE)),
@@ -904,25 +969,27 @@ def _date_words(service: ConfigService, plan: str, time: str | None, dated: Sequ
     return ""
 
 
-def _allowed(column: str, settings: Settings, number: bool = True, role: str = "") -> tuple[str, ...]:
+def _allowed(column: str, settings: Settings, number: bool = True, role: str = "", single: bool = False,
+             cumulative: bool = False) -> tuple[str, ...]:
     """Dates and stored averages: smallest / largest only. Rates, percentages, ratios, scores, prices: never a sum. Balances and
     stock: last value, never a sum over time. The judged role only narrows what the words allow."""
     if not number or _has(column, settings.average_words):
         return (USE, HIDDEN)
     if role in (R_PRICE, R_SCORE):
         return (AVG, USE, HIDDEN)
+    stock = (SUM, LAST, AVG, USE, HIDDEN) if single else (LAST, AVG, USE, HIDDEN)
     if role == R_STOCK:
-        return (LAST, AVG, USE, HIDDEN)
+        return stock
     if _has(column, settings.rate_words) or _has(column, settings.score_words):
         return (AVG, USE, HIDDEN)
     if _has(column, settings.stock_words):
-        return (LAST, AVG, USE, HIDDEN)
-    return (SUM, AVG, LAST, USE, HIDDEN)
+        return stock
+    return (AVG, LAST, USE, HIDDEN) if cumulative else (SUM, AVG, LAST, USE, HIDDEN)
 
 
 def _proposal(service: ConfigService, settings: Settings, plan: str, table: str, column: str, info: discovery.ColumnInfo,
               dated: Sequence[str], shared: Counter[str], decision: Any = None, kind_ok: bool = True,
-              currency: str | None = None, role: str = "") -> Proposal:
+              currency: str | None = None, role: str = "", single: bool = False) -> Proposal:
     evidence = _value_evidence(info)
     number = _is_number(info) and not _is_date(info, settings)
     money = _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES
@@ -941,7 +1008,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     elif currency and money:
         kind, proposal, certainty, why = P_CURRENCY, "", DOUBTFUL, "MEA-WHY-CURRENCY"
     elif _has(column, settings.stock_words):
-        kind, proposal = P_STOCK, LAST
+        kind, proposal = P_STOCK, SUM if single else LAST
         certainty, why = (CLEAR, "MEA-WHY-STOCK") if evidence and len(dated) == 1 else (DOUBTFUL, "MEA-WHY-STOCK-DATES")
     elif _has(column, settings.amount_words) and evidence:
         kind, proposal, certainty, why = P_AMOUNT, SUM, CLEAR, "MEA-WHY-AMOUNT"
@@ -953,7 +1020,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN) and kind_ok else ""
     words = {"column": column, "currency": currency} if why == "MEA-WHY-CURRENCY" else {"column": column}
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
-                    _allowed(column, settings, number, role),
+                    _allowed(column, settings, number, role, single, info.cumulative),
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
                     stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
                     info.type_name or "")
