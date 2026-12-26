@@ -11,11 +11,15 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import EgressBlockedError
+from autorag.engine.sql_connector import Unreadable
 
 MAIL, WEB, PHONE, FREE_TEXT, PERSON_TABLE, FULL_NAME, NAME_LIKE, BIRTH, POSITION, COPIED = (
     "mail", "web", "phone", "free_text", "person_table", "full_name", "name_like", "birth", "position", "copied_name")
+UNREADABLE = "unreadable"  # too few values could be read to say it is not about a person
 NAME_PART = "name_part"  # certainly a part of a person's name: protected, never asked
 _LATITUDE, _LONGITUDE, _MONTH, _DAY = 90, 180, 12, 31  # what the numbers are, not a choice
 _SECTION = "generated_measures"
@@ -297,6 +301,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                 elif NAME_LIKE in found and not category and not _own_name(t.name, c.name, settings) \
                         and (distinct_count or 0) >= rules.distinct * rows and rows >= rules.few:
                     why = NAME_LIKE
+            if not why and c.bad_values and c.bad_values > (1 - rules.share) * (c.bad_values + len(values.get(key, ()))):
+                why, c.cleared, c.crowd = UNREADABLE, False, False
             c.person = why
     if read is not None:
         _copied(at, persons, things, values, keys, settings, rules, read)
@@ -312,6 +318,7 @@ def _copied(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], th
     """A person's shown name copied into another table: its values are the names of a person table. Only counted, never kept."""
     whole: set[str] = set()
     words: set[str] = set()
+    blind = False
     for place in persons | set(things):
         t = at[place]
         held = [c.name for c in t.columns if c.person and (_explicit(c.name, settings) or (
@@ -321,11 +328,18 @@ def _copied(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], th
         held = [n for n in held if not next(c for c in t.columns if c.name == n).crowd]
         if not held:
             continue
-        for row in read(t, held, rules.compare):
-            said = [str(row[n]).strip() for n in held if isinstance(row.get(n), str) and str(row[n]).strip()]
+        try:
+            found = list(read(t, held, rules.compare))
+        except (EgressBlockedError, discovery._BudgetExhausted):  # noqa: SLF001
+            raise
+        except Exception:  # noqa: BLE001 - names that cannot be compared: what reads like a name elsewhere is protected
+            blind, found = True, []
+        for row in found:
+            said = [str(row[n]).strip() for n in held
+                    if isinstance(row.get(n), str) and not isinstance(row[n], Unreadable) and str(row[n]).strip()]
             whole |= {s.casefold() for s in said}
             words |= {w for s in said for w in _tokens(s) if len(w) > 1}
-    if not whole:
+    if not whole and not blind:
         return
     for place, t in at.items():
         if place in persons:
@@ -339,5 +353,6 @@ def _copied(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], th
                 parts = _tokens(text)
                 long = [w for w in parts if len(w) > 1]
                 hits += text.casefold() in whole or (len(parts) > 1 and bool(long) and all(w in words for w in long))
-            if hits >= rules.share * len(texts):
+            looks_named = blind and _kinds(texts, rules) & {FULL_NAME, NAME_LIKE}
+            if hits >= rules.share * len(texts) or looks_named:
                 c.person, c.cleared, c.crowd = COPIED, False, False

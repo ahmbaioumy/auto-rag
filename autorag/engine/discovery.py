@@ -24,6 +24,7 @@ from autorag.engine.config import ConfigError, ConfigService, EngineConfig
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.sensitive import SensitivePolicy, build_policy
 from autorag.engine.sql_connector import (
+    Unreadable,
     CatalogColumn,
     ReadOnlySqlConnector,
     SqliteCatalogReader,
@@ -112,6 +113,7 @@ class ColumnInfo(_SnapModel):
     # column judged NOT to be about a person, whatever a word of its name says
     crowd: bool = Field(default=False, exclude_if=lambda value: not value)
     # facts of a number's range, kept because a stored snapshot holds no smallest or largest value
+    bad_values: int = Field(default=0, exclude_if=lambda value: not value)  # values of the Build's sample that could not be read
     negative: bool = Field(default=False, exclude_if=lambda value: not value)
     running: bool = Field(default=False, exclude_if=lambda value: not value)  # every row another whole number, one by one
     cleared: bool = Field(default=False, exclude_if=lambda value: not value)
@@ -898,6 +900,11 @@ class _Scanner:
                     c.key_few_values = c.name in self._declared_key_columns(t, raw)  # candidates are never name-matched
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
                     continue
+            sample, lost = self._readable(sample)
+            if lost and not sample:  # nothing of it is text: a picture or a file
+                self._unusable(t, c)
+                continue
+            c.bad_values = lost
             values[(t.schema_name, t.name, c.name)] = sample
             verdict = self.policy.classify_column(c.name, sample)
             c.checked = True
@@ -905,6 +912,11 @@ class _Scanner:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)
             else:
                 c.distinct_count = self._distinct(aggregate, i)
+
+    @staticmethod
+    def _readable(sample: list[Any]) -> tuple[list[Any], int]:
+        readable = [v for v in sample if not isinstance(v, Unreadable)]
+        return readable, len(sample) - len(readable)
 
     def _unusable(self, t: TableInfo, c: ColumnInfo) -> None:
         """This one column holds a picture, a file or unreadable text: hidden from every later step, the others stay."""
@@ -1297,6 +1309,7 @@ class _Scanner:
                               lambda t, wanted, top: self._run(conn, self._top(
                                   top, f"FROM {self._ref(t.schema_name, t.name)}", ", ".join(self._q(c) for c in wanted))))
         self.drop_personal_values(tables)
+        self._report_bad_values(tables)
         return exempt
 
     def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str]) -> int:
@@ -1315,6 +1328,18 @@ class _Scanner:
             return 1
         about_a_lookup = any(gm.names_one_of(name, settings.lookup_words, settings) for name in (t.name, *(c.name for c in t.columns)))
         return 1 if about_a_lookup and not gm.about_persons(t.name, settings) else needed
+
+    def _report_bad_values(self, tables: list[TableInfo]) -> None:
+        """One line per column with values that could not be read; of a protected column only the count, never its name."""
+        from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
+
+        settings = gm.Settings.read(self.svc)
+        for t in tables:
+            for c in t.columns:
+                if c.bad_values:
+                    hidden = c.sensitive or gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared)
+                    self.spot("values_unreadable", schema=t.schema_name, table=t.name, column=None if hidden else c.name,
+                              count=c.bad_values, n=c.bad_values)
 
     def drop_personal_values(self, tables: list[TableInfo]) -> None:
         """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest
