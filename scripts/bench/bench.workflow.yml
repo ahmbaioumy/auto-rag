@@ -53,7 +53,7 @@ jobs:
   ask:
     needs: [setup, sqlite]
     runs-on: windows-latest
-    timeout-minutes: 55
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -78,12 +78,12 @@ jobs:
           path: .bench-models
           key: bench-model-b13269-${{ needs.setup.outputs.model }}
       - name: Build, then ask this share through the chat's answer function
-        timeout-minutes: 45
-        run: python -u scripts/bench/runner.py ask --database ${{ matrix.database }} --sqlite bench-sqlite/${{ matrix.database }}.sqlite --shard ${{ matrix.shard }} --model-cache .bench-models --out bench-shard
+        timeout-minutes: 100
+        run: python -u scripts/bench/runner.py ask --database ${{ matrix.database }} --sqlite bench-sqlite/${{ matrix.database }}.sqlite --shard ${{ matrix.shard }} --variant "${{ matrix.variant }}" --model-cache .bench-models --out bench-shard
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: bench-shard-${{ matrix.database }}-${{ matrix.shard }}
+          name: bench-shard-${{ matrix.database }}-${{ matrix.shard }}-${{ matrix.variant }}
           path: bench-shard/
           retention-days: 3
           if-no-files-found: ignore
