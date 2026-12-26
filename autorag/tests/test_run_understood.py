@@ -318,7 +318,8 @@ class JoinedTest(_Case):
         data = self.data()
         for item in (i for d in data["doubts"] for i in d.get("items", ())):
             entry = data["entries"][item["subject"]]
-            self.assertEqual(entry.kind, gm.COLUMN, entry.id)
+            if entry.kind == gm.PRODUCT:
+                self.assertFalse(item["click"], entry.id)  # price times quantity is never used before the Yes
             if item["click"]:
                 self.assertIn(entry.basis, ("both", "declared"), entry.id)
 
