@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-ai-askplan2 (from result-target 2465c20715894fb268e04c59fe47825311d9b898)
+ALL
