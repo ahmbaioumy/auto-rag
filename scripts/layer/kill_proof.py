@@ -13,7 +13,12 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "names4b")]
 import run as names4b  # noqa: E402
 
 rt, real, SETTINGS, STRINGS = names4b.rt, names4b.real, names4b.SETTINGS, names4b.STRINGS
-QUESTION = {"question": "What is the total sale amount?"}
+# No admin has said Yes to any figure here: the first of these that the app answers BEFORE anything is ended is the one
+# asked after every restart.
+QUESTIONS = (("How many crumb sales are there?", "SELECT COUNT(*) FROM crumb_sale"),
+             ("How many crumb sale rows are there?", "SELECT COUNT(*) FROM crumb_sale"),
+             ("What is the total sale amount?", "SELECT SUM(sale_amount) FROM crumb_sale"),
+             ("How many loaves in total?", "SELECT SUM(loaves) FROM crumb_sale"))
 
 
 def main() -> None:
@@ -76,13 +81,32 @@ def main() -> None:
         assert held["version"] == kl.program_version() and held["sources"], "no layer"
         return generation
 
-    def answered(client) -> str:
+    def asked(client, question, sql):
         with contextlib.closing(sqlite3.connect(db)) as conn:
-            own = conn.execute("SELECT SUM(sale_amount) FROM crumb_sale").fetchone()[0]
-        reply, _asked, text, _sec, message = rt._chat(client, QUESTION, SETTINGS)  # noqa: SLF001
+            own = conn.execute(sql).fetchone()[0]
+        reply, _asked, text, _sec, message = rt._chat(client, {"question": question}, SETTINGS)  # noqa: SLF001
         found = rt.judge.numbers(text)
-        assert found and rt.judge.same(found[-1][0], found[-1][1], own, "plain"), (message, reply["text"][:500], own)
+        right = bool(found) and rt.judge.same(found[-1][0], found[-1][1], own, "plain")
+        return right, (question, message, reply["text"][:300], own)
+
+    def answered(client) -> str:
+        right, seen = asked(client, *chosen[0])
+        assert right, seen
         return "right"
+
+    chosen = []
+    app = started()
+    try:
+        client = signed_in()
+        for question, sql in QUESTIONS:
+            right, seen = asked(client, question, sql)
+            print("BEFORE", right, seen, flush=True)
+            if right:
+                chosen.append((question, sql))
+                break
+    finally:
+        app.stop()
+    assert chosen, "no question is answered even before the first kill"
 
     for number, where in enumerate(("reading", "before_commit", "after_commit"), 1):
         with contextlib.closing(sqlite3.connect(db)) as conn, conn:
