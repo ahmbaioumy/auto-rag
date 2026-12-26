@@ -521,7 +521,13 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
 def _mixed(info: discovery.TableInfo, settings: Settings) -> bool:
     """A table with a column that names a currency or a unit: its numbers may be in several of them."""
     return any(_has(c.name, settings.currency_words) or (
-        _has(c.name, settings.unit_words) and not mg.is_numeric_type(c.type_name)) for c in info.columns)
+        _names_a_unit(c.name, settings) and not mg.is_numeric_type(c.type_name)) for c in info.columns)
+
+
+def _names_a_unit(column: str, settings: Settings) -> bool:
+    """"unit", "unit code", "weight uom"; not "quantity per unit", which describes a pack."""
+    words = [w.casefold() for w in words_of(column)]
+    return bool(words) and "per" not in words and bool({words[0], words[-1]} & settings.unit_words)
 
 
 def _products(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, str], discovery.ColumnInfo],
