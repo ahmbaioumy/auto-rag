@@ -239,7 +239,7 @@ def main(out_dir: str) -> int:
             last = page.locator("#answer article").last
             text = last.inner_text()
             check("a refusal is not an answer and has no empty fields", last.locator("dl").count() == 0 and "Period" not in text
-                  and last.locator(".message-id").text_content().strip() == "MSG-SEM-31", text)
+                  and last.locator(".message-id").text_content().strip() in ("MSG-SEM-31", "PLAN-SAY-NOT-FOUND"), text)
             shot(page, out, "11-refusal")
 
             # a real server fault: the audit file is held by another writer, so the app cannot finish the request

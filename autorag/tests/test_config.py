@@ -53,8 +53,8 @@ class TestConfigService(unittest.TestCase):
         self.assertFalse(cfg.get("sources.python_tds_enabled"))
         self.assertEqual(cfg.get("model.source"), "local")
         self.assertFalse(cfg.get("model.company_api_enabled"))
-        # app join: 248 base + 7 (G4) + 5 (G5) + 6 (G6) + 3 join safety settings (links part) + 1 (model-led loop) + 4 (model call limits) = 274
-        self.assertEqual(len(self.service.schema_keys), 274)
+        # app join: 248 base + 7 (G4) + 5 (G5) + 6 (G6) + 3 join safety (links) + 1 (model-led loop) + 4 (model call limits) + 5 (schedule) = 279
+        self.assertEqual(len(self.service.schema_keys), 279)
 
     def test_legacy_sql_connection_password_is_ignored_then_removed_on_next_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

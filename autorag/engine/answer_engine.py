@@ -43,6 +43,7 @@ from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
+from autorag.engine import plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
@@ -583,6 +584,7 @@ class AnswerEngine:
         self._port = int(service.engine_setting("audit", "sentinel_no_port"))
         language.load()  # start check: a missing or broken language file stops here with a clear message, never an empty list
         self._ask_back = ask_back.AskBack(self)
+        self._plan_way = plan_way.PlanWay(self)
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -689,6 +691,12 @@ class AnswerEngine:
         `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
+        # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
+        planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
+        self._tls.planner = planner
+        confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
+        if confirmed is not None:
+            return confirmed
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
         vs.GROUPED.set(())
         self._tls.typed = question
@@ -696,7 +704,7 @@ class AnswerEngine:
 
         def run(asked: str) -> tuple[Answer, _Call]:
             not_used.clear()
-            if ai is None:
+            if ai is None or planner is not None:
                 return self._once(asked, principal_id, period, filters, draft, default_period)
             why = ai_reasons.WHY_WITHOUT if without_ai else ""
             if not why:
@@ -722,12 +730,17 @@ class AnswerEngine:
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
             if not_used and not out.choices:  # the calculated path answered: one line why, once ask back has decided
                 out = self._ai_not_used(out, not_used[-1])
+            if self._plan_way.applies(out):  # run-ask-plan: no exact answer - our own reading, for a click
+                reading = self._plan_way.offer(question, principal_id, conversation_id, out.message_id)
+                if reading is not None and (reading.choices or not out.choices):  # a bare reason never takes buttons away
+                    out, extra = reading, {**extra, "plan_shown": bool(reading.choices), "word_reader": out.message_id}
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             return out
         finally:
             self._tls.catalogue = None
             self._tls.typed = ""
+            self._tls.planner = None
 
     def _ai_exits(self, question: str, led: Any) -> Answer:
         """ai-wire W2: the loop's answer through the exits of `_once` (latest guard, wording, hidden names now), its own question
@@ -768,14 +781,29 @@ class AnswerEngine:
             catalogue = self.catalogue_now()
             self._plan_rights(catalogue, asked, principal_id)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
-            if asked.operation == gm.SHARE:
-                return self._share(prepared, principal_id)
-            if asked.time_split:
-                return self._over_time(prepared, principal_id)
+            if asked.operation == gm.SHARE or asked.time_split:  # several calculations, one result
+                access = self._ask_back._access(principal_id)  # noqa: SLF001
+                self._tls.part_resources = []
+                result = self._share(prepared, principal_id) if asked.operation == gm.SHARE \
+                    else self._over_time(prepared, principal_id)
+                return self._one_release(result, access, principal_id, tuple(dict.fromkeys(self._tls.part_resources)))
             out, call = self._calculate_one(prepared, principal_id, cg.span(asked.year, asked.month))
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
+
+    def _one_release(self, result: Calculation, access: object, principal_id: str,
+                     resources: tuple[str, ...]) -> Calculation:
+        """A result of several calculations is released once, as a whole: the same access identity as at the start, and the
+        right on everything any part read."""
+        if result.answer.message_id:
+            return result
+        if access == self._ask_back._access(principal_id) and (  # noqa: SLF001
+                not resources or self._gate.check(principal_id, resources).allowed):
+            return result
+        out = Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED", message=get_message("PLAN-SAY-CHANGED"))
+        self._record(principal_id, out, _Call())
+        return Calculation(out)
 
     def _refusal(self, refused: cg.Refused, principal_id: str) -> Answer:
         fields = dict(refused.fields)
@@ -814,6 +842,7 @@ class AnswerEngine:
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE)), _Call()
             self._record(principal_id, out, call)
+            getattr(self._tls, "part_resources", []).extend(out.resources)
             return out, call
         finally:
             self._tls.catalogue = None
@@ -881,7 +910,10 @@ class AnswerEngine:
     def _combined(out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]]) -> Answer:
         """The answer of several calculations: the lines of the rows, with the notes and source of the last one."""
         text = "\n".join(f"{', '.join(labels)}: {value}" if labels else str(value) for labels, value in rows)
-        return replace(out, text=text, period=None, data_range=None, handoff=None)
+        # "not the whole period you asked for" is about ONE period of the split: said of the whole list it would be false
+        notes = tuple(n for n in out.answer_notes if n.kind != "partial_data_range")
+        return replace(out, text=text, period=None, data_range=None, handoff=None, answer_notes=notes,
+                       note_texts=note_sentences(notes))
 
     def _plan_range(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                     period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call) -> None:
@@ -940,13 +972,14 @@ class AnswerEngine:
     def _on_generation(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                        filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call) -> Answer:
         """M1 wiring: the answer model of the active generation answers. If the entrypoint pins another generation, the answer
-        starts once more on the pinned one; a second move refuses (nothing is answered from a model of another generation)."""
+        starts again on the pinned one. One update publishes at most twice (the data, then the columns it offers), so two
+        moves are followed (`update.question_tries_during_update`); after that it refuses (nothing is answered from a model of another generation)."""
         if self._catalogue_for is None:
             if call.plan is not None:
                 self._tls.catalogue = call.plan.extend(self._base_catalogue)
             return self._answer(question, principal_id, period, filters, draft, default_period, call, None)
         generation = self._store.active_generation()
-        for _attempt in range(2):
+        for _attempt in range(int(self._service.engine_setting("update", "question_tries_during_update"))):
             self._tls.catalogue = self._catalogue_for(generation) if generation is not None else None
             if call.plan is not None:
                 self._tls.catalogue = call.plan.extend(self._catalogue)
@@ -1193,6 +1226,9 @@ class AnswerEngine:
                 raise _Stop(self._nothing_found(route.kind, question, principal_id))
         if builds and (stale := self._stale(handoff)) is not None:  # before any probe reads the data of a stale source
             raise _Stop(Answer(route.kind, message_id=stale))
+        if builds and call.plan is not None and getattr(self._tls, "trial", False):  # run-ask-plan: rights, links and the
+            getattr(self._tls, "trial_resources", []).extend(planned)
+            raise _Stop(Answer(route.kind))  # formula passed; no data is read for a reading that is only offered
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
             raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
         if builds and period is None and (call.latest_forced or language.load().asks_for_latest(question)):
@@ -2724,6 +2760,8 @@ class AnswerEngine:
 
     def _record(self, principal_id: str, out: Answer, call: _Call, extra: Mapping[str, object] | None = None) -> None:
         """An audit failure raises, so nothing is returned unrecorded. Names typed by the user were cleaned before they got here."""
+        if getattr(self._tls, "trial", False):  # run-ask-plan: a reading tried before it is offered; nothing is released
+            return
         notices = {"admin_notices": [km.redact_restricted(item, call.restricted_names)
                                      for item in self._catalogue.admin_notices]} if self._catalogue.admin_notices else {}
         self._write(_REFUSED if out.message_id else _RELEASED,

@@ -144,6 +144,7 @@ class Proposal:
     decision: str = ""  # the admin's stored choice ("" = none)
     decided_by: str = ""
     decided_at: str = ""
+    column_type: str = ""  # the column's declared type now; a decision keeps it, so a later other kind is asked again
 
 
 @dataclass(frozen=True)
@@ -590,7 +591,8 @@ def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table
     stored = decision.choice if decision is not None else ""
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, column=column, table=table),
                     (USE, HIDDEN), (decision.name if decision is not None and decision.name else spoken(column)), (), stored,
-                    getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "")
+                    getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
+                    info.type_name or "")
 
 
 def _hidden(name: str, hidden_names: Collection[str]) -> bool:
@@ -700,7 +702,8 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
                     _allowed(column, settings, number),
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
-                    stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "")
+                    stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
+                    info.type_name or "")
 
 
 def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],
@@ -758,14 +761,15 @@ def decision(subject: str, choice: str, *, by: str, table: str = "", column: str
 
 
 def current_build(store: Any, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any] | None = None,
-                  hidden_names: Sequence[str] = ()) -> Any:
+                  hidden_names: Sequence[str] = (), generation: int | None = None) -> Any:
     """The answer model of the active generation exactly as the answers build it (`answer_factory.GenerationModels`: structure
     snapshot, G5 tags with the admin's accepted review, stored admin decisions, binding proof, hidden names). None = no build yet."""
     from autorag.engine import answer_model as am  # late imports: these modules import this one
     from autorag.engine import knowledge_build as kb
     from autorag.engine import source_review as sr
 
-    generation = store.active_generation()
+    if generation is None:
+        generation = store.active_generation()
     if generation is None:
         return None
     snapshot = kb.read_structure(store, generation, source_id)
@@ -800,16 +804,9 @@ def _save(store: Any, records: Sequence[Any], audit: Any, config_service: Config
     return result
 
 
-def _column_type(build: Any, proposal: Proposal) -> str:
-    for measure in getattr(build.model, "measures", ()):
-        if (measure.table, measure.column) == (proposal.table, proposal.column) and measure.column_type:
-            return measure.column_type
-    return ""
-
-
 def confirm_all_clear(store: Any, build: Any, *, by: str, audit: Any = None, config_service: ConfigService | None = None) -> tuple[str, ...]:
     """"Use the recommended choices": every CLEAR proposal without a decision gets its proposal. Doubtful ones stay one by one."""
-    records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=_column_type(build, p),
+    records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=p.column_type,
                         time_column=p.date_columns[0] if len(p.date_columns) == 1 else "")
                for p in list_proposals(build) if p.certainty == CLEAR and p.proposal and not p.decision]
     if records:
@@ -825,7 +822,7 @@ def confirm_one(store: Any, build: Any, subject: str, choice: str, *, by: str, n
         raise ValueError(subject)
     if found.date_columns and time_column and time_column not in found.date_columns:
         raise ValueError(time_column)
-    record = decision(subject, choice, by=by, table=found.table, column=found.column, column_type=_column_type(build, found),
+    record = decision(subject, choice, by=by, table=found.table, column=found.column, column_type=found.column_type,
                       name=name, words=words, time_column=time_column)  # only a name the admin typed; else the Build's
     _save(store, [record], audit, config_service, "confirm_one", by)
     return record
