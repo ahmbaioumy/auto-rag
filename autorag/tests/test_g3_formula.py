@@ -450,42 +450,55 @@ _WFM_DEFINITIONS = (
 _ROW_RATIO = "ok:row_ratio_average"
 _PARAM = "reject:" + fa.REASON_PARAMETER_REFERENCE
 _UNKNOWN = "reject:" + fa.REASON_UNKNOWN_IDENTIFIER
-# Every line of the WFM definitions.yaml that is not a plain "ok"; any other formula or where line must be "ok".
+# Every formula/where of the WFM definitions.yaml that is not a plain "ok", by its place in the pack (a list entry is named by its
+# id), not by line number: an edit elsewhere in the file must not move the expectations. Same cases as the former line table
+# (lines of be29099: 989, 1326, 1366, 1500, 1769, 2385, 2511, 2525, 2805, 2821, 3431; explicit 774, 1313, 1326, 3431).
 _WFM_EXPECTED_NOT_PLAIN_OK = {
-    989: _PARAM,
-    1326: _ROW_RATIO,
-    1366: _PARAM,
-    1500: _PARAM,
-    1769: _PARAM,
-    2385: _ROW_RATIO,
-    2511: _PARAM,
-    2525: _PARAM,
-    2805: _PARAM,
-    2821: _PARAM,
-    3431: _UNKNOWN,
+    "kpis/OCCUPANCY_INTERVAL/formula": _PARAM,
+    "kpis/MAPE/formula": _ROW_RATIO,
+    "kpis/WORKLOAD_HOURS/formula": _PARAM,
+    "kpis/ATTRITION/formula": _PARAM,
+    "kpis/OCCUPANCY_PLANNED/formula": _PARAM,
+    "kpis/SMAPE/formula": _ROW_RATIO,
+    "kpis/UNDERSTAFFING_HOURS/formula": _PARAM,
+    "kpis/OVERSTAFFING_HOURS/formula": _PARAM,
+    "kpis/ATTRITION_VOLUNTARY/formula": _PARAM,
+    "kpis/ATTRITION_INVOLUNTARY/formula": _PARAM,
+    "wfm_methods/staffing_from_required/formula": _UNKNOWN,
 }
-_WFM_EXPLICIT = {774: "ok", 1313: "ok", 1326: _ROW_RATIO, 3431: _UNKNOWN}
+_WFM_EXPLICIT = {"kpis/SERVICE_LEVEL/formula_variants/SL_STD/formula": "ok", "kpis/WAPE/formula": "ok",
+                 "kpis/MAPE/formula": _ROW_RATIO, "wfm_methods/staffing_from_required/formula": _UNKNOWN}
 _WFM_FORMULA_COUNT = 200
 _WFM_WHERE_COUNT = 1
 
 
-def _wfm_nodes() -> list[tuple[str, int, str]]:
-    from yaml.nodes import MappingNode, ScalarNode
+def _wfm_nodes() -> list[tuple[str, str, str]]:
+    """(kind, place, text) of every formula/where scalar. Place = the mapping keys down to it; a list entry is named by its `id`
+    scalar, else by its index."""
+    from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
     text = _WFM_DEFINITIONS.read_text(encoding="utf-8")
-    found: list[tuple[str, int, str]] = []
+    found: list[tuple[str, str, str]] = []
 
-    def walk(node: object) -> None:
+    def entry_name(node: object, index: int) -> str:
         if isinstance(node, MappingNode):
             for key, val in node.value:
-                if isinstance(key, ScalarNode) and key.value in ("formula", "where") and isinstance(val, ScalarNode):
-                    found.append((key.value, val.start_mark.line + 1, val.value))
-                walk(val)
-        elif hasattr(node, "value") and isinstance(node.value, list):  # type: ignore[attr-defined]
-            for child in node.value:  # type: ignore[attr-defined]
-                walk(child)
+                if isinstance(key, ScalarNode) and key.value == "id" and isinstance(val, ScalarNode):
+                    return str(val.value)
+        return str(index)
 
-    walk(yaml.compose(text))
+    def walk(node: object, path: tuple[str, ...]) -> None:
+        if isinstance(node, MappingNode):
+            for key, val in node.value:
+                name = str(key.value) if isinstance(key, ScalarNode) else "?"
+                if name in ("formula", "where") and isinstance(val, ScalarNode):
+                    found.append((name, "/".join((*path, name)), val.value))
+                walk(val, (*path, name))
+        elif isinstance(node, SequenceNode):
+            for index, child in enumerate(node.value):
+                walk(child, (*path, entry_name(child, index)))
+
+    walk(yaml.compose(text), ())
     return found
 
 
@@ -499,7 +512,8 @@ class TestWfmPackFormulas(unittest.TestCase):
         nodes = _wfm_nodes()
         self.assertEqual(sum(1 for n in nodes if n[0] == "formula"), _WFM_FORMULA_COUNT)
         self.assertEqual(sum(1 for n in nodes if n[0] == "where"), _WFM_WHERE_COUNT)
-        got: dict[int, str] = {}
+        self.assertEqual(len({place for _, place, _ in nodes}), len(nodes))  # every place names exactly one formula/where
+        got: dict[str, str] = {}
         for kind, line, text in nodes:
             if kind == "formula":
                 res = fa.check_formula(text, measures=measures, dimensions=frozenset(), parameters=params)
