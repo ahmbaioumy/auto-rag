@@ -2063,6 +2063,17 @@ class _Joiner:
         )
 
 
+def _as_declared(snapshot: Snapshot, svc: ConfigService) -> Snapshot:
+    """Links are judged by the declared type: a text column that reads as dates is still text to the database."""
+    texts = {str(v).casefold() for v in svc.engine_setting("answer_model", "dimension_types")}
+    out = snapshot.model_copy(deep=True)
+    for table in out.tables:
+        for c in table.columns:
+            if c.type_inferred and c.type_name == "date" and str(c.declared_type_name or "").split("(", 1)[0].casefold() in texts:
+                c.type_name = c.declared_type_name
+    return out
+
+
 def propose_joins(
     snapshot: Snapshot,
     *,
@@ -2074,4 +2085,4 @@ def propose_joins(
     """Check candidate relationships of a structure snapshot and label each one. Never accepts anything by itself."""
     svc = config_service or ConfigService()
     cfg = config or svc.load()
-    return _Joiner(snapshot, data_connector_factory, svc, cfg, audit_store).run_all()
+    return _Joiner(_as_declared(snapshot, svc), data_connector_factory, svc, cfg, audit_store).run_all()
