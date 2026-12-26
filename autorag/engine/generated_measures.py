@@ -1042,6 +1042,15 @@ def current_build(store: Any, source_id: str, *, config_service: ConfigService, 
     return kl.current(store, generation, source_id, config_service=config_service, pack=pack, hidden_names=hidden_names)
 
 
+# what has no safe answer without the admin: a product to add up, the names of persons, a decision whose column changed.
+# Every other doubtful column is simply not used (never added up, never shown) until somebody opens it
+ASKED = (P_PRODUCT, P_NAMES, P_KIND_CHANGED)
+
+
+def is_asked(proposal: Proposal) -> bool:
+    return not proposal.decision and proposal.certainty != CLEAR and proposal.kind in ASKED
+
+
 def list_proposals(build: Any) -> tuple[Proposal, ...]:
     """The admin page's list: `build` = `answer_model.build_answer_model(...)` of the active generation."""
     return tuple(getattr(build, "proposals", ()) or ())

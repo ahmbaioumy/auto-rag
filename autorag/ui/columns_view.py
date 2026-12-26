@@ -66,7 +66,7 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
     wanted = search.strip().casefold()
     number = 0
     for table, entries in data["tables"]:
-        cards, hidden = [], []
+        cards, hidden, unused = [], [], []
         for entry in entries:
             number += 1
             proposal = entry["proposal"]
@@ -74,9 +74,14 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
                 continue
             # protected is not asked: the lines of a table's protected columns are folded, one click opens a column
             folded = proposal.kind == gm.P_PERSONAL and proposal.certainty == gm.CLEAR and not entry["choice"] and not wanted
-            (hidden if folded else cards).append(_card(number, entry, say, form_guard, time_types, group_types))
+            # nor is any other doubt that "not used" answers safely (`gm.ASKED`): folded, open to change
+            quiet = (proposal.certainty != gm.CLEAR and proposal.kind not in gm.ASKED and not entry["choice"] and not wanted)
+            card = _card(number, entry, say, form_guard, time_types, group_types, quiet=quiet)
+            (hidden if folded else unused if quiet else cards).append(card)
         if hidden:
             cards.append("<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-HIDDEN", n=len(hidden)), "".join(hidden)))
+        if unused:
+            cards.append("<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-NOT-USED", n=len(unused)), "".join(unused)))
         if cards:
             out.append('<h3>{} {} <span class="muted">{}</span></h3>{}'.format(
                 say("UI-COLUMNS-TABLE"), escape(gm.spoken(table.split(".")[-1])),
@@ -89,11 +94,11 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
 
 
 def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_guard: str, time_types: frozenset[str],
-          group_types: frozenset[str]) -> str:
+          group_types: frozenset[str], *, quiet: bool = False) -> str:
     proposal, stored = entry["proposal"], entry["choice"]
     kind = value_kind(entry["type"], time_types, group_types)
     ident = "column-{}".format(number)
-    status = (say("UI-COLUMNS-DECIDED", choice=_plain(say, choice_key(stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-WAITING"))
+    status = (say("UI-COLUMNS-DECIDED", choice=_plain(say, choice_key(stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-NOT-ASKED" if quiet else "UI-COLUMNS-WAITING"))
     head = ('<p><strong>{}</strong> <span class="muted">{}</span></p><p>{} {}. {}</p><p>{}</p>').format(
         escape(proposal.name), say("UI-COLUMNS-RAW", name=proposal.column), say("UI-COLUMNS-KIND"), say(kind),
         escape(proposal.reason), status)

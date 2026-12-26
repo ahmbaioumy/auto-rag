@@ -128,12 +128,11 @@ def questions(world) -> dict:
     build = world.model()
     asked: collections.Counter = collections.Counter()
     for p in gm.list_proposals(build):
-        if p.decision or (p.certainty == gm.CLEAR):  # clear ones are the one click; clear protected ones are only listed
-            continue
-        asked[f"column:{p.kind}"] += 1
+        if gm.is_asked(p):
+            asked[f"column:{p.kind}"] += 1
     easy = am.recommended_links(build.link_states)
     for s in build.link_states:
-        if s not in easy and (s.state == am.L_WAITING or (s.state == am.L_UNCONFIRMED and s.can_accept)):
+        if s not in easy and am.is_asked(s):
             asked[f"link:{s.why}"] += 1
     ways = len(mg.usual_way_questions(build.model)) - len(mg.recommended_ways(build.model))
     if ways > 0:

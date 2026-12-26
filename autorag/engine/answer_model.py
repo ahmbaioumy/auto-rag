@@ -594,6 +594,12 @@ def _through_link_tables(links: Sequence[mg.Link], names: Mapping[str, tuple[str
     return out
 
 
+def is_asked(state: LinkState) -> bool:
+    """A Yes is asked for only where it can be given and something beside the values points there: without it the link is
+    simply not used, which is safe."""
+    return state.can_accept and state.state in (L_WAITING, L_UNCONFIRMED) and state.why not in WEAK
+
+
 def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
     """The links one click may confirm: those nothing speaks against, and every declared one whose values all have a parent."""
     return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))

@@ -5,6 +5,7 @@ import unittest
 from autorag.engine.discovery import ColumnInfo, TableInfo
 from autorag.engine.config import ConfigService
 from autorag.engine.generated_measures import Settings, _products
+from autorag.engine import knowledge_model as km
 from autorag.engine.join_evidence import JoinEdge
 from autorag.engine.table_judgment import collect_facts, derive_columns, judge
 
@@ -394,6 +395,21 @@ class TableJudgmentTests(unittest.TestCase):
         self.assertEqual(result["state"], "doubtful")
         self.assertIn("email", result["protect_columns"])
         self.assertIn("note", result["protect_columns"])
+
+
+class FastSkeletonTest(unittest.TestCase):
+    def test_the_short_way_for_ascii_gives_what_the_walk_gives(self) -> None:
+        texts = ["", " ", "a  b", "A b\tc\nD", "x_Y-z.9", "".join(map(chr, range(128))), "Mission San Jose High"]
+        for text in texts + [chr(code) for code in range(128)]:
+            walked: list[tuple[str, bool, int, int]] = []
+            for index, char in enumerate(text):
+                for item, trailing in km._skeleton_char(char, False):
+                    if item == " " and walked and walked[-1][0] == " ":
+                        walked[-1] = (*walked[-1][:3], index + 1)
+                        continue
+                    walked.append((item, trailing, index, index + 1))
+            chars, flags, starts, stops = km._skeleton(text, False)
+            self.assertEqual(list(zip(chars, flags, starts, stops)), walked, repr(text))
 
 
 if __name__ == "__main__":
