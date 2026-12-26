@@ -19,7 +19,9 @@ from typing import Any
 from autorag.engine import answer_model as am
 from autorag.engine import answer_verifier as av
 from autorag.engine import catalogue as cg
+from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
+from autorag.engine import table_judgment as tj
 from autorag.engine.config import ConfigService, get_message
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
@@ -77,6 +79,19 @@ class CompanyNameTest(unittest.TestCase):
         self.assertFalse(gm.is_personal("name", settings, "suppliers"))
         self.assertTrue(gm.is_personal("contact_name", settings, "suppliers"))
         self.assertTrue(gm.is_personal("name", settings, "drivers"))
+
+
+class ClearDateTest(unittest.TestCase):
+    def test_a_date_column_is_chosen_only_when_it_is_clear(self) -> None:
+        def chosen(table: str, *columns: str) -> str | None:
+            info = discovery.TableInfo(schema_name="main", name=table, columns=[
+                discovery.ColumnInfo(name=c, type_name="date", nullable=True, ordinal=i) for i, c in enumerate(columns)])
+            judged = tj.judge(tj.collect_facts(info, []))
+            return judged["usual_date"] or judged["named_date"]["column"]
+
+        self.assertEqual(chosen("orders", "order_date"), "order_date")
+        self.assertEqual(chosen("orders", "order_date", "ship_date"), "order_date")
+        self.assertIsNone(chosen("shipments", "order_date", "due_date"))
 
 
 class ReadableNamesTest(unittest.TestCase):

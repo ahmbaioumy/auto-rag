@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Collection, Iterable, Mapping
+import re
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from autorag.engine import generated_measures as gm
@@ -70,6 +71,10 @@ def _own_name(table: str, column: str, settings: Any) -> bool:
     return bool(words & (settings.name_words | table_words)) and (words - settings.name_words <= table_words)
 
 
+def _words(name: str) -> list[str]:
+    return [w.casefold().rstrip("0123456789") for w in gm.words_of(name)]
+
+
 def _explicit_person_name(column: str, settings: Any) -> bool:
     """A column whose name explicitly holds a person's name (not a bare ``name`` or ``title``)."""
     return bool(gm._name_parts(column) & (settings.person_name_words - settings.name_words))  # noqa: SLF001
@@ -98,11 +103,10 @@ def _role_for_column(name: str, item: Mapping[str, Any], settings: Any, *,
     base = gm.base_type(type_name)
     if base in settings.yesno_types:
         return gm.R_YESNO
-    is_date = item.get("date_candidate") is True or bool(item.get("date_form"))
-    if is_date:
+    if item.get("date_candidate") is True:
         return gm.R_DATE  # A date that is part of a key stays a date.
     is_number = mg.is_numeric_type(type_name)
-    if is_fk or item.get("looks") == "code" or (is_key and is_number) or (is_number and gm.is_coded(name, settings)):
+    if is_fk or item.get("looks") == "code" or (is_key and is_number) or gm.is_coded(name, settings):
         return gm.R_ID
     if is_key and not is_number:
         return gm.R_ID
@@ -114,7 +118,8 @@ def _role_for_column(name: str, item: Mapping[str, Any], settings: Any, *,
         return gm.R_NAME if gm._has(name, settings.name_words) else gm.R_GROUP  # noqa: SLF001
     if gm._has(name, settings.score_words):  # noqa: SLF001
         return gm.R_SCORE
-    if gm._has(name, (*settings.rate_words, *settings.price_words)):  # noqa: SLF001
+    if gm._has(name, settings.rate_words) or (gm._has(name, settings.price_words)  # noqa: SLF001
+                                          and not gm._has(name, settings.amount_words)):  # noqa: SLF001
         return gm.R_PRICE
     if gm._has(name, settings.stock_words):  # noqa: SLF001
         return gm.R_STOCK
@@ -151,6 +156,84 @@ def _basis_for_column(name: str, item: Mapping[str, Any], settings: Any, role: s
     return "name" if missing else "both"
 
 
+def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, frozenset[str]]:
+    """What one row is, from names, value kinds and measured facts: ("thing", a responsible person's columns), ("persons", ()) or
+    ("", ()). Needs no description; a description naming persons is one more piece of evidence."""
+    cfg = _settings_of(settings)
+    name = str(facts.get("table") or "")
+    description = facts.get("description") or ""
+    columns = facts.get("columns") or {}
+    rules = facts.get("rules") or {}
+    few, share = rules.get("few"), rules.get("distinct")
+    rows = facts.get("rows") or 0
+    order = list(columns)
+    own = {c: set(columns[c].get("value_kinds") or ()) for c in order}
+
+    def distinct(c: str) -> bool:
+        if few is None:  # not measured: the name decides
+            return True
+        return (columns[c].get("distinct_count") or 0) >= share * rows and rows >= few
+
+    by_name = (gm.about_persons(name, cfg)
+               or bool(description and gm.names_one_of(re.sub(r"\W+", "_", description), cfg.person_tables, cfg)))
+    born = any(columns[c].get("birth_like") is True for c in order)
+    titles = {c for c in order if distinct(c) and _own_name(name, c, cfg)}
+    single = [c for c in order if "name_like" in own[c] and distinct(c) and c not in titles]
+    pair = [c for c in order if _explicit_person_name(c, cfg)]
+    stemmed = [c for c in order if "name_like" in own[c] and c not in titles
+               and (few is None or (columns[c].get("distinct_count") or 0) >= few)]
+    stemmed = [n for n in stemmed if any(set(_words(n)) & set(_words(m)) for m in stemmed if m != n)]  # keeper_a, keeper_b
+    pair = pair if len(pair) >= 2 else stemmed if len(stemmed) >= 2 else single if len(single) >= 2 else []
+    looks_named = any(own[c] & _NAME_VALUE_KINDS for c in titles)
+    lookup = (gm.names_one_of(name, cfg.lookup_words, cfg) and not born
+              and not any(k & _VALUE_PERSON_KINDS for k in own.values()) and len(pair) < 2)
+    if not by_name and (lookup or (titles and (pair or not (looks_named or born)))):
+        stems = {w for c in pair for w in _words(c)} - cfg.name_words - cfg.person_name_words - {""}
+        stems = {w for w in stems if len(w) > 1}
+        held = set(pair) | {c for c in order if c not in titles
+                            and (_explicit_person_name(c, cfg) or set(_words(c)) & stems or (pair and "full_name" in own[c]))}
+        near = {i + step for i, c in enumerate(order) if c in pair for step in (-1, 1)}
+        held |= {c for i, c in enumerate(order)
+                 if i in near and c not in titles and (own[c] & {"mail", "phone", "full_name"}
+                                                       or ("name_like" in own[c] and distinct(c)))}
+        return "thing", frozenset(held)
+    named = [k for k in own.values() if k & _NAME_VALUE_KINDS]
+    # one column such as a mail beside codes makes no person: a name, a birthday or a second such column is needed
+    identity = sum(bool(gm._name_parts(c) & (cfg.identity_words - cfg.address_words)) for c in order)  # noqa: SLF001
+    if (by_name or (identity and (named or born or identity >= 2))
+            or (named and any(k & _VALUE_PERSON_KINDS for k in own.values())) or (named and born) or len(single) >= 2):
+        return "persons", frozenset()
+    return "", frozenset()
+
+
+def linked(verdicts: Mapping[Any, tuple[str, frozenset[str]]], facts: Mapping[Any, Mapping[str, Any]],
+           primary: Mapping[Any, Sequence[str]], links: Sequence[tuple[Any, Any]], *,
+           settings: Any = None) -> dict[Any, tuple[str, frozenset[str]]]:
+    """The declared links correct single-table verdicts. `links`: ((schema, table, column), (schema, table, column)), child to
+    parent. A table that only belongs to a person is no person; a table that shares its key with a person table is one."""
+    cfg = _settings_of(settings)
+    out = dict(verdicts)
+    by_name = {place for place in facts if gm.about_persons(str(facts[place].get("table") or ""), cfg)}
+    for a, b in links:
+        child, parent = a[:2], b[:2]
+        if child not in facts or parent == child or child in by_name:
+            continue
+        columns = facts[child].get("columns") or {}
+        if (out.get(child, ("",))[0] == "persons" and out.get(parent, ("",))[0] == "persons"
+                and tuple(primary.get(child, ())) != (a[2],)
+                and not any(item.get("birth_like") is True for item in columns.values())
+                and sum(_explicit_person_name(c, cfg) for c in columns) < 2):
+            out[child] = ("", frozenset())
+    one_to_one = [(a[:2], b[:2]) for a, b in links
+                  if a[:2] in facts and b[:2] in facts and tuple(primary.get(a[:2], ())) == (a[2],)]
+    while True:
+        more = {x for a, b in one_to_one for x, y in ((a, b), (b, a))
+                if out[y][0] == "persons" and out[x][0] == ""}
+        if not more:
+            return out
+        out.update({place: ("persons", frozenset()) for place in more})
+
+
 def collect_facts(
     table: Any,
     links: Iterable[Any] | None,
@@ -162,6 +245,7 @@ def collect_facts(
     cumulative_columns: Collection[str] | None = None,
     links_complete: bool | None = None,
     min_value_check_rows: int | None = None,
+    rules: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Collect safe schema and aggregate facts from a TableInfo-like object and JoinEdges.
 
@@ -319,6 +403,7 @@ def collect_facts(
         "schema": schema,
         "description": desc if isinstance(desc, str) and desc.strip() else None,
         "rows": rows,
+        "rules": dict(rules) if rules else None,
         "min_value_check_rows": min_value_check_rows if _is_int(min_value_check_rows) else None,
         "coverage": {"checked": checked_columns if column_facts else None, "total": total_cols, "complete": cov_complete},
         "keys": keys,
@@ -388,17 +473,12 @@ def _judge_usual_date(
         and not (len(date_candidates) > 1 and columns[col].get("record_change") is True)
         and not gm._name_parts(col) & settings.bookkeeping_words  # noqa: SLF001
     ]
-    if len(date_candidates) > 1 and len(fits) == 1:
-        picked = fits[0]
-        return picked, {"column": picked, "columns": [picked], "sure": True}
     named = [col for col in date_candidates if isinstance(columns.get(col), Mapping)
              and columns[col].get("birth_like") is not True]
     if not named:
         named = list(date_candidates)
-    detail = {"column": named[0], "columns": named, "sure": False} if len(named) == 1 else {
-        "column": None, "columns": named, "sure": False
-    }
-    return None, detail
+    usable = fits[0] if len(fits) == 1 else named[0] if len(named) == 1 else None
+    return None, {"column": usable, "columns": named, "sure": False}
 
 
 def judge(
@@ -407,6 +487,7 @@ def judge(
     suggestion: Mapping[str, Any] | None = None,
     *,
     settings: Any = None,
+    verdict: tuple[str, Collection[str]] | None = None,
 ) -> dict[str, Any]:
     """Judge table meaning once from structure, measured facts, settings words, and optional descriptions."""
     cfg = _settings_of(settings)
@@ -476,12 +557,8 @@ def judge(
     date_candidates = list((facts.get("temporal") or {}).get("date_candidates") or ())
     cumulative_cols = list((facts.get("temporal") or {}).get("cumulative_columns") or ())
     running_cols = list((facts.get("temporal") or {}).get("running_columns") or ())
-    has_person_cluster = bool(
-        table_is_person_word
-        or (len(explicit_person_cols) >= 2 and not own_title_cols)
-        or (name_like_columns and has_birth and not table_is_lookup_word)
-        or (has_birth and explicit_person_cols and not own_title_cols)
-    )
+    shape, held = verdict if verdict is not None else structure(facts, settings=cfg)
+    has_person_cluster = shape == "persons"
     has_event_structure = bool(
         (date_candidates and (len(outgoing_items) >= 1 or (grain and len(grain) >= 2)))
         or (independent_grain and date_candidates and not table_is_lookup_word and not has_person_cluster)
@@ -491,14 +568,8 @@ def judge(
         and len(grain) == 1
         and not date_candidates
         and not outgoing_items
-        and (table_is_lookup_word or (bool(incoming_columns) and rows is not None and rows <= cfg.list_max))
+        and (table_is_lookup_word or (bool(incoming_columns) and rows is not None and rows <= ((facts.get("rules") or {}).get("list_max") or 0)))
     )
-    non_person_entity = bool(
-        not table_is_person_word
-        and not has_birth
-        and (table_is_lookup_word or table_is_thing_word or (bool(own_title_cols) and bool(contact_columns)))
-    )
-
     conflicts: list[dict[str, Any]] = []
     if decision and decision.get("state") == "confirmed" and decision.get("kind") in _KIND_VALUES:
         kind, state, origin = str(decision["kind"]), "confirmed", "admin"
@@ -508,21 +579,19 @@ def judge(
                 "columns": sorted(person_value_columns | contact_columns),
                 "message": "Admin selected a non-person table kind despite person and birth-date evidence.",
             })
-    elif table_is_person_word:
-        kind, state, origin = "persons", "sure" if (explicit_person_cols or name_like_columns or has_birth) else "doubtful", "code"
+    elif shape == "persons":
+        sure = table_is_person_word and (explicit_person_cols or name_like_columns or has_birth)
+        kind, state, origin = "persons", "sure" if sure else "doubtful", "code"
+    elif shape == "thing":
+        if table_is_lookup_word and not outgoing_items and not date_candidates:
+            kind = "list"
+        else:
+            kind = "thing" if table_is_thing_word else "place" if table_is_place_word else "organisation"
+        state, origin = "doubtful", "code"
     elif tuple_key and len(outgoing_items) >= 2 and not (independent_grain and date_candidates):
         kind, state, origin = "link_table", "sure", "code"
-    elif has_person_cluster and not non_person_entity:
-        kind, state, origin = "persons", "doubtful", "code"
-    elif table_is_place_word and not has_person_cluster:
+    elif table_is_place_word:
         kind, state, origin = "place", "doubtful", "code"
-    elif non_person_entity and (grain or incoming_columns) and not has_event_structure:
-        if table_is_lookup_word and not outgoing_items and not date_candidates:
-            kind, state, origin = "list", "doubtful", "code"
-        elif table_is_thing_word:
-            kind, state, origin = "thing", "doubtful", "code"
-        else:
-            kind, state, origin = "organisation", "doubtful", "code"
     elif small_list and not has_person_cluster:
         kind, state, origin = "list", "doubtful", "code"
     elif has_event_structure:
@@ -575,6 +644,7 @@ def judge(
     # Protection: positive privacy evidence ALWAYS protects its columns, whatever the table kind is.
     # Unknown NEVER opens anything. Admin decisions can only add protection.
     protected: set[str] = set(direct_sensitive) | set(person_value_columns)
+    protected |= set(held)
     for col_name, item in columns.items():
         if not isinstance(item, Mapping):
             continue
@@ -592,7 +662,7 @@ def judge(
         if item.get("position_pair") is True and kind in {"persons", "unknown"}:
             protected.add(col_name)
         if kind == "persons" and not item.get("crowd"):
-            if (item.get("looks") == "text" or v_kinds & _NAME_VALUE_KINDS or "free_text" in v_kinds
+            if (v_kinds & _NAME_VALUE_KINDS or "free_text" in v_kinds
                     or gm._has(col_name, cfg.person_columns | cfg.person_name_words)):  # noqa: SLF001
                 protected.add(col_name)
         if kind == "unknown" and ("free_text" in v_kinds or v_kinds & _NAME_VALUE_KINDS):
@@ -694,7 +764,7 @@ def derive_columns(
         is_protected = col_name in protected
         is_key = col_name in all_key_cols
         is_fk = col_name in fk_columns
-        is_date = item.get("date_candidate") is True or bool(item.get("date_form"))
+        is_date = item.get("date_candidate") is True
         role = _role_for_column(col_name, item, cfg, protected=is_protected, is_key=is_key, is_fk=is_fk)
         basis = _basis_for_column(col_name, item, cfg, role, rows, min_rows)
         bad_values = item.get("bad_values") if _is_int(item.get("bad_values")) else None

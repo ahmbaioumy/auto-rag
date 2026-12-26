@@ -391,6 +391,23 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
 
     def table(entry: Any) -> Any:
         info = tables[entry.table]
+        meaning, _ = meaning_of(entry.id, info.comment, entry.meaning, personal)
+        ops = dict(entry.operations)
+        money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
+        currency = next((c.name for c in tables[entry.table].columns if money and gm._has(c.name, settings.currency_words)  # noqa: SLF001
+                         and (entry.table, c.name) in columns), "")
+        base = [(gm.spoken(entry.column), DATABASE, SURE), (entry.name, CODE, SURE)]
+        return finish(entry, meaning=meaning, origin=origin, state=state, evidence=f"{why} {counted}".strip(),
+                      names=names_of(entry.id, base, personal), depends_on=(entry.table,),
+                      fingerprint=_digest(info.type_name, declared, info.comment, place in keys,
+                                          link.parent_table if link is not None else ""),
+                      unit=clean(say("LAYER-UNIT-PER-ROW", column=currency)) if currency else "",
+                      over_things=gm.OP_SUM in ops or gm.OP_LAST in ops, over_time=gm.OP_SUM in ops and entry.role != gm.R_STOCK,
+                      date=f"{entry.table}.{dated[entry.table]}" if dated.get(entry.table) in
+                      {c.name for c in tables[entry.table].columns} else "")
+
+    def table(entry: Any) -> Any:
+        info = tables[entry.table]
         from autorag.engine import table_judgment as tj
 
         facts = getattr(info, "table_facts", None) or {}
@@ -401,9 +418,10 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         date = usual or (named_dates[0] if len(named_dates) == 1 else "")
         meaning, _ = meaning_of(entry.id, info.comment, entry.meaning)
         row = next((c["one"] for c in suggested.get(entry.id, ()) if c.get("one")), "") or entry.one
+        date = dated.get(entry.table, "")
         outgoing = any(k[0] == entry.table for k in links)
         small = info.row_count is not None and info.row_count < int(config_service.load().get("auto_build.min_value_check_rows"))
-        shape = "event" if judgment.get("kind") == "event" else ("list_of_values" if small and not outgoing else "thing")
+        shape = "event" if (getattr(info, "table_judgment", None) or {}).get("kind") == "event" or date else ("list_of_values" if small and not outgoing else "thing")
         key = ", ".join(info.primary_key)
         base = [(gm.spoken(info.name), DATABASE, SURE),
                 *((form, CODE, SURE) for form in gm.table_forms(info.name, settings))]

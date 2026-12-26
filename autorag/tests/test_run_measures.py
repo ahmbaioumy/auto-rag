@@ -461,8 +461,8 @@ class RowVersionIsNoDate(unittest.TestCase):
         self.assertEqual([p.column for p in build.proposals if p.column == "row_stamp"], [])
         self.assertEqual([s.column for s in build.generated if s.column == "row_stamp"], [])
 
-    def test_sqlite_timestamp_without_meaning_is_not_a_usual_date(self) -> None:
-        self.assertIsNone(self._model("sqlite").model.tables[0].time_column)
+    def test_sqlite_timestamp_stays_a_date(self) -> None:
+        self.assertEqual(self._model("sqlite").model.tables[0].time_column, "row_stamp")
 
 
 class OpenLinkProvesNothing(unittest.TestCase):
