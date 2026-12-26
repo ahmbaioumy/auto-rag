@@ -222,12 +222,12 @@ class TableJudgmentTests(unittest.TestCase):
         self.assertEqual(result["usual_date"], "order_date")
         self.assertTrue(result["named_date"]["sure"])
 
-    def test_only_change_date_is_named_but_not_usual(self) -> None:
+    def test_only_change_date_is_the_usual_date(self) -> None:
         info = table("Ledger", [column("last_update", "datetime")])
         result = judge(collect_facts(info, []))
-        self.assertIsNone(result["usual_date"])
+        self.assertEqual(result["usual_date"], "last_update")
         self.assertEqual(result["named_date"]["column"], "last_update")
-        self.assertFalse(result["named_date"]["sure"])
+        self.assertTrue(result["named_date"]["sure"])
 
     def test_constant_or_latest_record_change_date_cannot_replace_event_date(self) -> None:
         info = table(
@@ -257,8 +257,8 @@ class TableJudgmentTests(unittest.TestCase):
     def test_description_free_table_does_not_guess_sole_date(self) -> None:
         info = table("Dispatch", [column("shipped_on", "date")], primary_key=("id",))
         result = judge(collect_facts(info, []))
-        self.assertIsNone(result["usual_date"])
-        self.assertFalse(result["named_date"]["sure"])
+        self.assertEqual(result["usual_date"], "shipped_on")
+        self.assertTrue(result["named_date"]["sure"])
 
     def test_person_birth_date_is_never_usual_date(self) -> None:
         info = table("Resident", [column("resident_id", "int"), column("birth_date", "date")],
@@ -441,6 +441,97 @@ def _columns(info: object) -> dict:
 
 
 class MeasuredOnRealFilesTest(unittest.TestCase):
+    def test_b_person_table_defaults_to_protected_except_positive_measured_roles(self) -> None:
+        rows = [(i + 1, p.split()[0], p.split()[1], f"mail{i}@example.org", f"user{i}",
+                 20 + i % 40, i % 3, 100 + i, f"2026-03-{i % 28 + 1:02d}",
+                 ("Kiel", "Bonn")[i % 2], ("active", "inactive")[i % 2],
+                 ("sales", "lab")[i % 2], ("junior", "senior")[i % 2],
+                 1 + i % 5, 10 + i, 2 + i % 4, i % 2, "memo", ("DE", "US")[i % 2], ("north", "south")[i % 2],
+                 ("team_a", "team_b")[i % 2], 2 + i, 4 + i, f"2020-03-{i % 28 + 1:02d}")
+                for i, p in enumerate(_PEOPLE)]
+        _w, _entries, tables = _made(self, [(
+            "CREATE TABLE resident (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, email TEXT, account TEXT, "
+            "age INTEGER, dependents INTEGER, salary INTEGER, joined_on DATE, city TEXT, status TEXT, department TEXT, "
+            "level TEXT, visits INTEGER, payment_amount INTEGER, units INTEGER, is_active INTEGER, comment TEXT, "
+            "country TEXT, region TEXT, team TEXT, order_count INTEGER, call_count INTEGER, hire_date DATE)",
+            "resident", rows)])
+        info = tables["resident"]
+        self.assertEqual(info.table_judgment["kind"], "persons")
+        protected = set(info.table_judgment["protect_columns"])
+        self.assertTrue({"first_name", "last_name", "email", "account", "age", "comment", "is_active"} <= protected,
+                        protected)
+        self.assertTrue({"id", "joined_on", "city", "status", "department", "level", "visits", "payment_amount", "units",
+                         "country", "region", "team", "order_count", "call_count", "hire_date"}.isdisjoint(protected),
+                        protected)
+
+    def test_b_person_evidence_never_gets_cleared_by_name_or_crowd_flags(self) -> None:
+        rows = [(i + 1, p.split()[0], p.split()[1], ("sales", "lab")[i % 2], ("A", "B")[i % 2], f"staff{i}")
+                for i, p in enumerate(_PEOPLE)]
+        _w, _entries, tables = _made(self, [(
+            "CREATE TABLE employee (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, department TEXT, "
+            "plain_label TEXT, user_name TEXT)", "employee", rows)])
+        protected = set(tables["employee"].table_judgment["protect_columns"])
+        self.assertTrue({"plain_label", "user_name"} <= protected, protected)
+        forced_kind = judge(tables["employee"].table_facts, decision={"kind": "event", "state": "confirmed"})
+        self.assertTrue({"plain_label", "user_name"} <= set(forced_kind["protect_columns"]))
+
+    def test_b_person_account_and_web_identity_columns_stay_protected(self) -> None:
+        rows = [(i + 1, p.split()[0], p.split()[1], p.split()[0], p.split()[1], p.split()[1], p.split()[0], p.split()[0], p,
+                 f"u{i}", f"h{i}", f"l{i}", f"p{i}", f"mail{i}@example.org",
+                 f"https://people.example/{i}", f"https://people.example/{i}/home")
+                for i, p in enumerate(_PEOPLE)]
+        _w, _entries, tables = _made(self, [(
+            "CREATE TABLE resident (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, middle_name TEXT, "
+            "maiden_name TEXT, surname TEXT, forename TEXT, given_name TEXT, contact_name TEXT, account TEXT, handle TEXT, login TEXT, "
+            "profile TEXT, email TEXT, personal_website TEXT, homepage TEXT)", "resident", rows)])
+        protected = set(tables["resident"].table_judgment["protect_columns"])
+        self.assertTrue({"first_name", "last_name", "middle_name", "maiden_name", "surname", "forename", "given_name", "contact_name",
+                         "account", "handle", "login", "profile", "email", "personal_website", "homepage"} <= protected,
+                        protected)
+
+    def test_b_copied_person_names_are_protected_in_other_tables(self) -> None:
+        people = [(i + 1, p.split()[0], p.split()[1]) for i, p in enumerate(_PEOPLE)]
+        copied = [(i + 1, p) for i, p in enumerate(_PEOPLE)]
+        _w, _entries, tables = _made(self, [
+            ("CREATE TABLE resident (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT)", "resident", people),
+            ("CREATE TABLE request (id INTEGER PRIMARY KEY, requested_by TEXT)", "request", copied),
+        ])
+        self.assertIn("requested_by", tables["request"].table_judgment["protect_columns"])
+
+    def test_b_accounts_stand_ins_sentences_and_rare_days_are_protected_without_a_person_shape(self) -> None:
+        people = [(i + 1, p.split()[0], p.split()[1], f"19{50 + i}-03-11") for i, p in enumerate(_PEOPLE)]
+        handles = [(f"M{i:03d}", f"qu{chr(97 + i % 26)}{chr(97 + i // 26)}zo", f"FX-{i:04d}", ("news", "mail")[i % 2])
+                   for i in range(1, 41)]
+        logs = [(i, None if i % 10 == 0 else 1 + i % 20, f"gone{chr(97 + i % 26)}{chr(97 + i // 26)}" if i % 10 == 0 else None,
+                 " ".join(("the", "gate", "was", "left", "open", f"x{i}")) if i % 3 == 0 else None,
+                 f"2026-03-{i % 28 + 1:02d}" if i % 25 == 0 else None) for i in range(1, 401)]
+        _w, _e, tables = _made(self, [
+            ("CREATE TABLE member (member_ref TEXT PRIMARY KEY, first_name TEXT, last_name TEXT, born_on DATE)", "member",
+             [(f"M{i:03d}", a, b, d) for i, a, b, d in people]),
+            ("CREATE TABLE presence (member_ref TEXT PRIMARY KEY, board_tag TEXT, part_number TEXT, follow_kind TEXT)",
+             "presence", handles),
+            ("CREATE TABLE visit (id INTEGER PRIMARY KEY, member_id INTEGER REFERENCES member(member_ref), written_as TEXT, "
+             "jotting TEXT, gone_on DATE)", "visit", logs)])
+        self.assertIn("board_tag", tables["presence"].table_judgment["protect_columns"])
+        self.assertNotIn("follow_kind", tables["presence"].table_judgment["protect_columns"])
+        self.assertTrue({"written_as", "jotting", "gone_on"} <= set(tables["visit"].table_judgment["protect_columns"]))
+
+    def test_c_running_total_by_the_date_of_the_parent_and_a_quantity_without_unit_wait(self) -> None:
+        meetings = [(i, f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}") for i in range(1, 41)]
+        tally = [(i + 1, 1 + i // 10, 1 + i % 10, (1 + i // 10) * (1 + i % 10 % 3)) for i in range(400)]
+        mix = [(i, ("clay", "ash", "flint")[i % 3], 1 + i % 7, 2 + i % 5) for i in range(1, 41)]
+        _w, entries, tables = _made(self, [
+            ("CREATE TABLE meeting (meeting_no INTEGER PRIMARY KEY, held_on DATE)", "meeting", meetings),
+            ("CREATE TABLE member (member_no INTEGER PRIMARY KEY, label TEXT)", "member",
+             [(i, f"seat{i}") for i in range(1, 11)]),
+            ("CREATE TABLE tally (id INTEGER PRIMARY KEY, meeting_no INTEGER REFERENCES meeting(meeting_no), "
+             "member_no INTEGER REFERENCES member(member_no), attendance INTEGER)", "tally", tally),
+            ("CREATE TABLE mix (id INTEGER PRIMARY KEY, stuff TEXT, clay_volume INTEGER, volume_ml INTEGER)", "mix", mix)])
+        self.assertTrue(_columns(tables["tally"])["attendance"].cumulative)
+        self.assertNotIn("sum", _ready(entries["tally.attendance"]))
+        self.assertNotIn("sum", _ready(entries["mix.clay_volume"]))
+        self.assertIn("sum", _ready(entries["mix.volume_ml"]))
+
     def test_a_only_repeating_short_values_are_a_sure_group(self) -> None:
         rows = [(i, f"A long story number {i} about how this thing was found, repaired and sent back to the owner again",
                  f"https://example.org/{i}", f"big box {i}", ("red", "blue")[i % 2]) for i in range(1, 41)]
@@ -461,6 +552,9 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
         self.assertTrue({"first_name", "last_name", "birth_date", "death_date", "birth_place", "nickname", "account"} <= protected,
                         protected)
         self.assertNotIn("department", protected)
+        reasons = tables["resident"].table_judgment["protection_reasons"]
+        self.assertTrue(reasons["birth_date"])
+        self.assertTrue(reasons["first_name"])
 
     def test_b_a_firm_with_one_contact_is_not_people(self) -> None:
         rows = [(i + 1, f"Firm {i} Ltd", p, f"+49 30 55{i:05d}") for i, p in enumerate(_PEOPLE)]
@@ -478,6 +572,14 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
         for subject in ("reading.total_volume", "goods.cost", "goods.weight"):
             with self.subTest(subject=subject):
                 self.assertNotIn("sum", _ready(entries[subject]))
+
+    def test_c_amount_with_row_varying_unit_has_no_ready_sum(self) -> None:
+        rows = [(i, i * 3, ("kg", "lb")[i % 2]) for i in range(1, 41)]
+        world, entries, _tables = _made(self, [(
+            "CREATE TABLE shipment (id INTEGER PRIMARY KEY, amount INTEGER, amount_unit TEXT)", "shipment", rows)])
+        self.assertNotIn("sum", _ready(entries["shipment.amount"]))
+        proposal = next(p for p in world.model().proposals if p.subject == "shipment.amount")
+        self.assertNotEqual(proposal.certainty, "clear")
 
     def test_c_a_state_is_added_over_things_and_over_days_only_for_one_day(self) -> None:
         shelf = [(i, f"2026-0{1 + i % 6}-10", i + 3, 2) for i in range(1, 21)]

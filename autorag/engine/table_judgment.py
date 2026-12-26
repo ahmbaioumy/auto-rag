@@ -157,6 +157,42 @@ def _basis_for_column(name: str, item: Mapping[str, Any], settings: Any, role: s
     return "name" if missing else "both"
 
 
+def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str], foreign_keys: Collection[str],
+                               settings: Any, rows: int | None) -> set[str]:
+    """The measured positive list allowed to remain open in a table of persons."""
+    opened: set[str] = set()
+    for name, item in columns.items():
+        if not isinstance(item, Mapping):
+            continue
+        if ((item.get("sensitive") is True and item.get("sensitive_reason") != gm._FEW_VALUES_REASON)  # noqa: SLF001
+                or item.get("person_evidence")
+                or item.get("birth_like") is True
+                or gm._name_parts(name) & settings.person_life_words  # noqa: SLF001
+                or gm._has(name, settings.personal_words)  # noqa: SLF001
+                or _explicit_person_name(name, settings)
+                or gm._name_parts(name) & settings.identity_words):  # noqa: SLF001
+            continue
+        if name in keys or name in foreign_keys:
+            opened.add(name)
+            continue
+        if (item.get("date_candidate") is True
+                and not gm._name_parts(name) & (settings.personal_words | settings.person_part_words)):  # noqa: SLF001
+            opened.add(name)
+            continue
+        if gm._has(name, settings.address_words | settings.region_words | settings.person_open_words):  # noqa: SLF001
+            opened.add(name)
+            continue
+        if gm._has(name, settings.person_group_words) and rows and _is_int(item.get("distinct_count")):
+            distinct = item["distinct_count"]
+            if 1 < distinct < rows * (settings.person_distinct_share or 1):
+                opened.add(name)
+            continue
+        role = _role_for_column(name, item, settings, protected=False, is_key=False, is_fk=False)
+        if role in (gm.R_AMOUNT, gm.R_QUANTITY) or item.get("counted") is True:
+            opened.add(name)
+    return opened
+
+
 def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, frozenset[str]]:
     """What one row is, from names, value kinds and measured facts: ("thing", a responsible person's columns), ("persons", ()) or
     ("", ()). Needs no description; a description naming persons is one more piece of evidence."""
@@ -203,7 +239,10 @@ def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, f
     named = [k for k in own.values() if k & _NAME_VALUE_KINDS]
     # one column such as a mail beside codes makes no person: a name, a birthday or a second such column is needed
     identity = sum(bool(gm._name_parts(c) & (cfg.identity_words - cfg.address_words)) for c in order)  # noqa: SLF001
-    if (by_name or (identity and (named or born or identity >= 2))
+    life = any(gm._name_parts(c) & cfg.person_life_words for c in order)  # noqa: SLF001
+    accounts = any(gm._name_parts(c) & cfg.account_words for c in order)  # noqa: SLF001
+    both_parts = sum(_explicit_person_name(c, cfg) for c in order) >= 2
+    if (by_name or life or both_parts or (named and accounts) or (identity and (named or born or identity >= 2))
             or (named and any(k & _VALUE_PERSON_KINDS for k in own.values())) or (named and born) or len(single) >= 2):
         return "persons", frozenset()
     return "", frozenset()
@@ -321,7 +360,14 @@ def collect_facts(
         neg_raw = _get(column, "negative")
         negative = neg_raw if isinstance(neg_raw, bool) else None
 
+        low, high = gm._as_number(_get(column, "min_value")), gm._as_number(_get(column, "max_value"))  # noqa: SLF001
+        # a count by its values: whole, from nothing or one upwards, many times the same, and not one after the other
+        counted = bool(base in cfg.integer_discount_types and low in (0, 1) and high is not None and high > 1
+                       and distinct is not None and rows and distinct > 2 and running is not True
+                       and distinct <= rows * (cfg.person_distinct_share or 0))
+
         column_facts[col_name] = {
+            "counted": counted or None,
             "type": type_str,
             "base_type": base,
             "date_candidate": True if (is_date is True or is_month) else is_date,
@@ -329,6 +375,7 @@ def collect_facts(
             "comment": _get(column, "comment") if isinstance(_get(column, "comment"), str) else None,
             "person_evidence": person_ev,
             "sensitive": sensitive,
+            "sensitive_reason": _get(column, "sensitive_reason") or None,
             "value_kinds": safe_kinds,
             "birth_like": True if col_name in birth_set else (False if birth_columns is not None else None),
             "position_pair": True if col_name in pos_set else (False if position_columns is not None else None),
@@ -447,7 +494,8 @@ def _judge_usual_date(
         return None, None
     eligible = [col for col in date_candidates
                 if isinstance(columns.get(col), Mapping)
-                and columns[col].get("birth_like") is not True
+                and columns[col].get("birth_like") is not True and columns[col].get("person_evidence") != "rare_date"
+                and not (gm._name_parts(col) & settings.person_life_words)  # noqa: SLF001
                 and not (gm._name_parts(col) & settings.non_usual_date_words)]  # noqa: SLF001
     if decision and decision.get("state") == "confirmed":
         picked = decision.get("usual_date")
@@ -712,9 +760,38 @@ def judge(
                 "columns": sorted(decision.get("products") or ()),
                 "message": "Incompatible currencies block automatic sum or product calculations.",
             })
+    if shape == "persons":
+        person_open = _person_table_open_columns(columns, {col for key in keys for col in key}, fk_columns, cfg, rows)
+        protected.difference_update(person_open)
+        protected.update(set(columns) - person_open)
     if suggestion and isinstance(suggestion.get("protect"), Iterable):
         # AI may only raise protection, never lower it.
         protected.update(col for col in suggestion.get("protect", ()) if col in columns)
+
+    protection_reasons: dict[str, list[str]] = {}
+    for col_name in sorted(protected):
+        item = columns.get(col_name)
+        if not isinstance(item, Mapping):
+            continue
+        reasons: list[str] = []
+        if item.get("person_evidence"):
+            reasons.append(str(item["person_evidence"]))
+        if item.get("sensitive") is True:
+            reasons.append("sensitive_value")
+        if set(item.get("value_kinds") or ()) & _VALUE_PERSON_KINDS:
+            reasons.append("contact_value_kind")
+        if item.get("birth_like") is True:
+            reasons.append("birth_date_evidence")
+        if col_name in held:
+            reasons.append("table_person_structure")
+        if (_explicit_person_name(col_name, cfg) or gm._has(col_name, cfg.personal_words)  # noqa: SLF001
+                or gm._name_parts(col_name) & cfg.identity_words):  # noqa: SLF001
+            reasons.append("personal_column_name")
+        if decision and col_name in (decision.get("protect_columns") or ()):
+            reasons.append("admin_protection")
+        if suggestion and col_name in (suggestion.get("protect") or ()):
+            reasons.append("suggested_protection")
+        protection_reasons[col_name] = list(dict.fromkeys(reasons or ["uncertain_personal_meaning"]))
 
     evidence_ids: list[str] = []
     if keys:
@@ -751,6 +828,7 @@ def judge(
         "named_date": named_date,
         "temporal_kind": temporal_kind,
         "protect_columns": sorted(protected),
+        "protection_reasons": protection_reasons,
         "conflicts": conflicts,
         "fingerprint": fingerprint,
         "version": VERSION,
