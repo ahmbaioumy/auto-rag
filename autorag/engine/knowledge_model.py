@@ -21,6 +21,9 @@ from autorag.engine.config import get_message
 
 AUTHORITY_NAMES: tuple[str, ...] = ("verified_admin", "installed_pack", "authoritative_document", "data_evidence", "model_draft")
 TRUST_LEVELS: tuple[str, ...] = ("verified", "inferred", "low", "conflicting", "not_usable")
+# Source kinds of structure items (grain from a scan snapshot, relationship): `source.file` names the SQL source that owns them.
+SOURCE_KIND_SNAPSHOT, SOURCE_KIND_RELATION = "snapshot", "relationship"
+STRUCTURE_SOURCE_KINDS = frozenset({SOURCE_KIND_SNAPSHOT, SOURCE_KIND_RELATION})
 OWNERS: tuple[str, ...] = ("system", "admin")
 DIRECTIONS: tuple[str, ...] = ("higher_better", "lower_better", "target_band", "none")
 _SEMI_FORMS: tuple[str, ...] = ("avg", "first", "last")
@@ -420,6 +423,15 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
     names = sorted({str(n) for n in hidden_names if n}, key=len, reverse=True)
     if not names or not shown:
         return shown
+    return _replace_spans(shown, _hidden_matches(shown, names), placeholder)
+
+
+_SkeletonOf = Callable[..., tuple[str, list[bool], list[int], list[int]]]
+
+
+def _hidden_matches(shown: str, names: Sequence[str], of_name: _SkeletonOf | None = None) -> list[tuple[int, int]]:
+    """The source spans `redact_hidden` replaces (see there); `names` are non-empty, longest first."""
+    of_name = of_name or _skeleton  # the skeleton of a NAME may be remembered by a caller with many texts
     modes = [False]
     if any(_skeleton_char(char, True) != _skeleton_char(char, False) for char in set(shown).union(*names)):
         modes.append(True)  # a U+0345 or a letter that decomposes to it: also match with its iota case fold
@@ -431,10 +443,10 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
     empty_names: set[str] = set()
     for keep_iota in modes:
         for name, spelled in searches:
-            name_skeleton, name_flags, name_starts, _ = _skeleton(spelled, keep_iota)
+            name_skeleton, name_flags, name_starts, _ = of_name(spelled, keep_iota)
             keep_marks = not name_skeleton  # a name made only of marks is searched with its marks
             if keep_marks:
-                name_skeleton, name_flags, name_starts, _ = _skeleton(spelled, keep_iota, True)
+                name_skeleton, name_flags, name_starts, _ = of_name(spelled, keep_iota, True)
                 if not name_skeleton:
                     empty_names.add(name)  # only invisible characters: searched as the exact characters below
                     continue
@@ -469,6 +481,78 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
     if pending:
         reach = _Reach(shown)
         matches.extend(reach.extend(*item) for item in pending)
+    return matches
+
+
+_NAME_PARTS = re.compile(r"[\W_]+")  # what separates the words of a name: white space, `_`, `-`, `.` and every other separator
+
+
+def _joined_matches(shown: str, names: Sequence[str], substring_min_length: int,
+                    of_name: _SkeletonOf | None = None) -> list[tuple[int, int]]:
+    """The source spans of every name written with its words joined by any separators or by none ("cora_nilsen", "Cora-Nilsen",
+    "CoraNilsen", "customer_id" as "Customer-ID"). Searched in the text's skeleton (`_skeleton`: compatibility forms such as fullwidth
+    letters, case, marks and invisible characters folded exactly as in `redact_hidden`) and mapped back to the source characters, also
+    over the invisible characters around the match (`_Reach`). A name of at least `substring_min_length` letters/digits is found
+    anywhere, also inside a longer word ("customer_ids", "customerid2"); a shorter one only between word borders (the text's start or
+    end, white space, `_` or any other separator), optionally followed by "s" or a number ("Al", "_Al_", "Als", "Al2"; never
+    "Alpha"). Over-hiding is accepted, a missed name is not."""
+    of_name = of_name or _skeleton  # the skeleton of a NAME may be remembered by a caller with many texts
+    skeleton, _, starts, stops = _skeleton(shown, False)
+    if not skeleton:
+        return []
+    reach = _Reach(shown)
+    found: list[tuple[int, int]] = []
+    for name in names:
+        words = [w for w in _NAME_PARTS.split(of_name(name, False)[0]) if w]
+        if not words:
+            continue  # a name with no letter or digit: `redact_hidden` finds it as written
+        joined = r"[\W_]*".join(re.escape(w) for w in words)
+        if sum(len(w) for w in words) < substring_min_length:
+            joined = rf"(?<![^\W_]){joined}(?:s|\d+)?(?![^\W_])"
+        for match in re.finditer(joined, skeleton):
+            if match.end() > match.start():
+                found.append(reach.extend(starts[match.start()], stops[match.end() - 1], False, False, False))
+    return found
+
+
+def restricted_finder(hidden_names: Collection[str]) -> Callable[[object], list[tuple[int, int]]]:
+    """`find_restricted` for many texts under the same names: the names and the length setting are read once (a settings read
+    per member value made one question take minutes). The matching is the same."""
+    names = sorted({str(n) for n in hidden_names if n}, key=len, reverse=True)
+    minimum = int(_config.get_engine_setting("restricted_names", "substring_min_length")) if names else 0
+
+    of_name = functools.cache(_skeleton)  # lives as long as this finder; only the names go through it
+
+    def find(text: object) -> list[tuple[int, int]]:
+        shown = str(text)
+        if not names or not shown:
+            return []
+        return _hidden_matches(shown, names, of_name) + _joined_matches(shown, names, minimum, of_name)
+
+    return find
+
+
+def restricted_redactor(hidden_names: Collection[str], placeholder: str | None = None) -> Callable[[object], str]:
+    """`redact_restricted` for many texts under the same names."""
+    find = restricted_finder(hidden_names)
+    return lambda text: _replace_spans(str(text), find(text), placeholder)
+
+
+def find_restricted(text: object, hidden_names: Collection[str]) -> list[tuple[int, int]]:
+    """THE one restricted-name finder of the answer path: the source spans of every hidden name in `text`, in any spelling. Used by
+    `policy_gate.PolicyGate.redact_names` (every answer surface) and by the answer verifier (a draft that holds one is refused), so
+    both always see the same names. It is `redact_hidden`'s matching (Unicode skeleton, identifier edges) plus the joined forms of
+    `_joined_matches`; the length limit is the technical setting `restricted_names.substring_min_length` (engine settings file)."""
+    return restricted_finder(hidden_names)(text)
+
+
+def redact_restricted(text: object, hidden_names: Collection[str], placeholder: str | None = None) -> str:
+    """`text` with every span `find_restricted` reports replaced by the placeholder (overlapping or touching spans merge)."""
+    shown = str(text)
+    return _replace_spans(shown, find_restricted(shown, hidden_names), placeholder)
+
+
+def _replace_spans(shown: str, matches: Sequence[tuple[int, int]], placeholder: str | None) -> str:
     if not matches:
         return shown
     word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")

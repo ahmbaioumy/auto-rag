@@ -10,13 +10,16 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from numbers import Number
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import structlog
 
 from autorag.engine.config import ConfigService, get_engine_setting, get_message
+from autorag.engine.sensitive import RELEASE_AGGREGATE, RELEASE_CONTACT, RELEASE_PLAIN, RELEASE_SECRET, build_floor_policy
 
 _REDACTED = "[REDACTED]"
 _COL_KIND = "event" + "_type"
@@ -71,16 +74,113 @@ _INLINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def redact_string(text: str) -> str:
-    """Strip inline credentials, API keys, bearer tokens, and connection-string passwords."""
-    result = text
-    for pattern, repl in _INLINE_PATTERNS:
-        result = pattern.sub(repl, result)
+_PII_PATTERNS: list[tuple[str, re.Pattern[str]]] | None = None
+_PII_MASK: str = ""
+_NUMERIC_ID_CLASS = "digit_run"
+_UUID_RE = re.compile(r"(?i)((?<![0-9a-f])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![0-9a-f]))")
+
+
+def _pii_patterns() -> tuple[list[tuple[str, re.Pattern[str]]], str]:
+    """Floor PII value patterns (email/phone/long digit runs/card) from the engine settings file, compiled once."""
+    global _PII_PATTERNS, _PII_MASK
+    if _PII_PATTERNS is None:
+        svc = ConfigService()
+        floor = svc.engine_setting("sensitive_floor", "value_patterns")
+        ids = svc.engine_setting("g9_security", "audit_pii_pattern_ids")
+        compiled = [(str(i), re.compile(str(floor[i]))) for i in ids]
+        compiled.append(("card", re.compile(str(svc.engine_setting("sensitive_floor", "card_pattern")))))
+        _PII_MASK = str(svc.engine_setting("discovery_catalog", "mask_token"))
+        _PII_PATTERNS = compiled
+    return _PII_PATTERNS, _PII_MASK
+
+
+def _mask_pii(text: str) -> str:
+    patterns, token = _pii_patterns()
+    parts = _UUID_RE.split(text)
+    for index in range(0, len(parts), 2):
+        for _cid, pattern in patterns:
+            parts[index] = pattern.sub(token, parts[index])
+    return "".join(parts)
+
+
+def _mask_numeric_id(value: int | float) -> Any:
+    """Whole numbers that look like customer/phone IDs (long digit runs) are masked, not just text patterns."""
+    patterns, token = _pii_patterns()
+    text = str(value)
+    for cid, pat in patterns:
+        if cid == _NUMERIC_ID_CLASS and pat.fullmatch(text):
+            return token
+    return value
+
+
+class EngineDigest(str):
+    """Digest computed inside the engine and safe to retain through masking."""
+
+
+def _known_pattern(known: Iterable[str]) -> re.Pattern[str] | None:
+    values = sorted({str(k) for k in known if str(k)}, key=len, reverse=True)
+    if not values:
+        return None
+    return re.compile(
+        "(?<![A-Za-z0-9])(?:" + "|".join(re.escape(v) for v in values) + ")(?![A-Za-z0-9])", re.IGNORECASE
+    )
+
+
+def scrub_text(text: str, known: Iterable[str] = ()) -> str:
+    """Redact secrets and PII patterns, then mask every registered known-sensitive value (hidden names, short IDs)."""
+    result = redact_string(text)
+    pat = _known_pattern(known)
+    if pat is not None:
+        result = pat.sub(_pii_patterns()[1], result)
     return result
 
 
-def redact_value(value: Any, *, key_name: str = "", log_sensitive_text: bool = False) -> Any:
-    """Recursively redact sensitive keys, user/PII text, and inline secret patterns."""
+def redact_string(text: str) -> str:
+    """Strip inline credentials, API keys, bearer tokens, connection-string passwords and PII value patterns."""
+    result = text
+    for pattern, repl in _INLINE_PATTERNS:
+        result = pattern.sub(repl, result)
+    return _mask_pii(result)
+
+
+_DUP_SEP = "#"
+
+
+@dataclass(frozen=True)
+class _Known:
+    """Registered known-sensitive values (hidden names, short IDs) as a whole-word pattern plus their exact texts."""
+
+    pattern: re.Pattern[str]
+    values: frozenset[str]
+
+    def mask_text(self, text: str) -> str:
+        return self.pattern.sub(_pii_patterns()[1], text)
+
+
+def _make_known(values: Iterable[Any]) -> _Known | None:
+    texts = frozenset(str(v) for v in values if str(v))
+    pat = _known_pattern(texts)
+    return _Known(pat, texts) if pat is not None else None
+
+
+def _mask_key(key: str, known: _Known | None) -> str:
+    """Dictionary KEYS are scrubbed too: a canary used as a key must not reach audit.sqlite or a log line."""
+    masked = redact_string(key)
+    return known.mask_text(masked) if known is not None else masked
+
+
+def _put_unique(out: dict[str, Any], key: str, value: Any) -> None:
+    candidate, count = key, 0
+    while candidate in out:
+        count += 1
+        candidate = f"{key}{_DUP_SEP}{count}"
+    out[candidate] = value
+
+
+def redact_value(
+    value: Any, *, key_name: str = "", log_sensitive_text: bool = False, known: _Known | None = None
+) -> Any:
+    """Recursively redact sensitive keys, user/PII text, inline secret patterns and registered known values."""
     norm_key = key_name.strip().lower()
     if norm_key in _SENSITIVE_KEYS:
         return _REDACTED
@@ -90,32 +190,167 @@ def redact_value(value: Any, *, key_name: str = "", log_sensitive_text: bool = F
         return _REDACTED
 
     if isinstance(value, dict):
-        return {
-            str(k): redact_value(v, key_name=str(k), log_sensitive_text=log_sensitive_text)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [redact_value(item, log_sensitive_text=log_sensitive_text) for item in value]
-    if isinstance(value, tuple):
-        return [redact_value(item, log_sensitive_text=log_sensitive_text) for item in value]
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            _put_unique(
+                out,
+                _mask_key(str(k), known),
+                redact_value(v, key_name=str(k), log_sensitive_text=log_sensitive_text, known=known),
+            )
+        return out
+    if isinstance(value, (list, tuple)):
+        return [redact_value(item, log_sensitive_text=log_sensitive_text, known=known) for item in value]
+    if isinstance(value, EngineDigest):
+        return str(value)
     if isinstance(value, str):
-        return redact_string(value)
+        text = redact_string(value)
+        return known.mask_text(text) if known is not None else text
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if known is not None and str(value) in known.values:
+            return _pii_patterns()[1]
+        return _mask_numeric_id(value)
     return value
 
 
-def redact_mapping(data: dict[str, Any], *, log_sensitive_text: bool = False) -> dict[str, Any]:
-    """Return a deep-redacted copy of a mapping."""
-    return {
-        str(k): redact_value(v, key_name=str(k), log_sensitive_text=log_sensitive_text)
-        for k, v in data.items()
-    }
+def redact_mapping(
+    data: dict[str, Any], *, log_sensitive_text: bool = False, known_values: Iterable[Any] = ()
+) -> dict[str, Any]:
+    """Return a deep-redacted copy of a mapping (keys and values, nested)."""
+    return redact_value(  # type: ignore[no-any-return]
+        {str(k): v for k, v in data.items()},
+        log_sensitive_text=log_sensitive_text,
+        known=_make_known(known_values),
+    )
 
 
-def make_redacting_processor(log_sensitive_text: bool = False) -> Callable[..., dict[str, Any]]:
-    """Create a structlog processor that strips secrets and user/PII text from every event."""
+def _mask_released(value: Any, known: _Known | None, key_name: str = "") -> Any:
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            _put_unique(out, _mask_key(str(k), known), _mask_released(v, known, str(k)))
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_mask_released(item, known) for item in value]
+    if isinstance(value, EngineDigest):
+        return str(value)
+    if isinstance(value, str):
+        text = redact_string(value)
+        return known.mask_text(text) if known is not None else text
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if known is not None and str(value) in known.values:
+            return _pii_patterns()[1]
+        return _mask_numeric_id(value)
+    return value
+
+
+def _mask_enabled(config: Any | None, config_service: Any | None = None) -> bool:
+    """Return True unless privacy.mask_customer_data (from config) is explicitly False."""
+    if config is None:
+        return True
+    from autorag.engine.config import ConfigService
+
+    svc = config_service or ConfigService()
+    mask_key = str(svc.engine_setting("discovery_catalog", "mask_config_key"))
+    value = config.get(mask_key)
+    return True if value is None else bool(value)
+
+
+def mask_released(
+    value: Any,
+    known_values: Iterable[Any] = (),
+    *,
+    config: Any | None = None,
+    config_service: Any | None = None,
+) -> Any:
+    """Deep-mask an object that is about to be released to a user: keys and every nested string/number.
+
+    Same PII/secret/known-value rules as the audit redactor but WITHOUT blanking whole fields by their key name, so a
+    legitimate answer field keeps its content (and ordinary numbers stay unchanged). Honours privacy.mask_customer_data
+    (default true) when ``config`` is supplied.
+    """
+    if not _mask_enabled(config, config_service):
+        return value
+    return _mask_released(value, _make_known(known_values))
+
+
+def _known_only(value: Any, known: _Known | None) -> Any:
+    """Registered hidden names / short IDs only (used when privacy.mask_customer_data is off)."""
+    if known is None:
+        return value
+    if isinstance(value, str):
+        return known.mask_text(value)
+    if isinstance(value, Number) and not isinstance(value, bool) and str(value) in known.values:
+        return _pii_patterns()[1]
+    return value
+
+
+def _release_cell(value: Any, cls: str, known: _Known | None, on: bool, config: Any, svc: Any) -> Any:
+    if value is None:
+        return None
+    token = _pii_patterns()[1]
+    if cls == RELEASE_AGGREGATE and isinstance(value, Number) and not isinstance(value, bool):
+        return value
+    if cls == RELEASE_SECRET:
+        return token  # never released, whatever the privacy setting says
+    if cls not in (RELEASE_PLAIN, RELEASE_AGGREGATE):  # private data and every unknown class: fail closed
+        return token if on else _known_only(value, known)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return token
+    if isinstance(value, str):
+        # `on` was read once for the whole batch: the setting is not read again for every cell (no `config`)
+        return mask_released(value, known.values if known is not None else ()) if on else _known_only(value, known)
+    if isinstance(value, Number) and not isinstance(value, bool):
+        # Typed plain numbers skip pattern checks; an explicitly registered known value still hides.
+        return _known_only(value, known)
+    if isinstance(value, (dict, list, tuple)):
+        return mask_released(value, known.values if known is not None else (), config=config, config_service=svc) if on else value
+    return value  # dates, times, bool
+
+
+def release_rows(
+    rows: Sequence[Mapping[str, Any]],
+    column_classes: Mapping[str, str],
+    known_values: Iterable[Any] = (),
+    *,
+    config: Any | None = None,
+    config_service: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Mask the rows of a SQL result at the point where they are SHOWN, EXPORTED, LOGGED or sent to a model.
+
+    Decided per column class (sensitive.RELEASE_*): secret = never released (also with masking off); contact_data and
+    any column missing from ``column_classes`` = masked while privacy.mask_customer_data is on; plain = text goes through
+    mask_released, typed numbers/dates stay unchanged; aggregate (named by the caller) = never changed. Registered hidden
+    names stay hidden whatever the setting.
+    """
+    on = _mask_enabled(config, config_service)
+    known = _make_known(known_values)
+    secret_policy = build_floor_policy(config_service)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        new: dict[str, Any] = {}
+        for k, v in row.items():
+            cls = column_classes.get(str(k), RELEASE_CONTACT)
+            value_class = secret_policy.value_class(v) if isinstance(v, str) else None
+            value_secret = value_class in secret_policy.secret_value_ids or value_class == "card"
+            if cls == RELEASE_SECRET or value_secret:
+                released = _pii_patterns()[1]
+            else:
+                released = _release_cell(v, cls, known, on, config, config_service)
+            _put_unique(new, _mask_key(str(k), known), released)
+        out.append(new)
+    return out
+
+
+def make_redacting_processor(
+    log_sensitive_text: bool = False, known_values: Iterable[Any] = ()
+) -> Callable[..., dict[str, Any]]:
+    """Create a structlog processor that strips secrets and user/PII text from every event (same rules as audit)."""
+    known = _make_known(known_values)
 
     def _processor(_logger: Any, _method_name: str, event_dict: dict[str, Any]) -> dict[str, Any]:
-        return redact_mapping(event_dict, log_sensitive_text=log_sensitive_text)
+        return redact_value(  # type: ignore[no-any-return]
+            {str(k): v for k, v in event_dict.items()}, log_sensitive_text=log_sensitive_text, known=known
+        )
 
     return _processor
 
@@ -124,6 +359,7 @@ def configure_audit_logger(
     *,
     sink: Callable[[str], None] | None = None,
     log_sensitive_text: bool = False,
+    known_values: Iterable[Any] = (),
 ) -> Any:
     """Return a structlog BoundLogger configured with mandatory redaction and JSON rendering."""
     writer = sink if sink is not None else print
@@ -146,7 +382,7 @@ def configure_audit_logger(
         processors=[
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
-            make_redacting_processor(log_sensitive_text=log_sensitive_text),
+            make_redacting_processor(log_sensitive_text=log_sensitive_text, known_values=known_values),
             structlog.processors.JSONRenderer(),
         ],
     )
@@ -228,7 +464,37 @@ class AuditStore:
         self.db_path = Path(db_path)
         self.log_sensitive_text = log_sensitive_text
         self.busy_timeout_sec = busy_timeout_sec
+        self._known_sensitive: set[str] = set()
         self.ensure_schema()
+
+    def add_sensitive_values(self, values: Iterable[Any]) -> None:
+        """Register exact values (hidden table/document names, short customer IDs) that must never be written."""
+        self._known_sensitive.update(str(v) for v in values if str(v))
+
+    def mask_released(
+        self,
+        value: Any,
+        *,
+        config: Any | None = None,
+        config_service: Any | None = None,
+    ) -> Any:
+        """Mask an answer object right before release (registered hidden names and short IDs included)."""
+        return mask_released(value, self._known_sensitive, config=config, config_service=config_service)
+
+    def release_rows(
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        column_classes: Mapping[str, str],
+        *,
+        config: Any | None = None,
+        config_service: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Release result rows by column class (registered hidden names and short IDs included)."""
+        return release_rows(rows, column_classes, self._known_sensitive, config=config, config_service=config_service)
+
+    def scrub(self, text: str) -> str:
+        """Scrub free text (exception strings) with the same rules as audit details."""
+        return scrub_text(text, self._known_sensitive)
 
     def _connect(self) -> sqlite3.Connection:
         if self.busy_timeout_sec is None:
@@ -290,7 +556,7 @@ class AuditStore:
                             sort_keys=True,
                             separators=(",", ":"),
                         )
-                        legacy_sha256 = hashlib.sha256(legacy_canonical.encode("utf-8")).hexdigest()
+                        legacy_sha256 = EngineDigest(hashlib.sha256(legacy_canonical.encode("utf-8")).hexdigest())
 
                         utc_tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                         legacy_table = f"audit_events_legacy_{utc_tag}"
@@ -380,6 +646,7 @@ class AuditStore:
         remote_port: int,
         timestamp_utc: str | None = None,
         details: dict[str, Any] | None = None,
+        before_commit: Callable[[], None] | None = None,
     ) -> None:
         with closing(self._connect()) as conn:
             conn.execute("PRAGMA synchronous=FULL")
@@ -395,6 +662,12 @@ class AuditStore:
                 timestamp_utc=timestamp_utc,
                 details=details,
             )
+            if before_commit is not None:
+                try:
+                    before_commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
             conn.commit()
 
     def append_event(
@@ -418,8 +691,11 @@ class AuditStore:
             remote_ip=remote_ip,
         )
         ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
-        safe_details = redact_mapping(details or {}, log_sensitive_text=self.log_sensitive_text)
-        details_str = json.dumps(safe_details, sort_keys=True)
+        safe_details = redact_mapping(
+            details or {}, log_sensitive_text=self.log_sensitive_text, known_values=self._known_sensitive
+        )
+        details_str = json.dumps(safe_details)  # the stored text keeps the caller's key order (the chain hashes this text as stored)
+
         row = conn.execute("SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1").fetchone()
         prev_hash = str(row[0]) if row is not None else _GENESIS_HASH
         ev_hash = _compute_event_hash(
