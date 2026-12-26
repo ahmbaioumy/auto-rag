@@ -21,6 +21,9 @@ paths:
     description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
+  # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
+  question_plan_prompt:
+    default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
   loop_system_prompt:
     default: "autorag/config/prompts/loop_system.md"
@@ -725,6 +728,115 @@ answer:
   # Topic: answers. Plain name: "Openings before the words for the data as a whole". Default and recommended: in the, of the,
   # from the. Range: short openings. Editable list.
   whole_store_openings: ["in the", "of the", "from the"]
+  # Topic: answers. Plain name: "Words that stand for a part of a calculation". A word of a question counts as used only when
+  # the plan has that part. Editable lists.
+  question_plan_words:
+    operations:
+      rows: ["how many", "number of", "count"]
+      different: ["different", "distinct", "unique"]
+      sum: ["total", "sum", "how much", "overall"]
+      average: ["average", "mean", "avg"]
+      smallest: ["smallest", "lowest", "minimum", "cheapest", "earliest"]
+      largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
+      last: ["latest", "newest", "current", "last"]
+      share: ["share", "percentage", "percent", "proportion"]
+    split: ["each", "per", "by", "broken down"]
+    rank: ["most", "top", "least", "best", "worst"]
+    # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
+    rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
+    # words that name a thing's summed figure ("order value", "invoice total")
+    figure_words: ["value", "total", "totals", "amount"]
+    # words beside "name" in a column that names a row ("CompanyName")
+    label_words: ["company", "full"]
+    # a column ending in one of these also splits "by country" (an order's "ShipCountry")
+    place_words: ["country", "city", "region"]
+    # columns taken off a figure: offered only when the question says the word
+    deduction_words: ["discount"]
+    # a table with such a column is about persons: its "title" names nobody
+    person_words: ["birth", "hire", "courtesy", "reports"]
+    # most group columns tried for one "by ..."
+    splits_tried: 5
+    time: ["year", "years", "month", "months", "monthly", "yearly"]
+    numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    # words that carry no part of a calculation
+    harmless: ["single", "place", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
+      "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
+    # words a column of one role is understood by; shown to the person in the sentence
+    roles:
+      amount: ["sales", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
+      quantity: ["units", "sold"]
+      price_or_rate: ["price", "cost", "expensive", "cheapest", "rate"]
+    # words that ask for a detail about a person: never shown, and the refusal says so
+    personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary",
+      "pin"]
+  # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
+  question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
+    "MSG-SEM-94", "MSG-SEM-66"]
+  # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
+  question_plan_nothing_after: ["MSG-SEM-31"]
+  # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year
+  # before today's, "this month" as today's month. previous_year and previous_month count only in a first question.
+  relative_periods:
+    this_year: ["this year"]
+    last_year: ["last year"]
+    this_month: ["this month"]
+    last_month: ["last month"]
+    previous_year: ["the previous year", "the year before"]
+    previous_month: ["the previous month", "the month before"]
+  # Topic: answers. Plain name: "Words that leave something out". A reading cannot express it and says so. Editable list.
+  leave_out_words: ["without", "except", "excluding", "apart from", "other than", "but not"]
+  # Topic: answers. Plain name: "Replies that mean a period holds no data". The newest period with data is then named.
+  # Range: message ids.
+  question_plan_no_data: ["MSG-SEM-15", "MSG-SEM-26", "MSG-SEM-29"]
+  # Topic: answers. Plain name: "Follow-up questions in a chat". The next sentence after a confirmed reading changes it
+  # ("and in 2012?"). A sentence that is a question of its own takes over nothing. All lists are editable.
+  followup:
+    # Plain name: "Minutes a confirmed reading can be continued". Default 30, recommended 30, range 1-240.
+    max_age_minutes: 30
+    # words that point back to the last question
+    markers: ["and", "only", "just", "now", "also", "then", "but", "instead"]
+    # openings that ask for the same figure about something else
+    switch: ["what about", "how about", "the same for", "same for"]
+    # openings of a question of its own
+    openers: ["how", "what", "which", "who", "when", "where", "why", "list", "count", "number of", "show", "give", "tell",
+      "is", "are", "was", "were", "do", "does", "did", "can"]
+    # words with no effect besides the usual filler words
+    harmless: ["same", "one", "ones"]
+    top_words: ["top", "biggest", "largest", "highest", "most", "best"]
+    # asked with a number they would keep the smallest groups, which a plan can not: refused
+    bottom_words: ["bottom", "smallest", "lowest", "least", "worst", "fewest"]
+    earlier_year: ["the year before", "year before", "the previous year", "previous year", "the year earlier"]
+    later_year: ["the year after", "year after", "next year", "the following year", "following year"]
+    earlier_month: ["the month before", "month before", "the previous month", "previous month"]
+    later_month: ["the month after", "month after", "next month", "the following month", "following month"]
+    all_dates: ["all dates", "all time", "all years"]
+  # Topic: answers. Plain name: "Refusals that are replaced by saying why the figure cannot be split". Range: message ids.
+  question_plan_no_split_after: ["MSG-SEM-10"]
+  # Topic: answers. Plain name: "Refusals that are replaced by the reason the best reading cannot be calculated". Range: message ids.
+  question_plan_reason_after: ["MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-09"]
+  # Topic: answers. Plain name: "Reasons of the calculation that are shown as they are". Range: message ids.
+  question_plan_core_reasons: ["MSG-GRD-05", "CAT-REFUSE-OPERATION", "CAT-REFUSE-GROUP", "CAT-REFUSE-NO-DATE"]
+  # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
+  # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
+  question_plan_ai: "plan"
+  # Topic: answers. Plain name: "Thinking while reading a question into a plan". Default automatic (without thinking first;
+  # with thinking after "None of these" or when the checks reject the plan). Range: automatic | always | off.
+  question_plan_thinking: "automatic"
+  # Topic: answers. Plain name: "Longest wait for the model's reading (seconds)". Default 180, recommended 180, range 5-600. The first
+  # question after a start is slow: the model reads the list once.
+  question_plan_ai_seconds: 180
+  # Topic: answers. Plain name: "Longest reading form of the model (tokens)". Default 400, recommended 400, range 100-2000.
+  question_plan_ai_tokens: 400
+  # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 256, recommended 256, range 64-4096.
+  question_plan_think_tokens: 256
+  # Topic: answers. Plain name: "Longest wait for a reading with thinking (seconds)". Default 60, recommended 60, range 5-600.
+  question_plan_think_seconds: 60
+  # Topic: answers. Plain names: first and last year, most filters, splits and unknown words, longest filter value, largest
+  # "top" number of the model's form. Range: year 1900-2100; counts 1-20; value_length 10-200; top_most 1-1000.
+  question_plan_limits: {year_first: 1995, year_last: 2040, most_filters: 3, most_splits: 2, most_unknown: 6, value_length: 60,
+    top_most: 100}
+  # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
+  question_plan_choices: 3
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
@@ -746,7 +858,7 @@ answer:
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
-  route_step_limit: 200
+  route_step_limit: 20000
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
   # Declared column types (lower case, size removed) that count as a date column.
@@ -1180,8 +1292,8 @@ generated_measures:
     range: "words"
     topic: measures
   amount_words:
-    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
-    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
+    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds, freight]
+    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds, freight]
     range: "words"
     topic: measures
   no_measure_words:
@@ -1220,8 +1332,8 @@ generated_measures:
     range: words
     topic: measures
   person_tables:
-    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
-    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
     range: words
     topic: measures
   person_columns:
@@ -1237,6 +1349,21 @@ generated_measures:
   thing_words:
     default: [company, product, city, country, album, category]
     recommended: [company, product, city, country, album, category]
+    range: words
+    topic: measures
+  person_name_words:
+    default: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    range: words
+    topic: measures
+  name_words:
+    default: [name, title]
+    recommended: [name, title]
+    range: words
+    topic: measures
+  unit_words:
+    default: [unit, uom]
+    recommended: [unit, uom]
     range: words
     topic: measures
   score_words:

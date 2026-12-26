@@ -31,11 +31,13 @@ import hashlib
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from autorag import app_main
+from autorag.engine import plan_way
 from autorag.engine import discovery
 from autorag.engine import join_evidence as je
 from autorag.engine import knowledge_build as kb
@@ -126,7 +128,9 @@ class NamedRefusalWithoutDependencies(unittest.TestCase):
         _gate, _entry, self.answers = self.app.parts()
 
     def test_shown_once_then_no_longer_available(self) -> None:
-        out = self.answers.ask("ann", "c", "What is total quorble?")  # the reply names the user's word, no table is known
+        # the list of figures (a reply that names things) is tested; the plan way's own refusal names nothing
+        with mock.patch.object(plan_way.PlanWay, "applies", return_value=False):
+            out = self.answers.ask("ann", "c", "What is total quorble?")  # no table is known
         self.assertIsNotNone(out.message_id)
         self.assertEqual(out.resources, ())
         shown = {"text": out.message or out.message_id, "release_id": out.release_id}

@@ -17,11 +17,13 @@ import re
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from autorag.engine import plan_way
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_factory as af
 from autorag.engine import answer_model as am
@@ -578,7 +580,8 @@ class GeneratedFiguresComeAfterTheCompanysOwn(unittest.TestCase):
     def test_the_list_offers_the_confirmed_figure_first(self) -> None:
         world, auth = _ready(self)
         gm.confirm_one(world.store, world.model(), "payments.amount", gm.SUM, by="admin")
-        out = world.engine(auth).answer("What is the zorbe?", "ann")
+        with mock.patch.object(plan_way.PlanWay, "applies", return_value=False):  # the list of figures itself is tested
+            out = world.engine(auth).answer("What is the zorbe?", "ann")
         listed = out.message.split("questions about:", 1)[1]
         self.assertTrue(listed.strip().startswith("total amount"), out.message)
         self.assertNotIn("largest", listed.split(",")[0])

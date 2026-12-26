@@ -202,9 +202,9 @@ generated_measures:
   amount_words:
     name: "Words of amounts (added up after you confirm)"
     default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls,
-  minutes, hours, seconds]
+  minutes, hours, seconds, freight]
     recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls,
-  minutes, hours, seconds]
+  minutes, hours, seconds, freight]
     range: words
     topic: "Measures"
   no_measure_words:
@@ -253,8 +253,8 @@ generated_measures:
     topic: "Measures"
   person_tables:
     name: "Table names that hold persons"
-    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
-    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
     range: words
     topic: "Measures"
   person_columns:
@@ -273,6 +273,24 @@ generated_measures:
     name: "Words that show a name belongs to a thing, not to a person"
     default: [company, product, city, country, album, category]
     recommended: [company, product, city, country, album, category]
+    range: words
+    topic: "Measures"
+  person_name_words:
+    name: "Words of a column that holds a person's name (one card per table asks to show them)"
+    default: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    range: words
+    topic: "Measures"
+  name_words:
+    name: "Words of a column that names a thing (without one, its number names it)"
+    default: [name, title]
+    recommended: [name, title]
+    range: words
+    topic: "Measures"
+  unit_words:
+    name: "Words of a column that names a unit (then quantities are not added up unasked)"
+    default: [unit, uom]
+    recommended: [unit, uom]
     range: words
     topic: "Measures"
   score_words:

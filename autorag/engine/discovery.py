@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Collection
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -632,6 +632,7 @@ class _Scanner:
         by_name = {c.name: self.policy.name_match(c.name) for c in t.columns}
         declared = self._declared_key_columns(t, raw)
         readable = list(t.columns)
+        text_types = {str(v).casefold() for v in self.svc.engine_setting("answer_model", "dimension_types")}
         for c in readable:
             c.not_comparable = not self._comparable(c.type_name) or self._binary_type(c.type_name)
         aggregate: dict[str, Any] | None = None
@@ -648,6 +649,9 @@ class _Scanner:
                 counted = [(f"blob_{i}", f"typeof({self._q(c.name)}) = 'blob'") for i, c in enumerate(readable)]
             counted += [(f"{family}_{i}", self._type_predicate(c.name, family))
                         for i, c in infer for family in ("integer", "number", "date", "text")]
+            textual = [(i, c) for i, c in enumerate(readable)
+                       if str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
+            counted += [(f"date_{i}", self._type_predicate(c.name, "date")) for i, c in textual]
             for alias, test in counted:
                 parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
@@ -690,11 +694,13 @@ class _Scanner:
             for i, c in enumerate(binary_columns):
                 c.max_length = int(length_row[f"l{i}"]) if length_row.get(f"l{i}") is not None else None
         total = int(aggregate["n"])
+        if total < cap:  # every value was looked at: a text column whose every value is a day is a date column
+            self._read_as_dates(textual, aggregate)
         if total >= cap and (t.row_count is None or t.row_count > cap):
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
         elif t.row_count is None:
             t.row_count = total
-        min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        min_rows = {c.name: self._min_rows(t, total, c.name, declared) for c in readable}
         for i, c in infer:
             self._apply_value_type(c, aggregate, i)
         value_rows = int(self.cat("value_check_rows"))
@@ -705,7 +711,7 @@ class _Scanner:
             if self._binary_type(c.type_name) or int(aggregate.get(f"type_blob_{i}") or 0):
                 c.sensitive, c.sensitive_reason, c.checked = True, "binary_value", True
                 self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
-            elif 0 < filled < min_rows:
+            elif 0 < filled < min_rows[c.name]:
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                 c.key_few_values = (not by_name[c.name]) and c.name in declared
             elif by_name[c.name]:
@@ -716,6 +722,12 @@ class _Scanner:
                 c.distinct_count, c.checked = self._distinct(aggregate, i), True
         if candidates:
             self._value_checks(conn, t, raw, ref, candidates, aggregate, value_rows, values)
+
+    def _read_as_dates(self, textual: Sequence[tuple[int, ColumnInfo]], aggregate: Mapping[str, Any]) -> None:
+        for i, column in textual:
+            filled = int(aggregate.get(f"c{i}") or 0)
+            if filled >= int(self.cat("type_inference_min_values")) and filled == int(aggregate.get(f"type_date_{i}") or 0):
+                column.declared_type_name, column.type_name, column.type_inferred = column.type_name, "date", True
 
     def _needs_type_inference(self, declared: str) -> bool:
         normalized = str(declared or "").split("(", 1)[0].strip().casefold()
@@ -791,7 +803,7 @@ class _Scanner:
             failed = type(exc).__name__
         if failed is not None:
             rows = []  # one column that cannot be read must not hide the others: each is read on its own below
-        min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        declared = self._declared_key_columns(t, raw)
         for pos, (i, c) in enumerate(candidates):
             sample = [r[c.name] for r in rows if r.get(c.name) is not None]
             filled = int(aggregate[f"c{i}"])
@@ -817,7 +829,7 @@ class _Scanner:
                 if any(_not_text(value) for value in sample):
                     self._unusable(t, c)
                     continue
-                if len(sample) < min_rows:
+                if len(sample) < self._min_rows(t, int(aggregate["n"]), c.name, declared):
                     c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                     c.key_few_values = c.name in self._declared_key_columns(t, raw)  # candidates are never name-matched
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
@@ -1215,6 +1227,21 @@ class _Scanner:
             self.samples(conn, t, raw, exempt)
         self.drop_personal_values(tables)
         return exempt
+
+    def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str]) -> int:
+        """How many filled values a column needs to be checked. A whole lookup table (with a primary key) smaller than that:
+        its few values are the groups, and in a table about persons only its id columns (a number that points at a row says
+        nothing about one). The name and value patterns still apply."""
+        needed = int(self.cfg.get("auto_build.min_value_check_rows"))
+        if not (0 < total < needed and t.primary_key):
+            return needed
+        from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
+
+        settings = gm.Settings.read(self.svc)
+        words = gm.words_of(column)
+        is_id = (column in declared and bool(words) and words[-1].casefold() in settings.key_words
+                 and not gm._has(column, settings.address_words))  # noqa: SLF001 - the way to a person's address stays hidden
+        return needed if gm.about_persons(t.name, settings) and not is_id else 1
 
     def drop_personal_values(self, tables: list[TableInfo]) -> None:
         """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest
