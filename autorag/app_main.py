@@ -195,6 +195,7 @@ class Answers:
         self._dropped: list[Callable[[str, str], None]] = []  # B7: told when a record goes (the history drops its turn)
         # n12 F6: the fixed catalogue text of a "shown once" refusal, shown instead of it on every later display
         self._fixed: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()
+        self._asked_under: collections.OrderedDict[tuple[str, str], frozenset[str]] = collections.OrderedDict()
         self._retired_connectors: dict[int, Any] = {}
         self._active_answer_uses: dict[int, int] = {}
 
@@ -223,6 +224,7 @@ class Answers:
                     entrypoint: Any, refusal: str | None) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
+        self._remember_asked(principal_id, question, entrypoint)
         if engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
         else:
@@ -300,14 +302,34 @@ class Answers:
             return self._fixed.get((principal_id, release_id), "")
 
     def shown_question(self, principal_id: str, question: str) -> str:
-        """A question as the history list and the transcript show it: the person's own words, as typed (a label in their place
-        would tell them that they guessed a hidden name). An unreadable hide list still shows the label for every question."""
+        """A question as the history list and the transcript show it: the hidden label when it holds a name (or a word of a name)
+        that was hidden AFTER it was asked; an unreadable hide list hides it too. A name already hidden when the person typed it
+        stays as typed: a label in its place would tell them that they guessed a hidden name."""
         try:
-            if self._entry is not None:
-                self._entry.current_hidden_names()
+            hidden = tuple(self._entry.current_hidden_names()) if self._entry is not None else ()
         except Exception:
             return get_message(ae._HIDDEN_LABEL)  # noqa: SLF001 - the one hidden label id
+        with self._lock:
+            when_asked = self._asked_under.get((principal_id, question), frozenset())
+        hidden = tuple(name for name in hidden if str(name) not in when_asked)
+        if not hidden:
+            return question
+        words = {w.casefold() for name in hidden for w in re.split(r"[\W_]+", str(name)) if w}
+        if any(part.casefold() in words for part in re.split(r"[\W_]+", question) if part) or \
+                kref.redact_answer_text(question, hidden) != question:
+            return get_message(ae._HIDDEN_LABEL)  # noqa: SLF001
         return question
+
+    def _remember_asked(self, principal_id: str, question: str, entrypoint: Any) -> None:
+        """The names hidden when this question was typed (`shown_question`); unreadable = none remembered, so all count."""
+        try:
+            names = frozenset(str(n) for n in entrypoint.current_hidden_names()) if entrypoint is not None else frozenset()
+        except Exception:
+            names = frozenset()
+        with self._lock:
+            self._asked_under[(principal_id, question)] = names
+            while len(self._asked_under) > self.max_records:
+                self._asked_under.popitem(last=False)
 
     def _state(self, entrypoint: Any = None) -> tuple[Any, Any]:
         """(mask setting, hide-list key) in force now; a value that can not be read is `_Unknown` (never equal)."""
