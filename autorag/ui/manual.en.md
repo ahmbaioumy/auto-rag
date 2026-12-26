@@ -83,14 +83,18 @@ If someone forgets a password, select “Give a new temporary password”. To st
 
 Open “Daily update”.
 
-- Set the “Daily update time” and select “Save”. “Reset to default” brings the first time back.
+- Under “Update schedule”, pick “Once a day, at a set time” or “Every few hours, between two times”.
+- For once a day, set the “Daily update time”.
+- For every few hours, set “Hours between updates”, “First update of the day” and “No update starts after”.
+- Tick the “Days with updates”. Then select “Save”. “Reset to default” brings the first settings back.
 - To update at once, select “Update now”.
 
-If the computer is off at that time, one update runs when the app starts again. If an update fails, the last good data stays in use.
+If the computer is off or asleep at a planned time, one update runs afterwards. If an update fails, the last good data stays in use.
 
-<!-- JOINER: app-update2:start -->
-Coming later: an update every few hours, on the weekdays you choose.
-<!-- JOINER: app-update2:end -->
+If the data changed, the page tells you what to do:
+
+- “Choose the tables again”: a chosen table is gone. Select it, choose the tables and build.
+- “Check and confirm the data”: some of your choices no longer fit. Select it and confirm again.
 
 ## Asking
 
@@ -98,16 +102,13 @@ Open “Chat”. Type one clear question in English. Select “Ask”, or press 
 
 Name the figure and the period. Example: the total sales in March 2026. Use the names your team uses.
 
-- If the app is not sure, it shows “I need one more detail”. It may ask “Do you mean” and show your question in its words. Select “Yes”, “No, something else” or “None of these”.
+- If the app is not sure, it shows “I need one more detail”. It may say “I read your question as” and how it read it. Press that button only if it is right. Otherwise select “None of these”. No number is shown before you press.
+- It may ask “Do you mean” and show your question in its words. Select “Yes”, “No, something else” or “None of these”.
 - If the app corrected a typing mistake, it says so. Select “Change” if it read you wrongly.
 - “I did not answer” means the app could not safely give a number. It is not a zero. Read the reason below it.
 - Under an answer, open “Sources” and “How I got this”. Check the source and the period.
 
 Select “New conversation” to start again. Select “Sign out” when you finish.
-
-<!-- JOINER: askplan:start -->
-Coming later: before every answer, the app shows how it read your question. You confirm it with a click.
-<!-- JOINER: askplan:end -->
 
 ## Glossary
 
@@ -143,6 +144,7 @@ Find the message. Do what is written after it.
 - “Some details are missing or not allowed. Check the form and try again.” Correct the form and send it again.
 - “This change was not made. The user may not exist, the password may be too short, or it would block the last administrator.” Check the name and password. Keep one administrator active.
 - “An update is already running. Wait for it to finish.” Wait for it.
+- “Check the times (HH:MM), the hours (1 to 24) and choose at least one day, then try again.” Correct the schedule and select “Save”.
 - “The model did not pass the connection check.” Pick another model file and test again.
 - “Questions are currently supported in English only. Please rephrase your question in English.” Ask in English.
 - “You do not have permission to access the data required for this question.” Ask your administrator for the right.
