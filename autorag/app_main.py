@@ -41,6 +41,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import metric_guards as mg
 from autorag.engine import pack_validator
+from autorag.engine import plan_way
 from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
@@ -304,8 +305,9 @@ class Answers:
             if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
                 more.update(ai=ai, without_ai=without_ai, thinking=thinking)
             out = engine.answer(question, principal_id, **more)
-            # documents only when nothing was calculated and no question was asked back; a data question stays with numbers
-            if out.kind == ar.TEXT and out.handoff is None and not out.choices and self._pdf_index_ready():
+            # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
+            # "nothing in the data is called that" is the reply a question about the documents gets
+            if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
                 out = self._pdf_answer(principal_id, question, fallback=True) or out
         handoff = getattr(out, "handoff", None)
         columns: str | None = None

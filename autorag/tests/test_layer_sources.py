@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -24,11 +25,14 @@ from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import pdf_library as pl
 from autorag.engine.app_sources import propose_workbook
+from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import EgressGuard
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
 from autorag.tests.fixtures.g6 import builders
 from autorag.ui import understood_pages as up
 from autorag.ui import understood_view
+from autorag.ui.sources_pages import SourcesController
 
 setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
 tearDownModule = tr.tearDownModule  # noqa: N816
@@ -113,6 +117,60 @@ class ExcelSheetsTest(_Case):
         page = self.page()
         self.assertIn("From the file orchard.xlsx, sheet Harvests, read on ", page)
         self.assertIn(_TITLE, page)
+
+
+class ReplacedDatabaseTest(unittest.TestCase):
+    def test_a_workbook_in_place_of_a_database_is_understood(self) -> None:
+        """Through the sources controller, as the admin clicks: the database's table ticks do not stay with the workbook."""
+        world = trm._World(self)  # noqa: SLF001
+        (world.root / "settings.yaml").write_text("{}\n", encoding="utf-8")
+        world.svc = ConfigService(user_config_path=world.root / "settings.yaml")
+        egress = EgressGuard.from_config(world.svc.load(), config_service=world.svc, audit_db_path=world.root / "e.sqlite",
+                                         last_block_path=world.root / "block.json")
+        sources = SourcesController(world.svc, store=world.store, audit=world.audit, egress=egress,
+                                    data_root=world.root / "appdata")
+
+        def tick_all_and_build() -> list[str]:
+            ident = sources.active_id()
+            names = [str(row["name"]) for row in sources.list_tables(ident)]
+            sources.save_visible_choice(ident, names, names)  # the "tables" form of the sources page
+            sources.start_build("admin")
+            deadline = time.monotonic() + 300
+            while sources.state().get("state") == "running" and time.monotonic() < deadline:
+                time.sleep(0.2)
+            found = up.collect(app_main.AdminKnowledge(world.store, ident, world.svc), "admin")
+            return sorted(e.table.split(".")[-1] for e in found["tables"])
+
+        sources.test_and_save({"id": "", "name": "shop", "dialect": "sqlite", "database": str(world.db)})
+        self.assertEqual(tick_all_and_build(), ["customers", "orders", "payments", "stock"])
+        proposal = sources.preview_excel_path("admin", str(_workbook(world.root / "orchard.xlsx")))
+        data = {"pending_id": proposal["pending_id"]}
+        for number, table in enumerate(proposal["tables"]):
+            data.update({f"include_{number}": "1", f"table_name_{number}": table["name"]})
+        sources.confirm_excel("admin", data)
+        self.assertEqual(tick_all_and_build(), ["Harvests", "Plots"])
+
+
+class ChatDocumentRightsTest(_Case):
+    """The chat: a document question reaches the PDF text with the right, and nothing of a file without it."""
+
+    def test_with_the_right_the_passage_without_it_nothing(self) -> None:
+        root = self.world.root / "papers"
+        pdf = builders.make_text_pdf(root / "ladders.pdf", pages=["Every wooden ladder is inspected each spring."])
+        index = root / "index" / "documents.sqlite3"
+        pl.build_pdf_index([pdf], index_path=index, config=self.svc.load(), svc=self.svc, folder="pub")
+        resource = pl.pdf_resource(str(root))
+        self.auth.grant_resource("analyst", [resource])
+        answers = app_main.Answers(self.world.engine(self.auth), None, tr._gate(self.auth), config_service=self.svc,  # noqa: SLF001
+                                   documents_index_path=index,
+                                   pdf_selection=lambda: pl.PdfSelection(resource, "PDF files", frozenset({pdf.resolve()})))
+        question = "When is every wooden ladder inspected?"
+        with_right = answers.ask("ann", "one", question)
+        self.assertIn("inspected each spring", with_right.text or "", with_right.message_id)
+        without = answers.ask("bob", "two", question)
+        shown = f"{without.text} {without.message} {getattr(without, 'note_texts', ())} {getattr(without, 'choices', ())}"
+        self.assertNotIn("spring", shown)
+        self.assertNotIn("ladders.pdf", shown)
 
 
 class PdfDocumentsTest(_Case):
