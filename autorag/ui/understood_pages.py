@@ -1,0 +1,335 @@
+"""run-layer L4: the routes of the page "This is what I understood". It READS the stored layer through the L1 reader
+(`AdminKnowledge._build`, `knowledge_layer.current`) and derives no role, link or name of its own; the admin's words are saved
+through the ways that exist (the column choice, the link choice, `knowledge_build.save_confirmations`)."""
+
+from __future__ import annotations
+
+import functools
+import math
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
+
+from autorag.engine import answer_model as am
+from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_layer as kl
+from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_refresh as kref
+from autorag.engine import layer_changes as lc
+from autorag.engine import source_review as src_review
+from autorag.engine import wording
+from autorag.engine import pdf_library
+from autorag.engine.knowledge_store import StoreRefusedError
+from autorag.ui import understood_view
+from autorag.ui.admin_pages import AdminContext, done, guard, refused
+from autorag.ui.server import _text
+
+PATH = "/admin/understood"
+_CHANGED, _REFUSED = "UI-LINKS-CHANGED", "UI-COLUMNS-REFUSED"
+_NAME_REFUSED = "UI-UNDERSTOOD-NAME-REFUSED"
+_CAUSES = ("sums", "links", "dates", "tables", "kind")  # money first
+
+
+def _limit(service: Any, tables: int) -> int:
+    per, block = (int(service.engine_setting("understood", key)) for key in ("doubts_per_block", "tables_per_block"))
+    return per * max(1, math.ceil(tables / block))
+
+
+def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, Any] | None:
+    """Everything the page shows; None = nothing built."""
+    store = knowledge.store
+    generation = store.active_generation()
+    if generation is None:
+        return None
+    try:
+        build = knowledge._build()  # noqa: SLF001 - the one reader of the stored layer
+    except ValueError:
+        return None
+    if build is None:
+        return None
+    snapshot = kb.read_structure(store, generation, knowledge.source_id)
+    hidden = kb.read_hidden_names(store, generation)
+    visible = kb.allowed_tables(snapshot, hidden)
+    proposals = {p.subject: p for p in gm.list_proposals(build)}
+    with store.reader_for(generation) as reader:
+        items = reader.read_items()
+    decisions = {(c.kind, c.subject): c for c in kb.confirmations_from_items(items)}
+    paths = {f"{am.physical_name(snapshot.dialect, t.schema_name, t.name)}.{c.name}":
+             f"{t.schema_name}.{t.name}{kref.COLUMN_PATH_SEPARATOR}{c.name}" for t in snapshot.tables for c in t.columns}
+    entries: dict[str, Any] = {}
+    protected: dict[str, str] = {}  # column id -> its name, or "" when this admin may not see it (the columns page's rule)
+    for e in (*build.entries, *build.layer):
+        if e.table not in visible or e.kind == gm.VALUE or (e.column and src_review.redacted(e.column, hidden)):
+            continue
+        if e.kind == gm.COLUMN:
+            p = proposals.get(e.id)
+            if p is None or p.kind == gm.P_FEW_VALUES:
+                seen = knowledge._may_see(principal, paths.get(e.id, ""))  # noqa: SLF001
+                if p is None or not seen:
+                    protected[e.id] = e.column if seen else ""
+        entries[e.id] = e
+    tables = [e for e in entries.values() if e.kind == gm.TABLE]
+    message = knowledge._svc.get_message  # noqa: SLF001
+    when = lambda raw: pdf_library.date_time_text(raw, message) if raw else ""  # noqa: E731
+    data: dict[str, Any] = {
+        "documents": [e for e in build.layer if e.kind == gm.DOCUMENT], "when": when,
+        "generation": generation, "entries": entries, "protected": protected, "proposals": proposals,
+        "decisions": decisions, "tables": tables,
+        "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
+        "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
+        "figures": sum(e.kind == gm.FIGURE and e.state != kl.REJECTED for e in entries.values()),
+        "limit": _limit(knowledge._svc, len(tables)),  # noqa: SLF001
+        "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
+    data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
+    data["doubts"] = _doubts(data)
+    seen = lambda subject: knowledge._may_see(principal, paths.get(subject, ""))  # noqa: E731, SLF001
+    data["taken"] = _taken(data, hidden, seen)
+    data["new"] = _new(data, lc.new_since(items, hidden), visible)
+    asked = {d["subject"] for d in data["doubts"]}
+    counted = [e for e in entries.values() if e.id not in protected and e.role != gm.R_PERSONAL and not e.unlikely]
+    data["sure"] = sum(e.kind != gm.FIGURE and e.state in (kl.SURE, kl.CONFIRMED) and e.id not in asked for e in counted)
+    data["waiting"] = sum(e.kind != gm.FIGURE and e.state == kl.DOUBTFUL and e.id not in asked for e in counted)
+    data["learned"] = any(kl.AI in (e.meaning_from, e.row_from) or any(n[1] in (kl.AI, kl.LEARNED) for n in e.names)
+                          for e in entries.values())
+    return data
+
+
+_DECIDED = (gm.Q_MEASURE, am.Q_LINK, kl.Q_ROW, kl.Q_MEANING, am.Q_NAME, am.Q_TIME)
+
+
+def _taken(data: dict[str, Any], hidden: Any, seen: Any) -> list[dict[str, Any]]:
+    """Every decision of the admin that can be taken back. A name is shown only under the rules of the page: not on the hide
+    list, and a column that is not listed only to an admin who may see it."""
+    links = {s.subject: data["entries"].get(ident) for ident, s in data["states"].items()}
+    out = []
+    for (kind, subject), c in sorted(data["decisions"].items()):
+        if kind not in _DECIDED or c.choice == gm.WITHDRAWN:  # "taken back" is not read at all
+            continue
+        ident = subject.split("|", 1)[0] if kind == am.Q_NAME else subject
+        entry = links.get(subject) if kind == am.Q_LINK else data["entries"].get(ident)
+        if kind == am.Q_TIME:
+            entry = next((t for t in data["tables"] if t.table == subject), None)
+        table, _, column = (entry.table, "", entry.column) if entry is not None else ident.rpartition(".")
+        listed = ident in data["proposals"] and ident not in data["protected"]  # a kept-hidden column is in no entry
+        if (entry is None or ident in data["protected"]) and not (kind == gm.Q_MEASURE and (listed or seen(ident))):
+            continue
+        if src_review.redacted(column or table, hidden) or (c.name and km.redact_hidden(c.name, hidden) != c.name):
+            continue
+        out.append({"kind": kind, "subject": subject, "choice": c.choice, "text": c.column if kind == am.Q_TIME else c.name,
+                    "table": table, "column": column, "to": entry.to if kind == am.Q_LINK else ""})
+    return out
+
+
+def _new(data: dict[str, Any], found: list[dict[str, Any]], visible: Any) -> list[dict[str, Any]]:
+    """The entries of `layer_changes.new_since` the page lists anyway; a column that is gone is told by its table alone."""
+    out = []
+    for one in found:
+        entry = data["entries"].get(one["id"])
+        if one["why"] == lc.GONE:
+            table = one["id"].rpartition(".")[0]
+            if table in visible:
+                out.append({**one, "id": "", "table": table, "column": ""})
+        elif entry is not None and one["id"] not in data["protected"] and entry.role != gm.R_PERSONAL:
+            out.append({**one, "table": entry.table, "column": entry.column})
+    return out
+
+
+def take_back(knowledge: Any, admin: str, kind: str, subject: str, generation: str) -> str:
+    """Back to the automatic state: the decision is stored as taken back (nothing is deleted); a column the admin had opened
+    is closed FIRST, so it is never more open in between."""
+    data = collect(knowledge, admin)
+    if data is None or generation != str(data["generation"]):
+        return _CHANGED
+    if not any((d["kind"], d["subject"]) == (kind, subject) for d in data["taken"]):
+        return _CHANGED
+    try:
+        if kind == gm.Q_MEASURE:
+            knowledge.close_column(subject)
+    except StoreRefusedError as exc:
+        return exc.message_id
+    record = am.Confirmation(kind, subject, gm.TAKEN, by=admin)
+    return _save(knowledge, [record])
+
+
+def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The open questions, from the stored states only, grouped by cause. `yes` / `no`: the change that answer makes."""
+    out: list[dict[str, Any]] = []
+
+    def add(cause: str, e: Any, yes: Any, no: Any, **more: Any) -> None:
+        out.append({"key": f"{cause}|{e.id}", "cause": cause, "subject": e.id, "yes": yes, "no": no, **more})
+
+    for e in data["entries"].values():
+        if e.kind in (gm.COLUMN, gm.PRODUCT):
+            p = data["proposals"].get(e.id)
+            if p is None or e.id in data["protected"] or e.role == gm.R_PERSONAL or e.state in (kl.CONFIRMED, kl.REJECTED):
+                continue
+            adding = next((c for op, c in ((gm.OP_SUM, gm.SUM), (gm.OP_LAST, gm.LAST))
+                           if op in (*e.click, *e.needs_yes) and c in p.allowed), "")
+            if adding:
+                add("sums", e, {"choice": adding}, {"choice": gm.USE if gm.USE in p.allowed else gm.HIDDEN}, adding=adding,
+                    click=(gm.OP_SUM if adding == gm.SUM else gm.OP_LAST) in e.click)
+            elif e.kind == gm.COLUMN and e.state == kl.DOUBTFUL and e.role == gm.R_DATE:
+                add("dates", e, None, None)
+            elif e.kind == gm.COLUMN and e.state == kl.DOUBTFUL:
+                use = next((c for c in (p.proposal, gm.USE, gm.AVG) if c in p.allowed and c != gm.HIDDEN), "")
+                if use:
+                    add("kind", e, {"choice": use}, {"choice": gm.HIDDEN}, click=bool(e.ready or e.click))
+        elif e.kind == gm.LINK and e.state == kl.DOUBTFUL and not e.unlikely and e.id in data["states"]:
+            state = data["states"][e.id]
+            add("links", e, {"choice": am.ACCEPT} if understood_view.may_accept(state) else None, {"choice": am.REJECT},
+                click=state.state == am.L_UNCONFIRMED)
+        elif e.kind == gm.TABLE and e.state == kl.DOUBTFUL:
+            add("tables", e, {"row": e.row} if e.row else None, None)
+    return sorted(out, key=lambda d: _CAUSES.index(d["cause"]))
+
+
+def _link(knowledge: Any, state: Any, choice: str) -> str:
+    if choice == am.ACCEPT and not state.can_accept:  # already in use: the Yes of "Accept all recommended"
+        if state.state != am.L_UNCONFIRMED:
+            return _CHANGED
+        return _save(knowledge, [am.Confirmation(am.Q_LINK, state.subject, choice)])
+    return knowledge.choose_link(km.sha256_hex(state.subject), choice, str(knowledge.store.active_generation()))
+
+
+def _column(knowledge: Any, data: dict[str, Any], subject: str, choice: str, admin: str) -> str:
+    """The columns page's own save; what the admin said before (name, words, date) stays."""
+    old = data["decisions"].get((gm.Q_MEASURE, subject))
+    return knowledge.choose(subject, choice, by=admin, name=old.name if old else "", words=old.words if old else (),
+                            time_column=old.time_column if old else "")
+
+
+def _save(knowledge: Any, records: list[Any]) -> str:
+    try:
+        if records:
+            kb.save_confirmations(knowledge.store, records)
+    except StoreRefusedError as exc:
+        return exc.message_id
+    return "saved"
+
+
+def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str) -> str:
+    """Yes or No on one question of the page: "saved" or why nothing was stored."""
+    data = collect(knowledge, admin)
+    if data is None or generation != str(data["generation"]):
+        return _CHANGED
+    doubt = next((d for d in data["doubts"] if d["key"] == key), None)
+    what = doubt.get(choice) if doubt is not None and choice in ("yes", "no") else None
+    if what is None:
+        return _CHANGED
+    subject = doubt["subject"]
+    if doubt["cause"] == "links":
+        return _link(knowledge, data["states"][subject], what["choice"])
+    if doubt["cause"] == "tables":
+        return _save(knowledge, [am.Confirmation(kl.Q_ROW, subject, "set", name=what["row"], by=admin)])
+    return _column(knowledge, data, subject, what["choice"], admin)
+
+
+def change(knowledge: Any, admin: str, subject: str, fields: dict[str, str], learner: Any = None) -> str:
+    """One change form of the page: only what differs from what was shown is stored."""
+    data = collect(knowledge, admin)
+    entry = data["entries"].get(subject) if data is not None else None
+    if entry is None or fields.get("generation") != str(data["generation"]) or subject in data["protected"]:
+        return _CHANGED
+    if entry.kind == gm.LINK:
+        state, choice = data["states"].get(subject), fields.get("choice", "")
+        if state is None or choice not in (am.ACCEPT, am.REJECT):
+            return _CHANGED
+        return _link(knowledge, state, choice)
+    records: list[Any] = []
+    for kind, field, origin, shown in ((kl.Q_MEANING, "meaning", entry.meaning_from, entry.meaning),
+                                       (kl.Q_ROW, "row", entry.row_from, entry.row)):
+        if field in fields and fields[field].strip() != understood_view.said(origin, shown):
+            records.append(am.Confirmation(kind, subject, "set", name=fields[field].strip(), by=admin))
+    if "names" in fields:
+        old = {w.casefold(): w for w in understood_view.words(entry)}
+        new = {w.strip().casefold(): w.strip() for w in fields["names"].split(",") if w.strip()}
+        gone = [w for k, w in old.items() if k not in new]
+        added = [w for k, w in new.items() if k not in old]
+        if learner is None:
+            records += [kl.name_decision(subject, w, kl.NAME_REJECT, by=admin) for w in gone]
+            records += [kl.name_decision(subject, w, kl.NAME_USE, by=admin) for w in added]
+        else:  # the layer's own checks: a condition, a value or another entry's name is no name
+            for word in gone:
+                learner.reject_name(subject, word, by=admin)
+            if not all([learner.add_name(subject, word, by=admin) for word in added]):
+                return _NAME_REFUSED
+    choice, date = fields.get("choice", ""), fields.get("date", "")
+    if date and entry.kind == gm.TABLE:
+        dates = {e.column for e in data["entries"].values()
+                 if e.kind == gm.COLUMN and e.table == entry.table and e.role == gm.R_DATE}
+        if date not in dates:
+            return _REFUSED
+        records.append(am.Confirmation(am.Q_TIME, entry.table, "set", table=entry.table, column=date, by=admin))
+    if choice:  # the rules of the columns page decide what is allowed; refused = nothing at all is stored
+        proposal = data["proposals"].get(subject)
+        if proposal is None or choice not in (*proposal.allowed, gm.HIDDEN):
+            return _REFUSED
+        outcome = _column(knowledge, data, subject, choice, admin)
+        if outcome != "saved":
+            return outcome
+    return _save(knowledge, records)
+
+
+def register(app: FastAPI, ctx: AdminContext) -> None:
+    def learner() -> Any:
+        return getattr(app.state, "layer_learner", None)  # only with a local model
+
+    def body(request: Request, principal: str) -> str:
+        data = collect(ctx.knowledge, principal, learner()) if ctx.knowledge is not None else None
+        query = request.query_params
+        return understood_view.page(data, lambda key, **values: _text(ctx.config, key, **values),
+                                    request.cookies.get("csrf", ""), open_id=query.get("open", ""),
+                                    saved=query.get("saved") == "1", learn=query.get("learn") == "1",
+                                    took=query.get("taken") == "1")
+
+    @app.get(PATH)
+    async def understood(request: Request) -> Response:
+        checked = await guard(ctx, request, post=False)
+        if isinstance(checked, Response):
+            return checked
+        principal, token, _ = checked
+        result = ctx.page(await run_in_threadpool(body, request, principal), 200)
+        ctx.keep_session(result, token)
+        return result
+
+    async def post(request: Request, action: str, run: Any, back: str) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        if ctx.knowledge is None:
+            return refused(ctx, request, token, "UI-ADMIN-NO-DATA", 409)
+        outcome = await run_in_threadpool(run, admin, data)
+        if outcome != "saved":
+            return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED" if outcome.startswith("MSG-") else outcome, 409)
+        ctx.auth.audit_admin_action(admin, action, data.get("subject") or data.get("key") or str(ctx.knowledge.source_id))
+        return done(ctx, token, back)
+
+    @app.post(PATH + "/answer")
+    async def understood_answer(request: Request) -> Response:
+        return await post(request, "understood_answer", lambda admin, data: answer(
+            ctx.knowledge, admin, data.get("key", ""), data.get("choice", ""), data.get("generation", "")), PATH + "?saved=1")
+
+    @app.post(PATH + "/change")
+    async def understood_change(request: Request) -> Response:
+        return await post(request, "understood_change", lambda admin, data: change(
+            ctx.knowledge, admin, data.get("subject", ""), data, learner()), PATH + "?saved=1")
+
+    @app.post(PATH + "/take-back")
+    async def understood_take_back(request: Request) -> Response:
+        return await post(request, "understood_take_back", lambda admin, data: take_back(
+            ctx.knowledge, admin, data.get("kind", ""), data.get("subject", ""), data.get("generation", "")), PATH + "?saved=1&taken=1")
+
+    @app.post(PATH + "/learn")
+    async def understood_learn(request: Request) -> Response:
+        found = learner()
+
+        def start(_admin: str, _data: Any) -> str:
+            if found is not None:
+                found.learn_now()
+            return "saved"
+
+        return await post(request, "understood_learn", start, PATH + ("?saved=1" if found is not None else "?learn=1"))

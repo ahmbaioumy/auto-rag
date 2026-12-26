@@ -1,0 +1,245 @@
+"""Core fault "SECOND BUILD FAILS" (26 Dec): on some databases the second Build, and so every daily update, stopped at publish
+with MSG-PRV-01 although nothing changed. The first Build's items had never been judged against the hide list it stored.
+
+The rule tested here: hidden is a pair (table, column), never the bare name across tables; what is hidden is left out of the
+items and never stops a whole Build; the first Build is judged like the second. All data is invented.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import sqlite3
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from autorag.engine import item_gate, sensitive
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_layer as kl
+from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_refresh as kref
+from autorag.engine.app_update import create_update_service
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.tests import test_app3_rights as tr
+from autorag.tests import test_run_measures as rm
+
+setUpModule = tr.setUpModule  # noqa: N816 - the socket guard
+tearDownModule = tr.tearDownModule  # noqa: N816
+
+
+def _fill(path: Path, *statements: tuple[str, list[tuple[Any, ...]]]) -> Path:
+    with sqlite3.connect(path) as conn:
+        for sql, rows in statements:
+            conn.executemany(sql, rows) if rows else conn.execute(sql)
+    return path
+
+
+def _hidden_link(path: Path) -> Path:
+    """A link column that looks personal (a mail address) joins two tables."""
+    mails = [f"kim{i}@example.org" for i in range(1, 41)]
+    return _fill(path,
+                 ("CREATE TABLE crew (crew_mail TEXT PRIMARY KEY, shift TEXT)", []),
+                 ("INSERT INTO crew VALUES (?, ?)", [(m, ("early", "late")[i % 2]) for i, m in enumerate(mails)]),
+                 ("CREATE TABLE jobs (id INTEGER PRIMARY KEY, crew_mail TEXT REFERENCES crew(crew_mail), minutes INTEGER)", []),
+                 ("INSERT INTO jobs VALUES (?, ?, ?)", [(i, mails[i % 40], 5 + i % 50) for i in range(1, 201)]))
+
+
+def _same_name(path: Path) -> Path:
+    """`badge` holds mail addresses in one table and a harmless code in two others, where it is the link."""
+    return _fill(path,
+                 ("CREATE TABLE visitors (id INTEGER PRIMARY KEY, badge TEXT)", []),
+                 ("INSERT INTO visitors VALUES (?, ?)", [(i, f"lee{i}@example.org") for i in range(1, 41)]),
+                 ("CREATE TABLE doors (badge TEXT PRIMARY KEY, floor INTEGER)", []),
+                 ("INSERT INTO doors VALUES (?, ?)", [(f"B{i}", i % 4) for i in range(1, 41)]),
+                 ("CREATE TABLE passes (id INTEGER PRIMARY KEY, badge TEXT REFERENCES doors(badge), uses INTEGER)", []),
+                 ("INSERT INTO passes VALUES (?, ?, ?)", [(i, f"B{1 + i % 40}", i % 9) for i in range(1, 201)]))
+
+
+def _later(path: Path) -> Path:
+    """`handle` is a harmless code at the first Build."""
+    return _fill(path,
+                 ("CREATE TABLE riders (handle TEXT PRIMARY KEY, town TEXT)", []),
+                 ("INSERT INTO riders VALUES (?, ?)", [(f"R{i}", ("north", "south")[i % 2]) for i in range(1, 41)]),
+                 ("CREATE TABLE trips (id INTEGER PRIMARY KEY, handle TEXT REFERENCES riders(handle), km INTEGER)", []),
+                 ("INSERT INTO trips VALUES (?, ?, ?)", [(i, f"R{1 + i % 40}", i % 30) for i in range(1, 201)]))
+
+
+def _become_personal(path: Path) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("UPDATE riders SET handle = 'ash' || substr(handle, 2) || '@example.org'")
+        conn.execute("UPDATE trips SET handle = 'ash' || substr(handle, 2) || '@example.org'")
+
+
+class _Case(unittest.TestCase):
+    def world(self, database: Any) -> Any:
+        with patch.object(rm, "_db", database):
+            world = rm._World(self)  # noqa: SLF001
+        world.hidden = ()
+        return world
+
+    def stored(self, world: Any) -> tuple[Any, ...]:
+        generation = world.store.active_generation()
+        with world.store.reader_for(generation) as reader:
+            items = sorted((i.item_id, json.dumps(i.content, sort_keys=True), i.usable) for i in reader.read_items())
+        layer = json.loads((world.store.gen_dir(generation) / "layer.json").read_text(encoding="utf-8"))
+        for source in layer["sources"].values():
+            source.pop("key", None)  # reading time and generation number
+        return tuple(items), layer, tuple(kb.read_hidden_names(world.store, generation))
+
+    def build(self, world: Any) -> None:
+        try:
+            world.build()
+        except kb.BuildFailed as exc:
+            self.fail(f"the Build stopped: {exc}")
+
+
+class SecondBuildIsReady(_Case):
+    def twice(self, database: Any) -> tuple[Any, Any]:
+        world = self.world(database)
+        self.build(world)
+        first = self.stored(world)
+        self.build(world)
+        second = self.stored(world)
+        self.assertEqual(second, first)
+        return world, second
+
+    def test_a_link_column_that_the_first_build_hid(self) -> None:
+        _world, (items, _layer, hidden) = self.twice(_hidden_link)
+        self.assertIn("crew_mail", hidden)
+        self.assertNotIn("example.org", json.dumps(items))
+
+    def test_the_same_column_name_harmless_in_another_table(self) -> None:
+        world, (items, _layer, hidden) = self.twice(_same_name)
+        self.assertIn("badge", hidden)
+        self.assertNotIn("example.org", json.dumps(items))
+        links = world.model().model.links  # the link still works inside (`private`: it is not named), in both Builds
+        self.assertTrue(any(k.child_table.endswith("passes") and k.accepted for k in links), links)
+
+    def test_a_column_that_becomes_personal_at_the_second_build(self) -> None:
+        world = self.world(_later)
+        self.build(world)
+        _become_personal(world.db)
+        self.build(world)
+        second = self.stored(world)
+        self.assertIn("handle", second[2])
+        self.assertNotIn("example.org", json.dumps(second[:2]))
+        self.build(world)
+        self.assertEqual(self.stored(world), second)
+
+
+class UpdateAndReopenAreReady(_Case):
+    def test_the_daily_update_and_an_app_opened_again_keep_the_same(self) -> None:
+        world = self.world(_same_name)
+        self.build(world)
+        first = self.stored(world)
+        for _ in range(2):
+            service = create_update_service(store=world.store, source=world.source, pack={}, config_service=world.svc,
+                                            audit=world.audit)
+            self.addCleanup(service.stop)
+            self.assertTrue(service.supervisor.run_now("by_hand"), service.scheduler.list_runs()[:1])
+            self.assertEqual(self.stored(world), first)
+            world.store = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(world.svc),
+                                                             store_folder=str(world.root / "store")))
+            kl.attach(world.store, rm.SRC, world.svc, {})
+            world.store.recover()  # what the app does when it starts
+        self.build(world)
+        self.assertEqual(self.stored(world), first)
+
+
+class TheGateStaysClosed(_Case):
+    """Only exact, validated metadata paths can avoid row-shape detection; all other places keep the full gate."""
+
+    def _link(self, world: Any) -> Any:
+        result = world.build()
+        with world.store.reader_for(result.generation) as reader:
+            return next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("to") == "main.doors")
+
+    def test_only_checked_endpoint_and_label_paths_are_trusted(self) -> None:
+        world = self.world(_same_name)
+        link = self._link(world)
+        paths = kref._relation_column_lists([link], world.build().snapshot, {"badge"})[link.item_id]  # noqa: SLF001
+        self.assertEqual(set(paths), {"from_cols", "to_cols", "sources", "edge.from_cols", "edge.to_cols",
+                                      "edge.sources", "edge.corroboration_flags"})
+        leak = link.model_copy(update={"content": {**link.content, "from": "main.visitors", "from_cols": ["badge"]}})
+        with self.assertRaises(item_gate.GateRefused):
+            kref._relation_column_lists([leak], world.build().snapshot, {"badge"})  # noqa: SLF001
+
+    def test_injected_names_in_untrusted_shapes_are_refused(self) -> None:
+        world = self.world(_same_name)
+        link = self._link(world)
+        snapshot = world.build().snapshot
+        paths = kref._relation_column_lists([link], snapshot, {"badge"})[link.item_id]  # noqa: SLF001
+        cases = (
+            {**link.content, "unknown": ["badge"], "payload": ["private-value"]},
+            {**link.content, "rows": [["badge", "private-value"]]},
+        )
+        for content in cases:
+            with self.subTest(content=content), self.assertRaises(item_gate.GateRefused):
+                item_gate.gate_in([link.model_copy(update={"content": content})], source_id=rm.SRC,
+                                  hidden_names={"badge"}, record=None, column_lists={link.item_id: paths})
+        scoped = link.model_copy(update={"scope": {"fields": ["badge", "private-value"]}})
+        cleaned = item_gate.gate_in([scoped], source_id=rm.SRC, hidden_names={"badge"}, record=None,
+                                    column_lists={link.item_id: paths})[0]
+        self.assertNotIn("badge", json.dumps(cleaned.scope))
+        unknown_label = link.model_copy(update={"content": {**link.content, "sources": ["badge"]}})
+        unknown_paths = kref._relation_column_lists([unknown_label], snapshot, {"badge"})[link.item_id]  # noqa: SLF001
+        cleaned = item_gate.gate_in([unknown_label], source_id=rm.SRC, hidden_names={"badge"}, record=None,
+                                    column_lists={link.item_id: unknown_paths})[0]
+        self.assertNotIn("badge", json.dumps(cleaned.content["sources"]))
+
+    def test_injected_hidden_values_are_cleaned_at_all_depths(self) -> None:
+        world = self.world(_same_name)
+        link = self._link(world)
+        value = "lee7@example.org"
+        record = sensitive.hidden_value_record([value], "salt", min_length=3)
+        cases = (
+            {**link.content, "parallel": [value]},
+            {**link.content, "rows": [[value]]},
+            {**link.content, "unknown": value},
+            {**link.content, "sources": [value]},
+        )
+        for content in cases:
+            item = link.model_copy(update={"content": content})
+            try:
+                clean = item_gate.gate_in([item], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+            except item_gate.GateRefused:
+                continue
+            self.assertNotIn(value, json.dumps(clean.content))
+        scoped = link.model_copy(update={"scope": {"note": value}})
+        clean = item_gate.gate_in([scoped], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+        self.assertNotIn(value, json.dumps(clean.scope))
+
+    def test_structure_items_keep_the_full_name_and_value_gate(self) -> None:
+        world = self.world(_same_name)
+        result = world.build()
+        with world.store.reader_for(result.generation) as reader:
+            structure_item = next(i for i in reader.read_items()
+                                  if i.source is not None and i.source.kind in km.STRUCTURE_SOURCE_KINDS)
+        payload = {**structure_item.content, "unknown": ["badge"], "parallel": ["private-value"]}
+        with self.assertRaises(item_gate.GateRefused):
+            item_gate.gate_in([structure_item.model_copy(update={"content": payload})], source_id=rm.SRC,
+                              hidden_names={"badge"}, record=None)
+        value = "lee8@example.org"
+        record = sensitive.hidden_value_record([value], "salt", min_length=3)
+        cases = (
+            {**structure_item.content, "parallel": [value]},
+            {**structure_item.content, "rows": [[value]]},
+            {**structure_item.content, "unknown": value},
+            {**structure_item.content, "sources": [value]},
+        )
+        for content in cases:
+            injected = structure_item.model_copy(update={"content": content})
+            try:
+                clean = item_gate.gate_in([injected], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+            except item_gate.GateRefused:
+                continue
+            self.assertNotIn(value, json.dumps(clean.content))
+        injected = structure_item.model_copy(update={"scope": {"note": value}})
+        clean = item_gate.gate_in([injected], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+        self.assertNotIn(value, json.dumps(clean.scope))
+
+
+if __name__ == "__main__":
+    unittest.main()
