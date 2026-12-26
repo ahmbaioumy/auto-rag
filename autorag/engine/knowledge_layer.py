@@ -23,6 +23,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import amount_evidence as amounts
 from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
@@ -138,9 +139,10 @@ def compute(store: Any, generation: int, source_id: str, *, config_service: Conf
     else:
         classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
     stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
-    return am.build_answer_model(items, snapshot, classes, _effective_pack(pack, snapshot, config_service),
-                                 (*confirmations, *stored), config_service=config_service, hidden_names=tuple(hidden),
-                                 proof=kb.read_proof(store, generation), confirm_groups=confirm_groups)
+    build = am.build_answer_model(items, snapshot, classes, _effective_pack(pack, snapshot, config_service),
+                                  (*confirmations, *stored), config_service=config_service, hidden_names=tuple(hidden),
+                                  proof=kb.read_proof(store, generation), confirm_groups=confirm_groups)
+    return amounts.apply(build, amounts.stored(store, generation, source_id), config_service)
 
 
 def read(store: Any, generation: int, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any],

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Collection, ContextManager
 
 from autorag.engine import answer_model as am
+from autorag.engine import amount_evidence as amounts
 from autorag.engine import binding_proof as bp
 from autorag.engine import discovery
 from autorag.engine import join_evidence as je
@@ -242,6 +243,9 @@ def _build_knowledge_locked(
                  sr.REVIEW_FILE: json.dumps({source.source_id: review}, sort_keys=True, ensure_ascii=False).encode("utf-8")}
         if proof is not None:
             files[PROOF_FILE] = proof_bytes(proof)
+        files.update(amounts.measured_file(
+            source.connect, source.source_id, snapshot, kl.current(store, generation, source.source_id,
+            config_service=config_service, pack=pack, hidden_names=imported.hidden_names), config_service))
         final = republish(store, generation, add_files=files, build_started_at=started)
     except BuildFailed:
         raise

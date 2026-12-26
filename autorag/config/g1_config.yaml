@@ -1567,6 +1567,46 @@ generated_measures:
     recommended: 30
     range: [1, 100000]
     topic: measures
+  amounts_rows:
+    default: 1000
+    recommended: 1000
+    range: [100, 100000]
+    topic: measures
+  amounts_strong_share:
+    default: 0.98
+    recommended: 0.98
+    range: [0.9, 1.0]
+    topic: measures
+  amounts_min_rows:
+    default: 30
+    recommended: 30
+    range: [10, 100000]
+    topic: measures
+  amounts_min_distinct:
+    default: 10
+    recommended: 10
+    range: [3, 100000]
+    topic: measures
+  amounts_max_combinations:
+    default: 100000
+    recommended: 100000
+    range: [100, 10000000]
+    topic: measures
+  amounts_max_decimals:
+    default: 6
+    recommended: 6
+    range: [0, 9]
+    topic: measures
+  amounts_deduction_words:
+    default: [discount, rebate, deduction, reduction, remise, rabais, rabatt, skonto, descuento, sconto, desconto, korting, rabat]
+    recommended: [discount, rebate, deduction, reduction, remise, rabais, rabatt, skonto, descuento, sconto, desconto, korting, rabat]
+    range: "words"
+    topic: measures
+  amounts_whole_words:
+    default: [total, amount, grand total, sum, revenue, sales, turnover, montant, gesamt, betrag, importe]
+    recommended: [total, amount, grand total, sum, revenue, sales, turnover, montant, gesamt, betrag, importe]
+    range: "words"
+    topic: measures
   pack_min_fit:
     default: 0.5
     recommended: 0.5
