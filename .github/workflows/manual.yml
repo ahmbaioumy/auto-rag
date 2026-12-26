@@ -26,6 +26,9 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
       - name: Manual and web page tests
         run: python -m pytest -q -rs autorag/tests/test_manual_page.py autorag/tests/test_web_ui.py
       - name: One real start with pictures

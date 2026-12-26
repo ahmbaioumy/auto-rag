@@ -33,7 +33,7 @@ class ManualContentTests(unittest.TestCase):
         texts: dict[str, str] = {}
         for path in (UI / "strings.proposal.yaml", KIT):
             _texts(yaml.safe_load(path.read_text(encoding="utf-8")), texts)
-        code = "".join(p.read_text(encoding="utf-8") for p in list(UI.glob("*.py")) + list((ROOT / "engine").glob("*.py"))
+        code = "".join(p.read_text(encoding="utf-8") for p in list(UI.glob("*.py")) + list((ROOT / "engine").glob("*.py")) + list(ROOT.glob("*.py"))
                        + list((UI / "templates").glob("*")))
         now = COMING.sub("", MANUAL)
         built = tuple(re.findall(r'["\']((?:UI|MSG)-[A-Za-z-]+-)["\'] *\+', code))  # keys the code builds from a beginning
