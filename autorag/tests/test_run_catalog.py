@@ -63,6 +63,14 @@ class PersonalColumnsTest(unittest.TestCase):
                     self.assertFalse(gm.is_personal(column, settings, table))
 
 
+class ClearDateTest(unittest.TestCase):
+    def test_a_date_column_is_chosen_only_when_it_is_clear(self) -> None:
+        settings = gm.Settings.read(ConfigService())
+        self.assertEqual(gm.clear_date("orders", ["order_date"], settings), "order_date")
+        self.assertEqual(gm.clear_date("orders", ["order_date", "ship_date"], settings), "order_date")
+        self.assertIsNone(gm.clear_date("shipments", ["order_date", "due_date"], settings))
+
+
 class VerifierReadsRightNumbersTest(unittest.TestCase):
     def _ok(self, rows: list[dict[str, Any]], text: str | None = None) -> bool:
         settings = av.VerifierSettings.from_config(ConfigService().load())

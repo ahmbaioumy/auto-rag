@@ -405,8 +405,8 @@ class StoredAnswers(unittest.TestCase):
         page = _reopen(self.client, self.conversation)
         self.assertNotIn(self.app.total("sale", "amount"), _numbers(page), page)
         self.assertIn(self.gone, page)
-        self.assertNotIn(_AMOUNT_Q, page)  # neither in the history list nor in the transcript
-        self.assertNotIn("total amount", page.lower())
+        # speed part 3 (PM): the person's own words stay as typed in the list; a label in their place would confirm a guess
+        self.assertIn(_AMOUNT_Q, page)
 
     def test_a_changed_mask_setting_hides_the_answer(self) -> None:
         self.addCleanup(_mask, self.app.svc, True)

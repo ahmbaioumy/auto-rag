@@ -215,6 +215,11 @@ def name_score(spelled: Collection[str], column: str) -> int:
     return len(words & set(own.split("_")))
 
 
+def kept_hidden_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
+    """(plan table, column) of every column the administrator keeps hidden."""
+    return frozenset((d.table, d.column) for d in decisions if d.kind == gm.Q_MEASURE and d.choice == gm.HIDDEN)
+
+
 def usable_columns(snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str], hidden_names: Collection[str] = (),
                    ) -> tuple[dict[str, tuple[str, discovery.TableInfo]], dict[tuple[str, str], discovery.ColumnInfo]]:
     """Rule 1: ("schema.table" as items spell it -> (plan name, table)), ((plan name, column) -> a column that may enter the model:

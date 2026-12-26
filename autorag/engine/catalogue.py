@@ -11,6 +11,7 @@ Idea known from semantic layers (Cube, MetricFlow: entities, dimensions, measure
 
 from __future__ import annotations
 
+import calendar
 import datetime as _dt
 import json
 from dataclasses import dataclass, replace
@@ -23,7 +24,7 @@ from autorag.engine import metric_guards as mg
 YEAR, MONTH = "year", "month"
 NONE = "none"
 _TIME_SPLITS = (YEAR, MONTH)
-_MONTHS = 12
+_MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _PLAN_ID = "plan_figure"
 _PLAN_MEASURE = "gm_plan"
 _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM: "SUM({})", gm.OP_AVG: "AVG({})",

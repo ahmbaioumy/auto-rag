@@ -115,5 +115,12 @@ class NoInternalIdInARefusal(unittest.TestCase):
         self.assertIn("confirm", out.message.casefold())
 
 
+class AStateWordIsNeverLeftOutOfAnOfferedQuestion(unittest.TestCase):
+    def test_no_button_counts_all_rows_when_a_state_was_asked(self) -> None:
+        _, answer = _ask(self, "How many vendors were closed late?")
+        self.assertIsNotNone(answer.message_id, answer)
+        self.assertEqual([c.value for c in answer.choices if "vendors" in c.value.casefold()], [], answer)
+
+
 if __name__ == "__main__":
     unittest.main()
