@@ -67,11 +67,11 @@ class Survival(unittest.TestCase):
                 "UPDATE orders SET fee = id % 9 + 1")
         service = self._update(world)
         self.assertEqual(_lost(world), set())
-        self.assertEqual({k: v.choice for k, v in _decisions(world).items()}, {k: v.choice for k, v in before.items()})
+        self.assertEqual({k: _decisions(world).get(k) for k in before}, before)  # choice, other words, date column, link
         self.assertFalse(any(key[1] in ("orders.fee", "returns.amount") for key in _decisions(world)))  # nothing confirms itself
         self.assertFalse(service.supervisor._auto_blocked)
         world.build()  # a rebuild keeps them as well
-        self.assertEqual({k: v.choice for k, v in _decisions(world).items()}, {k: v.choice for k, v in before.items()})
+        self.assertEqual({k: _decisions(world).get(k) for k in before}, before)
         self.assertEqual(_lost(world), set())
 
     def test_renamed_retyped_removed_and_broken_link_are_named_and_not_used(self) -> None:
