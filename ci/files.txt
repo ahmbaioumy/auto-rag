@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-words-diag (from words-diag-target 16dbdf4b5916738b427c400c5eb7c5a352856662)
+ALL
