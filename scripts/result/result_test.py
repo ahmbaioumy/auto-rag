@@ -368,7 +368,8 @@ def _number_rows(question: dict[str, Any], rows: list[tuple[Any, ...]]) -> list[
     if kind == "number":
         if len(rows) != 1 or len(rows[0]) != 1:
             raise ValueError(STRINGS["sql_number_shape"])
-        return [(None, rows[0][0], "plain")]
+        value = rows[0][0]  # PM 26 Dec: compared with the exact value (float noise off), so a rounded exact tie is right
+        return [(None, round(value, 8) if isinstance(value, float) else value, "plain")]
     if kind == "list":
         if not rows or any(len(row) < 2 for row in rows):
             raise ValueError(STRINGS["sql_list_shape"])
