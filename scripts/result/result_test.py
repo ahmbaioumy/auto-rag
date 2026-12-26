@@ -833,7 +833,7 @@ def _chat(client: HttpPerson, question: dict[str, Any], settings: dict[str, Any]
     return reply, asked_back, answer, round(time.monotonic() - started, int(settings["seconds_precision_digits"])), message_id
 
 
-def _say(client: HttpPerson, chat_form: dict[str, Any], question: str) -> tuple[str, str, bool]:
+def _say(client: HttpPerson, chat_form: dict[str, Any], question: str, first: bool = False) -> tuple[str, str, bool]:
     """One sentence in the SAME conversation; a single reading offered is clicked. (answer, message id, clicked)."""
     page = client.submit("/chat", chat_form, {"question": question})
     _, _, asks, _ = _answer_fields(page)
@@ -844,7 +844,7 @@ def _say(client: HttpPerson, chat_form: dict[str, Any], question: str) -> tuple[
         chat_form["fields"] = [f for f in chat_form["fields"] if f["name"] != "conversation_id"] + [field]  # one chat
     if clicked:
         # the page repeats older turns: the reading of THIS turn is the last button before "None of these"
-        last = [f for f in buttons if f["buttons"][0].get("value") != "None of these"][-1]
+        last = [f for f in buttons if f["buttons"][0].get("value") != "None of these"][0 if first else -1]
         page = client.submit(page, last, button=last["buttons"][0])
     answer, _, _, _ = _answer_fields(page)
     kinds = parse(page).answer_kinds
@@ -863,7 +863,7 @@ def _follow_chat(client: HttpPerson, dataset: Path, db_path: Path) -> None:
 
     def turn(place: int, item: dict[str, Any]) -> None:
         nonlocal wrong
-        answer, message_id, clicked = _say(client, form, item["say"])
+        answer, message_id, clicked = _say(client, form, item["say"], first=place == 0)
         own = _query_rows(db_path, item["sql"])[0][0]
         found = judge.numbers(answer)
         verdict = "refused" if not found else "right" if judge.same(found[-1][0], found[-1][1], own, "plain") else "wrong"
