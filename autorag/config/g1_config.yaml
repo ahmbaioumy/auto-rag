@@ -855,6 +855,8 @@ answer:
   whole_sentence_deadline_seconds: 30
   # Topic: answers. Plain name: "Maximum output for the rewrite reading". Default 128, recommended 128, range 64-512 tokens.
   whole_sentence_rewrite_tokens: 128
+  # Topic: answers. Plain name: "Maximum direct reading output (tokens)". Default 256, recommended 256, range 64-512 tokens.
+  whole_sentence_direct_tokens: 256
   # Topic: answers. Plain name: "Maximum length of a rewritten question". Default 300, recommended 300, range 80-2000 characters.
   whole_sentence_rewrite_chars: 300
   # Topic: answers. Plain name: "Read unknown words of a question". When the question has a word that names nothing, spelling

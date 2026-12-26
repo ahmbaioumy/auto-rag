@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--set", action="append", default=[], metavar="answer_setting=value", dest="extra")
     parser.add_argument("--subset", default=str(SETTINGS["subset"]["default"]))
     parser.add_argument("--name", default="", help="own branch suffix, so that this run cancels no other one")
+    parser.add_argument("--only", default="", help="sentence ids, comma separated: a short proof run")
     parser.add_argument("--dry-run", action="store_true", help="make the commit, do not push")
     args = parser.parse_args(argv)
 
@@ -90,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     config = {"product_commit": product, "model": args.model, "way": args.way, "subset": args.subset,
               "overrides": overrides, "databases": SETTINGS["databases"]["default"],
               "shards": SETTINGS["shards_per_database"]["default"]}
+    if args.only:
+        config["only"] = args.only.split(",")
     branch = f"ci/bench-{args.model}-w{args.way}" + (f"-{args.name}" if args.name else "")
     on_origin = _run(["git", "ls-remote", "origin", f"refs/heads/{branch}"])
     if on_origin:

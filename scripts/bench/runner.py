@@ -55,6 +55,9 @@ def _config() -> dict[str, Any]:
 def _sentences(database: str | None = None, subset: str = "all") -> list[dict[str, Any]]:
     data = json.loads((ROOT / str(_setting("sentence_file"))).read_text(encoding="utf-8"))
     rows = [dict(r) for r in data if database is None or r.get("database") == database]
+    only = _config().get("only")
+    if only:
+        rows = [r for r in rows if r["id"] in only]
     if subset != "all":
         rows = [r for group in _groups(rows) for r in group][: int(subset)]
     return rows
