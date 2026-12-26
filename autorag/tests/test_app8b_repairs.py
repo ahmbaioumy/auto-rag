@@ -455,6 +455,8 @@ class OlderStoredSnapshot(unittest.TestCase):
         stored = six.json.loads(self.FIXTURE.read_text(encoding="utf-8"))
         for table in stored["tables"]:
             for column in table["columns"]:
+                if column["type_inferred"]:  # a text column read as dates today: stored then as declared, without a range
+                    column.update(type_name=column["declared_type_name"], min_value=None, max_value=None)
                 for name in self.ADDED:
                     del column[name]
         stored["content_sha256"] = self.OLDER_HASH

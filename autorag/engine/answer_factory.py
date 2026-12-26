@@ -606,7 +606,8 @@ class GenerationModels:
                                         waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values,
                                         entries=build.entries)
             catalogue = dataclasses.replace(catalogue, confirmable=frozenset(
-                frozenset((s.child, s.parent)) for s in build.link_states if s.state == am.L_WAITING and s.can_accept))
+                frozenset((s.child, s.parent)) for s in build.link_states
+                if s.state == am.L_UNCONFIRMED or (s.state == am.L_WAITING and s.can_accept)))
         catalogue = dataclasses.replace(catalogue, read_at=read_at)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again

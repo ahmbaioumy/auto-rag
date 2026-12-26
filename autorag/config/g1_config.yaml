@@ -1311,6 +1311,11 @@ generated_measures:
     recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
     range: words
     topic: measures
+  lookup_words:
+    default: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    recommended: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    range: words
+    topic: measures
   name_words:
     default: [name, title]
     recommended: [name, title]
