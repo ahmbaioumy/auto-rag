@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-pages2 (from pages2-target ad26a2063b10dc391e42b23e6863174bee47f2c7)
+ALL
