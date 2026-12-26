@@ -44,16 +44,18 @@ def same(shown: Decimal, percent: bool, value: object, kind: str) -> bool:
 
 def _matches(expected: list, text: str, need_keys: bool, extras: list) -> bool:
     """One shown number for every expected one and none left over but the allowed extras (a difference); a number stands on the line of its label when it has one."""
-    free = numbers(text)
     lines = text.casefold().split("\n")
+    # a row's own label ("2018-01", "2009") is no shown value: it is blanked in its line before the numbers are read
+    for label in sorted({str(k).casefold() for k, _, _ in expected if k is not None and str(k).strip()}, key=len, reverse=True):
+        pattern = rf"^(\s*){re.escape(label)}(?![\w.,])"
+        lines = [re.sub(pattern, lambda m: m[1] + "\x00" * len(label), line) for line in lines]
+    free = numbers("\n".join(lines).replace("\x00", " "))
     for key, value, kind in expected:
-        named = [i for i, line in enumerate(lines) if key and str(key).casefold() in line]
+        labelled = rf"^\s*{re.escape(str(key).casefold())}(?![\w.,])"
+        named = [i for i, line in enumerate(text.casefold().split("\n")) if key and str(key).casefold() in line
+                 and (not str(key).replace("-", "").isdigit() or re.search(labelled, line))]
         if key and need_keys and not named:
             return False
-        if key and str(key).isdigit():  # run-ask-plan: a label that is a number (a year) is no shown value
-            label = next((n for n in free if n[2] in named and str(n[0]) == str(key)), None)
-            if label is not None:
-                free.remove(label)
         hit = next((n for n in free if same(n[0], n[1], value, kind) and (not named or n[2] in named)), None)
         if hit is None:
             return False
