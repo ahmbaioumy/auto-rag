@@ -1,0 +1,216 @@
+package:
+  artifact_name:
+    default: Auto-RAG.zip
+    recommended: Auto-RAG.zip
+    range: filename
+    topic: package
+  folder_name:
+    default: Auto-RAG
+    recommended: Auto-RAG
+    range: folder name
+    topic: package
+  runtime_folder:
+    default: python
+    recommended: python
+    range: relative folder
+    topic: package
+  server_folder:
+    default: llama_cpp
+    recommended: llama_cpp
+    range: relative folder
+    topic: package
+  application_folder:
+    default: autorag
+    recommended: autorag
+    range: relative folder
+    topic: package
+  support_folder:
+    default: AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit
+    recommended: AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit
+    range: relative folder
+    topic: package
+  support_config_folder:
+    default: config
+    recommended: config
+    range: relative folder
+    topic: package
+  support_packs_folder:
+    default: domain/packs
+    recommended: domain/packs
+    range: relative folder
+    topic: package
+  python_executable:
+    default: python.exe
+    recommended: python.exe
+    range: file name
+    topic: package
+  server_executable:
+    default: llama-server.exe
+    recommended: llama-server.exe
+    range: file name
+    topic: package
+  start_file:
+    default: Start Auto-RAG.cmd
+    recommended: Start Auto-RAG.cmd
+    range: file name
+    topic: package
+  stop_file:
+    default: Stop Auto-RAG.cmd
+    recommended: Stop Auto-RAG.cmd
+    range: file name
+    topic: package
+  readme_file:
+    default: READ ME FIRST.txt
+    recommended: READ ME FIRST.txt
+    range: file name
+    topic: package
+  inventory_file:
+    default: FILE-LICENCES.tsv
+    recommended: FILE-LICENCES.tsv
+    range: file name
+    topic: package
+  proof_folder:
+    default: package-proof
+    recommended: package-proof
+    range: folder name
+    topic: package
+  proof_data_folder:
+    default: user-profile
+    recommended: user-profile
+    range: folder name
+    topic: package
+launcher:
+  start_wait_seconds:
+    default: 60
+    recommended: 60
+    range: [1, 300]
+    topic: launch
+  poll_interval_seconds:
+    default: 1
+    recommended: 1
+    range: [1, 10]
+    topic: launch
+  stop_wait_seconds:
+    default: 30
+    recommended: 30
+    range: [1, 300]
+    topic: launch
+  browser_host:
+    default: 127.0.0.1
+    recommended: 127.0.0.1
+    range: loopback address
+    topic: launch
+  state_file:
+    default: package-run.json
+    recommended: package-run.json
+    range: filename
+    topic: launch
+  log_file:
+    default: package-app.log
+    recommended: package-app.log
+    range: filename
+    topic: launch
+  health_path:
+    default: /
+    recommended: /
+    range: local URL path
+    topic: launch
+  ephemeral_port:
+    default: 0
+    recommended: 0
+    range: [0, 0]
+    topic: launch
+  application_module:
+    default: autorag.app_main
+    recommended: autorag.app_main
+    range: Python module
+    topic: launch
+  start_action:
+    default: start
+    recommended: start
+    range: command verb
+    topic: launch
+  stop_action:
+    default: stop
+    recommended: stop
+    range: command verb
+    topic: launch
+  launcher_module:
+    default: autorag.packaging.launcher
+    recommended: autorag.packaging.launcher
+    range: Python module
+    topic: launch
+  pid_creation_tolerance_seconds:
+    default: 0.01
+    recommended: 0.01
+    range: [0, 1]
+    topic: launch
+strings:
+  start_command:
+    default: |-
+      @echo off
+      setlocal
+      cd /d "%~dp0"
+      "%~dp0{runtime_folder}\{python_executable}" -m {launcher_module} start
+    recommended: same as default
+    range: command template
+    topic: launch
+  stop_command:
+    default: |-
+      @echo off
+      setlocal
+      cd /d "%~dp0"
+      "%~dp0{runtime_folder}\{python_executable}" -m {launcher_module} stop
+    recommended: same as default
+    range: command template
+    topic: launch
+  read_me_lines:
+    default:
+      - "Extract this folder anywhere, including a path with spaces."
+      - "Double-click Start Auto-RAG.cmd."
+      - "On first start, create the first administrator account in the browser."
+      - 'This build has no in-app model-file chooser.'
+      - 'The model file is not included in the package.'
+      - "Your settings and knowledge stay in your Windows user data folder."
+      - "Start Auto-RAG.cmd again to reopen the running app."
+      - "Use Stop Auto-RAG.cmd to close Auto-RAG."
+      - "Keep the whole extracted folder together when you move it."
+      - 'Read the licence files in autorag/manifests/LICENCES.'
+    recommended: same as default
+    range: ten plain lines
+    topic: package
+  startup_unresponsive:
+    default: "Auto-RAG is recorded as running, but its page is not responding; use Stop Auto-RAG.cmd first."
+    recommended: same as default
+    range: sentence
+    topic: launch
+  unrecorded_port_busy:
+    default: "The Auto-RAG port is in use by an unrecorded process; it was left untouched."
+    recommended: same as default
+    range: sentence
+    topic: launch
+  startup_stopped:
+    default: "Auto-RAG stopped during startup. See {log_path}."
+    recommended: same as default
+    range: sentence with log path
+    topic: launch
+  startup_timeout:
+    default: "Auto-RAG did not become ready. See {log_path}."
+    recommended: same as default
+    range: sentence with log path
+    topic: launch
+  stop_timeout:
+    default: "Auto-RAG did not stop cleanly; its process was left running."
+    recommended: same as default
+    range: sentence
+    topic: launch
+  command_usage:
+    default: "Use Start Auto-RAG.cmd or Stop Auto-RAG.cmd."
+    recommended: same as default
+    range: sentence
+    topic: launch
+  message_prefix:
+    default: "Auto-RAG: "
+    recommended: same as default
+    range: prefix
+    topic: launch
