@@ -1,0 +1,25 @@
+# =============================================================================
+# POC TEST PROFILE - test-only overrides on top of config/default.yaml
+# Loading this file switches on TEST MODE: a red banner on every screen and
+# export. It must never be loaded on a machine with company data.
+# Every override states why it exists. Production defaults are unchanged.
+# =============================================================================
+app:
+  test_mode: true                      # required: marks everything as test
+  company_name: "POC Telecom Contact Center"
+  today_override: "2026-11-27"         # golden answers assume 'yesterday' = 26 Nov 2026
+
+auth:
+  method: local                        # OWN-18: locked to local; legacy sql_table fixture isolated below
+  hashing: pbkdf2_sha256               # local users always use PBKDF2-HMAC-SHA256
+  allow_weak_hashing: false            # weak hashing rejected for local users
+
+web_reader:
+  allowed_schemes: [http, https]       # the mock intranet runs on plain http on this computer
+
+network:
+  allowed_hosts: ["127.0.0.1", "localhost"]   # demo SQL Server and mock intranet run locally
+
+roles:
+  scope_dimension: Queue               # set by setup for the contact-center pack (core default is empty)
+  scope_column: allowed_queues         # column name in the POC app_users table

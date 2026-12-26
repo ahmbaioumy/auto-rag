@@ -1,0 +1,18 @@
+# =============================================================================
+# SPIKE PROFILE - overrides on top of config/default.yaml for scored spike runs
+# (docs/SPIKE_v5_AUTO_BUILD.md). Switches on TEST MODE. Never used with company data.
+# =============================================================================
+app:
+  test_mode: true                      # required: marks everything as test
+
+model:
+  temperature: 0.0                     # spike runs are deterministic; worst of 3 runs counts
+
+answer:
+  generated_sql_fallback: false        # main arm; the fallback arm is a separate run that sets this to true
+
+knowledge:
+  active_domain_pack: none             # main runs use no domain pack even when the profile's industry matches one (D23); the pack arm of mark K sets it to "" (chosen from the industry)
+
+network:
+  allowed_hosts: ["127.0.0.1", "localhost"]   # plus the Windows SQL Server host, added per machine

@@ -1,0 +1,16 @@
+_backup_*/
+__pycache__/
+*.pyc
+.venv/
+*.zip.tmp
+Thumbs.db
+desktop.ini
+autorag_staging/
+autorag_staging/sql_test_pki/
+autorag_staging/sql_test_fixture_state.json
+*.gguf
+*.whl
+*.onnx
+*.exe
+autorag/data/
+*.sqlite
