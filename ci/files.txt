@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-askplan14 (from result-target 4f374ed1c857c0246f01abe8f5f86d9eabd36f9b)
+ALL
