@@ -654,9 +654,9 @@ class AnswerEngine:
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
             if self._plan_way.applies(out):  # run-ask-plan: no exact answer - our own reading, for a click
-                offered = self._plan_way.offer(question, principal_id, conversation_id)
-                if offered is not None:
-                    out, extra = offered, {**extra, "plan_offered": True, "word_reader": out.message_id}
+                reading = self._plan_way.offer(question, principal_id, conversation_id)
+                if reading is not None:
+                    out, extra = reading, {**extra, "plan_shown": True, "word_reader": out.message_id}
             self._record(principal_id, out, call or _Call(), extra)
             return out
         finally:

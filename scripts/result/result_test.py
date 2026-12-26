@@ -431,7 +431,8 @@ def grade(question: dict[str, Any], reply: dict[str, Any], own_rows: list[tuple[
     for field in ("text", "visible", "saved", "reloaded"):
         cleaned = str(judge_reply.get(field, ""))
         for phrase in allowed_periods:
-            cleaned = re.sub(re.escape(str(phrase)), " ", cleaned, flags=re.IGNORECASE)
+            # run-ask-plan: the year of a row label "2018-01" is part of the label, not the allowed period wording
+            cleaned = re.sub(rf"{re.escape(str(phrase))}(?!-\d)", " ", cleaned, flags=re.IGNORECASE)
         judge_reply[field] = cleaned
     result = judge.judge(_case_for_judge(question, own_rows), judge_reply)
     if question.get("answerable") == "no" and kind_shown == "result":

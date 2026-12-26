@@ -543,7 +543,7 @@ answer:
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
     # words that carry no part of a calculation
     harmless: ["are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
-      "database", "data", "system", "amount", "value", "them", "their", "each", "per", "by"]
+      "database", "data", "system", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words that narrow a question: used only as part of a name or a stored value, otherwise no number
     conditions: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
       "failed", "overdue", "excluding", "except", "without", "not", "no", "only", "my", "our", "other", "than", "over", "under",
@@ -553,9 +553,12 @@ answer:
     roles:
       amount: ["sales", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
       quantity: ["units", "sold"]
-      price: ["price", "cost", "expensive"]
+      price_or_rate: ["price", "cost", "expensive", "cheapest", "rate"]
+    # words that ask for a detail about a person: never shown, and the refusal says so
+    personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary", "password",
+      "pin"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
-  question_plan_after: ["MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-KNW-04", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
+  question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-KNW-04", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
     "MSG-SEM-94"]
   # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
   question_plan_choices: 3

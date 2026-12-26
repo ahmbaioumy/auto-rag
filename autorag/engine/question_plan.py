@@ -14,14 +14,14 @@ from autorag.engine import language
 from autorag.engine.config import ConfigService, get_message
 
 
-def offered(entries: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+def listed(entries: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """The entries a plan may name: personal columns and columns nothing may be done with are left out."""
     return [e for e in entries if e["role"] != gm.R_PERSONAL and (e["group"] or e["operations"] or e["waiting"])]
 
 
 def list_text(entries: Sequence[Mapping[str, Any]]) -> str:
     lines = ["LIST (id | name | role | allowed operations | group | meaning)"]
-    for e in offered(entries):
+    for e in listed(entries):
         lines.append(" | ".join((e["id"], e["name"], e["role"], " ".join((*e["operations"], *e["waiting"])),
                                  "group" if e["group"] else "-", e["meaning"])))
     return "\n".join(lines)
@@ -30,12 +30,12 @@ def list_text(entries: Sequence[Mapping[str, Any]]) -> str:
 def schema(entries: Sequence[Mapping[str, Any]], limits: Mapping[str, int]) -> dict[str, Any]:
     """The form the reply is forced into. "none" is always allowed: a list of ids alone would force a choice.
     `limits`: year_first, year_last, most_filters, most_splits, most_unknown, value_length, top_most (settings)."""
-    listed = offered(entries)
-    groups = [e["id"] for e in listed if e["group"]]
+    usable = listed(entries)
+    groups = [e["id"] for e in usable if e["group"]]
     text = {"type": "string", "maxLength": limits["value_length"]}
     fields: dict[str, Any] = {
         "operation": {"type": "string", "enum": list(gm.OPERATIONS)},
-        "column": {"type": "string", "enum": [e["id"] for e in listed] + [cg.NONE]},
+        "column": {"type": "string", "enum": [e["id"] for e in usable] + [cg.NONE]},
         "filters": {"type": "array", "maxItems": limits["most_filters"] if groups else 0, "items": {
             "type": "object", "properties": {"column": {"type": "string", "enum": groups or [cg.NONE]}, "value": text},
             "required": ["column", "value"], "additionalProperties": False}},
@@ -209,7 +209,7 @@ def choices(question: str, ranked: Sequence[str], entries: Sequence[Mapping[str,
     years = [int(y) for y in _YEAR.findall(question)]
     months = _months_named(question)
     groups = [known[i] for i in ranked if i in known and known[i]["group"]]
-    groups += [e for e in offered(entries) if e["group"] and e not in groups]
+    groups += [e for e in listed(entries) if e["group"] and e not in groups]
     split: list[str] = []
     if said(words["split"]) or said(words["rank"]):
         split = [next((g["id"] for g in groups if said([f.casefold() for f in _forms(g["name"])])), "")]

@@ -1,7 +1,7 @@
 """run-ask-plan: a calculation question the word reader does not answer exactly is READ as a plan of the catalogue and shown
 for a click. Never a number before the click; after it the core calculates (`AnswerEngine.calculate`, the guarded path).
 
-This module decides what is offered and keeps the offered readings of a conversation; it reads no data itself.
+This module decides what is shown and keeps the shown readings of a conversation; it reads no data itself.
 Hooks for later: `candidates` is the one place where plans are made (a model's plan goes first there, V2); `clicked` is the
 one place where the answer of a confirmed reading leaves (wording of the result, follow-up questions)."""
 from __future__ import annotations
@@ -25,7 +25,7 @@ ASK = "PLAN-SAY-WHICH"  # the message id of a reply that only offers readings
 
 @dataclass
 class _Pending:
-    offered: dict[str, tuple[dict[str, Any], str]]  # button value -> (plan, sentence)
+    shown: dict[str, tuple[dict[str, Any], str]]  # button value -> (plan, sentence)
     question: str
     access: object
 
@@ -46,6 +46,8 @@ def _stem(word: str) -> str:
     for ending in ("ing", "ed"):
         if word.endswith(ending) and len(word) > len(ending) + 2:
             word = word[: -len(ending)]
+            if len(word) > 3 and word[-1] == word[-2] and word[-1] not in "ls":  # "shipped" is "ship"
+                word = word[:-1]
             break
     return word[:-1] if word.endswith("e") and len(word) > 3 else word
 
@@ -78,7 +80,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                words: Mapping[str, Any]) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
     """Plans written by code for this question, best first, each with the words understood by the column's meaning. Only
     plans no check speaks against are returned. `values`: (column id, stored value) the person may see and the question says."""
-    listed = qp.offered(entries)
+    usable = qp.listed(entries)
     tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
     text = question.casefold()
     asked_words = set(_tokens(question))
@@ -93,7 +95,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         top = next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
     # group columns the question names: the column's own words, or its table for the column that labels the table
     named: list[tuple[float, str]] = []
-    for e in listed:
+    for e in usable:
         if not e["group"]:
             continue
         column = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))))
@@ -107,7 +109,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     named.sort(key=lambda item: -item[0])
 
     ranked = []
-    for e in listed:
+    for e in usable:
         explained = tuple(_said(text, words["roles"].get(e["role"], ())))
         if e["kind"] != gm.TABLE:  # the table's name alone names no column of it
             own = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1].replace("*", " ")))))
@@ -226,13 +228,13 @@ class PlanWay:
         entries = self._listing(catalogue, principal_id)
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
         values = self._values(catalogue, entries, question, principal_id)
-        offered: dict[str, tuple[dict[str, Any], str]] = {}
+        shown: dict[str, tuple[dict[str, Any], str]] = {}
         resources: list[str] = []
         sentences: list[str] = []
         known = {x["id"]: x for x in entries}
         most = int(self._set("question_plan_choices"))
         for form, explained in candidates(question, entries, values, words)[: most * most]:
-            if len(offered) >= most:
+            if len(shown) >= most:
                 break
             try:
                 plan = cg.read_plan(form)
@@ -247,21 +249,21 @@ class PlanWay:
             if explained:
                 took = get_message("PLAN-SAY-TOOK", words=", ".join(explained), column=known[form["column"]]["name"])
                 sentence, value = f"{sentence} {took}", f"{value} ({', '.join(explained)})"
-            if value in offered:
+            if value in shown:
                 continue
-            offered[value] = (form, sentence)
+            shown[value] = (form, sentence)
             sentences.append(sentence)
             resources += [p + (f"/{column}" if column else "") for table, column in columns
                           for p in mb.table_paths((table,), catalogue.source_id)]
         key = (principal_id, conversation_id)
         self._pending.pop(key, None)
-        if not offered:
+        if not shown:
             return None
-        self._pending[key] = _Pending(offered, question, e._ask_back._access(principal_id))  # noqa: SLF001
+        self._pending[key] = _Pending(shown, question, e._ask_back._access(principal_id))  # noqa: SLF001
         while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._pending.popitem(last=False)
         none = get_message("PLAN-SAY-NONE")
-        buttons = tuple(ask_back.Choice(v, v) for v in offered) + (ask_back.Choice(none, none),)
+        buttons = tuple(ask_back.Choice(v, v) for v in shown) + (ask_back.Choice(none, none),)
         text = (get_message("PLAN-SAY-ONE", sentence=sentences[0]) if len(sentences) == 1
                 else get_message(ASK))
         return e._hidden_now_pass(Answer(  # noqa: SLF001
@@ -289,7 +291,7 @@ class PlanWay:
         pending = self._pending.get(key)
         word = question.strip()
         none = word == get_message("PLAN-SAY-NONE")
-        if pending is None or not (none or word in pending.offered):
+        if pending is None or not (none or word in pending.shown):
             self._pending.pop(key, None)
             return None
         del self._pending[key]
@@ -301,7 +303,7 @@ class PlanWay:
                                    message=get_message("PLAN-SAY-NOTHING")))
             e._record(principal_id, out, _Call(), {"declined_suggestions": True})  # noqa: SLF001
             return out
-        form, _sentence = pending.offered[word]
+        form, _sentence = pending.shown[word]
         result = e.calculate(form, principal_id)
         if result.answer.message_id:
             return result.answer
