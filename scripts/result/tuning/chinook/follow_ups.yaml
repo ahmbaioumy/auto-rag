@@ -1,0 +1,13 @@
+# A chat: a question, four follow-ups, and one after the rights were taken away.
+turns:
+- say: What were invoice sales in March 2012?
+  sql: SELECT ROUND(SUM(Total), 2) FROM Invoice WHERE strftime('%Y-%m', InvoiceDate) = '2012-03'
+- say: and in 2011?
+  sql: SELECT ROUND(SUM(Total), 2) FROM Invoice WHERE strftime('%Y-%m', InvoiceDate) = '2011-03'
+- say: and April?
+  sql: SELECT ROUND(SUM(Total), 2) FROM Invoice WHERE strftime('%Y-%m', InvoiceDate) = '2011-04'
+- say: and the month before?
+  sql: SELECT ROUND(SUM(Total), 2) FROM Invoice WHERE strftime('%Y-%m', InvoiceDate) = '2011-03'
+- say: what about 2010?
+  sql: SELECT ROUND(SUM(Total), 2) FROM Invoice WHERE strftime('%Y-%m', InvoiceDate) = '2010-03'
+after_rights: and in 2009?
