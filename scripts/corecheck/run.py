@@ -36,6 +36,8 @@ import result_test as rt  # noqa: E402
 
 SETTINGS, _STRINGS = rt._config()
 QUESTIONS_FILE = HERE / "questions.yaml"
+STEPS = ("choose_model", "connect", "build_1", "ai_learns_1", "build_2_unchanged", "understood_accept", "no_rights",
+         "sentences_20", "followups_5", "update", "ask_after_update", "restart_ask", "personal_leaks")
 NO_RIGHTS_ROLE = "no_access"
 NO_RIGHTS_USER = "no_access_one"
 TRUE_REASONS = ("you may see", "no right", "not allowed", "no access", "permission")
@@ -259,6 +261,8 @@ def run_database(database: str, out: Path) -> int:
     spec = yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))[database]
     work = Path(tempfile.mkdtemp(prefix=f"corecheck-{database}-", dir=os.environ.get("RUNNER_TEMP") or None)).resolve()
     os.environ["PYTHONUTF8"] = "1"
+    if os.environ.get("LOCALAPPDATA"):  # the browsers stay where "playwright install" put them
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(os.environ["LOCALAPPDATA"]) / "ms-playwright"))
     os.environ["LOCALAPPDATA"] = str(work / "localappdata")
 
     steps: list[dict[str, Any]] = []
@@ -621,8 +625,13 @@ def run_database(database: str, out: Path) -> int:
         for canary in canaries:
             if canary.casefold() in low:
                 leaks.append(f"{where}:value {canaries.index(canary)}")  # never print the value itself
-    add_step("personal_leaks", int(not leaks), len(leaks), 0, 0.0,
-             ", ".join(leaks[:5]) if leaks else f"0 leaks ({len(canaries)} checked)", fatal=bool(leaks))
+    add_step("personal_leaks", int(bool(seen_texts) and not leaks), len(leaks), 0, 0.0,
+             ", ".join(leaks[:5]) if leaks else f"0 leaks ({len(canaries)} values on {len(seen_texts)} pages)",
+             fatal=bool(leaks) or not seen_texts)
+    ran = {s["step"] for s in steps}
+    for name in STEPS:  # a step that did not run is a line of its own and never green
+        if name not in ran:
+            add_step(name, 0, 0, 0, 0.0, "NOT RUN", fatal=True)
 
     result = {
         "database": database,
