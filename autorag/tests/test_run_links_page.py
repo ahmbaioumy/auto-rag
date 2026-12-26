@@ -92,10 +92,10 @@ class OneStatePerLink(unittest.TestCase):
         from autorag.ui.server import _text
 
         ready.choose(ready.row("places", "lands"), am.REJECT)
-        html = links_view.links_section(ready.data(), lambda key, **values: _text(svc, key, **values), "")
+        html = links_view.links_section(ready.data(), lambda key, **values: _text(svc, key, **values), "", 9)
         self.assertIn('data-state="rejected"', html)
         self.assertIn('data-state="unconfirmed"', html)
-        self.assertIn("Orders belong to buyers", html)
+        self.assertIn("Each order belongs to one buyer", html)
         self.assertIn("declared in the database", html)
 
 
@@ -114,12 +114,12 @@ class Groups(unittest.TestCase):
 
     def html(self) -> str:
         data = {"generation": 1, "links": self.ROWS, "ways": []}
-        return links_view.links_section(data, lambda key, **values: key, "")
+        return links_view.links_section(data, lambda key, **values: key, "", 9)
 
     def group(self, title: str) -> str:
-        """From the group's title to the next title."""
+        """From the group's title to the next group."""
         rest = self.html().split(title, 1)[1]
-        return re.split("<h3>|<summary>", rest, maxsplit=1)[0]
+        return re.split('<h3>|<details class="group">', rest, maxsplit=1)[0]
 
     def references(self, title: str) -> list[str]:
         return re.findall('data-reference="([^"]*)"', self.group(title))
@@ -131,21 +131,26 @@ class Groups(unittest.TestCase):
     def test_please_decide_holds_only_what_needs_a_person(self) -> None:
         self.assertEqual(self.references("UI-LINKS-DECIDE"), ["doubt", "search"])
 
-    def test_probably_right_is_first_and_lists_its_links_above_its_button(self) -> None:
-        page = self.html()
-        self.assertLess(page.index("UI-LINKS-PROBABLE"), page.index("UI-LINKS-DECIDE"))
+    def test_the_listed_links_are_folded_and_have_no_button_of_their_own(self) -> None:
         self.assertEqual(self.references("UI-LINKS-PROBABLE"), ["clear"])
-        self.assertIn('action="/admin/data/links/recommended"', self.group("UI-LINKS-PROBABLE"))
+        self.assertIn('<details class="group"><summary>UI-LINKS-PROBABLE', self.html())
+        self.assertNotIn("/links/recommended", self.html())
+
+    def test_more_questions_than_the_page_shows_are_folded_not_lost(self) -> None:
+        data = {"generation": 1, "links": self.ROWS, "ways": []}
+        page = links_view.links_section(data, lambda key, **values: key, "", 1)
+        self.assertLess(page.index('data-reference="doubt"'), page.index("UI-SHOW-MORE"))
+        self.assertLess(page.index("UI-SHOW-MORE"), page.index('data-reference="search"'))
 
     def test_links_in_use_have_their_own_folded_group_and_can_be_switched_off(self) -> None:
         self.assertEqual(self.references("UI-LINKS-IN-USE"), ["yes", "declared"])
-        self.assertIn("<details><summary>UI-LINKS-IN-USE", self.html())
+        self.assertIn('<details class="group"><summary>UI-LINKS-IN-USE', self.html())
         for reference in ("yes", "declared"):
             self.assertEqual(self.buttons(reference), ["reject"], reference)
 
     def test_noise_unusable_and_rejected_are_folded_under_unlikely(self) -> None:
         self.assertEqual(self.references("UI-LINKS-UNLIKELY"), ["weak", "unusable", "no"])
-        self.assertIn("<details><summary>UI-LINKS-UNLIKELY", self.html())
+        self.assertIn('<details class="group"><summary>UI-LINKS-UNLIKELY', self.html())
         self.assertEqual(self.buttons("weak"), ["accept", "reject"])
         self.assertEqual(self.buttons("unusable"), ["reject"])
         self.assertEqual(self.buttons("no"), ["accept"])
@@ -168,16 +173,18 @@ class WhatIsListed(unittest.TestCase):
 
 
 class AcceptTheListed(unittest.TestCase):
-    def test_every_listed_link_is_stored_at_once_and_an_old_page_stores_nothing(self) -> None:
-        with mock.patch.object(sys.modules[__name__], "_shop", _same_names):  # found links: these wait and are clear
+    def test_the_one_button_confirms_what_the_page_named_and_an_old_page_stores_nothing(self) -> None:
+        with mock.patch.object(sys.modules[__name__], "_shop", _same_names):  # found links: these are listed
             ready = _Ready(self)
-        with mock.patch.object(am, "found_needs_confirmation", lambda _service: True):
-            clear = [r for r in ready.data()["links"] if r["clear"]]
-            self.assertTrue(clear)
-            self.assertEqual(ready.admin.accept_listed_links("0", by="ada"), "UI-LINKS-CHANGED")
-            self.assertEqual(len([r for r in ready.data()["links"] if r["clear"]]), len(clear))
-            self.assertEqual(ready.admin.accept_listed_links(str(ready.data()["generation"]), by="ada"), len(clear))
-            self.assertFalse([r for r in ready.data()["links"] if r["clear"]])
+        named = ready.admin.recommendation()
+        links = {row["reference"] for row in named["links"]}
+        self.assertTrue(links)
+        self.assertEqual(ready.admin.accept_all("0", by="ada"), "UI-LINKS-CHANGED")
+        self.assertEqual({row["reference"] for row in ready.admin.recommendation()["links"]}, links)
+        count = ready.admin.accept_all(str(ready.data()["generation"]), by="ada")
+        self.assertEqual(count, len(named["links"]) + len(named["columns"]))
+        self.assertEqual({r["state"] for r in ready.data()["links"] if r["reference"] in links}, {"confirmed"})
+        self.assertFalse(ready.admin.recommendation()["columns"])
 
 
 class TwoCertainWays(unittest.TestCase):

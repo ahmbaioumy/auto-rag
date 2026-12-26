@@ -36,6 +36,8 @@ from autorag.engine import app_sources as src
 from autorag.engine import discovery
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
+from autorag.engine import catalogue as cg
+from autorag.engine import wording
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import metric_guards as mg
@@ -668,14 +670,55 @@ class AdminKnowledge:
                 "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
                 "parent_column": shown(state.parent_column), "can_accept": state.can_accept, "clear": state.clear,
                 "percent": None if state.share is None else int(state.share * 100)})  # rounded down: never more than measured
+        self._free_text_links(build, generation, out["links"])
+        endings = wording.words(self._svc)
+        one = lambda table: wording.one(gm.spoken(table.split(".")[-1]), *endings)  # noqa: E731
+        for row in out["links"]:
+            row["child_one"], row["parent_one"] = one(row["child"]), one(row["parent"])
         chosen = {f"{start}>{goal}": key for start, goal, key in build.model.usual_ways}
         for start, goal, paths in mg.usual_way_questions(build.model):
             subject = f"{start}>{goal}"
-            out["ways"].append({"subject": subject, "start": start, "goal": goal, "chosen": chosen.get(subject, ""), "options": [
+            out["ways"].append({"subject": subject, "start": start, "goal": goal, "start_one": one(start), "goal_one": one(goal), "chosen": chosen.get(subject, ""), "options": [
                 {"key": mg.way_key(path), "path": [{"child": k.child_table, "parent": k.parent_table,
                                                     "child_column": "" if k.private else shown(k.child_column)} for k in path]}
                 for path in paths]})
         return out
+
+    def _free_text_links(self, build: Any, generation: int, rows: list[dict[str, Any]]) -> None:
+        """A link offered only because addresses or other free texts match is no question while a key link between the same
+        two tables is in use: it goes to "Unlikely" (weak) and is not part of the recommendation."""
+        structure = kb.read_structure(self.store, generation, self.source_id)
+        types = {(t.name.casefold(), c.name.casefold()): gm.base_type(c.type_name) for t in structure.tables for c in t.columns}
+        code = {str(w).casefold() for w in self._svc.engine_setting("generated_measures", "link_code_words")}
+        address = {str(w).casefold() for w in self._svc.engine_setting("generated_measures", "address_words")}
+
+        def free(state: Any) -> bool:
+            words = {w.casefold() for w in gm.words_of(state.child_column)}
+            kind = types.get((state.child.split(".")[-1].casefold(), state.child_column.casefold()), "")
+            return kind in cg.TEXT_TYPES and bool(words & address or not words & code)
+
+        used = {(s.child, s.parent) for s in build.link_states
+                if (s.state in (am.L_CONFIRMED, am.L_UNCONFIRMED) or s.clear) and not free(s)}
+        for state, row in zip(build.link_states, rows):
+            if state.state in (am.L_WAITING, am.L_UNCONFIRMED) and not state.clear and (state.child, state.parent) in used \
+                    and state.why != am.W_DECLARED and free(state):
+                row["weak"], row["listed"] = True, False
+
+    def completeness(self) -> str:
+        """"open": the admin has not said that the database holds all data (a note stands under numbers); "complete"; "" = no data."""
+        try:
+            build = self._build()
+        except ValueError:
+            return ""
+        return "open" if any(t.completeness == "unknown" for t in build.model.tables) else "complete"
+
+    def set_completeness(self, complete: bool, *, by: str) -> str:
+        try:
+            kb.save_confirmations(self.store, [am.Confirmation(am.Q_COMPLETENESS, "source",
+                                                               "complete_all" if complete else "not_confirmed", by=by)])
+        except StoreRefusedError as exc:
+            return exc.message_id
+        return "saved"
 
     def _current(self, generation: str) -> bool:
         return generation == str(self.store.active_generation())
@@ -706,19 +749,38 @@ class AdminKnowledge:
             return exc.message_id
         return "saved"
 
-    def accept_listed_links(self, generation: str, *, by: str) -> int | str:
-        """The one button under "Probably right": a yes for every link listed there on the page the admin read, stored at once.
-        The number confirmed, "UI-LINKS-CHANGED" (the data changed since the page was read) or a message id."""
+    def recommendation(self) -> dict[str, list]:
+        """Everything the page's one button would confirm, so the page can name it: {"columns": [(table, name, choice,
+        column type)], "links": [entries of links()], "ways": [(start, goal)]}. Names only."""
+        out: dict[str, list] = {"columns": [], "links": [], "ways": []}
+        try:
+            build = self._build()
+        except ValueError:
+            return out
+        out["columns"] = [(p.table, p.name, p.proposal, p.column_type) for p in gm.list_proposals(build)
+                          if p.certainty == gm.CLEAR and p.proposal and not p.decision]
+        chosen = {km.sha256_hex(s.subject) for s in (*am.recommended_links(build.link_states),
+                                                     *am.listed_links(build.link_states))}
+        out["links"] = [row for row in self.links()["links"] if row["reference"] in chosen and not row["weak"]]
+        out["ways"] = [tuple(subject.split(">", 1)) for subject, _key in mg.recommended_ways(build.model)]
+        return out
+
+    def accept_all(self, generation: str, *, by: str) -> int | str:
+        """The page's one button: the recommended choices, then the listed links of the page the admin read."""
         if not self._current(generation):
             return "UI-LINKS-CHANGED"
+        listed = {s.subject for s in am.listed_links(self._build().link_states)}
+        count = self.recommended(by=by)
+        if not isinstance(count, int):
+            return count
         try:
-            listed = [am.Confirmation(am.Q_LINK, state.subject, am.ACCEPT, by=by)
-                      for state in am.listed_links(self._build().link_states)]
-            if listed:
-                kb.save_confirmations(self.store, listed)
+            more = [am.Confirmation(am.Q_LINK, s.subject, am.ACCEPT, by=by)
+                    for s in am.listed_links(self._build().link_states) if s.subject in listed]
+            if more:
+                kb.save_confirmations(self.store, more)
         except StoreRefusedError as exc:
             return exc.message_id
-        return len(listed)
+        return count + len(more)
 
     def recommended(self, *, by: str) -> int | str:
         """"Use the recommended choices": the clear figures and the clear links in one click; the number confirmed, or a message

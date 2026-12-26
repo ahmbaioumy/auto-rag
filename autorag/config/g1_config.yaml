@@ -317,6 +317,11 @@ sources_admin:
     recommended: 3
     range: [1, 30]
     topic: source_admin
+  new_connection_table_limit:
+    default: 100
+    recommended: 100
+    range: [0, 2000]
+    topic: source_admin
 
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
 # (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
@@ -1547,6 +1552,16 @@ generated_measures:
   plural_endings:
     default: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
     recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    range: "words"
+    topic: measures
+  irregular_words:
+    default: ["people:person", "children:child", "men:man", "women:woman", "movies:movie", "statuses:status", "buses:bus", "campuses:campus", "bonuses:bonus", "staff:staff", "series:series", "data:data", "media:media", "news:news", "goods:goods", "equipment:equipment", "information:information"]
+    recommended: ["people:person", "children:child", "men:man", "women:woman", "movies:movie", "statuses:status", "buses:bus", "campuses:campus", "bonuses:bonus", "staff:staff", "series:series", "data:data", "media:media", "news:news", "goods:goods", "equipment:equipment", "information:information"]
+    range: "words"
+    topic: measures
+  link_code_words:
+    default: [id, key, code, "no", nr, num, number, ref]
+    recommended: [id, key, code, "no", nr, num, number, ref]
     range: "words"
     topic: measures
   address_words:

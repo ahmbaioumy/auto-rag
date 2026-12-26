@@ -84,6 +84,7 @@ class Settings:
     personal_words: frozenset[str]
     table_prefixes: frozenset[str]
     plural_endings: tuple[tuple[str, str], ...]
+    irregular_words: tuple[tuple[str, str], ...]
     time_types: frozenset[str]
     group_types: frozenset[str]
     identity_words: frozenset[str] = frozenset()
@@ -118,7 +119,7 @@ class Settings:
                    words("amount_words"), words("no_measure_words"), words("status_words"), words("address_words"),
                    words("region_words"), words("doubtful_words"),
                    words("average_words"), words("money_words"), words("currency_words"), words("personal_words"),
-                   words("table_prefixes"), endings,  # type: ignore[arg-type]
+                   words("table_prefixes"), endings, wording.words(service)[1],  # type: ignore[arg-type]
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")),
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "dimension_types")),
                    words("identity_words"), words("person_tables"), words("person_columns"),
@@ -272,11 +273,7 @@ def table_forms(label: str, settings: Settings) -> tuple[str, ...]:
 
 def _one_of(label: str, settings: Settings) -> str:
     """The spoken table name for one row of it: "orders" -> "order", "invoice" stays."""
-    head, _, last = label.rpartition(" ")
-    if last.casefold().endswith(tuple(settings.singular_endings)):
-        return label  # "status", "analysis", "address": the word is one already
-    one = next((w for w in _other_number(last, settings.plural_endings) if len(w) < len(last)), last)
-    return f"{head} {one}".strip()
+    return wording.one(label, settings.plural_endings, settings.irregular_words)
 
 
 def _has(name: str, vocabulary: Collection[str]) -> bool:
@@ -402,7 +399,10 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                           else _text(config_service, "MEA-DEF-ROWS", table=table)) + date_words
             measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name,
                                        generated=True, aggregate=mg.ROW_COUNT))
-            names_of = [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
+            names_of = [_text(config_service, "MEA-NAME-ROWS",
+                              table=wording.many(forms[0], settings.plural_endings, settings.irregular_words))]  # as it is shown
+            names_of += [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
+            names_of = list(dict.fromkeys(names_of))
             specs.append(GeneratedSpec(ident, names_of[0], f"COUNT({ident})", tuple(dict.fromkeys(names_of[1:])), definition, READY,
                                        plan, row_column, RANK_COUNT))
         for column in sorted({c for t, c in linked if t == plan and (t, c) in usable and (t, c) not in keyed}):
@@ -909,11 +909,7 @@ def _counted_table(plan: str, column: str, links: Sequence[Any], labels: Mapping
     parent = next(iter(parents))
     if len({l.child_column for l in links if l.child_table == plan and l.parent_table == parent}) > 1:
         return ""
-    head, _, last = spoken(labels[parent]).rpartition(" ")
-    forms = _other_number(last, settings.plural_endings)
-    plural = any(len(w) < len(last) for w in forms)  # "customers" stays; "customer" gets its plural
-    many = last if plural else next((w for w in forms if len(w) > len(last)), last)
-    return f"{head} {many}".strip()
+    return wording.many(spoken(labels[parent]), settings.plural_endings, settings.irregular_words)
 
 
 def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],

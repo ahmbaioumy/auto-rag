@@ -531,6 +531,13 @@ class PlanWay:
     def _set(self, key: str) -> Any:
         return self.engine._service.engine_setting("answer", key)  # noqa: SLF001
 
+    def _ai(self, choice: str, key: str) -> Any:
+        """What the admin chose on the AI page (`ai.<choice>`), else the engine setting `key`."""
+        from autorag.engine.ai_path import stored_choice
+
+        value = stored_choice(self.engine._service, choice)  # noqa: SLF001
+        return self._set(key) if value is None else value
+
     def applies(self, out: Any) -> bool:
         return out.message_id is not None and out.message_id in set(self._set("question_plan_after"))
 
@@ -615,7 +622,7 @@ class PlanWay:
         if fitted is None:
             return ModelRead(too_big=True)
         listed, shown = fitted
-        mode = str(self._set("question_plan_thinking"))
+        mode = str(self._ai("plan_thinking", "question_plan_thinking"))
         # never thinking on the first reading (it rarely answered in time): only after "None of these"
         tries = {"always": (True,), "off": (False,)}.get(mode, (True,) if again else (False,))
         system = e._service.load_prompt("question_plan_prompt") + "\n" + listed  # noqa: SLF001
@@ -625,8 +632,9 @@ class PlanWay:
             tokens = int(self._set("question_plan_ai_tokens")) + (int(self._set("question_plan_think_tokens")) if think else 0)
             began = time.monotonic()
             form = planner.plan_form(question, principal_id, system_prompt=system, schema=schema, think=think,
-                                     seconds=float(self._set("question_plan_think_seconds" if think
-                                                             else "question_plan_ai_seconds")), max_tokens=tokens)
+                                     seconds=float(self._ai("plan_think_wait_seconds", "question_plan_think_seconds") if think
+                                                   else self._ai("plan_wait_seconds", "question_plan_ai_seconds")),
+                                     max_tokens=tokens)
             explained = bound = None
             if form is not None:
                 form = plan_rules.completed(question, form, seen, words)
@@ -751,7 +759,7 @@ class PlanWay:
         if access != e._ask_back._access(principal_id) or (  # noqa: SLF001 - rights moved while the readings were made
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
-        thought = again or (planner is not None and str(self._set("question_plan_thinking")) == "always")
+        thought = again or (planner is not None and str(self._ai("plan_thinking", "question_plan_thinking")) == "always")
         self._pending[key] = _Pending(shown, typed, access, mark, thought)
         while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._pending.popitem(last=False)
@@ -840,7 +848,7 @@ class PlanWay:
                                         message=get_message("PLAN-SAY-CHANGED")))
             e._tls.catalogue = None  # noqa: SLF001
         if none and getattr(e._tls, "planner", None) is not None and not pending.thought \
-                and str(self._set("question_plan_thinking")) != "off":  # noqa: SLF001 - think once, then other readings
+                and str(self._ai("plan_thinking", "question_plan_thinking")) != "off":  # noqa: SLF001 - think once, then other readings
             more = self.offer(pending.question, principal_id, conversation_id, again=True, without=tuple(pending.shown))
             if more is not None and more.choices:
                 return more

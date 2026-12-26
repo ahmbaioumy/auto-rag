@@ -112,10 +112,10 @@ class FoundLinkGetsItsYes(unittest.TestCase):
         self.assertEqual((row["state"], row["why"]), ("unconfirmed", "found"), row)
         before = world.engine(auth).answer(question, "ann")
         self.assertEqual(before.message_id, "MSG-GRD-05", f"{before.kind} {before.message_id} {before.message} {before.text}")
-        html = links_view.links_section(data, lambda key, **values: key, "")
+        html = links_view.links_section(data, lambda key, **values: key, "", 9)
         item = html.split(f'data-reference="{row["reference"]}"', 1)[1].split("</li>", 1)[0]
         self.assertIn('value="accept"', item)
-        self.assertNotIn("<details", html.split(f'data-reference="{row["reference"]}"', 1)[0])  # not folded away
+        self.assertIn(row["reference"], {r["reference"] for r in admin.recommendation()["links"]})  # named at the top
         self.assertEqual(admin.choose_link(row["reference"], am.ACCEPT, str(data["generation"])), "saved")
         answer = world.engine(auth).answer(question, "ann")
         self.assertNotEqual(answer.kind, "refusal", f"{answer.message_id} {answer.message}")
@@ -125,6 +125,22 @@ class FoundLinkGetsItsYes(unittest.TestCase):
         for name, value in own:
             line = next(line for line in lines if name in line)
             self.assertEqual(Decimal(line.split()[-1].replace(",", "")), Decimal(value), f"{name}: {answer.text}")
+
+    def test_repeated_parent_link_never_appears_in_probably_right(self) -> None:
+        with mock.patch.object(trm, "_db", _repeated_parent):
+            world = trm._World(self)  # noqa: SLF001
+        world.hidden = ()
+        world.build()
+        admin = app_main.AdminKnowledge(world.store, trm.SRC, world.svc)
+        data = admin.links()
+        repeated = next(row for row in data["links"] if row["child_column"] == "GenreId"
+                        and row["parent_column"] == "GenreId")
+        self.assertFalse(repeated["clear"])
+        from autorag.ui.server import _text
+
+        html = links_view.links_section(data, lambda key, **values: _text(world.svc, key, **values), "", 9)
+        probable = html.split("Probably right", 1)[1].split("Please decide", 1)[0] if "Probably right" in html else ""
+        self.assertNotIn(repeated["reference"], probable)
 
 
 _KINDS = ("plain loaf", "rye loaf", "seed loaf", "sour loaf", "milk loaf")

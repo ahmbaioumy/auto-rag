@@ -174,17 +174,17 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     return (
         '<div class="admin-forms"><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p>'
-        '<section><h2>{} {}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div></section>'
-        '<section><h2>{} {}</h2>{}</section><section><h2>{} {}</h2><p>{}</p>{}<div>{}</div>{}</section>'
-        '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
+        '<section><h2>{}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div></section>'
+        '<section><h2>{}</h2><p>{}</p>{}<div>{}</div>{}</section><section><h2>{}</h2>{}</section>'
+        '<section><h2>{}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
     ).format(
         t("UI-ADMIN-BACK"), t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
-        t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
+        t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
         str(state.get("notice") or "") + step_messages, "".join(cards), connect,
-        t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), choose,
-        t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
+        t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
         progress + ('<script src="/static/refresh.js" defer></script>' if running else ""), build_actions,
-        t("UI-SOURCE-STEP-4"), t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"),
+        t("UI-SOURCE-STEP-CHOOSE"), choose,
+        t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"),
         t("UI-SOURCE-CONFIRM-HELP"), t("UI-SOURCE-EXCEL-LATER"), t("UI-SOURCE-PDF-LATER"), removal)
 
 

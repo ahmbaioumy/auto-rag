@@ -30,7 +30,6 @@ POST_ROUTES = {
     "/admin/users/block": {"username": "ann"},
     "/admin/roles/create": {"role": "viewers"},
     "/admin/rights": {"role": "clerk", f"r:{SRC}/refund": "on"},
-    "/admin/data/links/recommended": {},
     "/admin/users/import": {"csv": "username,role,temporary_password\nzed,user," + _TEMP},
 }
 
@@ -115,21 +114,26 @@ class UsersAndRights(unittest.TestCase):
         self.world = AdminWorld(self)
         self.admin = self.world.signed_in("ada")
 
-    def test_admin_home_points_to_the_first_open_setup_step(self) -> None:
+    def test_admin_home_lists_the_steps_in_order_each_with_its_page(self) -> None:
         page = self.admin.get("/admin", headers=_HOST)
         self.assertEqual(page.status_code, 200)
-        self.assertIn('href="/admin/sources"', page.text)
-        self.assertIn("Continue: Connect a source", page.text)
-        for path in ("/admin/users", "/admin/data", "/admin/sources", "/admin/update", "/admin/model"):
-            self.assertIn(f'href="{path}"', page.text)  # every admin page stays reachable from here
+        names = ["Connect the AI model", "Connect the data", "Build the knowledge", "Confirm", "Users and rights",
+                 "Daily updates", "Chat"]
+        places = [page.text.index(f"<h2>{name} <span") for name in names]
+        self.assertEqual(places, sorted(places))
+        self.assertEqual(page.text.count('class="button-link"'), len(names))  # one button each, none blocked
+        for path in ("/admin/users", "/admin/data", "/admin/sources", "/admin/update", "/admin/model", "/chat"):
+            self.assertIn(f'href="{path}"', page.text)
+        self.assertIn('Connect the data <span class="mark">To do</span>', page.text)
+        self.assertIn('Chat <span class="mark">Not ready yet</span>', page.text)
 
     def test_a_connection_with_no_table_chosen_has_not_done_the_table_step(self) -> None:
         sources = mock.Mock(active_id=mock.Mock(return_value=SRC),
                             selected_for=mock.Mock(return_value=[app_sources.NO_TABLES_SELECTED]))
         with mock.patch.object(self.world.web.state.admin_context, "sources", sources):
             page = self.admin.get("/admin", headers=_HOST).text
-        self.assertIn("Done: Connect a source", page)
-        self.assertNotIn("Done: Choose tables", page)
+        self.assertIn('Connect the data <span class="mark">To do</span>', page)
+        self.assertIn("No table is chosen yet", page)
 
     def test_the_page_lists_users_and_one_box_per_source_and_table(self) -> None:
         page = self.admin.get("/admin/users", headers=_HOST)
@@ -186,8 +190,8 @@ class UsersAndRights(unittest.TestCase):
     def test_an_older_right_on_the_whole_source_becomes_rights_on_its_tables(self) -> None:
         self.world.app.auth.grant_resource("clerk", [SRC])
         page = self.admin.get("/admin/users", headers=_HOST).text
-        fieldset = page.split("<legend>clerk</legend>", 1)[1].split("</fieldset>", 1)[0]
-        self.assertEqual(fieldset.count(" checked"), len(_TABLES))
+        role = page.split("<summary>Role clerk:", 1)[1].split("<details", 1)[0]  # the folded role, its table boxes
+        self.assertEqual(role.count(" checked"), len(_TABLES))
         self.world.post(self.admin, "/admin/rights", {"role": "clerk", **{f"r:{path}": "on" for path in _TABLES}})
         self.assertEqual(self._allowed(), _TABLES)
 

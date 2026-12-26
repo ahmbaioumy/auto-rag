@@ -96,6 +96,7 @@ def run(out: Path) -> None:
 
     def choose(page, subject: str, choice: str, words: str | None = None) -> None:
         page.goto(url + "/admin/data")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
         one = card(page, subject)
         one.locator("select[name=choice]").select_option(choice)
         if words is not None:
@@ -135,12 +136,14 @@ def run(out: Path) -> None:
             rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
 
             admin.goto(url + "/admin/data")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             check("Nobody may see these tables yet" in admin.inner_text("body"), "the page says nobody may see the tables yet")
             check(card(admin, "orders.net_amt").count() == 1 and card(admin, "orders.zone").count() == 1,
                   "the Columns list holds every column")
             pictures(admin, "1-before")
 
             admin.goto(url + "/admin/users")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             admin.fill("form[action='/admin/roles/create'] input[name=role]", ROLE)
             submit(admin, "form[action='/admin/roles/create'] button[type=submit]")
             form = "form[action='/admin/users/create'] "
@@ -148,6 +151,7 @@ def run(out: Path) -> None:
             admin.select_option(form + "select[name=role]", ROLE)
             admin.fill(form + "input[name=temporary_password]", passwords["first"])
             submit(admin, form + "button[type=submit]")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
             rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ROLE}'])")
             for box in rights.locator(f"input[type=checkbox][name^='r:{SOURCE_ID}/']").all():  # every table of the source
                 box.check()

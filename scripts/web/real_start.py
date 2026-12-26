@@ -285,6 +285,7 @@ class App:
 def add_plain_user(page, url: str, password: str, submit) -> None:
     """The administrator's own pages, as a person does it: role, user with a temporary password, then the table boxes."""
     page.goto(url + "/admin/users")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
     role_form = "form[action='/admin/roles/create']"
     page.fill(role_form + " input[name=role]", ROLE)
     submit(page, role_form + " button[type=submit]")
@@ -293,6 +294,7 @@ def add_plain_user(page, url: str, password: str, submit) -> None:
     page.select_option(user_form + " select[name=role]", ROLE)
     page.fill(user_form + " input[name=temporary_password]", password)
     submit(page, user_form + " button[type=submit]")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
     rights = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{ROLE}']"))
     for table in GRANTED:
         rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}/{table}']").check()
@@ -304,6 +306,8 @@ def add_plain_user(page, url: str, password: str, submit) -> None:
 def set_right(page, url: str, table: str, granted: bool) -> None:
     """The administrator ticks or clears one table box of the role and saves."""
     page.goto(url + "/admin/users")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
     rights = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{ROLE}']"))
     box = rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}/{table}']")
     box.check() if granted else box.uncheck()
@@ -763,6 +767,7 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
     run.step("the update page says one new column waits", offered in body, body[:400])
     if offered in body:
         press(page, "#update-panel a[href='/admin/data']")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
         pictures(run, page, "92b-confirm-new-column")
         run.step("Confirm data lists the new column", "pallet_count" in page.inner_text("body"))
         press(page, "form[action='/admin/data/confirm'] button")

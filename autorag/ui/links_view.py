@@ -1,8 +1,8 @@
 """The "How your tables belong together" part of the Confirm data page: one line per link with the one state the answers use.
 
 Pure HTML from `app_main.AdminKnowledge.links()`: names, states and shares only, never a value. Plain forms, no script. Open on
-the page: "Probably right" (the clear ones, with one button for exactly these) and "Please decide" (only links that need a
-person). Folded with their number: "In use", and "Unlikely" (values only, not usable, rejected). All texts are catalogue ids."""
+the page: "Please decide" (only links that need a person). Folded with their number, and by table: "Probably right" (part of
+the page's one button), "In use", and "Unlikely" (values only, not usable, rejected). All texts are catalogue ids."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _STATE_KEYS = {"confirmed": "UI-LINKS-STATE-confirmed", "unconfirmed": "UI-LINKS
                "waiting": "UI-LINKS-STATE-waiting", "rejected": "UI-LINKS-STATE-rejected"}
 
 
-def _words(table: str) -> str:
+def words(table: str) -> str:
     return gm.spoken(table.split(".")[-1])
 
 
@@ -27,10 +27,11 @@ def _end(table: str, column: str, say: Callable[..., str]) -> str:
     return escape(f"{table}.{column}") if column else say("UI-LINKS-HIDDEN-COLUMN", table=table)
 
 
-def _line(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]) -> str:
-    child, parent = _words(row["child"]), _words(row["parent"])
-    words = escape(_sentence(t("UI-LINKS-BELONG", child=child, parent=parent)))
-    return "<strong>{}</strong>: {} &rarr; {}".format(words, _end(row["child"], row["child_column"], say),
+def line(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]) -> str:
+    child = row.get("child_one") or words(row["child"])
+    parent = row.get("parent_one") or words(row["parent"])
+    said = escape(_sentence(t("UI-LINKS-BELONG", child=child, parent=parent)))
+    return "<strong>{}</strong>: {} &rarr; {}".format(said, _end(row["child"], row["child_column"], say),
                                                      _end(row["parent"], row["parent_column"], say))
 
 
@@ -54,16 +55,34 @@ def _item(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]
                                                           say("UI-LINKS-YES" if choice == "accept" else "UI-LINKS-NO"))
         for choice in buttons)
     return '<li data-state="{}" data-reference="{}"><p>{}</p><p class="muted">{}: {}{}</p><div class="button-row">{}</div></li>'.format(
-        row["state"], escape(row["reference"]), _line(row, say, t), say(_STATE_KEYS[row["state"]]),
+        row["state"], escape(row["reference"]), line(row, say, t), say(_STATE_KEYS[row["state"]]),
         say("UI-LINKS-WHY-" + row["why"]), share, forms)
 
 
-def _fold(title: str, items: list[str]) -> str:
-    return "<details><summary>{}</summary><ul>{}</ul></details>".format(title, "".join(items)) if items else ""
+def _fold(title: str, inner: str) -> str:
+    return '<details class="group"><summary>{}</summary>{}</details>'.format(title, inner) if inner else ""
+
+
+def _by_table(rows: list[Mapping[str, Any]], item: Callable[..., str], say: Callable[..., str]) -> str:
+    """Links folded once more by the table that points, each fold with its number."""
+    tables: dict[str, list[str]] = {}
+    for row in rows:
+        tables.setdefault(row["child"], []).append(item(row))
+    return "".join('<details><summary>{}</summary><ul>{}</ul></details>'.format(
+        say("UI-LINKS-OF-TABLE", table=words(table), count=len(items)), "".join(items))
+        for table, items in tables.items())
+
+
+def _capped(items: list[str], show: int, say: Callable[..., str]) -> str:
+    """The first `show` open; the rest behind one click, with their number."""
+    rest = items[show:]
+    more = "<details><summary>{}</summary><ul>{}</ul></details>".format(
+        say("UI-SHOW-MORE", count=len(rest)), "".join(rest)) if rest else ""
+    return "<ul>{}</ul>{}".format("".join(items[:show]), more)
 
 
 def _way_label(path: list[Mapping[str, str]], say: Callable[..., str]) -> str:
-    between = ", ".join(_words(step["parent"]) for step in path[:-1])
+    between = ", ".join(words(step["parent"]) for step in path[:-1])
     first = path[0]
     column = f"{first['child']}.{first['child_column']}" if first["child_column"] else first["child"]
     if between:
@@ -76,16 +95,18 @@ def _way(number: int, way: Mapping[str, Any], say: Callable[..., str], t: Callab
     options = '<option value="">{}</option>'.format(say("UI-LINKS-WAY-NONE")) + "".join(
         '<option value="{}"{}>{}</option>'.format(escape(o["key"]), " selected" if o["key"] == way["chosen"] else "",
                                                   _way_label(o["path"], say)) for o in way["options"])
-    question = escape(_sentence(t("UI-LINKS-WAY-QUESTION", start=_words(way["start"]), goal=_words(way["goal"]))))
+    question = escape(_sentence(t("UI-LINKS-WAY-QUESTION", start=way.get("start_one") or words(way["start"]),
+                                goal=way.get("goal_one") or words(way["goal"]))))
     return ('<li data-way="{}"><form method="post" action="/admin/data/way">{}<input type="hidden" name="subject" value="{}">'
-            '<input type="hidden" name="generation" value="{}"><label for="{}">{}</label><select id="{}" name="choice">{}</select>'
-            '<button type="submit">{}</button></form></li>').format(
+            '<input type="hidden" name="generation" value="{}"><label for="{}">{}</label><div class="button-row"><select id="{}" name="choice">{}</select>'
+            '<button type="submit">{}</button></div></form></li>').format(
                 escape(way["subject"]), guard, escape(way["subject"]), generation, ident, question, ident, options,
                 say("UI-LINKS-WAY-SAVE"))
 
 
-def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: str) -> str:
-    """`t` = catalogue text (not escaped). `form_guard`: the hidden anti-forgery field every form carries."""
+def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: str, show: int) -> str:
+    """`t` = catalogue text (not escaped). `form_guard`: the hidden anti-forgery field every form carries. `show`: how many
+    questions stand open before the rest is folded."""
     say = lambda key, **values: escape(t(key, **values))  # noqa: E731
     heading = "<h2 id=\"links\">{}</h2>".format(say("UI-LINKS-HEADING"))
     rows, ways, generation = data["links"], data["ways"], data["generation"]
@@ -93,24 +114,20 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
         return heading + "<p>{}</p>".format(say("UI-LINKS-NOTHING"))
     item = lambda row: _item(row, say, t, form_guard, generation)  # noqa: E731
     waiting = [r for r in rows if r["state"] == "waiting"]
-    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"]]  # no figure goes over it before a yes
-    clear = [item(r) for r in rows if r["listed"]]
+    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"] and not r["weak"]]  # no figure goes over it before a yes
+    clear = [r for r in rows if r["listed"]]  # named in the recommendation above, accepted by its button
     decide = [item(r) for r in waiting if r["can_accept"] and not r["listed"] and not r["weak"]]
     decide += [item(r) for r in found if not r["listed"]]
-    in_use = [item(r) for r in rows if r["state"] in ("confirmed", "unconfirmed") and r not in found]
-    unlikely = [item(r) for r in waiting if not r["listed"] and (r["weak"] or not r["can_accept"])]
-    unlikely += [item(r) for r in rows if r["state"] == "rejected"]
+    in_use = [r for r in rows if r["state"] == "confirmed" or r["state"] == "unconfirmed" and not r["weak"] and r not in found]
+    unlikely = [r for r in waiting if not r["listed"] and (r["weak"] or not r["can_accept"])]
+    unlikely += [r for r in rows if r["state"] == "rejected" or r["state"] == "unconfirmed" and r["weak"]]
     out = [heading, "<p>{}</p>".format(say("UI-LINKS-HELP"))]
-    if clear:
-        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-PROBABLE", count=len(clear)), "".join(clear)))
-        out.append('<form method="post" action="/admin/data/links/recommended">{}<input type="hidden" name="generation" value="{}">'
-                   '<button type="submit">{}</button></form><p class="muted">{}</p>'.format(
-                       form_guard, generation, say("UI-LINKS-ACCEPT-ALL", count=len(clear)), say("UI-LINKS-ACCEPT-ALL-HELP")))
     if decide:
-        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-DECIDE", count=len(decide)), "".join(decide)))
+        out.append("<h3>{}</h3>{}".format(say("UI-LINKS-DECIDE", count=len(decide)), _capped(decide, show, say)))
     if ways:
-        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-WAYS", count=len(ways)), "".join(
-            _way(n, way, say, t, form_guard, generation) for n, way in enumerate(ways, 1))))
-    out.append(_fold(say("UI-LINKS-IN-USE", count=len(in_use)), in_use))
-    out.append(_fold(say("UI-LINKS-UNLIKELY", count=len(unlikely)), unlikely))
+        out.append("<h3>{}</h3>{}".format(say("UI-LINKS-WAYS", count=len(ways)), _capped(
+            [_way(n, way, say, t, form_guard, generation) for n, way in enumerate(ways, 1)], show, say)))
+    out.append(_fold(say("UI-LINKS-PROBABLE", count=len(clear)), _by_table(clear, item, say)))
+    out.append(_fold(say("UI-LINKS-IN-USE", count=len(in_use)), _by_table(in_use, item, say)))
+    out.append(_fold(say("UI-LINKS-UNLIKELY", count=len(unlikely)), _by_table(unlikely, item, say)))
     return "".join(out)
