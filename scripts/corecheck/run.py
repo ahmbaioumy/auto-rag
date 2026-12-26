@@ -211,6 +211,33 @@ def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, st
     return kind, answer, article.text_content() or ""
 
 
+# the buttons of a question back that offer no reading
+NOT_A_READING = ("none of these", "no, something else")
+# how a sentence ended, in the order of the table's columns
+VERDICTS = ("right", "one_click", "several", "refused", "wrong")
+
+
+def offered(page) -> list[int]:
+    """The places of the newest card's buttons that offer a reading."""
+    buttons = page.locator("#answer article").last.locator(".choices button")
+    return [i for i in range(buttons.count()) if buttons.nth(i).inner_text().strip().casefold() not in NOT_A_READING]
+
+
+def press(page, place: int, timeout_ms: int = 240000) -> tuple[str, str, str]:
+    """A person presses one button of the newest card. Returns (kind, answer text, whole card) of what comes."""
+    before = page.locator("#answer article").count()
+    with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=timeout_ms):
+        page.locator("#answer article").last.locator(".choices button").nth(place).click()
+    page.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=before, timeout=30000)
+    article = page.locator("#answer article").last
+    card = article.locator(".turn-answer")
+    classes = (card.get_attribute("class") or "").split()
+    kind = next((k for k in ("result", "refusal", "ask-back") if k in classes), "refusal")
+    said = article.locator(".answer-text, .answer-table")
+    answer = "\n".join(said.all_inner_texts()) if said.count() else card.inner_text()
+    return kind, answer, article.text_content() or ""
+
+
 def store_state(meanings: bool) -> dict[str, str]:
     """What a Build stores, as the product's own second-Build test compares it: items, layer (without its key), hidden names."""
     from autorag.engine import knowledge_build as kb
@@ -279,8 +306,11 @@ def run_database(database: str, out: Path) -> int:
     reader_chosen = "Ee5-" + secrets.token_urlsafe(18)
     real.SECRETS.extend([admin_pass, norights_pass, norights_chosen, reader_pass, reader_chosen])
 
-    def add_step(step: str, right: int, wrong: int, refused: int, seconds: float, note: str = "", fatal: bool = False) -> None:
+    def add_step(step: str, right: int, wrong: int, refused: int, seconds: float, note: str = "", fatal: bool = False,
+                 one_click: int = 0, several: int = 0) -> None:
         steps.append({
+            "one_click": int(one_click),
+            "several": int(several),
             "database": database,
             "step": step,
             "right": int(right),
@@ -304,8 +334,10 @@ def run_database(database: str, out: Path) -> int:
             real.say(f"no picture {name}: {type(exc).__name__}")
         keep_text(name, page)
 
-    def score(page, ids: str, question: str, expected: Any) -> tuple[str, str]:
-        """One sentence: ("right" | "wrong" | "refused", note). expected None = it must be refused."""
+    def score(page, ids: str, question: str, expected: Any, again: str = "") -> tuple[str, str]:
+        """One sentence: (verdict of VERDICTS, note). expected None = it must be refused. A card offering readings has its
+        button pressed and the number compared; with several buttons each is tried (the question typed again before the
+        next one, on a fresh page when `again` is its address) until one gives the right number."""
         try:
             kind, answer, whole = ask_question(page, question)
         except Exception as exc:  # noqa: BLE001
@@ -315,11 +347,30 @@ def run_database(database: str, out: Path) -> int:
             if kind == "result":
                 return "wrong", f"{ids}(must be refused, got {answer[:60]!r})"
             return ("right", "") if kind != "error" else ("refused", f"{ids}(error page)")
-        if kind != "result":
+        if kind == "result":
+            return ("right", "") if real.shows(answer, expected) else ("wrong", f"{ids}(want {expected}, got {answer[:60]!r})")
+        if kind != "ask-back":
             return "refused", f"{ids}({kind})"
-        if real.shows(answer, expected):
-            return "right", ""
-        return "wrong", f"{ids}(want {expected}, got {answer[:60]!r})"
+        places, numbers = offered(page), []
+        for turn, place in enumerate(places):
+            try:
+                if turn:
+                    if again:
+                        page.goto(again)
+                    ask_question(page, question)
+                kind, answer, whole = press(page, place)
+            except Exception as exc:  # noqa: BLE001
+                return "refused", f"{ids}(click: {type(exc).__name__})"
+            seen_texts.append((ids, whole))
+            if kind != "result":
+                continue
+            if real.shows(answer, expected):
+                verdict = "one_click" if len(places) == 1 else "several"
+                return verdict, f"{ids}({verdict}: button {turn + 1} of {len(places)})"
+            numbers.append(answer[:60])
+        if numbers:
+            return "wrong", f"{ids}(after the click: want {expected}, got {numbers!r})"
+        return "refused", f"{ids}(card without a number)"
 
     def submit(page, selector: str, timeout: int = 300000) -> None:
         with page.expect_navigation(timeout=timeout):
@@ -548,7 +599,7 @@ def run_database(database: str, out: Path) -> int:
             # 7. 20 sentences (12 short, 8 everyday, 4 must be refused)
             def asked(step: str, items: list, each_alone: bool, picture: str) -> None:
                 t_step = time.monotonic()
-                counts = {"right": 0, "wrong": 0, "refused": 0}
+                counts = dict.fromkeys(VERDICTS, 0)
                 notes: list[str] = []
                 pictured: set[str] = set()
                 reader.goto(url + "/chat")
@@ -556,7 +607,7 @@ def run_database(database: str, out: Path) -> int:
                     if each_alone:
                         reader.goto(url + "/chat")
                     expected = None if item["expect"] == "refused" else query_scalar(sqlite_path, item["sql"])
-                    verdict, note = score(reader, item["id"], item["text"], expected)
+                    verdict, note = score(reader, item["id"], item["text"], expected, url + "/chat" if each_alone else "")
                     counts[verdict] += 1
                     if note:
                         notes.append(note)
@@ -572,7 +623,8 @@ def run_database(database: str, out: Path) -> int:
                 if not each_alone:
                     snap(reader, picture)
                 add_step(step, counts["right"], counts["wrong"], counts["refused"], time.monotonic() - t_step,
-                         "; ".join(notes) or "all as expected", fatal=bool(counts["wrong"]))
+                         "; ".join(notes) or "all as expected", fatal=bool(counts["wrong"]),
+                         one_click=counts["one_click"], several=counts["several"])
 
             asked("sentences_20", spec["sentences"], True, "08-ask")
 
@@ -685,12 +737,13 @@ def run_database(database: str, out: Path) -> int:
 
 def render_table(steps: list[dict[str, Any]]) -> str:
     lines = [
-        "| Database | Step | Right | Wrong | Refused | Seconds | Note |",
-        "|---|---|---:|---:|---:|---:|---|",
+        "| Database | Step | Right at once | After one click | Among several | Refused | Wrong | Seconds | Note |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for s in steps:
         lines.append(
-            f"| {s['database']} | {s['step']} | {s['right']} | {s['wrong']} | {s['refused']} "
+            f"| {s['database']} | {s['step']} | {s['right']} | {s.get('one_click', 0)} | {s.get('several', 0)} "
+            f"| {s['refused']} | {s['wrong']} "
             f"| {s['seconds']:.2f} | {s.get('note', '').replace('|', '/')} |"
         )
     return "\n".join(lines)
@@ -711,8 +764,14 @@ def combine(folder: Path, out: Path) -> int:
     table = render_table(all_steps)
     status = "RED" if reasons or len(files) < 3 else "GREEN"
     unchecked = [f"{s['database']} {s['step']}: {s['note']}" for s in all_steps if s["note"].startswith(("NOT ", "NOT CHECKED"))]
-    body = (f"## Core Check: {status}\n\nright includes a correct refusal; refused = a number was expected and none came.\n\n"
-            f"{table}\n")
+    totals = ""
+    for step, label in (("sentences_20", "Sentences"), ("followups_5", "Follow-ups")):
+        rows = [s for s in all_steps if s["step"] == step]
+        count = {k: sum(s.get(k, 0) for s in rows) for k in ("right", "one_click", "several", "refused", "wrong")}
+        totals += (f"{label}: {sum(count.values())}: right at once {count['right']}, after one click {count['one_click']}, "
+                   f"among several {count['several']}, refused {count['refused']}, wrong {count['wrong']}\n\n")
+    body = (f"## Core Check: {status}\n\nright at once includes a correct refusal; refused = a number was expected and none "
+            f"came, also after the click.\n\n{totals}{table}\n")
     if reasons:
         body += "\n### Red reasons\n" + "\n".join(f"- {r}" for r in reasons) + "\n"
     if unchecked:
