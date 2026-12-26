@@ -24,7 +24,7 @@ questions:
     allowed_period_wording: []
     required_terms: []
   - question: What were sales in March 2018?
-    sql: SELECT ROUND(SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)), 2) FROM Orders o JOIN [Order Details] d ON d.OrderID = o.OrderID WHERE o.OrderDate >= '2018-03-01' AND o.OrderDate < '2018-04-01'
+    sql: SELECT SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)) FROM Orders o JOIN [Order Details] d ON d.OrderID = o.OrderID WHERE o.OrderDate >= '2018-03-01' AND o.OrderDate < '2018-04-01'
     kind: number
     answerable: yes
     allowed_period_wording: ['March 2018']
