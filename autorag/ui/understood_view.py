@@ -1,0 +1,381 @@
+"""run-layer L4: the HTML of "This is what I understood". Pure text from what `understood_pages.collect` read; names and words
+only, never a stored value. Plain forms (no script); everything typed or read is escaped; all texts are catalogue ids."""
+
+from __future__ import annotations
+
+from html import escape
+from typing import Any, Callable, Mapping
+from urllib.parse import quote
+
+from autorag.engine import answer_model as am
+from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_layer as kl
+from autorag.engine import layer_changes as lc
+from autorag.ui import columns_view
+
+_NUMBER_ROLES = (gm.R_AMOUNT, gm.R_PRICE, gm.R_QUANTITY, gm.R_SCORE, gm.R_STOCK)
+
+
+def said(origin: str, text: str) -> str:
+    """A sentence somebody said (database, AI, admin); one the app only made from the name is not shown as a meaning."""
+    return text.strip() if origin not in ("", kl.CODE) else ""
+
+
+def everyday(entry: Any) -> list[tuple[str, str, str]]:
+    """The names to show: not the rejected ones, and not the singular and plural forms the app made of a table's name."""
+    return [n for n in entry.names if n[2] != kl.REJECTED and not (entry.kind == gm.TABLE and n[1] == kl.CODE)]
+
+
+def words(entry: Any) -> list[str]:
+    return [w for w, _, _ in everyday(entry)]
+
+
+def may_accept(state: Any) -> bool:
+    """A link the answers already use but nobody confirmed, or one the answer model lets a Yes put in use."""
+    return bool(state.can_accept) or state.state == am.L_UNCONFIRMED
+
+
+def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, open_id: str = "", saved: bool = False,
+         learn: bool = False, took: bool = False) -> str:
+    say = lambda key, **values: escape(t(key, **values))  # noqa: E731
+    head = '<link rel="stylesheet" href="/static/understood.css"><h1>{}</h1>'.format(say("UI-UNDERSTOOD-TITLE"))
+    if data is None:
+        return head + "<p>{}</p>".format(say("UI-UNDERSTOOD-NONE"))
+    hidden = '<input type="hidden" name="csrf_token" value="{}"><input type="hidden" name="generation" value="{}">'.format(
+        escape(csrf), escape(str(data["generation"])))
+    view = _View(data, say, hidden, open_id)
+    out = [head, '<p><a href="/admin/understood?open=help#help">{}</a></p>'.format(say("UI-UNDERSTOOD-HELP-LINK"))]
+    if saved:
+        out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-TAKEN" if took else "UI-UNDERSTOOD-SAVED")))
+    out.append('<p><strong>{}</strong> {}</p>'.format(
+        say("UI-UNDERSTOOD-FOUND", tables=len(data["tables"]), links=data["links"], figures=data["figures"]),
+        say("UI-UNDERSTOOD-SURE", sure=data["sure"], doubts=len(data["doubts"]))))
+    if data["waiting"]:
+        out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING", number=data["waiting"])))
+    meanings = data.get("meanings")
+    if meanings and meanings["done"]:
+        out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
+    if not data["learned"]:
+        out.append('<form class="u-learn notice" method="post" action="/admin/understood/learn">{}<span>{}</span> '
+                   '<button type="submit">{}</button></form>'.format(
+                       hidden, say("UI-UNDERSTOOD-NOT-LEARNED"), say("UI-UNDERSTOOD-LEARN")))
+    if learn:
+        out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-LEARN-LATER")))
+    out.append(view.new_since())
+    out.append(view.doubts())
+    out.append(view.unlikely())
+    out.append(view.taken())
+    out.append(view.cards())
+    out.append(view.documents())
+    out.append('<p><a href="/admin/data">{}</a></p><details id="help"{}><summary>{}</summary><p>{}</p></details>'.format(
+        say("UI-UNDERSTOOD-OTHER"), " open" if open_id == "help" else "", say("UI-UNDERSTOOD-HELP-LINK"),
+        say("UI-UNDERSTOOD-HELP")))
+    return "".join(out)
+
+
+class _View:
+    def __init__(self, data: Mapping[str, Any], say: Callable[..., str], hidden: str, open_id: str) -> None:
+        self.data, self.say, self.hidden, self.open_id = data, say, hidden, open_id
+        self.entries = data["entries"]
+        self.tables = {e.table: e for e in data["tables"]}
+
+    # ---------------------------------------------------------------------------------------------- small parts
+
+    def tag(self, origin: str, state: str) -> str:
+        return ' <span class="u-tag u-{1}" data-origin="{0}" data-state="{1}">{2}, {3}</span>'.format(
+            escape(origin), escape(state), self.say("UI-UNDERSTOOD-ORIGIN-" + origin), self.say("UI-UNDERSTOOD-STATE-" + state))
+
+    def name(self, entry: Any) -> str:
+        return escape(gm.spoken(entry.column) if entry.kind == gm.COLUMN else entry.name)
+
+    def table_name(self, table: str) -> str:
+        return escape(gm.spoken(table.split(".")[-1]))
+
+    def row_of(self, table: str) -> str:
+        entry = self.tables.get(table)
+        if entry is None or not entry.row:
+            return gm.spoken(table.split(".")[-1])
+        return self.one(entry)
+
+    def one(self, table: Any) -> str:
+        """What one row is called: somebody's own word as said; the app's own word in the singular."""
+        return self.data["one"](table.row) if table.row_from in ("", kl.CODE) else table.row
+
+    def names(self, entry: Any) -> str:
+        """The everyday names, those of one origin and state under one mark."""
+        groups: dict[tuple[str, str], list[str]] = {}
+        own = gm.spoken(entry.column if entry.kind == gm.COLUMN else entry.table.split(".")[-1]).casefold()
+        for word, origin, state in everyday(entry):
+            if word.casefold() != own or origin in (kl.AI, kl.LEARNED):  # its own name again says nothing
+                groups.setdefault((origin, state), []).append(escape(word))
+        return "; ".join(", ".join(found) + self.tag(*key) for key, found in groups.items())
+
+    def meaning(self, entry: Any) -> str:
+        text = said(entry.meaning_from, entry.meaning)
+        if not text:
+            return ""
+        state = {kl.ADMIN: kl.CONFIRMED, kl.DATABASE: kl.SURE, kl.FROM_FILE: kl.SURE}.get(entry.meaning_from, kl.DOUBTFUL)
+        return "<p>{}{}</p>".format(escape(text), self.tag(entry.meaning_from, state))
+
+    def button(self, action: str, fields: Mapping[str, str], label: str, secondary: bool = False) -> str:
+        inputs = "".join('<input type="hidden" name="{}" value="{}">'.format(escape(k), escape(v)) for k, v in fields.items())
+        return '<form method="post" action="/admin/understood/{}">{}{}<button type="submit"{}>{}</button></form>'.format(
+            action, self.hidden, inputs, ' class="secondary"' if secondary else "", self.say(label))
+
+    def field(self, ident: str, name: str, label: str, value: str, placeholder: str = "") -> str:
+        return ('<label for="{0}-{1}">{2}</label><input id="{0}-{1}" name="{1}" type="text" value="{3}" '
+                'placeholder="{4}">').format(ident, name, self.say(label), escape(value), escape(placeholder))
+
+    def select(self, ident: str, name: str, label: str, options: list[tuple[str, str]]) -> str:
+        return '<label for="{0}-{1}">{2}</label><select id="{0}-{1}" name="{1}"><option value="">{3}</option>{4}</select>'.format(
+            ident, name, self.say(label), self.say("UI-UNDERSTOOD-KEEP"),
+            "".join('<option value="{}">{}</option>'.format(escape(v), text) for v, text in options))
+
+    def form(self, subject: str, inner: str) -> str:
+        return ('<form method="post" action="/admin/understood/change">{}<input type="hidden" name="subject" value="{}">{}'
+                '<p><button type="submit">{}</button></p></form>').format(
+                    self.hidden, escape(subject), inner, self.say("UI-UNDERSTOOD-SAVE"))
+
+    # ---------------------------------------------------------------------------------------------- new, and taken back
+
+    def new_since(self) -> str:
+        found = self.data["new"]
+        if not found:
+            return ""
+        lines = []
+        for one in found:
+            table = self.table_name(one["table"])
+            if one["why"] == lc.PROTECTED:
+                key = "UI-UNDERSTOOD-NEW-PROTECTED-ONE" if one["count"] == 1 else "UI-UNDERSTOOD-NEW-PROTECTED-MANY"
+                what = self.say(key, count=one["count"], table=gm.spoken(one["table"].split(".")[-1]))
+            elif one["id"]:
+                what = '<a href="/admin/understood?open={}#{}">{} ({})</a>'.format(
+                    quote(one["id"]), _anchor(one["id"]), escape(gm.spoken(one["column"])), table)
+            else:
+                what = self.say("UI-UNDERSTOOD-NEW-GONE", table=gm.spoken(one["table"].split(".")[-1]))
+            lines.append("<li>{}: {} <span class=\"muted\">{}</span></li>".format(
+                what, self.say("UI-UNDERSTOOD-NEW-WHY-" + one["why"]), escape(one["on"])))
+        return '<details class="u-new"><summary>{}</summary><ul>{}</ul></details>'.format(
+            self.say("UI-UNDERSTOOD-NEW-SINCE", date=min(e["on"] for e in found), number=len(found)), "".join(lines))
+
+    def taken(self) -> str:
+        found = self.data["taken"]
+        if not found:
+            return ""
+        lines = []
+        for one in found:
+            kind, table = one["kind"], self.table_name(one["table"])
+            what = escape(gm.spoken(one["column"])) + " ({})".format(table) if one["column"] else table
+            if kind == gm.Q_MEASURE:
+                said_ = self.say("UI-UNDERSTOOD-SAID-" + one["choice"])
+                if one["text"]:
+                    said_ += ", " + self.say("UI-UNDERSTOOD-SAID-name", word=one["text"])
+            elif kind == am.Q_LINK:
+                what = "{} \u2192 {}".format(what, self.table_name(one["to"].rsplit(".", 1)[0]))
+                said_ = self.say("UI-UNDERSTOOD-YES" if one["choice"] == am.ACCEPT else "UI-UNDERSTOOD-NO")
+            elif kind == am.Q_NAME:
+                said_ = self.say("UI-UNDERSTOOD-SAID-" + ("added" if one["choice"] == kl.NAME_USE else "removed"),
+                                 word=one["text"])
+            else:
+                said_ = self.say("UI-UNDERSTOOD-SAID-" + kind, word=gm.spoken(one["text"]) if kind == am.Q_TIME else one["text"])
+            lines.append('<div class="u-line u-taken"><p>{}: {}</p>{}</div>'.format(what, said_, self.button(
+                "take-back", {"kind": kind, "subject": one["subject"]}, "UI-UNDERSTOOD-TAKE-BACK", True)))
+        return "<details><summary>{}</summary>{}</details>".format(
+            self.say("UI-UNDERSTOOD-DECISIONS", number=len(found)), "".join(lines))
+
+    # ---------------------------------------------------------------------------------------------- the doubts
+
+    def doubts(self) -> str:
+        found, limit = self.data["doubts"], self.data["limit"]
+        out = ["<h2>{}</h2>".format(self.say("UI-UNDERSTOOD-DOUBTS" if found else "UI-UNDERSTOOD-NO-DOUBTS"))]
+        for folded, chosen in ((False, found[:limit]), (True, found[limit:])):
+            if not chosen:
+                continue
+            # one grid; each card carries its cause as its heading line, so the causes stay together without empty rows
+            inner = '<div class="u-grid">{}</div>'.format("".join(self.doubt(d) for d in chosen))
+            if folded:
+                inner = "<details><summary>{}</summary>{}</details>".format(
+                    self.say("UI-UNDERSTOOD-NOT-USED", number=len(chosen)), inner)
+            out.append(inner)
+        return "".join(out)
+
+    def doubt(self, doubt: Mapping[str, Any]) -> str:
+        entry, cause = self.entries[doubt["subject"]], doubt["cause"]
+        name = gm.spoken(entry.column) if entry.kind == gm.COLUMN else entry.name
+        values: dict[str, str] = {"name": name, "table": gm.spoken(entry.table.split(".")[-1]), "row": entry.row}
+        ask, after = "UI-UNDERSTOOD-Q-" + cause, "UI-UNDERSTOOD-AFTER-" + cause
+        if cause == "links":
+            parent = entry.to.rsplit(".", 1)[0]
+            values.update(child=self.row_of(entry.table), parent=self.row_of(parent), column=gm.spoken(entry.column))
+        if cause == "sums" and doubt["adding"] == gm.LAST:
+            ask, after = "UI-UNDERSTOOD-Q-last", "UI-UNDERSTOOD-AFTER-last"
+        if doubt.get("click"):  # already in use: the Yes only takes the mark away
+            after = "UI-UNDERSTOOD-AFTER-" + ("used" if cause != "sums" else "click")
+        buttons = "".join(self.button("answer", {"key": doubt["key"], "choice": choice}, label, choice == "no")
+                          for choice, label in (("yes", "UI-UNDERSTOOD-YES"), ("no", "UI-UNDERSTOOD-NO"))
+                          if doubt.get(choice) is not None)
+        table_entry = self.tables.get(entry.table)
+        change = ""
+        if table_entry is not None:
+            change = '<a href="/admin/understood?open={}#{}">{}</a>'.format(
+                quote(entry.id), _anchor(table_entry.id), self.say("UI-UNDERSTOOD-CHANGE"))
+        return ('<article class="card u-doubt" data-doubt="{}"><p><span class="u-cause">{}:</span> <strong>{}</strong></p>'
+                '<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(
+                    escape(doubt["key"]), self.say("UI-UNDERSTOOD-CAUSE-" + cause), self.say(ask, **values),
+                    self.say("UI-UNDERSTOOD-WHY", why=entry.evidence), self.say(after, **values), buttons, change)
+
+    # ---------------------------------------------------------------------------------------------- one table
+
+    def source(self, entry: Any) -> str:
+        if not entry.source:
+            return ""
+        file, sheet, read_at = entry.source
+        return '<p class="muted">{}</p>'.format(self.say("UI-UNDERSTOOD-SOURCE", file=file, sheet=sheet,
+                                                          at=self.data["when"](read_at)))
+
+    def documents(self) -> str:
+        """The PDF files in a short list of their own: what each is, how far it was read and which right it needs."""
+        found = self.data["documents"]
+        if not found:
+            return ""
+        lines = []
+        for e in found:
+            facts = [self.say("UI-UNDERSTOOD-DOC-" + e.doc_state)]
+            if e.pages:
+                facts.insert(0, self.say("UI-UNDERSTOOD-DOC-PAGES", pages=e.pages))
+            if e.unread and e.doc_state == kl.USED:
+                facts.append(self.say("UI-UNDERSTOOD-DOC-UNREAD", pages=", ".join(map(str, e.unread))))
+            if e.source and e.source[2]:
+                facts.append(self.say("UI-UNDERSTOOD-DOC-READ", at=self.data["when"](e.source[2])))
+            lines.append('<li><strong>{}</strong><p>{}{}</p><p>{}</p><p class="muted">{}</p></li>'.format(
+                escape(e.name), escape(e.meaning), self.tag(e.meaning_from, kl.SURE) if e.meaning_from == kl.FROM_FILE else "",
+                " ".join(facts), self.say("UI-UNDERSTOOD-DOC-RIGHT", right=e.evidence)))
+        return '<h2>{}</h2><ul class="u-docs">{}</ul>'.format(self.say("UI-UNDERSTOOD-DOCS"), "".join(lines))
+
+    def card(self, number: int, table: Any) -> str:
+        mine = [e for e in self.entries.values() if e.table == table.table]
+        columns = [e for e in mine if e.kind in (gm.COLUMN, gm.PRODUCT)]
+        links = [e for e in mine if e.kind == gm.LINK and not e.unlikely]
+        out = ['<article class="card" id="{}"><h3><span class="u-name">{}</span>{}</h3>'.format(
+            _anchor(table.id), self.table_name(table.table), self.tag(table.origin, table.state))]
+        out.append("<p>{}{}</p>".format(
+            self.say("UI-UNDERSTOOD-ROW", row=self.one(table)),
+            self.tag(table.row_from, kl.CONFIRMED if table.row_from == kl.ADMIN else kl.DOUBTFUL)
+            if table.row_from in (kl.ADMIN, kl.AI, kl.LEARNED) else ""))
+        out.append(self.source(table))
+        out.append(self.meaning(table))
+        if self.names(table):
+            out.append("<p>{} {}</p>".format(self.say("UI-UNDERSTOOD-NAMES"), self.names(table)))
+        dates = [e for e in columns if e.role == gm.R_DATE and e.id not in self.data["protected"]]
+        if dates:
+            out.append("<p>{} {}</p>".format(self.say("UI-UNDERSTOOD-DATES"), ", ".join(
+                self.name(e) + (" <strong>({})</strong>".format(self.say("UI-UNDERSTOOD-USUAL")) if e.id == table.date else "")
+                + (self.tag(e.origin, e.state) if e.state == kl.DOUBTFUL else "") for e in dates)))
+        for label, op in (("UI-UNDERSTOOD-ADDED", gm.OP_SUM), ("UI-UNDERSTOOD-LATEST", gm.OP_LAST)):
+            found = []
+            for e in columns:
+                if e.id in self.data["protected"] or e.state == kl.REJECTED or (
+                        op == gm.OP_LAST and e.role != gm.R_STOCK and op not in e.ready):  # not every number has a latest value
+                    continue
+                if op in e.ready:
+                    found.append(self.name(e))
+                elif op in e.click:
+                    found.append("{} <em>({})</em>".format(self.name(e), self.say("UI-UNDERSTOOD-UNCONFIRMED")))
+                elif op in e.needs_yes and self.allows(e, gm.SUM if op == gm.OP_SUM else gm.LAST):
+                    found.append("{} <em>({})</em>".format(self.name(e), self.say("UI-UNDERSTOOD-ASK-FIRST")))
+            if found:
+                out.append("<p>{} {}</p>".format(self.say(label), ", ".join(found)))
+        sure = [e for e in links if e.state in (kl.SURE, kl.CONFIRMED)]
+        perhaps = [e for e in links if e.state == kl.DOUBTFUL and not e.unlikely]
+        if sure or perhaps:
+            lines = ["<li>{}{}</li>".format(self.sentence(e, links), self.tag(e.origin, e.state)) for e in sure]
+            lines += ["<li>{} {}{}</li>".format(self.say("UI-UNDERSTOOD-PERHAPS"), self.sentence(e, links),
+                                               self.tag(e.origin, e.state)) for e in perhaps]
+            out.append("<ul>{}</ul>".format("".join(lines)))
+        hidden = sum(self.personal(e) for e in columns)
+        if hidden:
+            out.append("<p>{}</p>".format(self.say("UI-UNDERSTOOD-PERSONAL-ONE" if hidden == 1 else "UI-UNDERSTOOD-PERSONAL",
+                                                   number=hidden)))
+        out.append(self.more(number, table, columns, links, dates))
+        return "".join(out) + "</article>"
+
+    def sentence(self, link: Any, others: list[Any]) -> str:
+        parent = link.to.rsplit(".", 1)[0]
+        text = self.say("UI-UNDERSTOOD-LINK-" + link.count, child=self.row_of(link.table), parent=self.row_of(parent))
+        if sum(o.to.rsplit(".", 1)[0] == parent for o in others) > 1:
+            text += " " + self.say("UI-UNDERSTOOD-LINK-BY", column=gm.spoken(link.column))
+        return text
+
+    def more(self, number: int, table: Any, columns: list[Any], links: list[Any], dates: list[Any]) -> str:
+        opened = self.open_id == table.id or any(e.id == self.open_id for e in (*columns, *links))
+        ident = "t{}".format(number)
+        inner = self.field(ident, "meaning", "UI-UNDERSTOOD-MEANING", said(table.meaning_from, table.meaning))
+        inner += self.field(ident, "row", "UI-UNDERSTOOD-ROW-FIELD", said(table.row_from, table.row), table.row)
+        inner += self.field(ident, "names", "UI-UNDERSTOOD-NAMES-FIELD", ", ".join(words(table)))
+        if dates:
+            inner += self.select(ident, "date", "UI-UNDERSTOOD-DATE-FIELD", [(e.column, self.name(e)) for e in dates])
+        out = [self.form(table.id, inner)]
+        out += [self.link_line(link, links) for link in links]
+        out += [self.column("t{}c{}".format(number, place), e) for place, e in enumerate(columns, 1) if not self.personal(e)]
+        return '<details{}><summary>{}</summary>{}</details>'.format(
+            " open" if opened else "", self.say("UI-UNDERSTOOD-MORE", number=len(columns)), "".join(out))
+
+    def link_line(self, link: Any, others: list[Any]) -> str:
+        state = self.data["states"].get(link.id)
+        yes = self.button("change", {"subject": link.id, "choice": "accept"}, "UI-UNDERSTOOD-YES") \
+            if state is not None and may_accept(state) and link.state != kl.CONFIRMED else ""
+        no = self.button("change", {"subject": link.id, "choice": "reject"}, "UI-UNDERSTOOD-NO", True) \
+            if state is not None and link.state != kl.REJECTED else ""
+        return '<div class="u-line"><p>{}{}</p><div class="u-buttons">{}{}</div></div>'.format(
+            self.sentence(link, others), self.tag(link.origin, link.state), yes, no)
+
+    def unlikely(self) -> str:
+        found = [e for e in self.entries.values() if e.kind == gm.LINK and e.unlikely and e.state != kl.REJECTED]
+        if not found:
+            return ""
+        return "<details><summary>{}</summary>{}</details>".format(
+            self.say("UI-UNDERSTOOD-UNLIKELY", number=len(found)), "".join(self.link_line(e, found) for e in found))
+
+    # ---------------------------------------------------------------------------------------------- the order of the cards
+
+    def personal(self, entry: Any) -> bool:
+        return entry.id in self.data["protected"] or (entry.role == gm.R_PERSONAL and not entry.ready and not entry.click)
+
+    def allows(self, entry: Any, choice: str) -> bool:
+        proposal = self.data["proposals"].get(entry.id)
+        return proposal is not None and choice in proposal.allowed
+
+    def cards(self) -> str:
+        """Tables with figures first, then the others; pure link tables last and folded."""
+        figures = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK)
+        first: list[str] = []
+        other: list[str] = []
+        joins: list[str] = []
+        for number, table in enumerate(self.data["tables"], 1):
+            mine = [e for e in self.entries.values() if e.table == table.table]
+            roles = [e.role for e in mine if e.kind == gm.COLUMN]
+            pure = sum(e.kind == gm.LINK and not e.unlikely for e in mine) > 1 and all(r in (gm.R_ID, gm.R_DATE) for r in roles)
+            (joins if pure else first if any(r in figures for r in roles) else other).append(self.card(number, table))
+        out = '<h2>{}</h2><div class="u-grid">{}</div>'.format(self.say("UI-UNDERSTOOD-TABLES"), "".join(first + other))
+        if joins:
+            out += '<details><summary>{}</summary><div class="u-grid">{}</div></details>'.format(
+                self.say("UI-UNDERSTOOD-LINK-TABLES", number=len(joins)), "".join(joins))
+        return out
+
+    def column(self, ident: str, entry: Any) -> str:
+        inner = self.field(ident, "meaning", "UI-UNDERSTOOD-MEANING", said(entry.meaning_from, entry.meaning)) \
+            if entry.kind == gm.COLUMN else ""
+        inner += self.field(ident, "names", "UI-UNDERSTOOD-NAMES-FIELD", ", ".join(words(entry)))
+        proposal = self.data["proposals"].get(entry.id)
+        if proposal is not None:
+            kind = "UI-COLUMNS-KIND-DECIMAL" if entry.role in _NUMBER_ROLES else "UI-COLUMNS-KIND-TEXT"
+            choices = [c for c in proposal.allowed if c != gm.HIDDEN] + [gm.HIDDEN]
+            inner += self.select(ident, "choice", "UI-UNDERSTOOD-USE-FIELD",
+                                 [(c, self.say(columns_view.choice_key(c, kind, proposal.kind))) for c in choices])
+        return '<details class="u-line" id="{}"{}><summary>{}{}</summary>{}<p>{}</p>{}</details>'.format(
+            _anchor(entry.id), " open" if entry.id == self.open_id else "", self.name(entry),
+            self.tag(entry.origin, entry.state), self.meaning(entry), self.names(entry), self.form(entry.id, inner))
+
+
+def _anchor(ident: str) -> str:
+    return "e-" + "".join(c if c.isalnum() else "-" for c in ident)
