@@ -23,6 +23,7 @@ _SLOTS = ("measure", "filter", "time", "group", "order")
 _ADDED = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_FIGURE)
 _FLAG = {"true", "false", "yes", "no", "y", "n", "0", "1"}
 _YES = {"true", "yes", "y", "1"}
+_JOINERS = {"a", "the", "of", "to", "in", "is", "has", "with", "for", "available"}  # words of a column name that say nothing
 
 
 def spans(question: str, words: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -50,9 +51,16 @@ def _name(entry: Mapping[str, Any]) -> str:
     return " ".join(gm.words_of(entry["id"].split(".")[-1].replace("*", " "))).casefold() or entry["id"]
 
 
+def _joined(question: str, name: str) -> bool:
+    """A name written in one word in the data and in two by the person, or the other way round."""
+    wanted = "".join(plan_list.stems(name))
+    typed = [s for m in _TOKEN.finditer(question) for s in plan_list.stems(m.group())]
+    return len(wanted) > 5 and any("".join(typed[i:i + n]) == wanted for n in (1, 2, 3) for i in range(len(typed) - n + 1))
+
+
 def _column_said(question: str, entry: Mapping[str, Any]) -> int:
     """How much of this column the question says: 3 a whole name, 2 a word of its name, 1 a word of its meaning."""
-    if any(plan_list.found(question, name) for name, _ in plan_list.every_name(entry)):
+    if any(plan_list.found(question, name) or _joined(question, name) for name, _ in plan_list.every_name(entry)):
         return 3
     filler = {s for w in language.load().filler_words for s in plan_list.stems(w)}
     asked = set(plan_list.stems(question)) - filler
@@ -117,15 +125,17 @@ def candidates(question: str, view: Mapping[str, Any], clock: dt.date | dt.datet
     for column, stored in held.items():
         entry = known[column]
         if _is_flag(entry, stored):
-            own = set(plan_list.stems(_name(entry))) - filler - set(plan_list.stems(entry["table"]))
-            hit = own & set(plan_list.stems(question))
+            own = set(plan_list.stems(_name(entry))) - _JOINERS - set(plan_list.stems(entry["table"]))
+            typed = set(plan_list.stems(question))
+            hit = {o for o in own if o in typed or any(len(t) >= 5 and o.startswith(t) for t in typed)}
             if hit:
                 phrase = plan_list.found(question, sorted(hit)[0])
                 for value in stored:
                     add_filter(2 + len(hit) + (value.strip().casefold() in _YES) / 10, column, value, phrase, "column_name")
             continue
         for value in stored:
-            if len(value) > 2 and not set(plan_list.stems(value)) <= filler and (phrase := plan_list.found(question, value)):
+            if len(value) > 2 and (len(stored) <= 5 or not set(plan_list.stems(value)) <= filler) \
+                    and (phrase := plan_list.found(question, value)):
                 add_filter(3.5, column, value, phrase, "exact_value")
                 value_tables.add(entry["table"])
     focus = {t for t, s in table_said.items() if s >= 2} | value_tables
@@ -177,10 +187,10 @@ def candidates(question: str, view: Mapping[str, Any], clock: dt.date | dt.datet
         for operation in operations:
             if operation in (gm.ROWS, gm.DIFFERENT):
                 continue
-            if how_many and not (operation == gm.OP_SUM and entry["role"] == gm.R_QUANTITY):
+            if how_many and not (operation == gm.OP_SUM and entry["role"] in (gm.R_QUANTITY, gm.R_STOCK)):
                 continue
             wanted = operation in asked or (how_many and operation == gm.OP_SUM)
-            if asked and not wanted and not (operation == gm.OP_SUM and gm.OP_AVG not in asked and not how_many):
+            if asked and not wanted and own < 2 and not (operation == gm.OP_SUM and gm.OP_AVG not in asked and not how_many):
                 continue
             score = own * 1.5 + of_table / 2 + near + (3 if wanted else 0) + (entry["role"] == gm.R_AMOUNT) / 2
             if operation not in asked and operation not in (gm.OP_SUM,) and not asked:
@@ -189,7 +199,9 @@ def candidates(question: str, view: Mapping[str, Any], clock: dt.date | dt.datet
             if operation in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and grain:
                 for parent in grain:  # "average ... of an order": the totals per order, never the single records
                     add_measure(score + 2, operation, entry, parent)
-                if operation == gm.OP_AVG and not _said(question, [f"{tables[p]['name']} line" for p in grain]):
+                if operation == gm.OP_AVG and not any(
+                        re.search(rf"(?i){re.escape(plan_list.found(question, tables[p]['name']) or chr(0))}\s+line", question)
+                        for p in grain):
                     continue
             add_measure(score, operation, entry)
     measure_tables = {known[c["payload"]["column"]]["table"] for _, c in out
@@ -211,11 +223,14 @@ def candidates(question: str, view: Mapping[str, Any], clock: dt.date | dt.datet
     # ---- groups and order ------------------------------------------------------------------------------------------------
     rank = _said(question, words["rank"])
     splitting = rank or _said(question, words["split"]) or re.search(r"(?i)\b(?:which|each|every|per|by)\b", question)
-    if splitting:
+    if splitting or _said(question, ["who"]):
+        ranking = bool(rank or _said(question, ["who", "which"]))
         for entry in usable:
             own = said[entry["id"]]
             named = entry["kind"] == gm.TABLE and plan_list.name_column(usable, entry["table"])
-            if not (entry["group"] or named) or own < 1 or entry["table"] in per_named and not rank:
+            # a ranking may name the group by another word ("town"): the labels of the tables stay offered, ranked last
+            loose = ranking and (named or entry["group"] and entry["table"] in focus | measure_tables)
+            if not (entry["group"] or named) or own < 1 and not loose or entry["table"] in per_named and not rank:
                 continue
             column = entry["id"]
             phrase = next((plan_list.found(question, n) for n, _ in plan_list.every_name(entry)

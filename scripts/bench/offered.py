@@ -68,6 +68,9 @@ def one(engine: Any, way: Any, user: str, row: dict[str, Any], key_rows: list[An
     by = {slot: [c for c in offered if c["slot"] == slot] for slot in ("measure", "filter", "time", "group", "order")}
     record: dict[str, Any] = {"id": row["id"], "sentence": row["sentence"], "seconds": seconds, "cut": cut,
                               "count": {s: len(v) for s, v in by.items()}, "offered": [c["text"] for c in offered]}
+    record["columns"] = [(e["id"], e["role"], bool(e["group"])) for e in view["entries"]]
+    record["members"] = {c: sorted({v for d, v in view["members"] if d == c})[:6] for c, _ in view["members"]}
+    record["values"] = view["values"]
     key = gold(str(row.get("sql") or row.get("expected")))
     record["other_condition"] = key["other"]
     filters = [[c for c in by["filter"] if (c["payload"]["column"].split(".")[-1].casefold(),
