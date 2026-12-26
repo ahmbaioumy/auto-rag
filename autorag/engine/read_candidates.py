@@ -266,7 +266,7 @@ def response_schema(filter_ids: Sequence[str], time_ids: Sequence[str], measure_
                 "items": {"type": "string", "enum": list(ids) or ["none"]}}
 
     fields = {"filters": many(filter_ids, 3), "time": pick(time_ids), "measure": pick(measure_ids),
-              "groups": many(group_ids, 2), "order": pick(order_ids), "unresolved": many(span_ids, 0)}
+              "groups": many(group_ids, 2), "order": pick(order_ids), "unresolved": many(span_ids, 4)}
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
