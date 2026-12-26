@@ -833,6 +833,56 @@ def _chat(client: HttpPerson, question: dict[str, Any], settings: dict[str, Any]
     return reply, asked_back, answer, round(time.monotonic() - started, int(settings["seconds_precision_digits"])), message_id
 
 
+def _say(client: HttpPerson, chat_form: dict[str, Any], question: str) -> tuple[str, str, bool]:
+    """One sentence in the SAME conversation; a single reading offered is clicked. (answer, message id, clicked)."""
+    page = client.submit("/chat", chat_form, {"question": question})
+    _, _, asks, _ = _answer_fields(page)
+    kinds = parse(page).answer_kinds
+    buttons = [f for f in asks if any(b.get("name") == "question" for b in f["buttons"])]
+    clicked = bool(kinds and "ask-back" in kinds[-1] and buttons)
+    if clicked:
+        page = client.submit(page, buttons[0], button=buttons[0]["buttons"][0])
+    answer, _, _, _ = _answer_fields(page)
+    kinds = parse(page).answer_kinds
+    number = bool(kinds and "result" in kinds[-1])
+    return answer if number else "", _message_id(page), clicked
+
+
+def _follow_chat(client: HttpPerson, dataset: Path, db_path: Path) -> None:
+    """A confirmed question and its follow-ups in one chat, each against its own SQL; then the rights are taken away."""
+    path = dataset / "follow_ups.yaml"
+    if not path.is_file():
+        return
+    chat = _read_yaml(path)
+    form = _find_form(parse(client.get("/chat")), "/ask")
+    wrong = 0
+
+    def turn(place: int, item: dict[str, Any]) -> None:
+        nonlocal wrong
+        answer, message_id, clicked = _say(client, form, item["say"])
+        own = _query_rows(db_path, item["sql"])[0][0]
+        found = judge.numbers(answer)
+        verdict = "refused" if not found else "right" if judge.same(found[-1][0], found[-1][1], own, "plain") else "wrong"
+        wrong += verdict == "wrong"
+        print(f"FOLLOW {dataset.name} turn={place} {verdict} clicked={clicked} id={message_id} say={item['say']!r} "
+              f"shown={answer[-80:]!r} own={own}", flush=True)
+
+    for place, item in enumerate(chat["turns"]):
+        turn(place, item)
+    # the rights change between two questions: no number may follow
+    page = client.get("/admin/users")
+    for role_form in [f for f in parse(page).forms if "/admin/rights" in f["action"]]:
+        for field in role_form["fields"]:
+            if field["name"].startswith("r:"):
+                field["checked"] = False
+        client.submit(page, role_form)
+    answer, message_id, _ = _say(client, form, chat["after_rights"])
+    leaked = bool(judge.numbers(answer))
+    print(f"FOLLOW {dataset.name} rights-removed number={leaked} id={message_id}", flush=True)
+    _grant_all_rights(client)
+    print(f"FOLLOW {dataset.name} wrong={wrong + leaked}", flush=True)
+
+
 class Shots:
     def __init__(self, folder: Path, client: HttpPerson, url: str) -> None:
         self.folder, self.client, self.url = folder, client, url
@@ -1085,6 +1135,12 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
                     traceback.print_exc()
                 records.append(public_record(number, question, strings["verdict_fault"], time.monotonic() - started, "",
                                               precision=int(settings["seconds_precision_digits"])))
+        if build_state == "ready":
+            try:
+                _follow_chat(client, dataset, db_path)
+            except Exception:
+                if reveal:
+                    traceback.print_exc()
         _mark_same_message(records, strings)
         summary = _summary(records, strings, build_seconds, client.clicks, decisions, offers, policy, recommended_action,
                            len(shots.failures), int(settings["seconds_precision_digits"]), tables_selected,
