@@ -228,13 +228,15 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             why = next((k for k in (MAIL, PHONE) if k in found), "") or (WEB if WEB in found and not thing else "")
             if not why and c.name in parts:
                 why = POSITION if not (_year(c.min_value) or gm._name_parts(c.name)) else BIRTH  # noqa: SLF001
-            # a postal code, a fax or a street of persons, or of what a person table points to, is contact data: never lifted
+            # a postal code, fax or street of persons, or of the addresses a person table points at, is contact data: never lifted
             contact = bool(gm._name_parts(c.name) & settings.identity_words)  # noqa: SLF001
             if not why and thing:
+                # an address has no name of its own; a shop or a school has one, and its postcode is nobody's
+                nameless = not any(set(_words(n.name)) & settings.name_words for n in t.columns)
                 if c.name in things[place]:
                     why = NAME_PART
                 else:
-                    c.cleared = not (contact and place in homes)  # only the responsible person's columns: the rest is about the thing
+                    c.cleared = not (contact and place in homes and nameless)  # only the responsible person's columns: the rest is about the thing
                     if text and FREE_TEXT in found:
                         why, c.cleared = FREE_TEXT, False
             elif not why and person:

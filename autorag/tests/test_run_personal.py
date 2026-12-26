@@ -77,6 +77,21 @@ class TradesTest(unittest.TestCase):
         self.assert_protected(found, "pat_stamm.vn", "pat_stamm.nn", "pat_stamm.geb", "pat_stamm.wohnort", "pat_stamm.bem")
         self.assertEqual(found["pat_stamm.kk"], "")  # four values, each used ten times: a small shared list
 
+    def test_the_postcode_of_a_shop_stays_open_although_staff_point_at_it(self) -> None:
+        shops = _table("shop", {"id": ("INTEGER", list(range(12))), "shop_name": ("TEXT", _HOSPITALS),
+                                "postcode": ("TEXT", [f"8{i % 4:04d}" for i in range(12)])}, key="id")
+        staff = _table("staff", {"nr": ("INTEGER", list(range(40))), "first_name": ("TEXT", _FIRST),
+                                 "last_name": ("TEXT", _LAST), "shop_id": ("INTEGER", [i % 12 for i in range(40)])}, key="nr")
+        found = _judge(shops, staff, links=((("main", "staff", "shop_id"), ("main", "shop", "id")),))
+        self.assertEqual(found["shop.postcode"], "")
+        self.assertFalse(gm.is_personal("postcode", gm.Settings.read(ConfigService()), "shop", False, True))
+
+    def test_the_postcode_in_a_table_of_people_stays_protected(self) -> None:
+        found = _judge(_table("customer", {"id": ("INTEGER", list(range(40))), "first_name": ("TEXT", _FIRST),
+                                           "last_name": ("TEXT", _LAST),
+                                           "postcode": ("TEXT", [f"8{i % 4:04d}" for i in range(40)])}, key="id"))
+        self.assert_protected(found, "customer.postcode")
+
     def test_a_french_haulier_with_full_names_and_no_other_hint(self) -> None:
         found = _judge(_table("tbl_chf", {"code": ("INTEGER", list(range(40))), "lib": ("TEXT", _FULL)}, key="code"))
         self.assert_protected(found, "tbl_chf.lib")
