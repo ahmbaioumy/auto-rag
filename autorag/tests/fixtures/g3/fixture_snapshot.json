@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "content_sha256": "eecd09c31665d33a8a49b80c1f5b68e6c7bf378f3fbc8adc0aef89bc0844613d",
+  "content_sha256": "e76c69a8e4ae409408ec89f57ead7a5457abe139e2a4576b760a68b9d24156aa",
   "hash_source": "scan",
   "dialect": "sqlite",
   "tables": [
@@ -23,7 +23,14 @@
           "distinct_count": 22,
           "min_value": 1,
           "max_value": 22,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true,
+          "cleared": true
         },
         {
           "name": "account_id",
@@ -40,11 +47,17 @@
           "distinct_count": 4,
           "min_value": 1,
           "max_value": 4,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "snapshot_date",
-          "type_name": "TEXT",
+          "type_name": "date",
           "nullable": false,
           "ordinal": 3,
           "sensitive": false,
@@ -55,9 +68,15 @@
           "not_comparable": false,
           "fill_rate": 1.0,
           "distinct_count": 6,
-          "min_value": null,
-          "max_value": null,
-          "comment": null
+          "min_value": "2026-01-10",
+          "max_value": "2026-03-31",
+          "comment": null,
+          "declared_type_name": "TEXT",
+          "type_inferred": true,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "period_key",
@@ -74,7 +93,14 @@
           "distinct_count": 3,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "date_form": "month",
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "balance",
@@ -91,7 +117,13 @@
           "distinct_count": 22,
           "min_value": 30,
           "max_value": 210,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         }
       ],
       "primary_key": [
@@ -100,6 +132,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 22,
+      "rows_seen": 22,
       "comment": null,
       "samples": [
         {
@@ -158,7 +191,14 @@
           "distinct_count": 6,
           "min_value": 1,
           "max_value": 6,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true,
+          "cleared": true
         },
         {
           "name": "store_id",
@@ -175,7 +215,13 @@
           "distinct_count": 4,
           "min_value": 1,
           "max_value": 4,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "owner_ref",
@@ -192,7 +238,12 @@
           "distinct_count": 3,
           "min_value": 1,
           "max_value": 3,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "opened_on",
@@ -209,7 +260,12 @@
           "distinct_count": 6,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         }
       ],
       "primary_key": [
@@ -218,6 +274,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 6,
+      "rows_seen": 6,
       "comment": null,
       "samples": [
         {
@@ -258,7 +315,7 @@
       "columns": [
         {
           "name": "cal_date",
-          "type_name": "TEXT",
+          "type_name": "date",
           "nullable": false,
           "ordinal": 1,
           "sensitive": false,
@@ -269,9 +326,14 @@
           "not_comparable": false,
           "fill_rate": 1.0,
           "distinct_count": 120,
-          "min_value": null,
-          "max_value": null,
-          "comment": null
+          "min_value": "2026-01-01",
+          "max_value": "2026-04-30",
+          "comment": null,
+          "declared_type_name": "TEXT",
+          "type_inferred": true,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "month_key",
@@ -288,7 +350,13 @@
           "distinct_count": 4,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "date_form": "month",
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "is_month_start",
@@ -305,7 +373,12 @@
           "distinct_count": 2,
           "min_value": 0,
           "max_value": 1,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         }
       ],
       "primary_key": [
@@ -318,6 +391,7 @@
         ]
       ],
       "row_count": 120,
+      "rows_seen": 120,
       "comment": null,
       "samples": [
         {
@@ -366,7 +440,13 @@
           "distinct_count": 50000,
           "min_value": 1,
           "max_value": 50000,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true
         },
         {
           "name": "core_day",
@@ -383,7 +463,12 @@
           "distinct_count": 30,
           "min_value": 1,
           "max_value": 30,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "core_region",
@@ -400,7 +485,12 @@
           "distinct_count": 2,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "core_amount",
@@ -417,7 +507,12 @@
           "distinct_count": 23,
           "min_value": 100,
           "max_value": 122,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "core_status",
@@ -434,7 +529,12 @@
           "distinct_count": 2,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         }
       ],
       "primary_key": [
@@ -443,6 +543,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 50000,
+      "rows_seen": 50000,
       "comment": null,
       "samples": [
         {
@@ -501,7 +602,13 @@
           "distinct_count": 12,
           "min_value": 1,
           "max_value": 12,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true
         },
         {
           "name": "store_id",
@@ -518,7 +625,13 @@
           "distinct_count": 4,
           "min_value": 1,
           "max_value": 4,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "fulfil_date",
@@ -535,7 +648,12 @@
           "distinct_count": 7,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "requested",
@@ -552,7 +670,12 @@
           "distinct_count": 9,
           "min_value": 0,
           "max_value": 20,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "fulfilled",
@@ -569,7 +692,12 @@
           "distinct_count": 7,
           "min_value": 0,
           "max_value": 10,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         }
       ],
       "primary_key": [
@@ -578,6 +706,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 12,
+      "rows_seen": 12,
       "comment": null,
       "samples": [
         {
@@ -636,7 +765,13 @@
           "distinct_count": 24,
           "min_value": 1,
           "max_value": 24,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true
         },
         {
           "name": "store_id",
@@ -653,11 +788,17 @@
           "distinct_count": 4,
           "min_value": 1,
           "max_value": 4,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "sale_date",
-          "type_name": "TEXT",
+          "type_name": "date",
           "nullable": false,
           "ordinal": 3,
           "sensitive": false,
@@ -668,9 +809,14 @@
           "not_comparable": false,
           "fill_rate": 1.0,
           "distinct_count": 6,
-          "min_value": null,
-          "max_value": null,
-          "comment": null
+          "min_value": "2026-01-31",
+          "max_value": "2026-04-01",
+          "comment": null,
+          "declared_type_name": "TEXT",
+          "type_inferred": true,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "status",
@@ -687,7 +833,12 @@
           "distinct_count": 2,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "sales_amount",
@@ -704,7 +855,12 @@
           "distinct_count": 24,
           "min_value": 110,
           "max_value": 175,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "maybe"
         },
         {
           "name": "returns_amount",
@@ -721,7 +877,12 @@
           "distinct_count": 4,
           "min_value": 0,
           "max_value": 9,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "transactions",
@@ -738,7 +899,12 @@
           "distinct_count": 4,
           "min_value": 3,
           "max_value": 6,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         }
       ],
       "primary_key": [
@@ -747,6 +913,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 24,
+      "rows_seen": 24,
       "comment": null,
       "samples": [
         {
@@ -815,7 +982,13 @@
           "distinct_count": 21,
           "min_value": 1,
           "max_value": 21,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true
         },
         {
           "name": "order_id",
@@ -832,7 +1005,13 @@
           "distinct_count": 12,
           "min_value": 1,
           "max_value": 12,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "product_id",
@@ -849,7 +1028,13 @@
           "distinct_count": 4,
           "min_value": 1,
           "max_value": 4,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "qty",
@@ -866,7 +1051,12 @@
           "distinct_count": 6,
           "min_value": 1,
           "max_value": 6,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "line_amount",
@@ -883,7 +1073,12 @@
           "distinct_count": 9,
           "min_value": 5,
           "max_value": 120,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         }
       ],
       "primary_key": [
@@ -892,6 +1087,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 21,
+      "rows_seen": 21,
       "comment": null,
       "samples": [
         {
@@ -950,7 +1146,14 @@
           "distinct_count": 12,
           "min_value": 1,
           "max_value": 12,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true,
+          "cleared": true
         },
         {
           "name": "store_id",
@@ -967,7 +1170,13 @@
           "distinct_count": 4,
           "min_value": 1,
           "max_value": 4,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "order_date",
@@ -984,7 +1193,13 @@
           "distinct_count": 11,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "looks": "code",
+          "total_so_far": ""
         },
         {
           "name": "placed_at",
@@ -1001,7 +1216,12 @@
           "distinct_count": 12,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "buyer_code",
@@ -1018,7 +1238,12 @@
           "distinct_count": 6,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "shipping_fee",
@@ -1035,7 +1260,12 @@
           "distinct_count": 4,
           "min_value": 4,
           "max_value": 7,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "cost_ref",
@@ -1052,7 +1282,12 @@
           "distinct_count": 4,
           "min_value": 1,
           "max_value": 4,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         }
       ],
       "primary_key": [
@@ -1061,6 +1296,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 12,
+      "rows_seen": 12,
       "comment": null,
       "samples": [
         {
@@ -1129,7 +1365,14 @@
           "distinct_count": 6,
           "min_value": 1,
           "max_value": 6,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true,
+          "cleared": true
         },
         {
           "name": "sku",
@@ -1146,7 +1389,12 @@
           "distinct_count": 6,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "category",
@@ -1163,7 +1411,12 @@
           "distinct_count": 2,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         },
         {
           "name": "unit_price",
@@ -1180,7 +1433,12 @@
           "distinct_count": 6,
           "min_value": 5,
           "max_value": 40,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": ""
         }
       ],
       "primary_key": [
@@ -1197,6 +1455,7 @@
         ]
       ],
       "row_count": 6,
+      "rows_seen": 6,
       "comment": null,
       "samples": [
         {
@@ -1250,7 +1509,14 @@
           "distinct_count": 16,
           "min_value": 1,
           "max_value": 16,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true,
+          "cleared": true
         },
         {
           "name": "store_id",
@@ -1267,7 +1533,13 @@
           "distinct_count": 4,
           "min_value": 1,
           "max_value": 4,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "month_key",
@@ -1284,7 +1556,13 @@
           "distinct_count": 4,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "target_amount",
@@ -1301,7 +1579,13 @@
           "distinct_count": 16,
           "min_value": 1100,
           "max_value": 4400,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         }
       ],
       "primary_key": [
@@ -1310,6 +1594,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 16,
+      "rows_seen": 16,
       "comment": null,
       "samples": [
         {
@@ -1363,7 +1648,14 @@
           "distinct_count": 8,
           "min_value": 1,
           "max_value": 8,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true,
+          "cleared": true
         },
         {
           "name": "store_id",
@@ -1380,7 +1672,13 @@
           "distinct_count": 6,
           "min_value": 1,
           "max_value": 6,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "segment",
@@ -1397,7 +1695,13 @@
           "distinct_count": 2,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "valid_from",
@@ -1414,7 +1718,13 @@
           "distinct_count": 3,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "valid_to",
@@ -1431,7 +1741,13 @@
           "distinct_count": null,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         }
       ],
       "primary_key": [
@@ -1440,6 +1756,7 @@
       "unique_keys": [],
       "indexes": [],
       "row_count": 8,
+      "rows_seen": 8,
       "comment": null,
       "samples": [
         {
@@ -1493,7 +1810,14 @@
           "distinct_count": 6,
           "min_value": 1,
           "max_value": 6,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "running": true,
+          "cleared": true
         },
         {
           "name": "store_code",
@@ -1510,7 +1834,13 @@
           "distinct_count": 6,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "region",
@@ -1527,7 +1857,13 @@
           "distinct_count": 3,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         },
         {
           "name": "channel",
@@ -1544,7 +1880,13 @@
           "distinct_count": 2,
           "min_value": null,
           "max_value": null,
-          "comment": null
+          "comment": null,
+          "declared_type_name": null,
+          "type_inferred": false,
+          "type_inference_mixed": false,
+          "type_inference_shares": {},
+          "total_so_far": "",
+          "cleared": true
         }
       ],
       "primary_key": [
@@ -1561,6 +1903,7 @@
         ]
       ],
       "row_count": 6,
+      "rows_seen": 6,
       "comment": null,
       "samples": [
         {
@@ -1815,5 +2158,5 @@
       "error_type": null
     }
   ],
-  "queries_used": 128
+  "queries_used": 132
 }
