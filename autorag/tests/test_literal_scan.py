@@ -29,7 +29,17 @@ _ALLOWED_RFC1918_CIDRS = frozenset({"10.0.0.0", "172.16.0.0", "192.168.0.0"})
 # Small numbers and byte/bit constants permitted ONLY in safe non-operational contexts
 # (arithmetic, indexing/slicing, range() bounds, bit ops, len()/protocol comparisons).
 _ALLOWED_SMALL_INTS: frozenset[int] = frozenset({0, 1, -1, 2, 100})
+# 100.0 converts pack percentage tolerances to fractions; 1e-12 is the documented
+# floating point allowance used only when checking an exact equation.
 _ALLOWED_SMALL_FLOATS: frozenset[float] = frozenset({0.0})
+_FILE_SCOPED_FLOAT_CONSTANTS: dict[tuple[str, str], tuple[float, str]] = {
+    ("binding_proof.py", "_PERCENT"): (100.0, "pack percentages are converted to fractions"),
+    ("binding_proof.py", "_EXACT_EQUATION_ALLOWANCE"): (1e-12, "floating point allowance for an exact equation"),
+    ("test_loop_control.py", "_CATALOGUE_FIND_LIMIT_SEC"): (1.0, "S0 find catalogue performance ceiling"),
+}
+_FILE_SCOPED_INT_CONSTANTS: dict[tuple[str, str], tuple[int, str]] = {
+    ("test_loop_control.py", "_CATALOGUE_PERF_COUNT"): (200, "S0 performance regression uses a two-hundred-entry catalogue"),
+}
 _ALLOWED_BYTE_BIT_CONSTANTS: frozenset[int] = frozenset(
     {
         3,
@@ -73,6 +83,15 @@ _STATUS_DICT_TEXT_KEYS = frozenset(
 
 # Non-user-facing technical strings (regexes, internal audit/log tags) with 1-line reasons.
 _ALLOWED_TECHNICAL_STRINGS: dict[str, str] = {
+    " THEN 1 ELSE 0 END) AS type_": "SQL aggregate classifier expression; generated inside guarded metadata query",
+    ") IN ('integer', 'real')": "SQLite typeof predicate for numeric value classification",
+    ") IS NOT NULL": "SQL non-null predicate for aggregate value classification",
+    ") NOT LIKE '0[0-9]%' AND TRY_CONVERT(nvarchar(max), ": "SQL Server canonical numeric text check; prevents stripping leading zeroes from codes",
+    ") NOT LIKE '-0[0-9]%' AND TRY_CONVERT(nvarchar(max), ": "SQL Server signed canonical numeric text check; preserves coded identifiers",
+    ") IS NOT NULL AND ": "SQL classifier conversion predicate fragment",
+    ", 23) IS NOT NULL AND ": "SQL Server ISO-8601 date conversion predicate fragment",
+    " LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' AND (LEN(": "SQL Server date shape guard; accepts ISO date with optional time",
+    " LIKE '____-__-__T%') AND date(": "SQLite ISO date shape guard; rejects digit-only year and code values",
     "injected trust, not user-store evidence": "Internal audit metadata tag for C3 test-only trust injection",
     "Before/after sha256 thumbprint snapshot via ssl.enum_certificates('ROOT') and ssl.enum_certificates('CA')": "Internal audit evidence method description in company_api_tls",
     "ms polling; measured gaps reported per run (bounded_detect_and_kill; not kernel-level prevention)": "Internal machine-readable residual risk suffix in egress_guard",
@@ -273,6 +292,34 @@ def _is_allowed_numeric_in_context(val: int | float, node: ast.AST, parents: dic
     return False
 
 
+def _is_file_scoped_float(path: Path, node: ast.Constant, parents: dict[int, ast.AST]) -> bool:
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        targets = parent.targets
+    elif isinstance(parent, ast.AnnAssign) and parent.value is node:
+        targets = [parent.target]
+    else:
+        return False
+    return any(isinstance(target, ast.Name)
+               and _FILE_SCOPED_FLOAT_CONSTANTS.get((path.name, target.id), (None, ""))[0] == node.value
+               for target in targets)
+
+
+def _is_file_scoped_int(path: Path, node: ast.Constant, parents: dict[int, ast.AST]) -> bool:
+    if type(node.value) is not int:
+        return False
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        targets = parent.targets
+    elif isinstance(parent, ast.AnnAssign) and parent.value is node:
+        targets = [parent.target]
+    else:
+        return False
+    return any(isinstance(target, ast.Name)
+               and _FILE_SCOPED_INT_CONSTANTS.get((path.name, target.id), (None, ""))[0] == node.value
+               for target in targets)
+
+
 def _numeric_context_kind(node: ast.AST, parents: dict[int, ast.AST]) -> str:
     parent = parents.get(id(node))
     if isinstance(parent, ast.keyword) and parent.value is node:
@@ -386,7 +433,9 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
             and not isinstance(node.value, bool)
         ):
             val = node.value
-            if not _is_allowed_numeric_in_context(val, node, parents):
+            if (not _is_allowed_numeric_in_context(val, node, parents)
+                    and not _is_file_scoped_float(path, node, parents)
+                    and not _is_file_scoped_int(path, node, parents)):
                 violations.append(
                     LiteralViolation(
                         file=rel,
@@ -488,6 +537,22 @@ def scan_engine_directory(engine_dir: Path = _ENGINE_DIR) -> list[LiteralViolati
 
 
 class TestLiteralScan(unittest.TestCase):
+    def test_binding_proof_float_constants_are_allowed_only_by_named_file_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            allowed = Path(tmp) / "binding_proof.py"
+            denied = Path(tmp) / "other.py"
+            source = "_PERCENT = 100.0\n_EXACT_EQUATION_ALLOWANCE = 1e-12\n"
+            allowed.write_text(source, encoding="utf-8")
+            denied.write_text(source, encoding="utf-8")
+            self.assertFalse([v for v in scan_python_file(allowed) if v.kind.startswith("operational_")])
+            self.assertEqual(len([v for v in scan_python_file(denied) if v.kind.startswith("operational_")]), 2)
+
+    def test_loop_retry_limit_literal_has_no_exception(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "answer_loop.py"
+            candidate.write_text("_LOOP_RETRY_LIMIT = 1\n", encoding="utf-8")
+            self.assertTrue([v for v in scan_python_file(candidate) if v.kind.startswith("operational_")])
+
     def test_negative_self_test_catches_planted_literals(self) -> None:
         planted_code = (
             '"""Module docstring."""\n'
