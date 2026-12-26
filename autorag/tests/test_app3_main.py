@@ -224,7 +224,7 @@ class AppMainTests(unittest.TestCase):
     def test_source_components_share_the_admin_gate_and_generation_catalogue_provider(self) -> None:
         from unittest.mock import patch
 
-        store, source, gate, auth = Mock(), Mock(source_id="sales"), Mock(), Mock()
+        store, source, gate, auth = Mock(layer_sources={}), Mock(source_id="sales"), Mock(), Mock()
         store.active_generation.return_value = 4
         store.layer_sources = {}  # the knowledge layer registers each source on the store
         engine = Mock()

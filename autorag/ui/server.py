@@ -48,7 +48,7 @@ _REFERRER_POLICY = "same-origin"
 
 
 class Answers(Protocol):
-    def ask(self, principal_id: str, conversation_id: str, question: str) -> Any: ...
+    def ask(self, principal_id: str, conversation_id: str, question: str, *, search_documents: bool = False) -> Any: ...
 
 
 class StatusProvider(Protocol):
@@ -689,7 +689,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         released = False
                     question = shown_question(principal_id, turn.question)
                     if released:
-                        rendered.append(_answer_html(question, turn.answer, config_service, current,
+                        shown = turn.answer
+                        since_getter = getattr(answers, "since_notes", None)
+                        since = since_getter(principal_id, shown) if callable(since_getter) else []
+                        if since:  # a quoted file changed since: said under the record, after the release check
+                            shown = {**shown, "note_texts": [*shown.get("note_texts", []), *since]}
+                        rendered.append(_answer_html(question, shown, config_service, current,
                                                       request.cookies.get("csrf", ""), is_admin, said))
                     else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
                         fixed_getter = getattr(answers, "fixed_text", None)
@@ -732,8 +737,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     '<input id="conversation-id" type="hidden" name="conversation_id" value="{}">'.format(_escape(current)) +
                     '<label for="question">{}</label><div class="ask-row">'
                     '<textarea id="question" name="question" rows="2" required aria-describedby="question-hint"></textarea>'
-                    '<button type="submit">{}</button></div><p id="question-hint" class="muted">{}</p></form>'.format(
-                        t("UI-QUESTION"), t("UI-ASK"), t("UI-QUESTION-HINT")))
+                    '<button type="submit">{}</button></div><label class="check"><input type="checkbox" name="search_documents" value="1"><span>{}</span></label>'
+                    '<p id="question-hint" class="muted">{}</p></form>'.format(
+                        t("UI-QUESTION"), t("UI-ASK"), t("UI-PDF-SEARCH-CHOICE"), t("UI-QUESTION-HINT")))
         logout_form = '<form method="post" action="/logout">{}<button type="submit" class="secondary">{}</button></form>'.format(
             csrf, t("UI-LOGOUT"))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
@@ -836,6 +842,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         options: dict[str, Any] = {}
         if data.get("thinking"):  # W3: counted only when the admin allows it (checked again in the engine's policy)
             options["thinking"] = data["thinking"]
+        if data.get("search_documents") == "1":
+            options["search_documents"] = True
         try:
             work = asyncio.ensure_future(run_in_threadpool(answers.ask, principal, ident, question, **options))
             poll = float(ai_setting(config_service, "disconnect_check_seconds"))

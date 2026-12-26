@@ -20,6 +20,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import source_review as src_review
 from autorag.engine import wording
+from autorag.engine import pdf_library
 from autorag.engine.knowledge_store import StoreRefusedError
 from autorag.ui import understood_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused
@@ -69,7 +70,10 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
                     protected[e.id] = e.column if seen else ""
         entries[e.id] = e
     tables = [e for e in entries.values() if e.kind == gm.TABLE]
+    message = knowledge._svc.get_message  # noqa: SLF001
+    when = lambda raw: pdf_library.date_time_text(raw, message) if raw else ""  # noqa: E731
     data: dict[str, Any] = {
+        "documents": [e for e in build.layer if e.kind == gm.DOCUMENT], "when": when,
         "generation": generation, "entries": entries, "protected": protected, "proposals": proposals,
         "decisions": decisions, "tables": tables,
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},

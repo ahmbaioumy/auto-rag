@@ -136,6 +136,7 @@ class SourceLine:
 class Answers:
     def __init__(self) -> None:
         self.principal_ids: list[str] = []
+        self.document_search_requests: list[bool] = []
         self.allow_release = True
         self.delay = 0.0
         self.fail = False
@@ -144,12 +145,13 @@ class Answers:
         self.rights_version = 1
         self.rights_lock = threading.RLock()
 
-    def ask(self, principal_id: str, conversation_id: str, question: str) -> object:
+    def ask(self, principal_id: str, conversation_id: str, question: str, *, search_documents: bool = False) -> object:
         if self.delay:
             time.sleep(self.delay)
         if self.fail:
             raise RuntimeError("question secret and value secret")
         self.principal_ids.append(principal_id)
+        self.document_search_requests.append(search_documents)
         return self.answer
 
     def can_release(self, principal_id: str, answer: object) -> bool:
@@ -268,6 +270,16 @@ class WebUiTests(unittest.TestCase):
         self.assertNotIn("<script>", result.text)
         self.assertIn("&lt;script&gt;", result.text)
         self.assertNotIn("<img>", result.text)
+
+    def test_chat_exposes_document_search_choice_and_passes_only_the_explicit_choice(self) -> None:
+        self.login()
+        page = self.client.get("/chat")
+        self.assertIn('name="search_documents"', page.text)
+        csrf = self.client.cookies["csrf"]
+        selected = self.client.post("/ask", data={"question": "manual wording", "search_documents": "1",
+                                                   "csrf_token": csrf}, headers=self.headers())
+        self.assertEqual(selected.status_code, 200)
+        self.assertEqual(self.answers.document_search_requests, [True])
 
     def test_htmx_followup_preserves_transcript_and_updates_conversation_and_history(self) -> None:
         self.login()

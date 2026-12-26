@@ -11,6 +11,9 @@ The tables the answer connector may read come from the published snapshot (`know
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+import hashlib
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,10 @@ from autorag.engine.config import NO_TABLES_SELECTED, ConfigService, EngineConfi
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.path_allow import PathRejectedError, validate_path
 from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.excel_source import (WorkbookReadError, managed_refresh_lock, materialize_workbook,
+                                         propose_workbook as _propose_workbook, publish_workbook,
+                                         refresh_managed_workbook as _refresh_managed_workbook,
+                                         managed_workbook_status, set_managed_workbook_status)
 
 _SQLITE = "sqlite"
 _PARENT_PATH_PART = ".."  # technical constant of every file system, not a setting
@@ -34,6 +41,106 @@ MSG_SERVER_LOCKED = "MSG-REP-CLI-locked"
 MSG_SERVER_NOT_LOCAL = "MSG-REP-CLI-not-local"
 MSG_PATH_REFUSED = "UI-SOURCE-PATH-REFUSED"
 MSG_PATH_PROTECTED = "UI-SOURCE-PROTECTED-PATH"
+
+
+def propose_workbook(path: str | Path, svc: ConfigService | None = None) -> dict[str, Any]:
+    service = svc or ConfigService()
+    return _propose_workbook(path, max_rows=int(service.engine_setting("sources_admin", "excel_max_rows")),
+                             max_columns=int(service.engine_setting("sources_admin", "excel_max_columns")),
+                             max_bytes=int(service.engine_setting("sources_admin", "excel_max_file_bytes")),
+                             preview_rows=int(service.engine_setting("sources_admin", "excel_preview_rows")))
+
+
+def validate_excel_source_path(raw: str | Path, svc: ConfigService, data_root: Path | None) -> Path:
+    value = str(raw).strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        value = value[1:-1]
+    try:
+        candidate = validate_path(value, base=data_root or Path.cwd(), allow_lan=False, svc=svc)
+    except (PathRejectedError, OSError, ValueError) as exc:
+        raise SourceRefused(MSG_PATH_REFUSED) from exc
+    if candidate.suffix.casefold() not in {".xlsx", ".csv"}:
+        raise SourceRefused("UI-SOURCE-EXCEL-FORMAT-UNSUPPORTED")
+    return candidate
+
+
+def refresh_managed_workbook(database: Path, svc: ConfigService, data_root: Path | None = None) -> dict[str, Any]:
+    metadata = managed_workbook_status(database)
+    original = metadata.get("original_path") if metadata.get("source_mode") == "original" else None
+    try:
+        source_path = validate_excel_source_path(original, svc, data_root) if original else None
+    except SourceRefused:
+        return set_managed_workbook_status(database, "path_refused")
+    return _refresh_managed_workbook(database, svc, source_path=source_path)
+
+
+class _WorkbookRefreshConnector:
+    """Refresh the managed workbook before each read while retaining the normal guarded connector."""
+
+    def __init__(self, connector: ReadOnlySqlConnector, database: Path, svc: ConfigService,
+                 data_root: Path | None = None) -> None:
+        self._connector = connector
+        self._database = database
+        self._svc = svc
+        self._data_root = data_root
+        self._lock = managed_refresh_lock(database)
+        self._notice = threading.local()
+
+    def consume_refresh_notice(self) -> str:
+        """What the last reads have to say about the file: "" (current), "refreshing" or its stored state."""
+        pending = str(getattr(self._notice, "pending", "") or "")
+        self._notice.pending = ""
+        self._notice.deadline = None
+        return pending
+
+    def _refresh_before_read(self) -> None:
+        wait_seconds = float(self._svc.engine_setting("sources_admin", "excel_question_wait_seconds"))
+        deadline = getattr(self._notice, "deadline", None)
+        if deadline is None:
+            deadline = time.monotonic() + wait_seconds
+            self._notice.deadline = deadline
+        remaining = max(0.0, deadline - time.monotonic())
+        if not self._lock.acquire(timeout=remaining):
+            self._notice.pending = "refreshing"
+            return
+        completed = threading.Event()
+
+        def refresh() -> None:
+            try:
+                refresh_managed_workbook(self._database, self._svc, self._data_root)
+            except Exception:
+                try:
+                    set_managed_workbook_status(self._database, "unavailable")
+                except Exception:
+                    pass
+            finally:
+                self._lock.release()
+                completed.set()
+
+        try:
+            threading.Thread(target=refresh, daemon=True).start()
+        except Exception:
+            self._lock.release()
+            raise
+        if not completed.wait(max(0.0, deadline - time.monotonic())):
+            self._notice.pending = "refreshing"
+            return
+        state = str(managed_workbook_status(self._database).get("status") or "")
+        self._notice.pending = "" if state in {"current", "one_time"} else state
+
+    def execute_query(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        self._refresh_before_read()
+        return self._connector.execute_query(*args, **kwargs)
+
+    def test_connection(self) -> Any:
+        self._refresh_before_read()
+        return self._connector.test_connection()
+
+    def close(self) -> None:
+        self._connector.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connector, name)
 
 
 class SourceRefused(RuntimeError):
@@ -67,6 +174,15 @@ def source_id_of(entry: Mapping[str, Any]) -> str:
     return str(entry.get("id") or entry.get("name") or entry.get("database"))
 
 
+def managed_excel_root(svc: ConfigService, data_root: Path | None) -> Path:
+    base = data_root or Path.cwd()
+    folder = str(svc.engine_setting("sources_admin", "excel_managed_folder"))
+    try:
+        return validate_path(folder, base=base, allow_lan=False, svc=svc)
+    except (PathRejectedError, OSError, ValueError) as exc:
+        raise SourceRefused(MSG_PATH_REFUSED) from exc
+
+
 def validate_sqlite_source_path(raw: str | Path, svc: ConfigService, *, data_root: Path | None,
                                 protected_roots: Sequence[Path] = ()) -> Path:
     raw_path = Path(raw)
@@ -79,7 +195,17 @@ def validate_sqlite_source_path(raw: str | Path, svc: ConfigService, *, data_roo
     except (OSError, ValueError) as exc:
         raise SourceRefused(MSG_PATH_REFUSED) from exc
     roots = (*protected_roots, *((data_root,) if data_root is not None else ()))
+    try:
+        managed_root = managed_excel_root(svc, data_root) if data_root is not None else None
+    except Exception:
+        managed_root = None
+    in_managed_excel_folder = (managed_root is not None and candidate.parent == managed_root.resolve() and
+                               candidate.suffix == ".sqlite" and
+                               len(candidate.stem) == len(hashlib.sha256().hexdigest()) and
+                               all(character in "0123456789abcdef" for character in candidate.stem))
     for protected in roots:
+        if in_managed_excel_folder:
+            break
         try:
             candidate.relative_to(Path(protected).resolve())
         except ValueError:
@@ -114,11 +240,20 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
     if str(entry.get("dialect") or "") == _SQLITE:
         path = _sqlite_path(str(entry["database"]), svc, data_root, protected_roots)
 
-        def connect_file(allowed: Sequence[str]) -> ReadOnlySqlConnector:
-            return ReadOnlySqlConnector.for_sqlite(path, allowed_tables=list(allowed), config_service=svc, audit_store=audit,
-                                                   egress_guard=egress)
+        try:
+            managed_root = managed_excel_root(svc, data_root) if data_root is not None else None
+        except Exception:
+            managed_root = None
 
-        return kb.KnowledgeSource(sid, connect_file, denied=denied)
+        def connect_file(allowed: Sequence[str]) -> ReadOnlySqlConnector:
+            connector = ReadOnlySqlConnector.for_sqlite(path, allowed_tables=list(allowed), config_service=svc,
+                                                        audit_store=audit, egress_guard=egress)
+            if managed_root is not None and path.parent == managed_root.resolve():
+                return _WorkbookRefreshConnector(connector, path, svc, data_root)  # type: ignore[return-value]
+            return connector
+
+        workbook = (lambda: managed_workbook_status(path)) if managed_root is not None and path.parent == managed_root.resolve() else dict
+        return kb.KnowledgeSource(sid, connect_file, denied=denied, workbook=workbook)
     if not (cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled")):
         raise SourceRefused(MSG_SERVER_LOCKED)
     if not is_loopback_server(str(entry.get("server"))):

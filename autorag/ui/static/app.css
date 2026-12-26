@@ -88,3 +88,5 @@ td { font-variant-numeric: tabular-nums; }
 code, kbd, pre { font-size: 1rem; } /* browsers default these to 13px */
 .mark { display: inline-block; margin-left: .5rem; padding: .1rem .6rem; border: 1px solid var(--line); border-radius: 1rem; font-size: .8rem; font-weight: 600; color: var(--muted); vertical-align: middle; }
 .mark.done { border-color: var(--accent); color: var(--accent); }
+
+.excel-preview { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
