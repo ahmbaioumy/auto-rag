@@ -109,6 +109,9 @@ def run(out: Path) -> None:
 
     def ask(page, question: str, documents: bool = False) -> dict:
         page.goto(url + "/chat")
+        if "/login" in page.url:  # the app was started again: the user signs in once more
+            rs.sign_in_on(page, url, USER, passwords["chosen"])
+            page.goto(url + "/chat")
         page.fill("#question", question)
         if documents:
             page.check("input[name=search_documents]")
@@ -287,11 +290,13 @@ def run(out: Path) -> None:
                     rights.locator("button[type=submit]").click()
 
             ask(user, "What is the warranty period of the cobalt pump?")
-            user.goto(url + "/chat")
-            check("18 months" in user.content(), "the history shows the quoted passage while the right is there")
+            conversation = url + "/chat?conversation_id=" + user.input_value("#conversation-id")
+            user.goto(conversation)
+            shown = user.locator("#answer").inner_text()
+            check("18 months" in shown, "the history shows the quoted passage while the right is there", shown[:600])
             pdf_right(False)
-            user.goto(url + "/chat")
-            seen = user.content()
+            user.goto(conversation)
+            seen = user.locator("#answer").inner_text()
             check("18 months" not in seen and "manual.pdf" not in seen, "right taken away: history shows no passage, no file name")
             pdf_right(True)
 
