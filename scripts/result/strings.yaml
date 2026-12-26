@@ -46,3 +46,4 @@ configuration_error: Dataset configuration is invalid.
 key_broken: KEY BROKEN
 reveal_tuning_only: --reveal is available only for the tuning data.
 by_message_title: Refused, by message id
+verdict_unreadable: UNREADABLE
