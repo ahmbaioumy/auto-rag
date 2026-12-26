@@ -34,6 +34,7 @@ POST_ROUTES = {
 }
 
 _TABLES = {f"{SRC}/invoice", f"{SRC}/refund", f"{SRC}/sale"}
+_SAW = {f"s:{path}": "1" for path in _TABLES}  # the hidden fields of the rights form: the tables it showed
 
 
 class AdminWorld:
@@ -182,7 +183,7 @@ class UsersAndRights(unittest.TestCase):
         self.assertIn("Hidden and personal columns stay hidden", page.text)
 
     def test_source_button_grants_exactly_the_tables_of_this_source(self) -> None:
-        result = self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
+        result = self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC, **_SAW})
         self.assertEqual(result.status_code, 303)
         self.assertEqual(self._allowed(), _TABLES)
         self.assertEqual(self.world.signed_in("ann").get("/admin/users", headers=_HOST).status_code, 403)
@@ -198,13 +199,13 @@ class UsersAndRights(unittest.TestCase):
     def test_a_table_that_comes_with_an_update_gets_no_right_and_is_named(self) -> None:
         self.world.app.auth.revoke_resource("analyst", [SRC])  # a right on the whole source would include the new table
         self.assertNotIn("new table", self.admin.get("/admin/users", headers=_HOST).text)
-        self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
+        self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC, **_SAW})
         self.assertNotIn("new table", self.admin.get("/admin/users", headers=_HOST).text)
         more = [*self.world.knowledge.resources(), (f"{SRC}/visit", "visit")]
         with mock.patch.object(self.world.knowledge, "resources", return_value=more):
             self.assertIn("1 new table without rights: visit", self.admin.get("/admin/users", headers=_HOST).text)
             self.assertNotIn(f"{SRC}/visit", self._allowed())
-            self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
+            self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC, **_SAW, f"s:{SRC}/visit": "1"})
             self.assertIn(f"{SRC}/visit", self._allowed())
             self.assertNotIn("new table", self.admin.get("/admin/users", headers=_HOST).text)
 

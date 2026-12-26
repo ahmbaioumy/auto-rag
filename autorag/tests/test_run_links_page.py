@@ -179,10 +179,10 @@ class AcceptTheListed(unittest.TestCase):
         named = ready.admin.recommendation()
         links = {row["reference"] for row in named["links"]}
         self.assertTrue(links)
-        self.assertEqual(ready.admin.accept_all("0", by="ada"), "UI-LINKS-CHANGED")
+        self.assertEqual(ready.admin.accept_all("0", named["shown"], by="ada"), "UI-LINKS-CHANGED")
         self.assertEqual({row["reference"] for row in ready.admin.recommendation()["links"]}, links)
-        count = ready.admin.accept_all(str(ready.data()["generation"]), by="ada")
-        self.assertEqual(count, len(named["links"]) + len(named["columns"]))
+        count = ready.admin.accept_all(str(ready.data()["generation"]), named["shown"], by="ada")
+        self.assertEqual(count, len(named["links"]) + len(named["columns"]) + len(named["ways"]))
         self.assertEqual({r["state"] for r in ready.data()["links"] if r["reference"] in links}, {"confirmed"})
         self.assertFalse(ready.admin.recommendation()["columns"])
 

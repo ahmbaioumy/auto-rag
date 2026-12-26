@@ -7,11 +7,13 @@ RED FIRST: the review could only be confirmed with a command line call; no page 
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from unittest import mock
 
 from autorag.engine import knowledge_build as kb
 from autorag.engine import source_review as sr
+from autorag.ui import links_view
 from autorag.tests.test_app6_integrated import SRC, _AMOUNT_Q, _PACK, _numbers
 from autorag.tests.test_app8_admin_users import _EVIL, _HOST, _POST, AdminWorld
 from autorag.ui.server import _text
@@ -113,9 +115,11 @@ class ConfirmData(unittest.TestCase):
 
     def test_the_admin_says_all_the_data_is_there_and_takes_it_back(self) -> None:
         admin = self.world.signed_in("ada")
-        self.assertIn('id="complete"', admin.get("/admin/data", headers=_HOST).text)
+        page = admin.get("/admin/data", headers=_HOST).text
+        self.assertIn('id="complete"', page)
         self.assertEqual(self.world.knowledge.completeness(), "open")
-        self.assertEqual(self.world.post(admin, "/admin/data/complete", {"complete": "yes"}).status_code, 303)
+        shown = dict(re.findall('<input type="hidden" name="(t:[^"]+)" value="([^"]*)">', page))  # the tables it names
+        self.assertEqual(self.world.post(admin, "/admin/data/complete", {"complete": "yes", **shown}).status_code, 303)
         self.assertEqual(self.world.knowledge.completeness(), "complete")
         self.assertEqual(self.world.post(admin, "/admin/data/complete", {"complete": ""}).status_code, 303)
         self.assertEqual(self.world.knowledge.completeness(), "open")
@@ -130,16 +134,19 @@ class ConfirmData(unittest.TestCase):
     def test_the_one_button_hands_over_the_generation_of_the_page(self) -> None:
         admin = self.world.signed_in("ada")
         with mock.patch.object(self.world.knowledge, "accept_all", return_value=2) as accept:
-            sent = self.world.post(admin, "/admin/data/recommended", {"generation": "7"})
+            sent = self.world.post(admin, "/admin/data/recommended", {"generation": "7", "shown": "the-list"})
         self.assertEqual(sent.status_code, 303)
-        accept.assert_called_once_with("7", by="ada")
+        accept.assert_called_once_with("7", "the-list", by="ada")
 
     def test_every_recommended_item_is_named_on_the_page(self) -> None:
         page = self.world.signed_in("ada").get("/admin/data", headers=_HOST).text
         named = self.world.knowledge.recommendation()
         for _table, name, _choice, _type in named["columns"]:
             self.assertIn(name, page)
-        self.assertIn(f"See all {sum(map(len, named.values()))} by name", page)
+        for start, goal in named["ways"]:
+            self.assertIn(f"from {links_view.words(start)} to {links_view.words(goal)}", page)
+        self.assertIn(f"See all {sum(len(named[kind]) for kind in ('columns', 'links', 'ways'))} by name", page)
+        self.assertIn(f'name="shown" value="{named["shown"]}"', page)
 
     def test_the_one_button_for_everything_is_at_the_top_of_the_page_once(self) -> None:
         page = self.world.signed_in("ada").get("/admin/data", headers=_HOST).text

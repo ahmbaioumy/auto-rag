@@ -29,7 +29,7 @@ _THINKING = ("automatic", "always")
 
 
 def setting_entries() -> dict[str, Any]:
-    return {key: setting_entry(key) for key in ("answers_questions", *_PLAN_KEYS)}
+    return {key: setting_entry(key) for key in ("answers_questions", *_PLAN_KEYS, "users_may_change")}
 
 
 def _now(ctx: AdminContext, key: str) -> Any:
@@ -66,6 +66,9 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str) -> str:
         control = '<input name="{}" type="number" min="{}" max="{}" value="{}" required>'.format(
             key, low, high, int(_now(ctx, key)))
         fields.append(field(label, control, key, "UI-ADMIN-AI-WAIT-HELP", str, low=low, high=high))
+    fields.append(field("UI-ADMIN-AI-USERS", choose("users_may_change", on_off,
+                  "on" if _now(ctx, "users_may_change") else "off"), "users_may_change", "UI-ADMIN-AI-USERS-HELP",
+                  lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
     return ('<h2 id="ai">{}</h2>{}<form method="post" action="/admin/model/settings">'
             '<input type="hidden" name="csrf_token" value="{}">{}<button>{}</button></form>').format(
         _t(ctx, "UI-ADMIN-AI-HEADING"), notice, csrf, "".join(fields), _t(ctx, "UI-ADMIN-AI-SAVE"))
@@ -161,11 +164,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             choices["answers_questions"] = data["answers_questions"] == "on"
         if data.get("plan_thinking") in _THINKING:
             choices["plan_thinking"] = data["plan_thinking"]
+        users = data.get("users_may_change")
         for key in _WAITS:
             text = str(data.get(key, "")).strip()
             if text.isascii() and text.isdigit() and len(text) < 7:
                 choices[key] = int(text)
-        if len(choices) == 2 + len(_WAITS) and await run_in_threadpool(save_choices, ctx.config, choices):
+        complete = len(choices) == 2 + len(_WAITS) and users in (None, "on", "off")
+        if users in ("on", "off"):
+            choices["users_may_change"] = users == "on"
+        if complete and await run_in_threadpool(save_choices, ctx.config, choices):
             ctx.auth.audit_admin_action(admin, "ai_settings", "configured_model")
             return done(ctx, token, "/admin/model?saved=1#ai")
         low, high = entries[_WAITS[0]]["range"]
