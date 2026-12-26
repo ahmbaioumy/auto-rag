@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 
 from autorag.engine import discovery_report as dr
@@ -20,12 +21,13 @@ class LinkCounterTests(unittest.TestCase):
             "CREATE TABLE order_row (order_id INTEGER PRIMARY KEY, customer_ref TEXT, orphan_flag INTEGER)",
         ]
         rows = (
-            _inserts("region", [(i, f"R{i}", b"x", None) for i in range(1, 26)])
+            _inserts("region", [(i, f"R{i}", None, None) for i in range(1, 26)])
             + _inserts("customer", [(i, ((i - 1) % 25) + 1, f"SC-{i:04d}", i * 10) for i in range(1, 31)])
             + _inserts("order_row", [(i, str(((i - 1) % 30) + 1), i % 3) for i in range(1, 31)])
         )
         cfg = _with_min_rows(_cfg(), 5)
-        with _mini_world(ddl + rows) as world:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            world = _mini_world(tmp, ddl + rows)
             snap = _sqlite_scan(world, cfg)
             snap, ev = _propose(world, cfg, snap=snap)
 
