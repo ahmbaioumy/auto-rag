@@ -63,6 +63,7 @@ _MSG_ACL_DENIED = "MSG-ACL-01"  # the question needs data this person has no rig
 MSG_MEASURE_SUGGESTIONS = "MSG-SEM-30"
 MSG_TODAY_EMPTY = "MSG-SEM-29"  # no data today; the note beside it names the latest day
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
+MSG_NO_ACCESS = "UI-ASK-NO-ACCESS"  # the person has no right to any data
 MSG_LAST_UPDATE = "MSG-SEM-LAST-UPDATE"  # {time}
 MSG_SHARED_NAME = "MSG-SEM-94"  # {name}: two or more figures the user may see carry the name the question uses
 MSG_BREAKDOWN = "MSG-SEM-10"
@@ -864,6 +865,14 @@ class AnswerEngine:
                 return True
         return False
 
+    def no_access(self, principal_id: str) -> Answer | None:
+        """A person with no right to any data: one fixed refusal before anything is read, the same for every question."""
+        if self._gate.has_any_grant(principal_id):
+            return None
+        out = Answer(ar.REFUSAL, message_id=MSG_NO_ACCESS, message=get_message(MSG_NO_ACCESS))
+        self._record(principal_id, out, _Call())
+        return out
+
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
                filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False,
                conversation_id: str = "", ai: Any = None, without_ai: bool = False, thinking: str | None = None) -> Answer:
@@ -934,6 +943,8 @@ class AnswerEngine:
                     raise
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
+            if conversation_id and call is not None and call.claims and not out.message_id and not out.choices:
+                self._plan_way.answered(question, principal_id, conversation_id, [c.raw_value for c in call.claims])
             return out
         finally:
             self._tls.catalogue = None
@@ -3251,6 +3262,8 @@ class AnswerEngine:
     def _record(self, principal_id: str, out: Answer, call: _Call, extra: Mapping[str, object] | None = None) -> None:
         """An audit failure raises, so nothing is returned unrecorded. Names typed by the user were cleaned before they got here."""
         if getattr(self._tls, "trial", False):  # run-ask-plan: a reading tried before it is offered; nothing is released
+            return
+        if getattr(self._tls, "quiet", False):  # an answer already given and recorded, read again for a follow-up
             return
         notices = {"admin_notices": [km.redact_restricted(item, call.restricted_names)
                                      for item in self._catalogue.admin_notices]} if self._catalogue.admin_notices else {}
