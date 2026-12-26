@@ -22,7 +22,8 @@ jobs:
           python-version: '3.12'
       - name: Install pinned requirements
         shell: pwsh
-        run: python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
       - name: Build and ask the model, one call per table
         shell: pwsh
         env:
