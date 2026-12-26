@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-one-base (from basel d4cc62f3eb69e6ad2455eb5b8eb9822eceec562a)
+ALL
