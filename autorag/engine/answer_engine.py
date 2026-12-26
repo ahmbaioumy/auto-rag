@@ -702,6 +702,7 @@ class AnswerEngine:
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
         self._tls.planner = planner
+        self._tls.thinking = thinking
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
         confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
         if confirmed is None:
@@ -752,6 +753,7 @@ class AnswerEngine:
             self._tls.catalogue = None
             self._tls.typed = ""
             self._tls.planner = None
+            self._tls.thinking = None
 
     def _ai_exits(self, question: str, led: Any) -> Answer:
         """ai-wire W2: the loop's answer through the exits of `_once` (latest guard, wording, hidden names now), its own question

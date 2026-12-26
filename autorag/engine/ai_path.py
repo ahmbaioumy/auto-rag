@@ -211,6 +211,13 @@ class AiRunner:
     def thinking(self) -> ThinkingSettings:
         return ThinkingSettings.read(self._service)
 
+    def preselected_level(self) -> str:
+        """The level the chat shows as chosen: what the admin set for the way that answers."""
+        if str(self._service.engine_setting("answer", "question_plan_ai")) != "plan":
+            return ThinkingSettings.read(self._service).policy.admin_level
+        mode = stored_choice(self._service, "plan_thinking") or self._service.engine_setting("answer", "question_plan_thinking")
+        return "deep" if mode == "always" else "automatic"
+
     def status(self) -> str:
         """The page's word for the AI now: "" when it leads, else the id of the reason it would not be used."""
         if not self.enabled():

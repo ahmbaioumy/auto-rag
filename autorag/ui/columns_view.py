@@ -75,10 +75,12 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
             decided = sum(1 for e in entries if e["choice"])
             recommended = sum(1 for e in entries if not e["choice"] and _recommended(e["proposal"]))
             holds = any(saved and e["proposal"].subject == saved for e in entries)  # the table just saved stays open
+            hidden = sum(1 for e in entries if not e["choice"] and e["proposal"].kind in (gm.P_PERSONAL, gm.P_FEW_VALUES))
             out.append('<details{}{}><summary>{} <span class="muted">{}</span></summary>{}</details>'.format(
                 ' id="saved"' if holds else "", " open" if holds or wanted else "",
                 say("UI-COLUMNS-TABLE-SUMMARY", table=gm.spoken(table.split(".")[-1]), total=len(entries),
-                    recommended=recommended, waiting=len(entries) - decided - recommended, decided=decided),
+                    recommended=recommended, hidden=hidden, waiting=len(entries) - decided - recommended - hidden,
+                    decided=decided),
                 say("UI-COLUMNS-RAW", name=table), "".join(cards)))
     if data["protected"]:
         items = "".join("<li>{}</li>".format(escape(name) if name else say("UI-ADMIN-PROTECTED-COLUMN", number=n))
@@ -86,6 +88,12 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
         out.append("<details><summary>{} ({})</summary><ul>{}</ul></details>".format(
             say("UI-COLUMNS-PROTECTED"), len(data["protected"]), items))
     return "".join(out)
+
+
+def open_count(data: Mapping[str, Any]) -> int:
+    """Columns the page still asks the admin about: not decided, and not hidden as personal."""
+    return sum(1 for _table, entries in data["tables"] for e in entries
+               if not e["choice"] and e["proposal"].kind not in (gm.P_PERSONAL, gm.P_FEW_VALUES))
 
 
 def _recommended(proposal: Any) -> bool:

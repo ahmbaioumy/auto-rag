@@ -245,7 +245,7 @@ class Answers:
         if runner is None:
             return False, "", ""
         settings = runner.thinking()
-        return settings.may_choose, settings.policy.admin_level, settings.policy.max_level
+        return settings.may_choose, runner.preselected_level(), settings.policy.max_level
 
     def ask(self, principal_id: str, conversation_id: str, question: str, *, without_ai: bool = False,
             thinking: str | None = None) -> ae.Answer:
@@ -712,13 +712,51 @@ class AdminKnowledge:
             return ""
         return "open" if any(t.completeness == "unknown" for t in build.model.tables) else "complete"
 
-    def set_completeness(self, complete: bool, *, by: str) -> str:
+    def completeness_asked(self) -> dict[str, Any]:
+        """{"open": [(table, mark)] the tables the admin is asked about, "said": a Yes was given before}."""
         try:
+            build = self._build()
+        except ValueError:
+            return {"open": [], "said": False}
+        marks = dict(build.marks)
+        said = self._said_complete()
+        return {"open": [(t.name, marks.get(t.name, "")) for t in build.model.tables if t.completeness == "unknown"],
+                "said": said is not None}
+
+    def _said_complete(self) -> Any:
+        generation = self.store.active_generation()
+        with self.store.reader_for(generation) as reader:
+            found = [c for c in kb.confirmations_from_items(reader.read_items())
+                     if c.kind == am.Q_COMPLETENESS and c.subject == "source" and c.choice == "complete_all"]
+        return found[-1] if found else None
+
+    def set_completeness(self, complete: bool, *, by: str, shown: Sequence[tuple[str, str]] = ()) -> str:
+        """`shown`: the (table, mark) pairs the page named. The Yes counts for these as they were shown, and for nothing that
+        is new or changed since: "saved", "new:N" (N tables still to look at) or a message id."""
+        try:
+            words: tuple[str, ...] = ()
+            new = 0
+            if complete:
+                asked = dict(self.completeness_asked()["open"])
+                seen = dict(shown)
+                before = self._said_complete()
+                kept = am.bound_tables(before) if before is not None else {}
+                for name, mark in asked.items():
+                    if seen.get(name, "").split("|")[0] != mark.split("|")[0]:
+                        new += 1
+                for name, mark in seen.items():
+                    kept[name] = mark
+                words = tuple(sorted(f"{name}|{mark}" for name, mark in kept.items()))
+                if not words:
+                    return "new:{}".format(new) if new else "saved"
             kb.save_confirmations(self.store, [am.Confirmation(am.Q_COMPLETENESS, "source",
-                                                               "complete_all" if complete else "not_confirmed", by=by)])
+                                                               "complete_all" if complete else "not_confirmed",
+                                                               words=words, by=by)])
         except StoreRefusedError as exc:
             return exc.message_id
-        return "saved"
+        except ValueError:
+            return "UI-COLUMNS-REFUSED"
+        return "new:{}".format(new) if new else "saved"
 
     def _current(self, generation: str) -> bool:
         return generation == str(self.store.active_generation())
@@ -749,37 +787,49 @@ class AdminKnowledge:
             return exc.message_id
         return "saved"
 
-    def recommendation(self) -> dict[str, list]:
+    def _offered(self, build: Any) -> tuple[list[Any], list[dict[str, Any]], list[tuple[str, str]], str]:
+        """(column proposals, link rows, ways as (subject, way key), fingerprint): the ONE list the page's button shows and
+        accepts. A link under "Unlikely" (weak) is never in it."""
+        columns = [p for p in gm.list_proposals(build) if p.certainty == gm.CLEAR and p.proposal and not p.decision]
+        chosen = {km.sha256_hex(s.subject) for s in (*am.recommended_links(build.link_states),
+                                                     *am.listed_links(build.link_states))}
+        links = [row for row in self.links()["links"] if row["reference"] in chosen and not row["weak"]]
+        ways = list(mg.recommended_ways(build.model))
+        shown = km.sha256_hex(km.canonical_json([[[p.subject, p.proposal] for p in columns],
+                                                 sorted(row["reference"] for row in links), sorted(map(list, ways))]))
+        return columns, links, ways, shown
+
+    def recommendation(self) -> dict[str, Any]:
         """Everything the page's one button would confirm, so the page can name it: {"columns": [(table, name, choice,
-        column type)], "links": [entries of links()], "ways": [(start, goal)]}. Names only."""
-        out: dict[str, list] = {"columns": [], "links": [], "ways": []}
+        column type)], "links": [entries of links()], "ways": [(start, goal)], "shown": the list's fingerprint}. Names only."""
         try:
             build = self._build()
         except ValueError:
-            return out
-        out["columns"] = [(p.table, p.name, p.proposal, p.column_type) for p in gm.list_proposals(build)
-                          if p.certainty == gm.CLEAR and p.proposal and not p.decision]
-        chosen = {km.sha256_hex(s.subject) for s in (*am.recommended_links(build.link_states),
-                                                     *am.listed_links(build.link_states))}
-        out["links"] = [row for row in self.links()["links"] if row["reference"] in chosen and not row["weak"]]
-        out["ways"] = [tuple(subject.split(">", 1)) for subject, _key in mg.recommended_ways(build.model)]
-        return out
+            return {"columns": [], "links": [], "ways": [], "shown": ""}
+        columns, links, ways, shown = self._offered(build)
+        return {"columns": [(p.table, p.name, p.proposal, p.column_type) for p in columns], "links": links,
+                "ways": [tuple(subject.split(">", 1)) for subject, _key in ways], "shown": shown}
 
-    def accept_all(self, generation: str, *, by: str) -> int | str:
-        """The page's one button: the recommended choices, then the listed links of the page the admin read."""
+    def accept_all(self, generation: str, shown: str, *, by: str) -> int | str:
+        """The page's one button: exactly the list the admin read; anything else since then stores nothing."""
         if not self._current(generation):
             return "UI-LINKS-CHANGED"
-        listed = {s.subject for s in am.listed_links(self._build().link_states)}
-        count = self.recommended(by=by)
-        if not isinstance(count, int):
-            return count
         try:
+            build = self._build()
+            columns, links, ways, now = self._offered(build)
+            if shown != now:
+                return "UI-LINKS-CHANGED"
+            named = {row["reference"] for row in links}
             more = [am.Confirmation(am.Q_LINK, s.subject, am.ACCEPT, by=by)
-                    for s in am.listed_links(self._build().link_states) if s.subject in listed]
+                    for s in build.link_states if km.sha256_hex(s.subject) in named]
+            more += [am.Confirmation(am.Q_WAY, subject, key, by=by) for subject, key in ways]
+            count = len(gm.confirm_all_clear(self.store, build, by=by, config_service=self._svc)) if columns else 0
             if more:
                 kb.save_confirmations(self.store, more)
         except StoreRefusedError as exc:
             return exc.message_id
+        except ValueError:
+            return "UI-COLUMNS-REFUSED"
         return count + len(more)
 
     def recommended(self, *, by: str) -> int | str:

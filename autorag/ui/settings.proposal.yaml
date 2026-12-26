@@ -576,6 +576,12 @@ ai:
     recommended: true
     range: [true, false]
     topic: "AI model"
+  complete_row_drop_percent:
+    name: "Ask again about complete data at this many percent fewer rows"
+    default: 20
+    recommended: 20
+    range: [1, 99]
+    topic: "AI model"
   waiting_limit:
     name: "Questions that may wait for the AI"
     default: 3

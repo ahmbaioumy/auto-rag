@@ -377,9 +377,15 @@ class AColumnThatMayNotBeStoredLeavesEveryFile(unittest.TestCase):
 
     def test_a_new_deny(self) -> None:
         world, auth = self._world()
+        auth.grant_resource("viewer", [SRC])
+        question = "What is the number of orders for region West?"
+        self.assertIsNone(world.engine(auth).answer(question, "bob").message_id)  # before the denial: a number
         auth.grant_resource("viewer", [f"{SRC}/customers/region"], deny_rule=True)
         self._gone(world)
-        self.assertIn("West", world.members(world.engine(auth), "ann"))  # still allowed: read live
+        # a purged list has no stored values (the files above); whoever is still allowed gets the value read at the question
+        self.assertIsNone(world.engine(auth).answer(question, "ann").message_id)
+        self.assertIsNotNone(world.engine(auth).answer(question, "bob").message_id)  # denied: no number at once, by question
+        self.assertNotIn("West", world.members(world.engine(auth), "bob"))  # nor by list, though the question named it
         world.store.rollback()
         self._gone(world)
 

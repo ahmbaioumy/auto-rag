@@ -29,6 +29,7 @@ from autorag.engine import question_plan as qp
 from autorag.engine.config import get_engine_setting, get_message
 
 _LOG = logging.getLogger(__name__)
+_OWN_MODE = {"fast": "off", "automatic": "automatic", "deep": "always"}  # a user's level on this path
 NOTHING_CALLED = "PLAN-SAY-NOT-FOUND"
 ASK = "PLAN-SAY-WHICH"  # the message id of a reply that only offers readings
 _SECOND = (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)  # what is taken over the totals of a parent thing
@@ -538,6 +539,16 @@ class PlanWay:
         value = stored_choice(self.engine._service, choice)  # noqa: SLF001
         return self._set(key) if value is None else value
 
+    def _mode(self) -> str:
+        """The thinking for this question: the admin's, or the user's own where the admin lets users choose (never above
+        the highest level)."""
+        own, planner = getattr(self.engine._tls, "thinking", None), getattr(self.engine._tls, "planner", None)  # noqa: SLF001
+        if own and planner is not None:
+            settings = planner.thinking()
+            if settings.may_choose:
+                return _OWN_MODE[settings.policy.effective(own)]
+        return str(self._ai("plan_thinking", "question_plan_thinking"))
+
     def applies(self, out: Any) -> bool:
         return out.message_id is not None and out.message_id in set(self._set("question_plan_after"))
 
@@ -622,7 +633,7 @@ class PlanWay:
         if fitted is None:
             return ModelRead(too_big=True)
         listed, shown = fitted
-        mode = str(self._ai("plan_thinking", "question_plan_thinking"))
+        mode = self._mode()
         # never thinking on the first reading (it rarely answered in time): only after "None of these"
         tries = {"always": (True,), "off": (False,)}.get(mode, (True,) if again else (False,))
         system = e._service.load_prompt("question_plan_prompt") + "\n" + listed  # noqa: SLF001
@@ -759,7 +770,7 @@ class PlanWay:
         if access != e._ask_back._access(principal_id) or (  # noqa: SLF001 - rights moved while the readings were made
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
-        thought = again or (planner is not None and str(self._ai("plan_thinking", "question_plan_thinking")) == "always")
+        thought = again or (planner is not None and self._mode() == "always")
         self._pending[key] = _Pending(shown, typed, access, mark, thought)
         while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._pending.popitem(last=False)
@@ -848,7 +859,7 @@ class PlanWay:
                                         message=get_message("PLAN-SAY-CHANGED")))
             e._tls.catalogue = None  # noqa: SLF001
         if none and getattr(e._tls, "planner", None) is not None and not pending.thought \
-                and str(self._ai("plan_thinking", "question_plan_thinking")) != "off":  # noqa: SLF001 - think once, then other readings
+                and self._mode() != "off":  # noqa: SLF001 - think once, then other readings
             more = self.offer(pending.question, principal_id, conversation_id, again=True, without=tuple(pending.shown))
             if more is not None and more.choices:
                 return more
