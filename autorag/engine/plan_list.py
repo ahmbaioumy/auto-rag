@@ -6,6 +6,7 @@ so nothing a person may not see can be named, listed or bound."""
 from __future__ import annotations
 
 import re
+import json
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
@@ -19,7 +20,7 @@ _SURE = ("sure", "confirmed")
 _LEARNED = ("ai", "learned", "admin")  # names somebody taught, beside the ones made from the column's own name
 _SECOND = (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)  # taken over the totals of a parent thing
 _ADDED = ("amount", "quantity")  # roles that are added up line by line
-_WRITTEN = ("operation", "column")  # every other field of a reply may be left out when empty
+_WRITTEN = ("operation", "column")
 
 
 def stems(text: str) -> tuple[str, ...]:
@@ -90,7 +91,8 @@ def operations_of(entry: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str,
 
 def filled(form: Mapping[str, Any]) -> dict[str, Any]:
     """The model leaves empty fields out; they are written here, so every check reads the same whole form as before."""
-    return {"per": cg.NONE, "filters": [], "split": [], "year": 0, "month": 0, "top": 0, "bindings": [], **form}
+    return {"per": cg.NONE, "filters": [], "split": [], "year": 0, "month": 0, "top": 0,
+            "bindings": [], "words_not_understood": [], **form}
 
 
 def name_column(entries: Sequence[Mapping[str, Any]], table: str) -> str:
@@ -107,7 +109,7 @@ def name_column(entries: Sequence[Mapping[str, Any]], table: str) -> str:
 
 
 def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, Any]],
-           limits: Mapping[str, int]) -> dict[str, Any]:
+           limits: Mapping[str, int], *, whole_sentence: bool = False) -> dict[str, Any]:
     """The form of the reply, so that the wrong plan can not be written: per table and operation the columns that operation may
     take (a sum only over figures that may be summed) and the splits that can be reached from that table. "none" is always
     allowed. `shown`: the entries of the list the model got."""
@@ -122,6 +124,9 @@ def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, An
         "top": {"type": "integer", "minimum": 0, "maximum": limits["top_most"]},
         "bindings": {"type": "array", "maxItems": limits["most_bindings"], "items": binding},
     }
+    if whole_sentence:
+        common["words_not_understood"] = {"type": "array", "maxItems": limits["most_unknown"], "items": text}
+    written = _WRITTEN + (("bindings", "words_not_understood") if whole_sentence else ())
 
     def branch(operations: Sequence[str], columns: Sequence[str], groups: Sequence[str], units: Sequence[str],
                per: Sequence[str] = ()) -> dict[str, Any]:
@@ -134,7 +139,7 @@ def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, An
                   "per": {"type": "string", "enum": [cg.NONE, *per]},  # two steps: added up for each of these first
                   "split": {"type": "array", "maxItems": limits["most_splits"] if splits else 0,
                             "items": {"type": "string", "enum": splits or [cg.NONE]}}, **common}
-        return {"type": "object", "properties": fields, "required": list(_WRITTEN), "additionalProperties": False}
+        return {"type": "object", "properties": fields, "required": list(written), "additionalProperties": False}
 
     branches = []
     for table in dict.fromkeys(e["table"] for e in usable):
@@ -162,7 +167,7 @@ def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, An
                 if added & set(columns) and set(operations) & set(_SECOND) else []
             branches.append(branch(operations, columns, groups, units, steps))
     none = branch(list(gm.OPERATIONS), [cg.NONE], [], [])
-    return {"anyOf": [*branches, none], "required": list(_WRITTEN)}
+    return {"anyOf": [*branches, none], "required": list(written)}
 
 
 def _line(entry: Mapping[str, Any]) -> str:
@@ -196,48 +201,143 @@ def relevance(question: str, entry: Mapping[str, Any]) -> int:
     return 1 if asked & about else 0
 
 
+def covered(needed: Sequence[str], listing: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether every required entry id is present in the actual list shown to the model."""
+    available = {entry.get("id") for entry in listing}
+    return all((identifier.get("id") if isinstance(identifier, Mapping) else identifier) in available
+               for identifier in needed)
+
+
 def fit(question: str, entries: Sequence[Mapping[str, Any]], count: Callable[[str], int],
-        limit: int) -> tuple[str, list[Mapping[str, Any]]] | None:
+        limit: int, values: Sequence[tuple[str, str]] = (), required: Sequence[str] = (), prompt: str = "",
+        include_examples: bool = False) \
+        -> tuple[str, list[Mapping[str, Any]]] | None:
     """The list for the model within the token limit, the part that fits the question first. None: what the question names
     does not fit - the person is asked, nothing is cut silently."""
     usable = qp.listed(entries)
     by_id = {e["id"]: e for e in usable}
     score = {e["id"]: relevance(question, e) for e in usable}
-    named = [e for e in usable if score[e["id"]] > 1]
-    needed = dict.fromkeys(e["id"] for e in named)
-    for entry in named:
-        needed.update(dict.fromkeys(i for i in (entry["table"], entry.get("usual_date", "")) if i in by_id))
+    header = get_message("PLAN-LIST-HEADER")
+    if not values and not required and not prompt and not include_examples:
+        named = [e for e in usable if score[e["id"]] > 1]
+        needed = dict.fromkeys(e["id"] for e in named)
+        for entry in named:
+            needed.update(dict.fromkeys(i for i in (entry["table"], entry.get("usual_date", "")) if i in by_id))
+        tables = {by_id[i]["table"] for i in needed}
+        rest = sorted((e["id"] for e in usable if e["id"] not in needed),
+                      key=lambda i: (-score[i], by_id[i]["table"] not in tables))
+        lines = {i: _line(by_id[i]) for i in (*needed, *rest)}
+
+        def legacy_text(chosen: Sequence[str]) -> str:
+            return "\n".join([header, *(lines[i] for i in usable_ids if i in chosen)])
+
+        usable_ids = [entry["id"] for entry in usable]
+        chosen = list(lines)
+        whole = legacy_text(chosen)
+        size = count(whole)
+        per_letter = size / len(whole)
+        while size > limit:
+            used, kept = len(header), []
+            for identifier in (*needed, *rest):
+                if (used + len(lines[identifier]) + 1) * per_letter <= limit:
+                    used += len(lines[identifier]) + 1
+                    kept.append(identifier)
+                elif identifier in needed:
+                    return None
+            if len(kept) == len(chosen):
+                kept = kept[:-1]
+                if len(kept) < len(needed):
+                    return None
+            chosen = kept
+            whole = legacy_text(chosen)
+            size = count(whole)
+            per_letter = max(per_letter, size / len(whole))
+        return whole, [e for e in usable if e["id"] in chosen]
+    named = {e["id"] for e in usable if score[e["id"]] > 1}
+    named.update(column for column, value in values
+                 if column in by_id and found(question, value))
+    required_ids = {item.get("id") if isinstance(item, Mapping) else item for item in required}
+    needed = named | required_ids
+    if not needed <= set(by_id):
+        return None
+
+    # Keep the referenced table, its usable date, accepted parent links and their link columns together.
+    pending = list(needed)
+    while pending:
+        identifier = pending.pop()
+        entry = by_id[identifier]
+        dependencies = [entry.get("table", ""), entry.get("usual_date", ""), *entry.get("parents", ())]
+        dependencies.extend(entry.get("many", {}).values())
+        for dependency in dependencies:
+            if dependency in by_id and dependency not in needed:
+                needed.add(dependency)
+                pending.append(dependency)
+
     tables = {by_id[i]["table"] for i in needed}
     rest = sorted((e["id"] for e in usable if e["id"] not in needed),
-                  key=lambda i: (-score[i], by_id[i]["table"] not in tables))
-    header = get_message("PLAN-LIST-HEADER")
-    lines = {i: _line(by_id[i]) for i in (*needed, *rest)}
+                  key=lambda i: (-score[i], by_id[i]["table"] in tables, by_id[i]["table"], i))
+    lines = {e["id"]: _line(e) for e in usable}
 
-    def text(chosen: Sequence[str]) -> str:
+    def render(chosen: set[str]) -> str:
         return "\n".join([header, *(lines[e["id"]] for e in usable if e["id"] in chosen)])
 
-    # counted as a whole (one call); only a list that is too long is cut, by its own tokens per character
-    chosen = list(lines)
-    whole = text(chosen)
-    size = count(whole)
-    per_letter = size / len(whole)
-    while size > limit:
-        used, kept = len(header), []
-        for identifier in (*needed, *rest):
-            if (used + len(lines[identifier]) + 1) * per_letter <= limit:
-                used += len(lines[identifier]) + 1
-                kept.append(identifier)
-            elif identifier in needed:
-                return None
-        if len(kept) == len(chosen):
-            kept = kept[:-1]  # the estimate was too low: one line less
-            if len(kept) < len(needed):
-                return None
-        chosen = kept
-        whole = text(chosen)
-        size = count(whole)
-        per_letter = max(per_letter, size / len(whole))
-    return whole, [e for e in usable if e["id"] in chosen]
+    def size(chosen: set[str]) -> int:
+        shown = [e for e in usable if e["id"] in chosen]
+        examples_text = examples(shown) if include_examples else ""
+        return count("\n".join(part for part in (prompt, render(chosen), examples_text) if part))
+
+    chosen = set(needed)
+    whole = render(chosen)
+    if size(chosen) > limit:
+        return None
+    if not chosen and not any(score.values()):
+        chosen = {e["id"] for e in usable}
+        whole = render(chosen)
+        if size(chosen) > limit:
+            return None
+        return whole, list(usable)
+    for identifier in rest:
+        trial = {*chosen, identifier}
+        candidate = render(trial)
+        if size(trial) <= limit:
+            chosen = trial
+            whole = candidate
+    shown = [e for e in usable if e["id"] in chosen]
+    if not covered(needed, shown):
+        return None
+    return whole, shown
+
+
+def examples(shown: Sequence[Mapping[str, Any]]) -> str:
+    """At most two deterministic examples built only from entries in the selected list."""
+    usable = qp.listed(shown)
+    aggregate = next(((entry, operation) for entry in usable
+                      for operation in (gm.OP_SUM, gm.OP_AVG, gm.OP_MIN, gm.OP_MAX, gm.OP_LAST)
+                      if operation in operations_of(entry)[0] and entry["kind"] != gm.TABLE), None)
+    if aggregate is None:
+        return ""
+    entry, operation = aggregate
+
+    def example(target: Mapping[str, Any], op: str, group: Mapping[str, Any] | None = None) -> str:
+        words = target["name"]
+        phrase = {gm.OP_SUM: "total", gm.OP_AVG: "average", gm.OP_MIN: "smallest",
+                  gm.OP_MAX: "largest", gm.OP_LAST: "newest"}[op]
+        question = f"{phrase} {words}" + (f" by {group['name']}" if group else "")
+        bindings = [{"words": words, "entry": target["id"]}]
+        form: dict[str, Any] = {"operation": op, "column": target["id"], "bindings": bindings,
+                                "words_not_understood": []}
+        if group:
+            form["split"] = [group["id"]]
+            bindings.append({"words": group["name"], "entry": group["id"]})
+        return f"QUESTION: {question}\nPLAN: {json.dumps(form, ensure_ascii=False, separators=(',', ':'))}"
+
+    lines = ["Examples from the selected list:", example(entry, operation)]
+    reachable = reach(usable, entry["table"], False)
+    group = next((candidate for candidate in usable if candidate["group"] and candidate["table"] in reachable
+                  and candidate["id"] != entry["id"] and candidate["table"] != entry["table"]), None)
+    if group is not None:
+        lines.append(example(entry, operation, group))
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -247,7 +347,7 @@ class Bound:
     also: tuple[tuple[str, str], ...]  # (words, entry id) of other entries those words name as well: offered too
 
 
-def bound(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> Bound:
+def bound(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], *, whole: bool = False) -> Bound:
     """The model's bindings, each checked: the words stand in the question, hold no number and no condition word, and stand for
     one part of the plan. Words that no name of that entry covers count once per entry, never for a table the plan does not name
     itself, and never when they are a place (capitalised, or after "in", "from" ...): such a word would be read away."""
@@ -273,7 +373,10 @@ def bound(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str,
             at = question.find(said)
             before = question[:at].split()
             proper = any(w[:1].isupper() for w in said.split()[0 if at else 1:])
-            if identifier in tables or identifier in taken or proper or set(said.casefold().split()) & places \
+            # whole sentence reading: words may name the table of a used column, and a place word only counts in front
+            represented_table = whole and identifier in tables and any(by_id[i]["table"] == identifier for i in used)
+            starts_as_place = said.casefold().split()[0] in places if whole else set(said.casefold().split()) & places
+            if identifier in tables and not represented_table or identifier in taken or proper or starts_as_place \
                     or (before and before[-1].casefold() in places):
                 continue
         words.append(said)

@@ -70,13 +70,13 @@ FILMS = plan("rows", "film", (("film.rating", "PG"),))
 
 
 def read(database: str, last: dict | None, sentence: str, *, age: int = 1, principal: str = "ann", talk: str = "c1",
-         mark: str = "m1", entries: list | None = None) -> fu.Follow:
+         mark: str = "m1", entries: list | None = None, whole: bool = False) -> fu.Follow:
     values = [(c, v) for c, v in VALUES[database] if v.casefold() in sentence.casefold()]
     confirmed = None if last is None else fu.Confirmed(last, "ann", "c1", "m1", _NOW - dt.timedelta(minutes=age))
     service = ConfigService()
     return fu.read(confirmed, sentence, principal_id=principal, conversation_id=talk, mark=mark, now=_NOW,
                    entries=DATABASES[database] if entries is None else entries, values=values,
-                   words=qp.words_of_the_app(service), settings=service.engine_setting("answer", "followup"))
+                   words=qp.words_of_the_app(service), settings=service.engine_setting("answer", "followup"), whole=whole)
 
 
 FOLLOW_UPS = [
@@ -157,6 +157,22 @@ UNCLEAR = [
 
 
 class FollowUpTests(unittest.TestCase):
+    def test_year_only_patch_preserves_the_confirmed_figure_filters_and_grouping(self) -> None:
+        last = plan("sum", "Invoice.Total", (("Invoice.BillingCountry", "USA"),),
+                    split=("Invoice.BillingCity",), year=2013)
+        out = read("chinook", last, "and in 2012?")
+        self.assertEqual(out.kind, fu.PLAN)
+        self.assertEqual(out.form["year"], 2012)
+        self.assertEqual(out.form["column"], "Invoice.Total")
+        self.assertEqual(out.form["filters"], last["filters"])
+        self.assertEqual(out.form["split"], last["split"])
+
+    def test_follow_up_cannot_drop_count_semantics_when_the_counted_thing_changes(self) -> None:
+        last = {**plan("rows", "Invoice", year=2012), "counts": "things", "of": "Invoice"}
+        out = read("chinook", last, "and tracks?", whole=True)
+        self.assertEqual(out.kind, fu.UNCLEAR)
+        self.assertIsNone(out.form)
+
     def test_a_follow_up_changes_what_it_says_and_keeps_the_rest(self) -> None:
         for database, last, sentence, expected in FOLLOW_UPS:
             with self.subTest(sentence=sentence, database=database):
@@ -189,6 +205,14 @@ class FollowUpTests(unittest.TestCase):
         for name, out in cases.items():
             with self.subTest(name):
                 self.assertEqual((out.kind, out.form), (fu.NEW, None), out)
+        # whole sentence reading on: the same person in the same conversation is asked back instead
+        stale = {"after a new Build": read("chinook", SALES, "and in 2012?", mark="m2", whole=True),
+                 "too long ago": read("chinook", SALES, "and in 2012?", age=31, whole=True),
+                 "a right was taken away": read("chinook", SALES_USA, "and in 2012?", whole=True,
+                                                entries=[e for e in CHINOOK if e["id"] != "Invoice.BillingCountry"])}
+        for name, out in stale.items():
+            with self.subTest(name):
+                self.assertEqual((out.kind, out.form), (fu.UNCLEAR, None), out)
         self.assertEqual(read("chinook", SALES, "and in 2012?", age=29).kind, fu.PLAN)
 
     def test_the_sentence_is_whole_and_names_what_was_kept(self) -> None:

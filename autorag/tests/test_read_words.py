@@ -10,6 +10,7 @@ from unittest import mock
 import yaml
 
 from autorag.engine import plan_way
+from autorag.engine import plan_list
 from autorag.engine import question_plan as qp
 from autorag.engine import read_words
 from autorag.engine.config import get_engine_setting
@@ -59,6 +60,24 @@ def _planner(*replies):
 
 
 class WhatIsUnknown(unittest.TestCase):
+    def test_bindings_can_join_unfamiliar_phrases_to_used_entries_and_tables(self) -> None:
+        form = {"column": "workout.fee", "filters": [], "split": ["trainer.name"], "per": "none",
+                "bindings": [{"words": "coach", "entry": "trainer"},
+                             {"words": "rake in", "entry": "workout.fee"}]}
+        bound = plan_list.bound("How much did each coach rake in?", form, _studio(), whole=True)
+        self.assertIn(("coach", "trainer"), bound.ask)
+        self.assertIn(("rake in", "workout.fee"), bound.ask)
+
+    def test_rewrite_keeps_numbers_conditions_and_stored_values(self) -> None:
+        original = "show fees not in Canada in 2017"
+        self.assertIsNone(read_words.rewritten(original, "show total in Canada in 2017", ("not", "Canada")))
+        self.assertIsNone(read_words.rewritten(original, "show total not in Canada in 2018", ("not", "Canada")))
+        self.assertEqual(read_words.rewritten(original, "show total not in Canada in 2017", ("not", "Canada")),
+                         "show total not in Canada in 2017")
+
+    def test_rewrite_does_not_collapse_repeated_restrictions(self) -> None:
+        self.assertFalse(read_words.kept("Canada or Canada", "Canada", ("Canada",)))
+
     def test_every_word_that_names_nothing_is_found(self) -> None:
         self.assertEqual(read_words.unknown("How much did each coach rake in from workouts?", _studio(), (), WORDS),
                          ["coach", "rake"])
@@ -131,6 +150,33 @@ class OfferHarness(unittest.TestCase):
 
 
 class TheOffer(OfferHarness):
+    def test_whole_sentence_multiple_phrases_are_correlated_before_a_single_click_card(self) -> None:
+        self.settings.update({"read_whole_sentence": "on", "one_reader": "ask", "second_reading": "always",
+                              "whole_sentence_call_seconds": 12, "whole_sentence_deadline_seconds": 30,
+                              "whole_sentence_rewrite_tokens": 128, "whole_sentence_direct_tokens": 256,
+                              "whole_sentence_rewrite_chars": 300, "question_plan_list_tokens": 1800,
+                              "question_plan_ai_tokens": 256, "question_plan_thinking": "automatic",
+                              "question_plan_limits": get_engine_setting("answer", "question_plan_limits")})
+        direct = {"operation": "sum", "column": "workout.fee", "filters": [], "split": ["trainer.name"],
+                  "year": 0, "month": 0, "top": 0, "per": "none",
+                  "bindings": [{"words": "coach", "entry": "trainer"},
+                               {"words": "rake in", "entry": "workout.fee"}],
+                  "words_not_understood": []}
+        calls = []
+
+        def plan_form(question, principal_id, **more):
+            calls.append(more["schema"])
+            return direct if "anyOf" in more["schema"] else {"question": "total fee by trainer name"}
+
+        self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form, count_tokens=len)
+        out = self.way.offer("How much did each coach rake in?", "ann", "c")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(out.choices), 1)
+        pending = self.way._pending[("ann", "c")].shown[out.choices[0].value]
+        self.assertEqual((pending[0]["column"], pending[0]["split"]), ("workout.fee", ["trainer.name"]))
+        self.assertIn("coach", pending[1])
+        self.assertIn("rake in", pending[1])
+
     def test_a_table_without_the_right_is_in_no_prompt_and_in_no_log(self) -> None:
         whole = [*_studio(), _entry("bonus", "table", ["rows"], kind="table", name="hush bonus"),
                  _entry("bonus.sweetener", "amount", ["sum"], name="sweetener")]

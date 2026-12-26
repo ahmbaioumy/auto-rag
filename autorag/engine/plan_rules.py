@@ -88,6 +88,71 @@ def asked_operations(question: str, entries: Sequence[Mapping[str, Any]], words:
     return [gm.SHARE] if gm.SHARE in asked else asked
 
 
+def validate_reading(original: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                     values: Sequence[tuple[str, str]], words: Mapping[str, Any],
+                     context: Mapping[str, Any] | None = None) -> tuple[str, ...]:
+    """Checks facts both readers must preserve before a plan can be offered."""
+    known = {entry["id"]: entry for entry in entries}
+    reasons: list[str] = []
+    if unaccounted_words(original, form, entries, words):
+        reasons.append("unused")
+    authorised = {(column, value.casefold()) for column, value in values}
+    inherited_form = (context or {}).get("inherited_form", {})
+    inherited = {(item.get("column", ""), str(item.get("value", "")).casefold())
+                 for item in inherited_form.get("filters", ())}
+    for item in form.get("filters", ()):
+        pair = (item.get("column", ""), str(item.get("value", "")).casefold())
+        if (pair not in authorised and pair not in inherited) or pair[0] not in known:
+            reasons.append("filter")
+            continue
+        value = str(item.get("value", ""))
+        if pair not in inherited and not re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", original, re.IGNORECASE):
+            reasons.append("filter")
+    years = [int(year) for year in _YEAR.findall(original)]
+    months = qp._months_named(original)
+    if len(years) > 1 or len(months) > 1 or (years and form.get("year") != years[0]) \
+            or (months and form.get("month") != months[0]) or (months and not years and not form.get("year")):
+        reasons.append("period")
+    return tuple(dict.fromkeys(reasons))
+
+
+def unaccounted_words(original: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                      words: Mapping[str, Any]) -> tuple[str, ...]:
+    """Words the model explicitly could not place, excluding ordinary language filler."""
+    fillers = {word.casefold() for word in language.load().filler_words}
+    known = {entry["id"] for entry in entries}
+    out = []
+    for phrase in form.get("words_not_understood", ()):
+        said = plan_list.found(original, str(phrase))
+        if not said:
+            continue
+        tokens = re.findall(r"[^\W_]+", said.casefold())
+        if tokens and all(token in fillers for token in tokens):
+            continue
+        out.append(said)
+    return tuple(dict.fromkeys(out))
+
+
+def same_to_read(left: Mapping[str, Any], right: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> bool:
+    """Compare calculation meaning while keeping groups from different tables distinct."""
+    known = {entry["id"]: entry for entry in entries}
+
+    def group(identifier: str) -> tuple[str, str]:
+        entry = known.get(identifier, {})
+        return (entry.get("table", ""), identifier)
+
+    keys = ("operation", "column", "year", "month", "top", "per", "counts", "of")
+    if any(left.get(key, cg.NONE if key == "per" else 0 if key in ("year", "month", "top") else "") !=
+           right.get(key, cg.NONE if key == "per" else 0 if key in ("year", "month", "top") else "") for key in keys):
+        return False
+    if sorted(group(item) for item in left.get("split", ())) != sorted(group(item) for item in right.get("split", ())):
+        return False
+    def filters(form: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+        return sorted((known.get(item.get("column", ""), {}).get("table", ""), item.get("column", ""),
+                       str(item.get("value", "")).casefold()) for item in form.get("filters", ()))
+    return filters(left) == filters(right)
+
+
 def shared_out(entries: Sequence[Mapping[str, Any]], group: str) -> list[Mapping[str, Any]]:
     """The tables whose records a share over this group counts when the question names no things: the group's own table;
     for the column that names a thing (a depot), the records that belong to it (its parcels)."""
@@ -164,8 +229,10 @@ def no_substitute(question: str, everything: Sequence[Mapping[str, Any]], entrie
         said = _said(question, words["roles"].get(target["role"], ()))
         allowed = frozenset(e["id"] for e in figures
                             if e["id"] in mine and can(e) and _own_name(question, e, words, tables))
+        allowed_all = frozenset(e["id"] for e in entries if e["id"] in mine and can(e)
+                                and _own_name(question, e, words, tables))
         return NoSubstitute(target, why, said[0] if said else _own_name(question, target, words, tables), operation,
-                            frozenset(e["id"] for e in figures), allowed)
+                            frozenset(e["id"] for e in figures), allowed_all or allowed)
     return None
 
 

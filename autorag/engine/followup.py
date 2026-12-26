@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import language
+from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
 from autorag.engine.config import get_engine_setting, get_message
 
@@ -347,17 +348,29 @@ def _apply(sentence: str, last: Mapping[str, Any], entries: Sequence[Mapping[str
 
 def read(last: Confirmed | None, sentence: str, *, principal_id: str, conversation_id: str, mark: str, now: _dt.datetime,
          entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]], words: Mapping[str, Any],
-         settings: Mapping[str, Any]) -> Follow:
+         settings: Mapping[str, Any],
+         whole: bool = False) -> Follow:
     """THE function to call. `entries`: `catalogue.listing` cut by this person's rights NOW; `values`: (column id, stored
     value) of the values the sentence says, read with this person's rights; `words`: `question_plan.words_of_the_app`;
     `settings`: `answer.followup`."""
-    if last is None or (last.principal_id, last.conversation_id, last.mark) != (principal_id, conversation_id, mark) \
-            or now - last.at > _dt.timedelta(minutes=settings["max_age_minutes"]):
+    # `whole` (answer.read_whole_sentence on): a stale or half visible context asks back instead of starting anew
+    if last is None or (last.principal_id, last.conversation_id) != (principal_id, conversation_id):
         return Follow(NEW)
+    if last.mark != mark or now - last.at > _dt.timedelta(minutes=settings["max_age_minutes"]):
+        if not whole:
+            return Follow(NEW)
+        unclear = sentence.strip(" ?.!\t\r\n")
+        return Follow(UNCLEAR, words=(unclear,),
+                      said=get_message("FOLLOW-SAY-UNCLEAR", words=unclear))
     known = {e["id"] for e in entries}
-    named = [last.form["column"], *(f["column"] for f in last.form["filters"]), *last.form["split"]]
-    if any(i not in known for i in named if i not in _UNITS):
-        return Follow(NEW)  # a part of the last plan is no longer visible to this person
+    named = [last.form["column"], *(f["column"] for f in last.form["filters"]), *last.form["split"],
+             last.form.get("per", "") if whole else ""]
+    if any(i not in known for i in named if i and i not in _UNITS and i != cg.NONE):
+        if not whole:
+            return Follow(NEW)  # a part of the last plan is no longer visible to this person
+        unclear = sentence.strip(" ?.!\t\r\n")
+        return Follow(UNCLEAR, words=(unclear,),
+                      said=get_message("FOLLOW-SAY-UNCLEAR", words=unclear))
     said = [value for _, value in values]
     phrases = _phrases(entries, words)
     if _is_new(sentence, values, phrases, words, settings) or not _points_back(sentence, values, words, settings) \
@@ -365,9 +378,18 @@ def read(last: Confirmed | None, sentence: str, *, principal_id: str, conversati
         return Follow(NEW)
     try:
         form = _apply(sentence, last.form, entries, values, words, settings)
+        if whole and plan_rules.validate_reading(sentence, form, entries, values, words,
+                                       context={"inherited_form": last.form}):
+            unclear = sentence.strip(" ?.\t\r\n")
+            return Follow(UNCLEAR, words=(unclear,),
+                          said=get_message("FOLLOW-SAY-UNCLEAR", words=unclear))
         # "different things" and "pieces" hold for the same count only
         if isinstance(form, dict) and form.get("counts") and (form["column"], form["operation"]) != (
                 last.form["column"], last.form["operation"]):
+            if whole:
+                unclear = sentence.strip(" ?.!\t\r\n")
+                return Follow(UNCLEAR, words=(unclear,),
+                              said=get_message("FOLLOW-SAY-UNCLEAR", words=unclear))
             form = {k: v for k, v in form.items() if k not in ("counts", "of")}
     except _Unclear as unclear:
         return Follow(UNCLEAR, words=unclear.words,

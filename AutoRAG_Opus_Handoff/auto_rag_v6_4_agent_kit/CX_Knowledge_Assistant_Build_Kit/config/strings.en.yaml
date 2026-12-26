@@ -592,3 +592,7 @@ messages:
   MSG-SEC-08: "The saved account data is older than the security log, so sign-in is blocked to keep removed access removed. Ask your administrator to restore the newest copy."
   MSG-SEC-09: "You must choose a new password before you can use the app. Open Change password and try again."
   MSG-SEC-10: "Blocked a name lookup for {host}: this app works offline and does not look up host names."
+  PLAN-SAY-READER-DIFFERENCE: "I read your question two ways: {first}; or {second}. Which reading did you mean?"
+  PLAN-SAY-READER-UNCLEAR: "I could not confirm one complete reading of your question. Could you clarify it?"
+  PLAN-SAY-UNACCOUNTED-WORD: 'I could not account for "{word}". What do you mean?'
+  PLAN-SAY-READER-CHOICES: "Do you mean {first} or {second}?"

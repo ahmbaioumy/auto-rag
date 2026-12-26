@@ -149,6 +149,84 @@ answer:
     range: ["on", "off"]
     topic: "Answers"
     help: "Spelling is repaired and the AI says which table or figure an unknown word stands for. Always confirmed by a click."
+  read_whole_sentence:
+    name: "Read the whole question as one calculation request"
+    default: "off"
+    recommended: "off"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "Two model readings are checked against the original question. A matching reading still needs a click."
+  one_reader:
+    name: "When one whole sentence reader is unavailable"
+    default: "ask"
+    recommended: "ask"
+    range: ["ask", "card"]
+    topic: "Answers"
+    help: "Ask for clarification, or offer the valid direct reading as a card that still needs a click."
+    advanced: true
+  second_reading:
+    name: "When to request the rewrite reading"
+    default: "always"
+    recommended: "always"
+    range: ["always", "when_needed"]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_call_seconds:
+    name: "Maximum time for one whole question reading (seconds)"
+    default: 12
+    recommended: 12
+    range: [1, 12]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_deadline_seconds:
+    name: "Maximum time for both whole question readings (seconds)"
+    default: 30
+    recommended: 30
+    range: [1, 30]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_rewrite_tokens:
+    name: "Maximum rewrite reading output (tokens)"
+    default: 128
+    recommended: 128
+    range: [64, 512]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_direct_tokens:
+    name: "Maximum direct reading output (tokens)"
+    default: 256
+    recommended: 256
+    range: [64, 512]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_rewrite_chars:
+    name: "Maximum length of a rewritten question"
+    default: 300
+    recommended: 300
+    range: [80, 2000]
+    topic: "Answers"
+    advanced: true
+  question_plan_list_tokens:
+    name: "Maximum list of tables and figures the model reads (tokens)"
+    default: 5000
+    recommended: 5000
+    range: [500, 20000]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_list_tokens:
+    name: "Maximum input for whole sentence reading, prompt and examples (tokens)"
+    default: 3500
+    recommended: 3500
+    range: [500, 20000]
+    topic: "Answers"
+    advanced: true
+  readers_differ:
+    name: "How to show two valid sentence readings that differ"
+    default: "choices"
+    recommended: "choices"
+    range: ["choices", "ask"]
+    topic: "Answers"
+    advanced: true
   read_words_asks:
     name: "Times the AI is asked about an unknown word"
     default: 2

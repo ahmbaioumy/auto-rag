@@ -45,6 +45,56 @@ class PlansByWords(unittest.TestCase):
         seen = [e for e in ENTRIES if e["id"] != "Invoice.Total"]
         self.assertNotIn("Invoice.Total", [f["column"] for f in _plans("What is the total invoice sales amount?", seen)])
 
+    def test_fit_coverage_checks_every_required_entry(self) -> None:
+        from autorag.engine import plan_list
+
+        self.assertTrue(plan_list.covered(["Invoice.Total", "Invoice.Country"], ENTRIES))
+        self.assertFalse(plan_list.covered(["Invoice.Total", "Missing.Column"], ENTRIES))
+
+    def test_fit_reserves_value_columns_and_explicit_dependencies(self) -> None:
+        from autorag.engine import plan_list
+
+        fitted = plan_list.fit("total in Canada", ENTRIES, len, 5000,
+                               values=[("Invoice.Country", "Canada")], required=["Invoice.Freight"])
+        self.assertIsNotNone(fitted)
+        self.assertTrue(plan_list.covered(["Invoice.Country", "Invoice.Freight", "Invoice"], fitted[1]))
+
+    def test_fit_asks_back_when_an_unanchored_list_cannot_fit(self) -> None:
+        from autorag.engine import plan_list
+
+        self.assertIsNone(plan_list.fit("please", ENTRIES, len, 1))
+
+    def test_legacy_fit_ignores_prompt_and_examples_when_list_fits(self) -> None:
+        from autorag.engine import plan_list
+
+        counted = []
+        fitted = plan_list.fit("please", ENTRIES, lambda text: counted.append(text) or len(text), 5000)
+        self.assertIsNotNone(fitted)
+        self.assertEqual(counted[-1], fitted[0])
+        self.assertNotIn("Examples from the selected list:", counted[-1])
+
+    def test_legacy_fit_shortens_just_the_list_without_prompt(self) -> None:
+        from autorag.engine import plan_list
+
+        full = plan_list.fit("please", ENTRIES, len, 5000)
+        listed = plan_list.fit("please", ENTRIES, len, len(full[0]) - 1)
+        self.assertIsNotNone(listed)
+        self.assertLess(len(listed[0]), len(full[0]))
+        self.assertNotIn("Examples from the selected list:", listed[0])
+
+    def test_examples_use_selected_entries_and_only_accepted_links(self) -> None:
+        from autorag.engine import plan_list
+
+        examples = plan_list.examples([
+            _entry("sales", "unknown", ["rows"], kind="table", date=""),
+            dict(_entry("sales.fee", "amount", ["sum"], date=""), parents=("regions",)),
+            _entry("regions", "unknown", ["rows"], kind="table", date=""),
+            _group("regions.name"),
+        ])
+        self.assertIn('"column":"sales.fee"', examples)
+        self.assertIn('"split":["regions.name"]', examples)
+        self.assertEqual(examples.count("QUESTION:"), 2)
+
 
 def _entry(i, role, ops=(), group=False, kind="column", date="OrderDate"):
     table = i.split(".")[0]
@@ -104,6 +154,11 @@ ORDERS = [
 
 
 class FaultsFromOutside(unittest.TestCase):
+    def test_a_dropped_negated_restriction_is_not_accepted(self) -> None:
+        form = {"operation": "sum", "column": "Invoice.Total", "filters": [], "split": [],
+                "year": 0, "month": 0, "top": 0, "per": "none", "bindings": []}
+        self.assertIsNone(plan_way.accepted("What is the total for invoices not in Canada?", form, ENTRIES, WORDS))
+
     def test_r9s_an_average_of_the_parent_thing_is_over_its_totals(self) -> None:
         for question in ("What is the average order value?", "What is the average value of an order?",
                          "What was the highest order total?", "What is the average amount per order?"):
@@ -163,6 +218,16 @@ class ReadingsThatGaveAnotherNumber(unittest.TestCase):
 
 
 class FollowUpRulings(unittest.TestCase):
+    def test_confirmed_context_survives_reading_until_a_new_confirmation(self) -> None:
+        from autorag.engine import followup
+
+        engine = SimpleNamespace(_service=SimpleNamespace(engine_setting=lambda section, key: "on"))
+        way = plan_way.PlanWay(engine)
+        confirmed = followup.Confirmed({}, "ann", "c", "m", _dt.datetime(2026, 1, 15))
+        way._confirmed[("ann", "c")] = confirmed
+        self.assertIs(way.take_confirmed("ann", "c"), confirmed)
+        self.assertIs(way.take_confirmed("ann", "c"), confirmed)
+
     def test_a_period_from_today_is_read_as_real_dates(self) -> None:
         today = _dt.date(2026, 1, 15)
         self.assertEqual(plan_way.dated("total sales last year", today, first=True), "total sales in 2025")
@@ -225,6 +290,13 @@ class _Offer(unittest.TestCase):
 
 
 class TheOfferStaysTrue(_Offer):
+    def test_blocked_figure_does_not_fall_back_to_counting_its_table(self) -> None:
+        rule = SimpleNamespace(why="waits", word="sales", operation="sum", target={"name": "Sales"},
+                               figures=frozenset({"Invoice.Total"}), allowed=frozenset())
+        with mock.patch.object(plan_way.plan_rules, "no_substitute", return_value=rule):
+            out = self.offer()
+        self.assertFalse(out.choices if out else ())
+
     def test_c_a_changed_catalogue_offers_again_and_gives_no_number(self) -> None:
         button = self.offer().choices[0].value
         self.catalogue.entries = (_listed("v2"),)
@@ -253,13 +325,15 @@ class TheModelReads(_Offer):
                                              "most_unknown": 1, "value_length": 9, "top_most": 9,
                                              "most_bindings": 1}, "question_plan_list_tokens": 5000}
         self.way.engine._service = SimpleNamespace(engine_setting=lambda s, k: settings.get(k, WORDS),
-                                                   load_prompt=lambda key: "read")
+                                                   load_prompt=lambda key: "whole sentence prompt" if key == "read_whole_prompt" else "read")
         self.thought: list = []
+        self.systems: list[str] = []
         good = {"operation": "sum", "column": "Invoice.Freight", "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
         forms = {False: good, True: good}
 
         def plan_form(question, principal_id, **more):
             self.thought.append(more["think"])
+            self.systems.append(more["system_prompt"])
             return forms[more["think"]]
 
         self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form, count_tokens=len)
@@ -269,9 +343,110 @@ class TheModelReads(_Offer):
         self.assertEqual(self.thought, [False])
         self.assertIn("Freight", out.choices[0].value)
 
+    def test_disabled_whole_sentence_keeps_the_old_prompt_and_no_examples(self) -> None:
+        self.way.offer("What is the total freight?", "ann", "c")
+        self.assertTrue(self.systems[0].startswith("read\n"))
+        self.assertNotIn("Examples from the selected list:", self.systems[0])
+
     def test_a_late_model_leaves_the_readings_written_by_code(self) -> None:
         self.way.engine._tls.planner = SimpleNamespace(plan_form=lambda *a, **k: None, count_tokens=len)
         self.assertIn("Total", self.offer().choices[0].value)
+
+    def _whole_sentence(self, rewrite, one_reader="ask"):
+        settings = {"read_whole_sentence": "on", "one_reader": one_reader, "second_reading": "always",
+                    "whole_sentence_call_seconds": 12, "whole_sentence_deadline_seconds": 30,
+                    "whole_sentence_rewrite_tokens": 128, "whole_sentence_rewrite_chars": 300,
+                    "whole_sentence_direct_tokens": 256, "question_plan_choices": 3,
+                    "release_records_max": 10, "question_plan_thinking": "automatic",
+                    "question_plan_ai_seconds": 12, "question_plan_think_seconds": 12,
+                    "question_plan_ai_tokens": 256, "question_plan_think_tokens": 1,
+                    "question_plan_limits": {"year_first": 2000, "year_last": 2030, "most_filters": 1,
+                                             "most_splits": 1, "most_unknown": 1, "value_length": 60,
+                                             "top_most": 9, "most_bindings": 6},
+                    "question_plan_list_tokens": 1800}
+        self.way.engine._service = SimpleNamespace(engine_setting=lambda s, k: settings.get(k, WORDS),
+                                                   load_prompt=lambda key: "whole sentence prompt" if key == "read_whole_prompt" else "read")
+        direct = {"operation": "sum", "column": "Invoice.Freight", "filters": [], "split": [],
+                  "year": 0, "month": 0, "top": 0, "bindings": [], "words_not_understood": []}
+        calls = []
+        systems = []
+
+        def plan_form(question, principal_id, **more):
+            calls.append(more["schema"])
+            systems.append(more["system_prompt"])
+            if "anyOf" in more["schema"]:
+                return direct
+            return None if rewrite is None else {"question": rewrite}
+
+        self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form, count_tokens=len)
+        out = self.way.offer("What is the total freight?", "ann", "c")
+        return out, calls, systems
+
+    def test_whole_sentence_requires_and_runs_both_readers(self) -> None:
+        out, calls, systems = self._whole_sentence("What is the total freight?")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(out.choices), 1)
+        self.assertTrue(systems[0].startswith("whole sentence prompt\n"))
+        self.assertIn("Examples from the selected list:", systems[0])
+
+    def test_whole_sentence_does_not_accept_a_surviving_reader_silently(self) -> None:
+        out, calls, _ = self._whole_sentence(None)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(out.choices)
+
+    def test_whole_sentence_card_fallback_still_requires_a_click(self) -> None:
+        out, calls, _ = self._whole_sentence(None, one_reader="card")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(out.choices), 1)
+
+    def test_whole_sentence_different_valid_readings_make_choice_card(self) -> None:
+        out, _, _ = self._whole_sentence("What is the total freight?")
+        self.assertEqual(len(out.choices), 1)
+        self.assertFalse(any("preferred" in choice.value.casefold() for choice in out.choices))
+
+    def test_disabled_whole_sentence_uses_old_prompt_and_token_limit(self) -> None:
+        from pathlib import Path
+        prompt = Path("autorag/config/prompts/question_plan.md").read_text(encoding="utf-8")
+        config = Path("autorag/config/g1_config.yaml").read_text(encoding="utf-8")
+        self.assertIn("You turn one question about a company database into a query plan.", prompt)
+        self.assertIn("question_plan_list_tokens: 5000", config)
+        self.assertIn("whole_sentence_list_tokens: 3500", config)
+
+    def test_code_readings_are_preserved_when_whole_sentence_is_enabled(self) -> None:
+        settings = {"read_whole_sentence": "on", "question_plan_choices": 3}
+        self.way.engine._service = SimpleNamespace(engine_setting=lambda section, key: settings.get(key, WORDS))
+        with mock.patch.object(plan_way, "candidates", return_value=[({"operation": "sum", "column": "Invoice.Freight",
+                "filters": [], "split": [], "year": 0, "month": 0, "top": 0}, ())]) as generated:
+            out = self.way.offer("What is the total freight?", "ann", "c")
+        generated.assert_called_once()
+        self.assertTrue(out.choices)
+
+    def test_model_unavailable_falls_back_to_code_plans(self) -> None:
+        settings = {"read_whole_sentence": "on", "question_plan_choices": 3}
+        self.way.engine._service = SimpleNamespace(engine_setting=lambda section, key: settings.get(key, WORDS))
+        self.way.engine._tls.planner = None
+        out = self.way.offer("What is the total freight?", "ann", "c")
+        self.assertTrue(out.choices)
+
+    def test_words_not_understood_ignores_fillers_but_reports_other_words(self) -> None:
+        from autorag.engine import plan_rules
+        form = {"operation": "sum", "column": "Invoice.Freight", "filters": [], "split": [],
+                "year": 0, "month": 0, "top": 0, "words_not_understood": ["please"]}
+        self.assertEqual(plan_rules.validate_reading("Please total freight", form, ENTRIES, [], WORDS), ())
+        form["words_not_understood"] = ["often"]
+        self.assertIn("often", plan_rules.unaccounted_words("How often freight", form, ENTRIES, WORDS))
+
+    def test_known_reader_reason_survives_failed_second_reading(self) -> None:
+        rule = SimpleNamespace(why="waits", word="freight", operation="sum", target={"name": "Freight"},
+                               figures=frozenset({"Invoice.Freight"}), allowed=frozenset())
+        with mock.patch.object(plan_way.plan_rules, "no_substitute", return_value=rule):
+            out = self.offer()
+        self.assertEqual(out.message_id, "PLAN-SAY-NOT-CONFIRMED")
+
+    def test_allowed_is_checked_for_plain_and_grouped_table_counts(self) -> None:
+        from autorag.engine import plan_rules
+        self.assertIsNone(plan_rules.no_substitute("How many customers?", ENTRIES, ENTRIES, WORDS))
+        self.assertIsNone(plan_rules.no_substitute("How many customers by country?", ENTRIES, ENTRIES, WORDS))
 
 
 class OneReleaseForAllParts(unittest.TestCase):

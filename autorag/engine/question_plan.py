@@ -144,7 +144,8 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     months = _months_named(question)
     if (years[0] if years else 0) != form["year"] or (months[0] if months else 0) != form["month"]:
         found.append("period")
-    if any(f["value"].casefold() not in text for f in form["filters"]):
+    if any(not re.search(rf"(?<![\w-]){re.escape(f['value'].casefold())}(?![\w-])", text)
+           for f in form["filters"]):
         found.append("value")
     if said(words["split"]) and not form["split"]:
         found.append("split")
