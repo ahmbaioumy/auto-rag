@@ -171,7 +171,7 @@ class TheOffer(OfferHarness):
         self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form, count_tokens=len)
         out = self.way.offer("How much did each coach rake in?", "ann", "c")
         self.assertEqual(len(calls), 2)
-        self.assertEqual(len(out.choices), 1)
+        self.assertEqual(len(out.choices), 2)  # one reading and "None of these"
         pending = self.way._pending[("ann", "c")].shown[out.choices[0].value]
         self.assertEqual((pending[0]["column"], pending[0]["split"]), ("workout.fee", ["trainer.name"]))
         self.assertIn("coach", pending[1])
