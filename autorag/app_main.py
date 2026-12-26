@@ -445,7 +445,7 @@ def _fixed_form(out: ae.Answer) -> str:
 
 def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
     """The texts the web layer may show for an answer: its text, else its message, else the catalogue text of its id."""
-    texts = [t for t in (out.text, out.message) if t]
+    texts = [t for t in (out.text, out.message, out.worded_text) if t]
     if out.message_id:
         texts.append(out.message_id)
         with contextlib.suppress(Exception):

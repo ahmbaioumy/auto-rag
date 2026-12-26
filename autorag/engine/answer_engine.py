@@ -30,6 +30,7 @@ import sqlglot
 from sqlglot import expressions as exp
 
 from autorag.engine import ai_reasons
+from autorag.engine import result_wording as rw
 from autorag.engine import answer_router as ar
 from autorag.engine import ask_back
 from autorag.engine import answer_verifier as av
@@ -223,6 +224,7 @@ class Answer:
     thoughts_note: str = ""
     ai_steps: int = 0  # how many steps the AI took ("How I got this"); 0 = the calculated path answered
     ai_model: str = ""  # the model that led, by name ("How I got this"); "" = no AI, or a company server
+    worded_text: str = field(default="", compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -595,6 +597,12 @@ class AnswerEngine:
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
             if not_used and not out.choices:  # the calculated path answered: one line why, once ask back has decided
                 out = self._ai_not_used(out, not_used[-1])
+            if not out.choices and not without_ai:
+                try:
+                    out = self._word_result(out, call, ai)
+                except Exception as error:
+                    self._record_failure(principal_id, error, call or _Call())
+                    raise
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             return out
@@ -624,6 +632,69 @@ class AnswerEngine:
             return out
         notes = (*out.answer_notes, AnswerNote(kind, (), why))
         return replace(out, answer_notes=notes, note_texts=note_sentences(notes))
+
+    def _word_result(self, out: Answer, call: _Call | None, ai: Any) -> Answer:
+        """Add a separately displayed AI sentence only when it repeats checked, user-visible result facts."""
+        if ai is None or call is None or out.message_id or not out.text or not call.claims:
+            return out
+        if any(claim.raw_value is None or claim.raw_value == 0 for claim in call.claims):
+            return out
+        try:
+            from autorag.engine import ai_path
+
+            if not ai_path.setting(self._service, "words_results"):
+                return out
+            adapter = ai.ready_adapter()
+            if adapter is None:
+                return out
+            settings = rw.WordingSettings(
+                enabled=True,
+                timeout_ms=int(ai_path.setting(self._service, "words_results_timeout_ms")),
+                max_sentences=int(ai_path.setting(self._service, "words_results_max_sentences")),
+                retry_limit=int(ai_path.setting(self._service, "words_results_retry_limit")),
+            )
+            verifier_settings = av.VerifierSettings.from_config(self._config)
+            claims = tuple(call.claims)
+            rows = tuple({"label": claim.label or claim.metric_id, "value": av._shown(claim, verifier_settings),
+                          "raw_value": claim.raw_value, "unit": claim.unit} for claim in claims if claim.raw_value is not None)  # noqa: SLF001
+            if not rows:
+                return out
+            item = rw.ResultInput(
+                plan={"certificates": tuple(claim.plan_certificate_id for claim in claims)}, rows=rows, unit="",
+                period=out.source_lines[0].period if out.source_lines else "", source=out.source_text, plain_answer=out.text,
+                verifier_settings=verifier_settings,
+            )
+            def verify_fact(name: str, sentence: str) -> bool:
+                row_claims = tuple(c for c in claims if c.raw_value is not None)
+                index_match = re.fullmatch(r"(?:row_|rank_high_|rank_low_|share_)(\d+)", name)
+                difference_match = re.fullmatch(r"difference_(\d+)_(\d+)", name)
+                if name in ("period", "source"):
+                    return True
+                if index_match is not None:
+                    index = int(index_match.group(1))
+                    claim = row_claims[index]
+                    if name.startswith("share_"):
+                        total = sum((Decimal(str(row.raw_value)) for row in row_claims), Decimal())
+                        if total <= Decimal():
+                            return False
+                        claim = replace(claim, raw_value=Decimal(str(claim.raw_value)) / total * av._HUNDRED,
+                                        unit="percent")
+                elif difference_match is not None:
+                    left, right = (int(value) for value in difference_match.groups())
+                    claim = replace(row_claims[left], raw_value=abs(Decimal(str(row_claims[left].raw_value)) -
+                                                                      Decimal(str(row_claims[right].raw_value))))
+                else:
+                    return False
+                return av.verify(sentence, (claim,), settings=verifier_settings, sensitive=self._sensitive,
+                                 restricted_values=self._hidden(), known_values=self._values(call), clock=self._clock,
+                                 scope_shown=True, today=self._today().isoformat()).ok
+
+            result = rw.word_result(adapter, item, settings, verify_fact=verify_fact)
+            return replace(out, worded_text=result.text) if result is not None else out
+        except EgressBlockedError:
+            raise
+        except Exception:
+            return out
 
     def _database_gone(self) -> bool:
         """Step C2: asked only after a failure; a probe that itself fails leaves the failure as it is."""

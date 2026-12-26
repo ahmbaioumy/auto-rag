@@ -1009,6 +1009,7 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
 
     source = _answer_value(answer, "sources", _answer_value(answer, "source_lines", [])) or []
     text = str(_answer_value(answer, "text", _answer_value(answer, "answer", "")))
+    worded_text = str(_answer_value(answer, "worded_text", "") or "")
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
     note_texts = tuple(dict.fromkeys(str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)))
@@ -1035,9 +1036,12 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         body = '<h2 class="card-title">{}</h2>{}{}{}'.format(t("UI-NOT-ANSWERED"), said, notes_html, id_html)
         kind = "refusal"
     else:
-        body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}'.format(
+        body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}{}'.format(
             t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), _day_html(answer), notes_html,
-            '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config),
+            _evidence_html(answer, source, config),
+            ('<section class="ai-result-wording"><p class="muted">{}</p><p>{}</p></section>'.format(
+                _escape(_text(config, "UI-WORDED-RESULT-LABEL")), _escape(worded_text))
+             if worded_text else ""), '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html,
             _thoughts_html(answer, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(

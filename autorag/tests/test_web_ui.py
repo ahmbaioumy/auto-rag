@@ -21,7 +21,7 @@ from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.periods import included_days
 from autorag.engine.value_kind import is_amount
-from autorag.ui.server import _text, create_app, serve
+from autorag.ui.server import _answer_html, _text, create_app, serve
 
 
 _UI = Path(__file__).parents[1] / "ui"
@@ -52,6 +52,20 @@ class Claims:
 
 
 _ISSUED: dict[str, int] = {}  # token -> its one issue time (set at sign-in; the real codec carries it inside the token)
+
+
+class AnswerWordingRenderingTests(unittest.TestCase):
+    def test_worded_result_is_shown_after_plain_answer_with_label(self) -> None:
+        shown = _answer_html("question", {"text": "plain result", "worded_text": "checked wording"}, Config())
+        plain_at = shown.index("plain result")
+        label_at = shown.index(_STRINGS["UI-WORDED-RESULT-LABEL"])
+        wording_at = shown.index("checked wording")
+        self.assertLess(plain_at, label_at)
+        self.assertLess(label_at, wording_at)
+
+    def test_empty_wording_keeps_existing_answer_rendering(self) -> None:
+        shown = _answer_html("question", {"text": "plain result"}, Config())
+        self.assertNotIn(_STRINGS["UI-WORDED-RESULT-LABEL"], shown)
 
 
 class Sessions:
