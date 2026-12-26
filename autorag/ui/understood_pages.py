@@ -77,11 +77,7 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
     data: dict[str, Any] = {
         "documents": [e for e in build.layer if e.kind == gm.DOCUMENT], "when": when,
         "generation": generation, "entries": entries, "protected": protected, "proposals": proposals,
-        "new_columns": {am.physical_name(snapshot.dialect, t.schema_name, t.name) + "." + c.name: (t.name, c.name)
-                        for t in snapshot.tables for c in t.columns
-                        if not c.sensitive and not src_review.redacted(c.name, hidden)
-                        and knowledge._may_see(principal, paths.get(
-                            am.physical_name(snapshot.dialect, t.schema_name, t.name) + "." + c.name, ""))},
+        "new_columns": _new_columns(knowledge, principal, store, generation, snapshot, hidden, paths),
         "decisions": decisions, "tables": tables,
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
         "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
@@ -100,6 +96,23 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
     data["learned"] = any(kl.AI in (e.meaning_from, e.row_from) or any(n[1] in (kl.AI, kl.LEARNED) for n in e.names)
                           for e in entries.values())
     return data
+
+
+def _new_columns(knowledge: Any, principal: str, store: Any, generation: int, snapshot: Any, hidden: Any,
+                 paths: dict[str, str]) -> dict[str, tuple[str, str]]:
+    """column id -> (table, column) of what an update found and the page may name although it has no entry yet: a column the
+    "Confirm data" page offers to this admin by name anyway, or one this admin may see. Never a secret or personal one."""
+    review = src_review.read_reviews(store, generation).get(knowledge.source_id) or {}
+    offered = set(review.get(src_review.NEW_KEY) or ()) & set(src_review.on_page(review, hidden)[0])
+    out = {}
+    for t in snapshot.tables:
+        for c in t.columns:
+            ident = am.physical_name(snapshot.dialect, t.schema_name, t.name) + "." + c.name
+            if c.sensitive or src_review.redacted(c.name, hidden):
+                continue
+            if src_review.path_of(t, c) in offered or knowledge._may_see(principal, paths.get(ident, "")):  # noqa: SLF001
+                out[ident] = (t.name, c.name)
+    return out
 
 
 _DECIDED = (gm.Q_MEASURE, am.Q_LINK, kl.Q_ROW, kl.Q_MEANING, am.Q_NAME, am.Q_TIME)

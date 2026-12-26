@@ -242,7 +242,9 @@ class TakeBackTest(_Case):
         listed = lc.new_since(self.items())
         self.assertEqual([(e["id"], e["why"]) for e in listed], [("orders.fee", lc.NEW)])
         self.assertTrue(listed[0]["on"])
-        self.assertEqual(lc.new_since(self.items(), hidden=("fee",)), [])
+        kept = lc.new_since(self.items(), hidden=("fee",))  # protected: a count per table, no name
+        self.assertEqual([(e["id"], e["why"], e["table"], e["count"]) for e in kept], [("", lc.PROTECTED, "orders", 1)])
+        self.assertNotIn("fee", repr(kept))
 
 
 class ProductTest(unittest.TestCase):

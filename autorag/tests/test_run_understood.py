@@ -6,6 +6,7 @@ what one row is, or which date is usual, and nothing shows which parts of the la
 
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import sqlite3
@@ -369,6 +370,31 @@ class TakeBackAndNewTest(_Case):
             stored = reader.read_items()
         found = lc.new_since(stored, kb.read_hidden_names(self.world.store, self.world.store.active_generation()))
         self.assertIn(("new", "freight"), [(one["why"], one["column"]) for one in up._new(data, found, {"trips"})])  # noqa: SLF001
+
+    def test_a_column_an_update_added_is_listed_after_a_take_back(self) -> None:
+        """The way of scripts/layer/page_proof.py without a browser: Yes, take back, new column, update, the page. The admin
+        of this test has no right to any column, as in the started app."""
+        from autorag.engine import layer_changes as lc
+        from autorag.engine.app_update import create_update_service
+
+        world = self.world
+        doubt = self.data()["doubts"][0]
+        self.assertTrue(self.answer(doubt["key"], "yes"))
+        taken = self.data()["taken"][0]
+        up.take_back(self.admin, "admin", taken["kind"], taken["subject"], str(self.data()["generation"]))
+        with contextlib.closing(sqlite3.connect(world.db)) as conn, conn:
+            conn.execute("ALTER TABLE trips ADD COLUMN tip_amount DECIMAL(8,2)")
+            conn.execute("UPDATE trips SET tip_amount = 1.5")
+        service = create_update_service(store=world.store, source=world.source, pack={}, config_service=world.svc,
+                                        audit=world.audit)
+        self.addCleanup(service.stop)
+        self.assertTrue(service.supervisor.run_now("by_hand"), service.scheduler.list_runs()[:1])
+        with world.store.reader_for(world.store.active_generation()) as reader:
+            stored = lc.of(reader.read_items())
+        self.assertEqual(stored["trips.tip_amount"]["why"], lc.NEW)  # 1: the stored status
+        self.assertIn(("new", "tip_amount"), [(one["why"], one.get("column")) for one in self.data()["new"]])  # 2: the data
+        found = self.page()  # 3: the page
+        self.assertIn("tip amount", found[found.index('class="u-new'):])
 
     def test_protected_columns_are_hidden_and_not_waiting(self) -> None:
         import types
