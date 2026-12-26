@@ -1,0 +1,975 @@
+"""run-ask-plan: a calculation question the word reader does not answer exactly is READ as a plan of the catalogue and shown
+for a click. Never a number before the click; after it the core calculates (`AnswerEngine.calculate`, the guarded path).
+
+This module decides what is shown and keeps the shown readings of a conversation; it reads no data itself.
+Hooks for later: `candidates` is the one place where plans are made (a model's plan goes first there, V2); `clicked` is the
+one place where the answer of a confirmed reading leaves (wording of the result, follow-up questions)."""
+from __future__ import annotations
+
+import collections
+import datetime as _dt
+import hashlib
+import logging
+import re
+import time
+from dataclasses import dataclass, replace
+from typing import Any, Mapping, Sequence
+
+from autorag.engine import answer_router as ar
+from autorag.engine import ask_back
+from autorag.engine import catalogue as cg
+from autorag.engine import followup
+from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_model as km
+from autorag.engine import language
+from autorag.engine import metric_builder as mb
+from autorag.engine import plan_list
+from autorag.engine import plan_rules
+from autorag.engine import question_plan as qp
+from autorag.engine.config import get_engine_setting, get_message
+
+_LOG = logging.getLogger(__name__)
+NOTHING_CALLED = "PLAN-SAY-NOT-FOUND"
+ASK = "PLAN-SAY-WHICH"  # the message id of a reply that only offers readings
+_SECOND = (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)  # what is taken over the totals of a parent thing
+_ADDED = ("amount", "quantity")  # roles that are added up line by line
+
+
+@dataclass(frozen=True)
+class ModelRead:
+    """What the model's reading gave: a checked plan with the words it accounts for, or the words no plan covers, or a list
+    that did not fit."""
+
+    form: dict[str, Any] | None = None
+    explained: tuple[str, ...] = ()
+    ask: tuple[tuple[str, str], ...] = ()  # (words, entry) only the model ties together
+    also: tuple[tuple[str, str], ...] = ()  # (words, another entry) those words name as well
+    left: tuple[str, ...] = ()
+    too_big: bool = False
+
+
+def _as_well(form: Mapping[str, Any], also: Sequence[tuple[str, str]], entries: Sequence[Mapping[str, Any]]
+             ) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
+    """Two figures fit the words: the same plan for the other one, so both are choices and neither is taken alone."""
+    known = {x["id"]: x for x in entries}
+    out = []
+    for said, identifier in also:
+        ready, click, needs = plan_list.operations_of(known[identifier])
+        if form["operation"] in (*ready, *click, *needs):
+            out.append(({**form, "column": identifier}, (said,)))
+    return out
+
+
+@dataclass
+class _Pending:
+    shown: dict[str, tuple[dict[str, Any], str]]  # button value -> (plan, sentence)
+    question: str
+    access: object
+    mark: str  # the catalogue the readings were made from
+    thought: bool = False  # the model has already thought about this question
+    follow: bool = False  # the reading continues the last confirmed one: its sentence stands above the number
+
+
+def _mark(catalogue: Any) -> str:
+    """Changes when a name, a formula, a date column or a permission to calculate changes."""
+    model = catalogue.model
+    seen = repr((catalogue.entries, catalogue.model_fingerprint, model.tables, model.measures, model.dimensions))
+    return hashlib.sha256(seen.encode("utf-8")).hexdigest()
+
+
+def _other_date(question: str, entries: Sequence[Mapping[str, Any]]) -> tuple[str, str, str]:
+    """(table, date used, date asked) when a verb of the question ("shipped") fits another date column than the one the
+    table is counted by. Else ("", "", "")."""
+    def stems(column: str) -> set[str]:
+        return {_stem(t) for t in _tokens(" ".join(gm.words_of(column)))}
+
+    verbs = {_stem(t) for w in re.findall(r"[^\W\d_]+", question) if w.casefold().endswith(("ed", "ing")) for t in _tokens(w)}
+    names = {e["id"]: e["name"] for e in entries}
+    for other in entries:
+        table, column = other["table"], other["id"].split(".")[-1]
+        if other["role"] != gm.R_DATE or not other["date"] or column == other["date"]:
+            continue
+        common = stems(table) | stems(other["date"]) | {_stem(w) for w in ("date", "time", "day", "at", "on")}
+        if (stems(column) - common) & verbs:
+            return names.get(table, table), names.get(f"{table}.{other['date']}", other["date"]), other["name"]
+    return "", "", ""
+
+
+def _per(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> str:
+    """The id of the parent table whose totals are meant ("average order value", "the average value of an order", "amount
+    per order"): the average, largest or smallest of a PARENT thing is taken over its totals, never over its lines. Else ""."""
+    text = question.casefold()
+    if not any(_said(text, words["operations"][op]) for op in _SECOND):
+        return ""
+    by_id = {e["id"]: e for e in entries}
+    for parent in dict.fromkeys(p for e in entries for p in e.get("parents", ())):
+        table = by_id.get(parent)
+        if table is None:
+            continue
+        noun = " ".join(_tokens(" ".join(gm.words_of(table["name"]))))
+        said = " ".join(_tokens(question))
+        if not noun or not re.search(rf"(?<![\w-]){re.escape(noun)}(?![\w-])", said):
+            continue
+        if re.search(rf"\b(?:each|every|by) (?:[^\W_]+ )?{re.escape(noun)}\b", said) or re.search(rf"\b{re.escape(noun)} (?:date|detail|line|item)\b", said):
+            continue
+        own = {t for e in entries if e["table"] == table["table"] and e["kind"] != gm.TABLE and e["role"] != gm.R_DATE
+               for t in _tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))}
+        figure = bool(_said(text, words["figure_words"]))
+        if own & (set(_tokens(question)) - set(noun.split())):
+            continue  # the table holds that figure itself (an invoice's Total, a track's price)
+        lines = {" ".join(_tokens(" ".join(gm.words_of(e["name"])))) for e in entries
+                 if e["kind"] == gm.TABLE and parent in e.get("parents", ())}
+        if not figure and any(n != noun and re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", said) for n in lines):
+            continue  # "payment per customer": the payments are averaged, for each customer
+        return parent
+    return ""
+
+
+def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> list[str]:
+    """The words of the question that name nothing this person can see."""
+    table = next((e for e in entries if e["kind"] == gm.TABLE), None)
+    if table is None:
+        return []
+    known = [w for e in entries for text in (e["name"], e["id"], e["table"], e["meaning"], *(n[0] for n in e.get("names", ())))
+             for w in (*re.findall(r"[^\W_]+", text), *gm.words_of(text))]
+    known += [w for part in ("operations", "numbers") for group in words[part].values() for w in group]
+    known += [*words["split"], *words["rank"], *words["time"], *language.load().months]
+    known += [w + "s" for w in known] + [w.removesuffix("s") for w in known]
+    form = {"operation": gm.ROWS, "column": table["id"], "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
+    roots = {_stem(t) for w in known for t in _tokens(w)}
+    conditions = {w.casefold() for w in get_engine_setting("answer", "condition_words")}
+
+    def like_a_name(word: str) -> bool:  # "rented" stands near "rental": not "nothing called"
+        stem = _stem((_tokens(word) or [word])[0])
+        return any(stem == root or (min(len(stem), len(root)) >= 4 and (stem.startswith(root) or root.startswith(stem)))
+                   for root in roots)
+
+    return [w for w in qp.unused(question, form, entries, words, known)
+            if not w.isdigit() and w != qp.TWO_QUESTIONS and w.casefold() not in conditions and not like_a_name(w)]
+
+
+def word_reason(question: str, entries: Sequence[Mapping[str, Any]], everything: Sequence[Any], values: Sequence[str],
+                words: Mapping[str, Any], tell_rights: bool) -> tuple[str, list[str]]:
+    """Why a word of the question stopped it: ("protected", []) it names a personal column of a table this person sees (or
+    anything without the right, when the admin lets that be said); ("unknown", words) nothing this person may see is called so,
+    a hidden name and a table without the right like an invented word; ("", []) no word of the question is the reason.
+    `everything`: the entries of the whole catalogue."""
+    said = [{**e, "names": [*e.get("names", ()), *((v, "", "") for v in values)]} for e in entries]
+    unknown = _nothing_called(question, said, words)
+    seen = {e["id"] for e in entries}
+    closed: set[str] = set()
+    tables = {e["table"] for e in entries}
+    for entry in everything:
+        if entry.id not in seen and (tell_rights or (entry.role == gm.R_PERSONAL and entry.id.split(".")[0] in tables)):
+            names = (entry.name, " ".join(gm.words_of(entry.id.split(".")[-1])), *(n[0] for n in entry.names))
+            closed |= {s for name in names for s in plan_list.stems(name)}
+    if any(set(plan_list.stems(w)) & closed for w in unknown):
+        return "protected", []  # nothing of it is named: no stored name, table or value
+    return ("unknown", unknown) if unknown else ("", [])
+
+
+def dated(question: str, today: Any, *, first: bool) -> str:
+    """"last year", "this month": the real dates, in the words a question with a date uses. One reader for a first question
+    and a follow-up; "the month before" is a first question's only (a follow-up counts it from its last reading)."""
+    lang = language.load()
+    before = today.replace(day=1) - _dt.timedelta(days=1)
+    said = {"this_year": f"in {today.year}", "last_year": f"in {today.year - 1}",
+            "this_month": f"in {lang.months[today.month - 1].capitalize()} {today.year}",
+            "last_month": f"in {lang.months[before.month - 1].capitalize()} {before.year}"}
+    if first:
+        said.update(previous_year=said["last_year"], previous_month=said["last_month"])
+    for key, phrases in get_engine_setting("answer", "relative_periods").items():
+        if key in said:
+            question = re.sub(rf"(?<![\w-])(?:(?:in|for|during)\s+)?(?:{lang.alternatives(phrases)})(?![\w-])", said[key],
+                              question, flags=re.IGNORECASE)
+    return question
+
+
+def _cannot(question: str, words: Mapping[str, Any]) -> str:
+    """What no reading can express, said as it is: leaving values out, the smallest groups."""
+    if _said(question, get_engine_setting("answer", "leave_out_words")):
+        return "PLAN-SAY-NO-EXCLUDE"
+    lang = language.load()
+    numbers = lang.alternatives([w for n, group in words["numbers"].items() for w in (n, *group)])
+    bottom = lang.alternatives(get_engine_setting("answer", "followup")["bottom_words"])
+    number = rf"(?:\d+|{numbers})"
+    if re.search(rf"(?<![\w-])(?:(?:{bottom})\s+{number}|{number}\s+(?:{bottom}))(?![\w-])", question, re.IGNORECASE):
+        return "PLAN-SAY-NO-BOTTOM"
+    return ""
+
+
+def _letter_for_letter(question: str, last: Mapping[str, Any], form: Mapping[str, Any],
+                       entries: Sequence[Mapping[str, Any]]) -> bool:
+    """One thing changed, and it stands in the sentence as it is written: a year, a month, a stored value, a column name."""
+    changed = [k for k in ("operation", "column", "filters", "split", "year", "month", "top") if last[k] != form[k]]
+    if len(changed) != 1:
+        return False
+    names = {e["id"]: e["name"] for e in entries}
+
+    def named(identifier: str) -> list[str]:
+        table = identifier.rsplit(".", 1)[0]
+        label = identifier.rsplit(".", 1)[-1].casefold() in ("name", "title")
+        return _said(question, [names.get(identifier, identifier), *([names.get(table, table)] if label else [])])
+
+    key = changed[0]
+    if key == "year":
+        return bool(form["year"]) and bool(_said(question, [str(form["year"])]))
+    if key == "month":
+        return bool(form["month"]) and bool(_said(question, [language.load().months[form["month"] - 1]]))
+    if key == "filters":
+        new = [f for f in form["filters"] if f not in last["filters"]]
+        return len(new) == 1 and len(form["filters"]) >= len(last["filters"]) and bool(_said(question, [new[0]["value"]]))
+    if key == "split":
+        return len(form["split"]) == 1 and bool(named(form["split"][0]))
+    return key == "column" and bool(named(form["column"]))
+
+
+def _tokens(text: str) -> list[str]:
+    out = []
+    for word in re.findall(r"[^\W_]+", text.casefold()):
+        if word.endswith("ies") and len(word) > 4:
+            word = word[:-3] + "y"
+        elif word.endswith("s") and not word.endswith("ss") and len(word) > 2:
+            word = word[:-1]
+        out.append(word)
+    return out
+
+
+def _stem(word: str) -> str:
+    """"billed" and "billing" are one word: the English endings -ed and -ing, then a final e."""
+    for ending in ("ing", "ed"):
+        if word.endswith(ending) and len(word) > len(ending) + 2:
+            word = word[: -len(ending)]
+            if len(word) > 3 and word[-1] == word[-2] and word[-1] not in "ls":  # "shipped" is "ship"
+                word = word[:-1]
+            break
+    return word[:-1] if word.endswith("e") and len(word) > 3 else word
+
+
+def _related(question: str, form: Mapping[str, Any]) -> list[str]:
+    """Words of the question that are another ending of a word in a name the plan uses."""
+    named = [form["column"], *form["split"], *(f["column"] for f in form["filters"])]
+    stems = {_stem(t) for name in named for part in re.split(r"[.*]", name)
+             for t in _tokens(" ".join(gm.words_of(part)))}
+    return [w for w in re.findall(r"[^\W\d_]+", question) if _stem(_tokens(w)[0]) in stems]
+
+
+def _said(text: str, words: Sequence[str]) -> list[str]:
+    return [w for w in words if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text, re.IGNORECASE)]
+
+
+def _score(question: set[str], entry: Mapping[str, Any], table: str, explained: Sequence[str]) -> float:
+    """How well the question's words name this entry. 0: not at all."""
+    name = set(_tokens(" ".join(gm.words_of(entry["name"])) + " " + entry["name"]))
+    own = set(_tokens(" ".join(gm.words_of(entry["id"].split(".")[-1].replace("*", " ")))))
+    of_table = set(_tokens(table + " " + " ".join(gm.words_of(entry["table"]))))
+    if entry["kind"] == gm.TABLE:
+        return 4 * len(question & of_table) / max(len(of_table), 1)
+    score = 3 * len(question & (name | own)) / max(len(name), 1)
+    score += 2 * bool(explained) + 0.5 * bool(explained and entry["kind"] == gm.PRODUCT)  # "sales": a line's total first
+    return score + (len(question & of_table) / max(len(of_table), 1) if score else 0)
+
+
+def _per_words(question: str, per: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> tuple[str, ...]:
+    """The words that the two steps account for: the parent thing's name and "value"."""
+    name = next((e["name"] for e in entries if e["id"] == per), per)
+    noun = set(_tokens(" ".join(gm.words_of(name))))
+    found = [w for w in re.findall(r"[^\W\d_]+", question) if set(_tokens(w)) <= noun]
+    return (*found, *_said(question.casefold(), words["figure_words"]), "per")
+
+
+def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+             words: Mapping[str, Any], bound: Sequence[str] = ()) -> tuple[str, ...] | None:
+    """The model's plan under the same checks as a plan written by code. The words understood by the column's meaning, or
+    None when something speaks against the plan."""
+    known = {x["id"]: x for x in qp.listed(entries)}
+    entry = known.get(form.get("column", ""))
+    named = [*(f["column"] for f in form["filters"]), *form["split"]]
+    if entry is None or any(n not in known and n not in (cg.YEAR, cg.MONTH) for n in named):
+        return None
+    explained = tuple(_said(question.casefold(), words["roles"].get(entry["role"], ())))
+    per, its = _per(question, entries, words), form.pop("per", "")  # `its`: the two steps the model wrote
+    noun = next((e["name"] for e in entries if e["id"] == its and e["kind"] == gm.TABLE), "")
+    if not per and noun and form["operation"] in _SECOND and plan_list.found(question, noun):
+        per = its  # the question names the thing; the sentence says "first added up for each ..."
+    if per:
+        if form["operation"] not in _SECOND or per not in entry.get("parents", ()) or entry["role"] not in _ADDED:
+            return None
+        form["per"] = per
+        explained = (*explained, *_per_words(question, per, entries, words))
+    if qp.unused(question, form, entries, words, (*explained, *bound, *_related(question, form))):
+        return None
+    checked = {**form, "split": form["split"] or [per]} if per else form
+    against = [c for c in qp.checks(question, checked, entries, words) if c not in ("unused", "operation")]
+    if against or _other_thing(question, form, entries, words, bound):
+        return None
+    asked = [op for op, group in words["operations"].items() if _said(question.casefold(), group)]
+    ranking = bool(_said(question.casefold(), words["rank"]))
+    if asked and form["operation"] not in asked and not (form["operation"] == gm.ROWS and ranking):
+        return None
+    return explained
+
+
+def _named_groups(question: str, entries: Sequence[Mapping[str, Any]], usable: Sequence[Mapping[str, Any]],
+                  words: Mapping[str, Any], taught: Mapping[str, Sequence[str]]) -> list[tuple[float, str]]:
+    """The group columns the question names: the column's own words, a name of the layer, or its table's word for the column
+    that labels the table."""
+    tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
+    asked_words = set(_tokens(question))
+    asked_stems = {_stem(w) for w in asked_words}
+    named: list[tuple[float, str]] = []
+    persons = {e["table"] for e in entries if e["kind"] != gm.TABLE
+               and set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))) & set(words["person_words"])}
+    for e in usable:
+        if not e["group"]:
+            continue
+        column = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))))
+        of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
+        naming = {"name"} if e["table"] in persons else {"name", "title"}  # a person's title names nobody
+        label = bool(naming & column) and not column - naming - of_table - set(words["label_words"]) \
+            or column <= (of_table | naming)
+        own = column - {"name", "title"} - of_table
+        if taught[e["id"]]:
+            named.append((2.0, e["id"]))
+        elif own and {_stem(w) for w in own} <= asked_stems:
+            named.append((2.0, e["id"]))
+        elif label and of_table and of_table <= asked_words:
+            named.append((1.5, e["id"]))
+        elif len(column) > 1 and gm.words_of(e["id"].split(".")[-1])[-1].casefold() in asked_words - of_table \
+                and column & set(words["place_words"]):
+            named.append((1.0, e["id"]))  # "by country": also the country an order was shipped to
+    return named
+
+
+def _other_thing(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                 words: Mapping[str, Any], bound: Sequence[str]) -> bool:
+    """A group column that stands for another thing than the one said: "by employee" is never each city of employees."""
+    usable = qp.listed(entries)
+    known = {e["id"]: e for e in usable}
+    tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
+    taught = {e["id"]: tuple(said for said, _ in plan_list.mentions(question, e)) for e in usable}
+    named = {identifier for _, identifier in _named_groups(question, entries, usable, words, taught)}
+    asked_words = set(_tokens(question))
+    asked_stems = {_stem(w) for w in asked_words}
+    for identifier in form["split"]:
+        e = known.get(identifier)
+        if e is None or identifier in named:  # a year or a month, or what the question names
+            continue
+        noun = _tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"])))
+        if {_stem(w) for w in noun} & asked_stems and not any(plan_list.found(w, identifier.split(".")[-1]) for w in bound):
+            return True
+    return False
+
+
+def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
+               words: Mapping[str, Any], why: list[tuple[str, dict[str, str]]] | None = None
+               ) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
+    """Plans written by code for this question, best first, each with the words understood by the column's meaning. Only
+    plans no check speaks against are returned. `values`: (column id, stored value) the person may see and the question says."""
+    usable = qp.listed(entries)
+    tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
+    text = question.casefold()
+    asked_words = set(_tokens(question))
+    asked_stems = {_stem(w) for w in asked_words}
+    asked = plan_rules.asked_operations(question, usable, words)
+    years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", question)]
+    months = [n for n, name in enumerate(language.load().months, 1) if _said(text, [name])]
+    ranking = bool(_said(text, words["rank"]))
+    splitting = ranking or bool(_said(text, words["split"]))
+    top = 0
+    if ranking:
+        top = next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
+    # group columns the question names: the column's own words, or its table for the column that labels the table
+    # the names of the layer somebody taught (AI, use, admin): they work without a running model
+    taught = {e["id"]: tuple(said for said, _ in plan_list.mentions(question, e)) for e in usable}
+    named = _named_groups(question, entries, usable, words, taught)
+    named.sort(key=lambda item: -item[0])
+    if set(asked) & {gm.OP_MAX, gm.OP_MIN} and text.lstrip().startswith("what") and not _said(text, words["split"]):
+        things = {e["id"] for e in usable if e["kind"] == gm.TABLE}
+        named = [n for n in named if n[1] not in things]  # "what was the largest payment": the thing measured is no group
+    # "the highest invoice total": the largest value of the column Total - its name, not a sum and not groups
+    for e in usable:
+        noun = " ".join(_tokens(" ".join(gm.words_of(e["table"]))))
+        if noun and _tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))) == ["total"] and re.search(
+                rf"\b(?:{language.load().alternatives(words['rank_by_group'])}) {re.escape(noun)} total\b", " ".join(_tokens(question))):
+            asked, named, ranking, splitting, top = [gm.OP_MAX], [], False, False, 0
+            break
+    if ranking and not named and asked and not _said(text, words["split"]) and set(asked) - {gm.OP_SUM} in ({gm.OP_MAX}, {gm.OP_MIN}):
+        ranking = splitting = False
+        top = 0
+
+    # a question the core would answer with another figure: no reading at all, and the reason
+    table, used, other = _other_date(question, entries) if years or months or _said(text, words["time"]) else ("", "", "")
+    if other:
+        if why is not None:
+            why.append(("PLAN-SAY-OTHER-DATE", {"table": table, "used": used, "asked": other}))
+        return []
+    per = _per(question, entries, words)
+    if per:  # "per order" names the two steps, not a split
+        noun = set(_tokens(" ".join(gm.words_of(tables.get(per, per)))))
+        rest = re.sub(r"\bper (\w+)", lambda m: " " if set(_tokens(m.group(1))) <= noun else m.group(), text)
+        splitting = ranking or bool(_said(rest, words["split"]))
+    products = {e["table"] for e in usable if e["kind"] == gm.PRODUCT}
+    # "which customer had the highest total": the sum per group, the largest one first - "highest" is the rank here
+    by_group = bool(named) and re.match(r"\s*(?:which|what)\b", text) is not None and bool(_said(text, words["rank_by_group"]))
+    if by_group and not per:
+        ranking = splitting = True
+        top = top or next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
+        asked = [op for op in asked if op not in (gm.OP_MAX, gm.OP_MIN)]
+
+    said_tables = {e["table"] for e in entries if e["kind"] == gm.TABLE
+                   and set(_tokens(" ".join(gm.words_of(e["name"])))) <= asked_words}
+    amounts = collections.Counter(e["table"] for e in usable if e["role"] == "amount" and e["kind"] != gm.PRODUCT)
+    if gm.OP_SUM in asked and len(asked) > 1 and any(
+            e["table"] in said_tables and _tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))) == ["total"] for e in usable):
+        asked = [op for op in asked if op != gm.OP_SUM]  # "the highest invoice total": Total is the column's name
+    deductions = set(words["deduction_words"]) - asked_words
+    ranked = []
+    for e in usable:
+        if per:  # the totals of a parent thing: only what is added up per line below it
+            if per not in e.get("parents", ()) or e["role"] not in _ADDED or \
+                    (e["kind"] != gm.PRODUCT and e["table"] in products):
+                continue
+            ranked.append((_score(asked_words, e, tables.get(e["table"], e["table"]), ()) + (e["kind"] == gm.PRODUCT), e,
+                           _per_words(question, per, entries, words)))
+            continue
+        if e["kind"] == gm.COLUMN and deductions & set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))):
+            continue  # what is taken off a figure is never offered in its place
+        explained = tuple(_said(text, words["roles"].get(e["role"], ())))
+        only = e["role"] == "amount" and e["table"] in said_tables and amounts[e["table"]] == 1 and e["kind"] != gm.PRODUCT \
+            and bool(set(asked) & set(_SECOND)) and not named
+        if e["kind"] != gm.TABLE:  # the table's name alone names no column of it
+            own = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1].replace("*", " ")))))
+            of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
+            mine = {_stem(w) for w in own - of_table}  # one shared word of a long name ("order") names nothing
+            named_itself = len(mine & asked_stems) * 2 > len(mine)
+            # "units on order", "units in stock": a state, never what a word like "sold" means by itself
+            if not named_itself and not only and not taught[e["id"]] and (not explained or {"on", "in"} & own):
+                continue
+        score = _score(asked_words, e, tables.get(e["table"], e["table"]), explained)
+        if taught[e["id"]]:
+            score, explained = score + 3, (*explained, *taught[e["id"]])
+        if score > 0:
+            ranked.append((score, e, explained))
+    ranked.sort(key=lambda item: -item[0])
+    if asked == [gm.SHARE] and named:
+        group = next(e for e in usable if e["id"] == named[0][1])
+        # nothing else is named: no figure, no other table than the group's own
+        if all(e["group"] and e["kind"] != gm.TABLE or e["kind"] == gm.TABLE and e["table"] == group["table"]
+               for _, e, _ in ranked):
+            ranked = [(1.0, e, ()) for e in plan_rules.shared_out(usable, group["id"])]
+
+    by_column: dict[str, list[str]] = collections.defaultdict(list)
+    for column, value in values:
+        by_column[value.casefold()].append(column)
+
+    out: list[tuple[float, dict[str, Any], tuple[str, ...]]] = []
+    seen: list[dict[str, Any]] = []
+    for score, entry, explained in ranked:
+        allowed = (*entry["operations"], *entry["waiting"])
+        if per:
+            operations = [op for op in asked if op in _SECOND] if gm.OP_SUM in allowed else []
+        elif by_group and not asked:
+            own = bool(named) and entry["table"] == named[0][1].rsplit(".", 1)[0]
+            operations = [gm.ROWS] if entry["kind"] == gm.TABLE else \
+                [gm.OP_MAX] if own and gm.OP_MAX in allowed else [gm.OP_SUM] if gm.OP_SUM in allowed else []
+        elif entry["kind"] == gm.TABLE:
+            if asked == [gm.SHARE]:  # the share of the records
+                operations = [gm.SHARE] if gm.SHARE in allowed else []
+            else:
+                operations = [gm.ROWS] if not asked or gm.ROWS in asked or ranking else []
+        else:
+            operations = [op for op in asked if op in allowed and op != gm.ROWS]
+            if not asked and gm.OP_SUM in allowed:
+                operations = [gm.OP_SUM]
+        # one filter per value said; a value stored in several columns gives one reading per column (own table first)
+        filters: list[list[dict[str, str]]] = [[]]
+        for value, columns in by_column.items():
+            stored = next(v for _, v in values if v.casefold() == value)
+            columns = sorted(columns, key=lambda c: (c.rsplit(".", 1)[0] != entry["table"], c))
+            filters = [[*found, {"column": c, "value": stored}] for found in filters for c in columns
+                       if c not in {f["column"] for f in found}][: len(columns) * 2]
+        for operation in operations:
+            splits: list[list[str]] = [[]]
+            if splitting:
+                units = [u for u in (cg.YEAR, cg.MONTH) if _said(text, [u])]
+                mine = [i for _, i in named if i != entry["id"] and not (entry["kind"] == gm.TABLE and
+                                                                         i.rsplit(".", 1)[0] == entry["id"]
+                                                                         and i.split(".")[-1].casefold() in ("name", "title"))]
+                splits = [[u] for u in units[-1:]] or [[i] for i in mine[: int(words.get("splits_tried", 3))]]
+                if not splits:
+                    continue  # a split the question asks for and no column for it
+            for split in splits:
+                for chosen in filters:
+                    form = {"operation": operation, "column": entry["id"], "filters": chosen, "split": split,
+                            "year": years[0] if years else 0, "month": months[0] if months and years else 0,
+                            "top": top if split else 0, "words_not_understood": [], "sure": "no",
+                            **({"per": per} if per else {})}
+                    if operation == gm.SHARE and not (split or chosen):
+                        continue  # a share is of a group or of a condition
+                    if form in seen or any(f["column"] == entry["id"] for f in chosen):
+                        continue
+                    seen.append(form)
+                    if by_group:
+                        explained = (*explained, *_said(text, words["rank_by_group"]))
+                    split_names = tuple(w for i in (*split, *(f["column"] for f in chosen)) for w in taught.get(i, ()))
+                    if qp.unused(question, form, entries, words, (*explained, *split_names, *_related(question, form))):
+                        continue
+                    # "unused" is judged above, with the words the meaning explains; "operation" below
+                    checked = {**form, "top": form["top"] or 1} if by_group else form
+                    checked = {**checked, "split": [per]} if per else checked  # "per order" is in the two steps
+                    if [c for c in qp.checks(question, checked, entries, words) if c not in ("unused", "operation")]:
+                        continue
+                    if asked and operation not in asked and not (operation == gm.ROWS and ranking) and not by_group:
+                        continue
+                    weight = score + 0.1 * sum(f["column"].rsplit(".", 1)[0] == entry["table"] for f in chosen)
+                    out.append((weight, form, (*explained, *split_names)))
+    out.sort(key=lambda item: -item[0])
+    # "total" with nothing named: every amount that can be added up is asked back, never a refusal
+    if not out and not per and not splitting and gm.OP_SUM in asked and "total" in asked_words:
+        for e in usable:
+            if e["role"] != "amount" or gm.OP_SUM not in (*e["operations"], *e["waiting"]):
+                continue
+            form = {"operation": gm.OP_SUM, "column": e["id"], "filters": [], "split": [], "year": years[0] if years else 0,
+                    "month": months[0] if months and years else 0, "top": 0, "words_not_understood": [], "sure": "no"}
+            if not values and not [c for c in qp.checks(question, form, entries, words) if c != "operation"]:
+                out.append((0.0, form, ()))
+    if not out and per and why is not None:
+        why.append(("PLAN-SAY-PER-WHOLE", {"table": tables.get(per, per)}))
+    # "payment amount": where the question names the table of a reading, a column of another table that only the meaning of a
+    # word reached ("replacement cost" of films) is no second reading
+    def in_named(form: Mapping[str, Any]) -> bool:
+        table = tables.get(form["column"].rsplit(".", 1)[0], form["column"])
+        groups = {t for s in form["split"] for t in _tokens(tables.get(s.rsplit(".", 1)[0], ""))}  # "for each product"
+        return bool(set(_tokens(table)) & (asked_words - groups))
+
+    if any(in_named(form) for _, form, _ in out):
+        out = [item for item in out if in_named(item[1]) or not item[2]]
+    return [(form, explained) for _, form, explained in out]
+
+
+class PlanWay:
+    def __init__(self, engine: Any) -> None:
+        self.engine = engine
+        self._pending: collections.OrderedDict[tuple[str, str], _Pending] = collections.OrderedDict()
+        self._confirmed: collections.OrderedDict[tuple[str, str], followup.Confirmed] = collections.OrderedDict()
+
+    def _set(self, key: str) -> Any:
+        return self.engine._service.engine_setting("answer", key)  # noqa: SLF001
+
+    def applies(self, out: Any) -> bool:
+        return out.message_id is not None and out.message_id in set(self._set("question_plan_after"))
+
+    # ---- offer -------------------------------------------------------------------------------------------------------------
+
+    def _listing(self, catalogue: Any, principal_id: str) -> list[dict[str, Any]]:
+        """The catalogue cut by this person's rights, before anything else looks at it."""
+        e = self.engine
+        source = catalogue.source_id
+        known: dict[tuple[str, str], bool] = {}
+
+        def allowed(table: str, column: str) -> bool:
+            if (table, column) not in known:
+                paths = [p + (f"/{column}" if column else "") for p in mb.table_paths((table,), source)]
+                known[table, column] = e._gate.check(principal_id, tuple(paths)).allowed  # noqa: SLF001
+            return known[table, column]
+
+        return self._with_many(catalogue, self._with_parents(catalogue, cg.listing(catalogue, allowed)))
+
+    @staticmethod
+    def _with_parents(catalogue: Any, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Each entry with the tables its rows belong to by a link the person may see (an order line belongs to an order)."""
+        seen = {e["id"] for e in entries}
+        for entry in entries:
+            entry["parents"] = tuple(dict.fromkeys(
+                link.parent_table for link in getattr(catalogue.model, "links", ())
+                if link.accepted and not link.private and link.child_table == entry["table"] and link.parent_table in seen))
+        return entries
+
+    @staticmethod
+    def _with_many(catalogue: Any, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Each table with the parents of which it holds several rows per record, by the link counts of the layer."""
+        seen = {e["id"] for e in entries}
+        several = [(link.table, link.to.rsplit(".", 1)[0], f"{link.table}.{link.column}")
+                   for link in getattr(catalogue, "layer", ())
+                   if link.kind == gm.LINK and link.count == "many-to-one" and link.state != "rejected"]
+        for entry in entries:
+            entry["many"] = {parent: column for table, parent, column in several
+                             if table == entry["table"] and column in seen and parent in entry["parents"]}
+        return entries
+
+    def _everything(self, catalogue: Any) -> list[dict[str, Any]]:
+        """The whole catalogue: used only to hold back a substitute, never shown and never named."""
+        return self._with_parents(catalogue, cg.listing(catalogue, lambda table, column: True))
+
+    def _values(self, catalogue: Any, entries: Sequence[Mapping[str, Any]], question: str,
+                principal_id: str) -> list[tuple[str, str]]:
+        """(column id, stored value) of the values the question says, read with this person's rights and row rules."""
+        groups = {e["id"] for e in entries if e["group"]}
+        columns = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
+        lowered = question.lower()
+        found = [(columns[dim], value) for dim, value in self.engine._ask_back._members(principal_id)  # noqa: SLF001
+                 if columns.get(dim) in groups and value.casefold() in lowered.casefold()
+                 and language.may_stand(value, question, lowered) and _said(question, [value])]
+        # a value inside a longer value said ("York" in "New York") is that longer value only
+        return [(c, v) for c, v in found
+                if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)]
+
+    def model_leads(self, ai: Any) -> bool:
+        """The chosen local model is the plan maker: switched on, ready, and the catalogue of a Build is there."""
+        if self._set("question_plan_ai") != "plan" or not hasattr(ai, "plan_form") or not ai.enabled() \
+                or ai.ready_adapter() is None:
+            return False
+        try:
+            return bool(self.engine.catalogue_now().entries)
+        finally:
+            self.engine._tls.catalogue = None  # noqa: SLF001
+
+    def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],
+                    words: Mapping[str, Any], planner: Any, again: bool) -> ModelRead:
+        """The model's reading, checked. It gets this person's part of the layer, the part that fits the question first, and a
+        form that can not take a wrong column or split. Thinking `automatic`: never on the first reading."""
+        e = self.engine
+        hidden = e._hidden()  # noqa: SLF001
+        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
+        seen = [{**x, "names": [n for n in x.get("names", ()) if not km.find_restricted(n[0], hidden)]} for x in seen]
+        if not qp.listed(seen):
+            return ModelRead()
+        began = time.monotonic()
+        fitted = plan_list.fit(question, seen, planner.count_tokens, int(self._set("question_plan_list_tokens")))
+        _LOG.warning("PLAN-MODEL time list_seconds=%.2f", time.monotonic() - began)
+        if fitted is None:
+            return ModelRead(too_big=True)
+        listed, shown = fitted
+        mode = str(self._set("question_plan_thinking"))
+        # never thinking on the first reading (it rarely answered in time): only after "None of these"
+        tries = {"always": (True,), "off": (False,)}.get(mode, (True,) if again else (False,))
+        system = e._service.load_prompt("question_plan_prompt") + "\n" + listed  # noqa: SLF001
+        schema = plan_list.schema(seen, shown, self._set("question_plan_limits"))
+        left: tuple[str, ...] = ()
+        for think in tries:
+            tokens = int(self._set("question_plan_ai_tokens")) + (int(self._set("question_plan_think_tokens")) if think else 0)
+            began = time.monotonic()
+            form = planner.plan_form(question, principal_id, system_prompt=system, schema=schema, think=think,
+                                     seconds=float(self._set("question_plan_think_seconds" if think
+                                                             else "question_plan_ai_seconds")), max_tokens=tokens)
+            explained = bound = None
+            if form is not None:
+                form = plan_rules.completed(question, plan_list.filled(form), seen, words)
+                bound = plan_list.bound(question, form, seen)
+                explained = accepted(question, form, shown, words, bound.words)
+                if explained is None and form.get("column") != cg.NONE:
+                    left = tuple(w for w in qp.unused(question, form, shown, words, (*bound.words, *_related(question, form)))
+                                 if w != qp.TWO_QUESTIONS)
+            _LOG.warning("PLAN-MODEL think=%s seconds=%.1f result=%s", think, time.monotonic() - began,  # no words, no names
+                         "none" if form is None else "rejected" if explained is None else "reading")
+            if form is None:
+                break  # late or broken: a second wait would only be longer
+            if explained is not None:
+                return ModelRead(dict(form), explained, bound.ask, bound.also)
+        return ModelRead(left=left)
+
+    def offer(self, question: str, principal_id: str, conversation_id: str, after: str = "", *, again: bool = False,
+              without: Sequence[str] = ()) -> Any:
+        """The reply that offers readings of the question; else the true reason why there is none; None: nothing better than
+        `after` (the message the word reader gave) can be said."""
+        from autorag.engine.answer_engine import Answer
+
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        catalogue = e.catalogue_now()
+        if not catalogue.entries:
+            return None
+        e._tls.catalogue = catalogue  # noqa: SLF001 - the member list is read for this catalogue
+        e._tls.ask_members = None  # noqa: SLF001
+        access, mark = e._ask_back._access(principal_id), _mark(catalogue)  # noqa: SLF001
+        if language.unused_words(question, meant=()).two:  # one question at a time
+            return e._worded(Answer(ar.REFUSAL, message_id="MSG-SEM-115", message=get_message("MSG-SEM-115")))  # noqa: SLF001
+        entries = self._listing(catalogue, principal_id)
+        words = qp.words_of_the_app(e._service)  # noqa: SLF001
+        typed, question = question, dated(question, e._wall().date(), first=True)  # noqa: SLF001
+        values = self._values(catalogue, entries, question, principal_id)
+        said_values = " ".join(value for _, value in values).casefold()
+        if [w for w in _said(question, words["personal"]) if w not in said_values] or _cannot(question, words) \
+                or plan_rules.undefined(question, entries, [v for _, v in values]):
+            return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
+        shown: dict[str, tuple[dict[str, Any], str]] = {}
+        resources: list[str] = []
+        sentences: list[str] = []
+        known = {x["id"]: x for x in entries}
+        most = int(self._set("question_plan_choices"))
+        why: list[tuple[str, dict[str, str]]] = []
+        hidden = e._hidden()  # noqa: SLF001
+        core_said: list[tuple[str, dict[str, str]]] = []  # what the core says about the best reading it refuses
+        plans = candidates(question, entries, values, words, why)
+        # the question names a figure this person may not see ("total units"): no other figure is offered in its place
+        best = candidates(question, self._everything(catalogue), values, words)
+        if best and best[0][0]["column"] not in {x["id"] for x in entries}:
+            plans = []  # from here on it is answered like a name that does not exist
+        everything = self._everything(catalogue)
+        rule = plan_rules.no_substitute(question, everything, entries, words)  # no other figure takes a blocked one's place
+        planner = getattr(e._tls, "planner", None)  # noqa: SLF001
+        held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
+        modelled = self._model_plan(question, principal_id, entries, words, planner, again) \
+            if planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held else ModelRead()
+        # two steps code can not write alone go to the model; its reason stands only when nothing is offered
+        only_model: tuple[tuple[str, str], ...] = ()
+        if modelled.form is not None:
+            only_model = modelled.ask
+            read = [(modelled.form, modelled.explained), *_as_well(modelled.form, modelled.also, entries)]
+            plans = plan_rules.ordered(plans, read)
+        for place, (first, explained) in enumerate(plans[: most * most]):
+            # a count with two meanings is offered as both of them or not at all
+            if rule is not None and first["column"] in rule.figures and first["column"] not in rule.allowed:
+                continue
+            readings = plan_rules.pieces(question, first, entries, words)
+            if len(readings) > 1 and any(plan_rules.counts_already(f, readings[0]["of"], entries) for f, _ in shown.values()):
+                readings = [first]  # the thing is offered already, counted from its own table: no second pair beside it
+            if len(shown) + len(readings) > most:
+                if shown:
+                    break
+            ready: list[tuple[str, dict[str, Any], str, list[str]]] = []
+            for form in readings:
+                try:
+                    plan = cg.read_plan(form)
+                    prepared = cg.prepare(catalogue, plan, operation_words=plan.operation)
+                except cg.Refused as refused:
+                    if place == 0 and refused.fields.get("reason") == cg.CONFIRM:
+                        core_said.append((refused.message_id, {**refused.fields, "reason": get_message(cg.CONFIRM)}))
+                    break
+                table = known[form["column"]]["table"]
+                dates = [e["name"] for e in entries if e["table"] == table and e["role"] == gm.R_DATE]
+                if form["year"] and not known[form["column"]]["date"] and len(dates) > 1:  # none is the usual one: ask
+                    why.append(("PLAN-SAY-WHICH-DATE", {"dates": ", ".join(dates)}))
+                    break
+                columns = [(table, column) for table, column in prepared.columns]
+                e._tls.trial_resources = []  # noqa: SLF001
+                sentence = qp.sentence(form, entries)
+                value = qp.plan_words(form, entries)
+                refusal = self._computes(form, principal_id)
+                if refusal is not None:
+                    if place == 0 and refusal.message_id in set(self._set("question_plan_core_reasons")):
+                        core_said.append((refusal.message_id, {"": refusal.message}))
+                    break  # a reading the core would refuse is no button
+                if explained:
+                    took = get_message("PLAN-SAY-TOOK", words=", ".join(explained), column=known[form["column"]]["name"])
+                    sentence, value = f"{sentence} {took}", f"{value} ({', '.join(explained)})"
+                if first is modelled.form:  # words only the model ties to an entry are said as that
+                    for said_as, identifier in only_model:
+                        sentence += " " + get_message("PLAN-SAY-TOOK", words=said_as, column=known[identifier]["name"])
+                if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden):
+                    break
+                used = [p + (f"/{column}" if column else "") for table, column in columns
+                        for p in mb.table_paths((table,), catalogue.source_id)]
+                used += getattr(e._tls, "trial_resources", [])  # noqa: SLF001 - link, count and date columns too
+                by_date = known[form["column"]]["date"]
+                if by_date:
+                    used += [f"{p}/{by_date}" for p in mb.table_paths((known[form["column"]]["table"],), catalogue.source_id)]
+                ready.append((value, form, sentence, used))
+            if len(ready) != len(readings):
+                continue
+            for value, form, sentence, used in ready:
+                shown[value] = (form, sentence)
+                sentences.append(sentence)
+                resources += used
+            if len(shown) >= most:
+                break
+        key = (principal_id, conversation_id)
+        self._pending.pop(key, None)
+        if not shown:
+            return self._reason(question, principal_id, entries, words, why, core_said, values, after, modelled,
+                                catalogue=catalogue, rule=rule)
+        if access != e._ask_back._access(principal_id) or (  # noqa: SLF001 - rights moved while the readings were made
+                resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
+            return None
+        thought = again or (planner is not None and str(self._set("question_plan_thinking")) == "always")
+        self._pending[key] = _Pending(shown, typed, access, mark, thought)
+        while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
+            self._pending.popitem(last=False)
+        none = get_message("PLAN-SAY-NONE")
+        buttons = tuple(ask_back.Choice(v, v) for v in shown) + (ask_back.Choice(none, none),)
+        text = (get_message("PLAN-SAY-ONE", sentence=sentences[0]) if len(sentences) == 1
+                else get_message(ASK))
+        return e._hidden_now_pass(Answer(  # noqa: SLF001
+            ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
+
+    def _reason(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
+                why: Sequence[tuple[str, dict[str, str]]], core_said: Sequence[tuple[str, dict[str, str]]],
+                values: Sequence[tuple[str, str]], after: str, modelled: ModelRead = ModelRead(), *, catalogue: Any,
+                rule: "plan_rules.NoSubstitute | None" = None) -> Any:
+        """The refusal that says why, when no reading can be offered."""
+        from autorag.engine.answer_engine import Answer, _Call
+
+        e = self.engine
+        said = " ".join(value for _, value in values).casefold()
+        kind, stopped = word_reason(question, entries, catalogue.entries, [v for _, v in values], words,
+                                    bool(self._set("missing_right_reason")))
+        if [w for w in _said(question, words["personal"]) if w not in said]:
+            message_id, fields = "PLAN-SAY-PERSONAL", {}
+        elif _cannot(question, words):
+            message_id, fields = _cannot(question, words), {}
+        elif plan_rules.undefined(question, entries, [v for _, v in values]):
+            undefined = plan_rules.undefined(question, entries, [v for _, v in values])
+            message_id, fields = "PLAN-SAY-NO-DEFINITION", {"words": ", ".join(undefined)}
+        elif rule is not None and not rule.allowed and rule.why == "waits":
+            message_id, fields = "PLAN-SAY-NOT-CONFIRMED", {"word": rule.word[:1].upper() + rule.word[1:]}
+        elif rule is not None and not rule.allowed and rule.why == "not_summable":
+            message_id, fields = "CAT-REFUSE-OPERATION", {"operation": rule.operation, "name": rule.target["name"],
+                                                          "reason": get_message(cg.NOT_ALLOWED)}
+        elif why:
+            message_id, fields = why[0]
+        elif core_said and after in set(self._set("question_plan_reason_after")):
+            message_id, fields = core_said[0]
+        elif qp._months_named(question) and not re.search(r"(?<!\d)(?:19|20)\d\d(?!\d)", question):  # noqa: SLF001
+            month = language.load().months[qp._months_named(question)[0] - 1].capitalize()  # noqa: SLF001
+            message_id, fields = "PLAN-SAY-WHICH-YEAR", {"month": month}
+        elif modelled.too_big:
+            message_id, fields = "PLAN-SAY-TOO-BIG", {}
+        elif kind == "protected":
+            message_id, fields = "PLAN-SAY-PROTECTED", {}
+        elif kind == "unknown" and after in set(self._set("question_plan_nothing_after")):
+            message_id, fields = NOTHING_CALLED, {}  # no word said back: a forbidden name reads like an invented one
+        elif modelled.left:  # ask back and name the word nothing stands for
+            message_id, fields = "PLAN-SAY-WORD-LEFT", {"words": ", ".join(modelled.left)}
+        elif after in set(self._set("question_plan_no_split_after")):
+            message_id, fields = "PLAN-SAY-NO-SPLIT", {}
+        else:
+            return None
+        said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
+        return e._worded(Answer(ar.REFUSAL, message_id=message_id, message=said))  # noqa: SLF001
+
+    def _computes(self, form: Mapping[str, Any], principal_id: str) -> Any:
+        """The guarded path up to the query (rights, links, formula), tried with nothing read, shown or recorded. None:
+        it computes; else the refusal."""
+        e = self.engine
+        e._tls.trial = True  # noqa: SLF001
+        try:  # a split by year or month reads the data for its days: the rest of the reading is what is tried
+            form = {**form, "split": [s for s in form["split"] if s not in (cg.YEAR, cg.MONTH)]}
+            form["top"] = form["top"] if form["split"] else 0
+            answer = e.calculate(form, principal_id).answer
+            return None if answer.message_id is None else answer
+        finally:
+            e._tls.trial = False  # noqa: SLF001
+            e._tls.catalogue = None  # noqa: SLF001
+
+    # ---- click -------------------------------------------------------------------------------------------------------------
+
+    def clicked(self, question: str, principal_id: str, conversation_id: str) -> Any:
+        """The answer of a pressed button, or None when the text is no button of this conversation."""
+        from autorag.engine.answer_engine import Answer, _Call
+
+        key = (principal_id, conversation_id)
+        pending = self._pending.get(key)
+        word = question.strip()
+        none = word == get_message("PLAN-SAY-NONE")
+        if pending is None or not (none or word in pending.shown):
+            self._pending.pop(key, None)
+            return None
+        del self._pending[key]
+        e = self.engine
+        if pending.access != e._ask_back._access(principal_id):  # noqa: SLF001 - rights changed: the buttons are gone
+            return None
+        if not none:
+            catalogue = e.catalogue_now()
+            if pending.mark != _mark(catalogue):  # the meaning of the reading may have changed: offer anew, no number
+                e._tls.catalogue = None  # noqa: SLF001
+                again = self.offer(pending.question, principal_id, conversation_id)
+                if again is not None:
+                    return again
+                return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED",  # noqa: SLF001
+                                        message=get_message("PLAN-SAY-CHANGED")))
+            e._tls.catalogue = None  # noqa: SLF001
+        if none and getattr(e._tls, "planner", None) is not None and not pending.thought \
+                and str(self._set("question_plan_thinking")) != "off":  # noqa: SLF001 - think once, then other readings
+            more = self.offer(pending.question, principal_id, conversation_id, again=True, without=tuple(pending.shown))
+            if more is not None and more.choices:
+                return more
+        if none:
+            out = e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-NOTHING",  # noqa: SLF001
+                                   message=get_message("PLAN-SAY-NOTHING")))
+            e._record(principal_id, out, _Call(), {"declined_suggestions": True})  # noqa: SLF001
+            return out
+        form, sentence = pending.shown[word]
+        out = self._confirm(form, principal_id, conversation_id)
+        if out.message_id:
+            return out
+        if pending.follow:
+            return replace(out, read_note=sentence)
+        read_as = get_message("PLAN-SAY-READ-AS", plan=word)
+        return replace(out, note_texts=(read_as, *out.note_texts))
+
+    # ---- follow-up -----------------------------------------------------------------------------------------------------------
+
+    def _confirm(self, form: Mapping[str, Any], principal_id: str, conversation_id: str) -> Any:
+        """The answer of a confirmed reading; with a number it is what the next sentence may continue."""
+        from autorag.engine.answer_engine import Answer
+
+        e = self.engine
+        out = e.calculate(form, principal_id).answer
+        if form["year"] and out.message_id in set(self._set("question_plan_no_data")):
+            newest = e.newest_day(form, principal_id)
+            if newest is not None:
+                months = language.load().months
+                period, latest = (str(form["year"]), str(newest.year)) if not form["month"] else (
+                    f"{months[form['month'] - 1].capitalize()} {form['year']}",
+                    f"{months[newest.month - 1].capitalize()} {newest.year}")
+                return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-NO-PERIOD",  # noqa: SLF001
+                                        message=get_message("PLAN-SAY-NO-PERIOD", period=period, newest=latest)))
+        if out.message_id is None:
+            key = (principal_id, conversation_id)
+            self._confirmed[key] = followup.Confirmed(dict(form), principal_id, conversation_id,
+                                                      _mark(e.catalogue_now()), e._wall())  # noqa: SLF001
+            e._tls.catalogue = None  # noqa: SLF001
+            while len(self._confirmed) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
+                self._confirmed.popitem(last=False)
+        return out
+
+    def take_confirmed(self, principal_id: str, conversation_id: str) -> Any:
+        """The last confirmed reading; every other answer of the conversation ends it."""
+        return self._confirmed.pop((principal_id, conversation_id), None)
+
+    def follow(self, question: str, principal_id: str, conversation_id: str, last: Any) -> Any:
+        """The reply to a sentence that continues the last confirmed reading; None: a question of its own."""
+        from autorag.engine.answer_engine import Answer, _Call
+
+        if last is None:
+            return None
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        catalogue = e.catalogue_now()
+        if not catalogue.entries:
+            return None
+        e._tls.catalogue = catalogue  # noqa: SLF001
+        e._tls.ask_members = None  # noqa: SLF001
+        access, mark = e._ask_back._access(principal_id), _mark(catalogue)  # noqa: SLF001
+        entries = self._listing(catalogue, principal_id)
+        words = qp.words_of_the_app(e._service)  # noqa: SLF001
+        asked = dated(question, e._wall().date(), first=False)  # noqa: SLF001
+        got = followup.read(last, asked, principal_id=principal_id, conversation_id=conversation_id, mark=mark,
+                            now=e._wall(), entries=entries, values=self._values(catalogue, entries, asked, principal_id),
+                            words=words, settings=self._set("followup"))  # noqa: SLF001
+        e._tls.catalogue = None  # noqa: SLF001
+        if got.kind == followup.NEW or (got.said and km.find_restricted(got.said, e._hidden())):  # noqa: SLF001
+            return None
+
+        def said(message_id: str, text: str, **more: Any) -> Any:
+            out = e._hidden_now_pass(e._worded(Answer(  # noqa: SLF001
+                more.pop("route", ar.REFUSAL), message_id=message_id, message=text, **more)))
+            e._record(principal_id, out, _Call(), {"follow_up": True})  # noqa: SLF001
+            return out
+
+        if got.kind == followup.UNCLEAR:
+            why = _cannot(question, words)
+            return said(why or "FOLLOW-SAY-UNCLEAR", get_message(why) if why else got.said)
+        form = dict(got.form or {})
+        if _letter_for_letter(question, last.form, form, entries):
+            out = self._confirm(form, principal_id, conversation_id)
+            return out if out.message_id else replace(out, read_note=got.said)
+        refusal = self._computes(form, principal_id)
+        if refusal is not None:
+            return said(refusal.message_id, refusal.message)
+        value, none = qp.plan_words(form, entries), get_message("PLAN-SAY-NONE")
+        self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,
+                                                                 thought=True, follow=True)
+        return said(ASK, get_message("PLAN-SAY-ONE", sentence=got.said), route=ar.METRIC,
+                    choices=(ask_back.Choice(value, value), ask_back.Choice(none, none)))
