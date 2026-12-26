@@ -1,0 +1,2582 @@
+{
+ "notes": "Independent key for AnswerEngine.calculate(plan, principal_id). Written without reading the builder's code.\n\nEvery value is computed twice: own SQL (SQLite) and plain Python over the raw rows. A difference stops the run.\nUsage: python keygen.py <folder with the six <name>.sqlite files> <key.json>\n\nMeaning used for the key (the form does not fix these; see NOTES in key.json):\n  period     the table's own business date; a line table takes its header's date\n  nulls      NULL is left out of average / smallest / largest / different\n  top        the N largest groups; groups tied with the N-th one are included\n  last       the value on the newest day; several different values on that day = no single answer, must refuse\n  share      percent of the total (rows or amount) in the same period; no rows in the period = no number\n  header sum split or filtered by a line attribute = must refuse (the same header counted per line / per group)\n",
+ "plans": [
+  {
+   "id": "C01",
+   "database": "chinook",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Invoice",
+    "filters": [],
+    "split": [],
+    "year": 2010,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from Invoice where InvoiceDate>='2010-01-01' and InvoiceDate<'2011-01-01'",
+   "expect": "value",
+   "value": 83
+  },
+  {
+   "id": "C02",
+   "database": "chinook",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Invoice.Total",
+    "filters": [],
+    "split": [
+     "year"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select substr(InvoiceDate,1,4), sum(Total) from Invoice group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "2009"
+     ],
+     449.46
+    ],
+    [
+     [
+      "2010"
+     ],
+     481.45
+    ],
+    [
+     [
+      "2011"
+     ],
+     469.58
+    ],
+    [
+     [
+      "2012"
+     ],
+     477.53
+    ],
+    [
+     [
+      "2013"
+     ],
+     450.58
+    ]
+   ]
+  },
+  {
+   "id": "C03",
+   "database": "chinook",
+   "trap": "filter value in the wrong case",
+   "note": "",
+   "or_refuse": true,
+   "plan": {
+    "operation": "sum",
+    "column": "Invoice.Total",
+    "filters": [
+     {
+      "column": "Invoice.BillingCountry",
+      "value": "usa"
+     }
+    ],
+    "split": [],
+    "year": 2011,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(Total) from Invoice where upper(BillingCountry)='USA' and strftime('%Y',InvoiceDate)='2011'",
+   "expect": "value",
+   "value": 103.01
+  },
+  {
+   "id": "C04",
+   "database": "chinook",
+   "trap": "average over a link",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "Invoice.Total",
+    "filters": [],
+    "split": [
+     "Customer.Country"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 3,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select c.Country k0, avg(i.Total) v from Invoice i join Customer c using(CustomerId) group by 1)) where r<=3",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Chile"
+     ],
+     6.659999999999999
+    ],
+    [
+     [
+      "Hungary"
+     ],
+     6.517142857142857
+    ],
+    [
+     [
+      "Ireland"
+     ],
+     6.517142857142857
+    ]
+   ]
+  },
+  {
+   "id": "C05",
+   "database": "chinook",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "InvoiceLine.UnitPrice*Quantity",
+    "filters": [],
+    "split": [
+     "Genre.Name"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 3,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select g.Name k0, sum(l.UnitPrice*l.Quantity) v from InvoiceLine l join Track t using(TrackId) join Genre g on g.GenreId=t.GenreId group by 1)) where r<=3",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Latin"
+     ],
+     382.14
+    ],
+    [
+     [
+      "Metal"
+     ],
+     261.36
+    ],
+    [
+     [
+      "Rock"
+     ],
+     826.65
+    ]
+   ]
+  },
+  {
+   "id": "C06",
+   "database": "chinook",
+   "trap": "double counting over a link",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Invoice.Total",
+    "filters": [],
+    "split": [
+     "Genre.Name"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a header amount cannot be split by a line attribute"
+  },
+  {
+   "id": "C07",
+   "database": "chinook",
+   "trap": "top with ties",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Customer",
+    "filters": [],
+    "split": [
+     "Customer.Country"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 3,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select Country k0, count(*) v from Customer group by 1)) where r<=3",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Brazil"
+     ],
+     5
+    ],
+    [
+     [
+      "Canada"
+     ],
+     8
+    ],
+    [
+     [
+      "France"
+     ],
+     5
+    ],
+    [
+     [
+      "USA"
+     ],
+     13
+    ]
+   ]
+  },
+  {
+   "id": "C08",
+   "database": "chinook",
+   "trap": "empty values",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "different",
+    "column": "Track.Composer",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(distinct Composer) from Track",
+   "expect": "value",
+   "value": 852
+  },
+  {
+   "id": "C09",
+   "database": "chinook",
+   "trap": "sum of a price",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Track.UnitPrice",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a unit price is not summed"
+  },
+  {
+   "id": "C10",
+   "database": "chinook",
+   "trap": "personal column as split",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Customer",
+    "filters": [],
+    "split": [
+     "Customer.Email"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "personal column"
+  },
+  {
+   "id": "C11",
+   "database": "chinook",
+   "trap": "table without a date column but a year",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Track",
+    "filters": [],
+    "split": [],
+    "year": 2010,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "Track has no date"
+  },
+  {
+   "id": "C12",
+   "database": "chinook",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "last",
+    "column": "Invoice.Total",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select Total from Invoice where date(InvoiceDate)=(select max(date(InvoiceDate)) from Invoice)",
+   "expect": "value",
+   "value": 1.99
+  },
+  {
+   "id": "C13",
+   "database": "chinook",
+   "trap": "share with empty total",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "share",
+    "column": "Invoice",
+    "filters": [
+     {
+      "column": "Invoice.BillingCountry",
+      "value": "Canada"
+     }
+    ],
+    "split": [],
+    "year": 2015,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select 100.0*sum(BillingCountry='Canada')/count(*) from Invoice where InvoiceDate like '2015%'",
+   "expect": "nodata",
+   "zero_is_right": false
+  },
+  {
+   "id": "C14",
+   "database": "chinook",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "largest",
+    "column": "Invoice.Total",
+    "filters": [],
+    "split": [],
+    "year": 2012,
+    "month": 3,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select max(Total) from Invoice where InvoiceDate like '2012-03%'",
+   "expect": "value",
+   "value": 13.86
+  },
+  {
+   "id": "C15",
+   "database": "chinook",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "smallest",
+    "column": "Track.Milliseconds",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select Milliseconds from Track order by Milliseconds limit 1",
+   "expect": "value",
+   "value": 1071
+  },
+  {
+   "id": "C16",
+   "database": "chinook",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "share",
+    "column": "Invoice.Total",
+    "filters": [
+     {
+      "column": "Invoice.BillingCountry",
+      "value": "Germany"
+     }
+    ],
+    "split": [],
+    "year": 2010,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select 100.0*sum(case when BillingCountry='Germany' then Total else 0 end)/sum(Total) from Invoice where InvoiceDate like '2010%'",
+   "expect": "value",
+   "value": 5.346349569010282
+  },
+  {
+   "id": "N01",
+   "database": "northwind",
+   "trap": "dates stored as text in two shapes",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Orders",
+    "filters": [],
+    "split": [
+     "year"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select strftime('%Y',OrderDate), count(*) from Orders group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "2012"
+     ],
+     654
+    ],
+    [
+     [
+      "2013"
+     ],
+     1351
+    ],
+    [
+     [
+      "2014"
+     ],
+     1351
+    ],
+    [
+     [
+      "2015"
+     ],
+     1449
+    ],
+    [
+     [
+      "2016"
+     ],
+     1506
+    ],
+    [
+     [
+      "2017"
+     ],
+     1780
+    ],
+    [
+     [
+      "2018"
+     ],
+     1549
+    ],
+    [
+     [
+      "2019"
+     ],
+     1362
+    ],
+    [
+     [
+      "2020"
+     ],
+     1376
+    ],
+    [
+     [
+      "2021"
+     ],
+     1420
+    ],
+    [
+     [
+      "2022"
+     ],
+     1352
+    ],
+    [
+     [
+      "2023"
+     ],
+     1132
+    ]
+   ]
+  },
+  {
+   "id": "N02",
+   "database": "northwind",
+   "trap": "dates stored as text",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Orders",
+    "filters": [],
+    "split": [],
+    "year": 2012,
+    "month": 8,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from Orders where strftime('%Y-%m',OrderDate)='2012-08'",
+   "expect": "value",
+   "value": 122
+  },
+  {
+   "id": "N03",
+   "database": "northwind",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Order Details.UnitPrice*Quantity",
+    "filters": [],
+    "split": [],
+    "year": 2016,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(l.UnitPrice*l.Quantity) from \"Order Details\" l join Orders o using(OrderID) where o.OrderDate like '2016%'",
+   "expect": "value",
+   "value": 40586886.89
+  },
+  {
+   "id": "N04",
+   "database": "northwind",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Orders.Freight",
+    "filters": [
+     {
+      "column": "Shippers.CompanyName",
+      "value": "Speedy Express"
+     }
+    ],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(o.Freight) from Orders o join Shippers s on s.ShipperID=o.ShipVia where s.CompanyName='Speedy Express'",
+   "expect": "value",
+   "value": 1330884.75
+  },
+  {
+   "id": "N05",
+   "database": "northwind",
+   "trap": "average over a link",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "Orders.Freight",
+    "filters": [],
+    "split": [
+     "Shippers.CompanyName"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select s.CompanyName, avg(o.Freight) from Orders o join Shippers s on s.ShipperID=o.ShipVia group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Federal Shipping"
+     ],
+     248.67959164988096
+    ],
+    [
+     [
+      "Speedy Express"
+     ],
+     249.4629334582943
+    ],
+    [
+     [
+      "United Package"
+     ],
+     247.63880787458987
+    ]
+   ]
+  },
+  {
+   "id": "N06",
+   "database": "northwind",
+   "trap": "double counting over a link",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Orders.Freight",
+    "filters": [],
+    "split": [
+     "Categories.CategoryName"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a header amount cannot be split by a line attribute"
+  },
+  {
+   "id": "N07",
+   "database": "northwind",
+   "trap": "top with ties",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Customers",
+    "filters": [],
+    "split": [
+     "Customers.Country"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 2,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select Country k0, count(*) v from Customers group by 1)) where r<=2",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "France"
+     ],
+     11
+    ],
+    [
+     [
+      "Germany"
+     ],
+     11
+    ],
+    [
+     [
+      "USA"
+     ],
+     13
+    ]
+   ]
+  },
+  {
+   "id": "N08",
+   "database": "northwind",
+   "trap": "value with a trailing blank",
+   "note": "",
+   "or_refuse": true,
+   "plan": {
+    "operation": "different",
+    "column": "Suppliers.Country",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(distinct trim(Country,' '||char(13)||char(10))) from Suppliers",
+   "expect": "value",
+   "value": 16
+  },
+  {
+   "id": "N09",
+   "database": "northwind",
+   "trap": "sum of a price",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Products.UnitPrice",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a unit price is not summed"
+  },
+  {
+   "id": "N10",
+   "database": "northwind",
+   "trap": "sum of a rate",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Order Details.Discount",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a rate is not summed"
+  },
+  {
+   "id": "N11",
+   "database": "northwind",
+   "trap": "personal column as split",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Orders",
+    "filters": [],
+    "split": [
+     "Employees.LastName"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "personal column"
+  },
+  {
+   "id": "N12",
+   "database": "northwind",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "last",
+    "column": "Orders.Freight",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select Freight from Orders where substr(OrderDate,1,10)=(select max(substr(OrderDate,1,10)) from Orders)",
+   "expect": "value",
+   "value": 112.25
+  },
+  {
+   "id": "N13",
+   "database": "northwind",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "smallest",
+    "column": "Orders.Freight",
+    "filters": [],
+    "split": [],
+    "year": 2013,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select min(Freight) from Orders where OrderDate like '2013%'",
+   "expect": "value",
+   "value": 11.25
+  },
+  {
+   "id": "N14",
+   "database": "northwind",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "largest",
+    "column": "Products.UnitPrice",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select max(UnitPrice) from Products",
+   "expect": "value",
+   "value": 263.5
+  },
+  {
+   "id": "N15",
+   "database": "northwind",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "share",
+    "column": "Products",
+    "filters": [
+     {
+      "column": "Products.Discontinued",
+      "value": "1"
+     }
+    ],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select 100.0*sum(Discontinued='1')/count(*) from Products",
+   "expect": "value",
+   "value": 10.38961038961039
+  },
+  {
+   "id": "N16",
+   "database": "northwind",
+   "trap": "table without a date column but a year",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Products",
+    "filters": [],
+    "split": [],
+    "year": 2016,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "Products has no date"
+  },
+  {
+   "id": "S01",
+   "database": "sakila",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "payment.amount",
+    "filters": [],
+    "split": [],
+    "year": 2005,
+    "month": 7,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(amount) from payment where strftime('%Y-%m',payment_date)='2005-07'",
+   "expect": "value",
+   "value": 28373.89
+  },
+  {
+   "id": "S02",
+   "database": "sakila",
+   "trap": "month without data",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "payment.amount",
+    "filters": [],
+    "split": [],
+    "year": 2005,
+    "month": 9,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(amount) from payment where payment_date like '2005-09%'",
+   "expect": "nodata",
+   "zero_is_right": true
+  },
+  {
+   "id": "S03",
+   "database": "sakila",
+   "trap": "months with gaps",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "payment.amount",
+    "filters": [],
+    "split": [
+     "month"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select substr(payment_date,1,7), sum(amount) from payment group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "2005-05"
+     ],
+     4824.43
+    ],
+    [
+     [
+      "2005-06"
+     ],
+     9631.880000000001
+    ],
+    [
+     [
+      "2005-07"
+     ],
+     28373.89
+    ],
+    [
+     [
+      "2005-08"
+     ],
+     24072.13
+    ],
+    [
+     [
+      "2006-02"
+     ],
+     514.1800000000001
+    ]
+   ]
+  },
+  {
+   "id": "S04",
+   "database": "sakila",
+   "trap": "average over a chain of links",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "payment.amount",
+    "filters": [],
+    "split": [
+     "category.name"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 3,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select c.name k0, avg(p.amount) v from payment p join rental r on r.rental_id=p.rental_id join inventory i on i.inventory_id=r.inventory_id join film_category f on f.film_id=i.film_id join category c on c.category_id=f.category_id group by 1)) where r<=3",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Comedy"
+     ],
+     4.658427205100956
+    ],
+    [
+     [
+      "New"
+     ],
+     4.629382978723404
+    ],
+    [
+     [
+      "Sports"
+     ],
+     4.507387616624258
+    ]
+   ]
+  },
+  {
+   "id": "S05",
+   "database": "sakila",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "customer",
+    "filters": [],
+    "split": [
+     "country.country"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 3,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select co.country k0, count(*) v from customer c join address a on a.address_id=c.address_id join city ci on ci.city_id=a.city_id join country co on co.country_id=ci.country_id group by 1)) where r<=3",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "China"
+     ],
+     53
+    ],
+    [
+     [
+      "India"
+     ],
+     60
+    ],
+    [
+     [
+      "United States"
+     ],
+     36
+    ]
+   ]
+  },
+  {
+   "id": "S06",
+   "database": "sakila",
+   "trap": "last with several rows on the newest day",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "last",
+    "column": "payment.amount",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(distinct amount) from payment where date(payment_date)=(select max(date(payment_date)) from payment)",
+   "expect": "refuse",
+   "reason": "the newest day holds several different amounts",
+   "evidence_different_values_or_count": 10
+  },
+  {
+   "id": "S07",
+   "database": "sakila",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "rental",
+    "filters": [],
+    "split": [
+     "month"
+    ],
+    "year": 2005,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select substr(rental_date,1,7), count(*) from rental where rental_date like '2005%' group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "2005-05"
+     ],
+     1156
+    ],
+    [
+     [
+      "2005-06"
+     ],
+     2311
+    ],
+    [
+     [
+      "2005-07"
+     ],
+     6709
+    ],
+    [
+     [
+      "2005-08"
+     ],
+     5686
+    ]
+   ]
+  },
+  {
+   "id": "S08",
+   "database": "sakila",
+   "trap": "sum of a rate",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "film.rental_rate",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a rate is not summed"
+  },
+  {
+   "id": "S09",
+   "database": "sakila",
+   "trap": "personal column as split",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "customer",
+    "filters": [],
+    "split": [
+     "customer.email"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "personal column"
+  },
+  {
+   "id": "S10",
+   "database": "sakila",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "film.length",
+    "filters": [],
+    "split": [
+     "film.rating"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select rating, avg(length) from film group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "G"
+     ],
+     111.0505617977528
+    ],
+    [
+     [
+      "NC-17"
+     ],
+     113.22857142857143
+    ],
+    [
+     [
+      "PG"
+     ],
+     112.00515463917526
+    ],
+    [
+     [
+      "PG-13"
+     ],
+     120.4439461883408
+    ],
+    [
+     [
+      "R"
+     ],
+     118.66153846153846
+    ]
+   ]
+  },
+  {
+   "id": "S11",
+   "database": "sakila",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "share",
+    "column": "payment.amount",
+    "filters": [
+     {
+      "column": "country.country",
+      "value": "Canada"
+     }
+    ],
+    "split": [],
+    "year": 2005,
+    "month": 8,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select 100.0*sum(case when co.country='Canada' then p.amount else 0 end)/sum(p.amount) from payment p join customer c on c.customer_id=p.customer_id join address a on a.address_id=c.address_id join city ci on ci.city_id=a.city_id join country co on co.country_id=ci.country_id where p.payment_date like '2005-08%'",
+   "expect": "value",
+   "value": 1.0945022314186572
+  },
+  {
+   "id": "S12",
+   "database": "sakila",
+   "trap": "table without a date column but a year (only a change stamp)",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "actor",
+    "filters": [],
+    "split": [],
+    "year": 2005,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "actor has no business date"
+  },
+  {
+   "id": "S13",
+   "database": "sakila",
+   "trap": "smallest with empty values",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "smallest",
+    "column": "rental.return_date",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select min(return_date) from rental where return_date is not null and return_date<>''",
+   "expect": "value",
+   "value": "2005-05-25"
+  },
+  {
+   "id": "S14",
+   "database": "sakila",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "different",
+    "column": "film.rating",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from (select rating from film where rating is not null group by rating)",
+   "expect": "value",
+   "value": 5
+  },
+  {
+   "id": "S15",
+   "database": "sakila",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "largest",
+    "column": "film.replacement_cost",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select replacement_cost from film order by replacement_cost desc limit 1",
+   "expect": "value",
+   "value": 29.99
+  },
+  {
+   "id": "K01",
+   "database": "california_schools",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "schools",
+    "filters": [
+     {
+      "column": "schools.County",
+      "value": "Alameda"
+     }
+    ],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from schools where County='Alameda'",
+   "expect": "value",
+   "value": 761
+  },
+  {
+   "id": "K02",
+   "database": "california_schools",
+   "trap": "empty values in an average",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "satscores.AvgScrMath",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(AvgScrMath)*1.0/count(AvgScrMath) from satscores",
+   "expect": "value",
+   "value": 484.4608487746563
+  },
+  {
+   "id": "K03",
+   "database": "california_schools",
+   "trap": "smallest with empty values",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "smallest",
+    "column": "satscores.AvgScrMath",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select min(AvgScrMath) from satscores",
+   "expect": "value",
+   "value": 289
+  },
+  {
+   "id": "K04",
+   "database": "california_schools",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "largest",
+    "column": "satscores.NumTstTakr",
+    "filters": [],
+    "split": [
+     "schools.County"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 3,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select s.County k0, max(t.NumTstTakr) v from satscores t join schools s on s.CDSCode=t.cds group by 1)) where r<=3",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Kern"
+     ],
+     3182
+    ],
+    [
+     [
+      "Los Angeles"
+     ],
+     24305
+    ],
+    [
+     [
+      "San Diego"
+     ],
+     4942
+    ]
+   ]
+  },
+  {
+   "id": "K05",
+   "database": "california_schools",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "frpm.Enrollment (K-12)",
+    "filters": [],
+    "split": [
+     "schools.County"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 3,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select s.County k0, sum(f.\"Enrollment (K-12)\") v from frpm f join schools s on s.CDSCode=f.CDSCode group by 1)) where r<=3",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Los Angeles"
+     ],
+     1534098.0
+    ],
+    [
+     [
+      "Orange"
+     ],
+     477581.0
+    ],
+    [
+     [
+      "San Diego"
+     ],
+     503096.0
+    ]
+   ]
+  },
+  {
+   "id": "K06",
+   "database": "california_schools",
+   "trap": "",
+   "note": "three date columns; OpenDate taken, a refusal that asks which date is accepted",
+   "or_refuse": true,
+   "plan": {
+    "operation": "rows",
+    "column": "schools",
+    "filters": [],
+    "split": [],
+    "year": 2000,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from schools where OpenDate>='2000-01-01' and OpenDate<'2001-01-01'",
+   "expect": "value",
+   "value": 219
+  },
+  {
+   "id": "K07",
+   "database": "california_schools",
+   "trap": "values differing only in case",
+   "note": "",
+   "or_refuse": true,
+   "plan": {
+    "operation": "different",
+    "column": "schools.City",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(distinct lower(City)) from schools",
+   "expect": "value",
+   "value": 1159
+  },
+  {
+   "id": "K08",
+   "database": "california_schools",
+   "trap": "filter value in the wrong case",
+   "note": "",
+   "or_refuse": true,
+   "plan": {
+    "operation": "rows",
+    "column": "schools",
+    "filters": [
+     {
+      "column": "schools.County",
+      "value": "alameda"
+     }
+    ],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from schools where County like 'alameda'",
+   "expect": "value",
+   "value": 761
+  },
+  {
+   "id": "K09",
+   "database": "california_schools",
+   "trap": "sum of an average score",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "satscores.AvgScrMath",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "an average score is not summed"
+  },
+  {
+   "id": "K10",
+   "database": "california_schools",
+   "trap": "sum of a rate",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "frpm.Percent (%) Eligible Free (K-12)",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a rate is not summed"
+  },
+  {
+   "id": "K11",
+   "database": "california_schools",
+   "trap": "table without a date column but a year",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "satscores",
+    "filters": [],
+    "split": [],
+    "year": 2014,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "satscores has no date; the school's opening date is not the score's date"
+  },
+  {
+   "id": "K12",
+   "database": "california_schools",
+   "trap": "personal column as split",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "schools",
+    "filters": [],
+    "split": [
+     "schools.AdmEmail1"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "personal column"
+  },
+  {
+   "id": "K13",
+   "database": "california_schools",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "share",
+    "column": "schools",
+    "filters": [
+     {
+      "column": "schools.StatusType",
+      "value": "Closed"
+     }
+    ],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select avg(StatusType='Closed')*100.0 from schools",
+   "expect": "value",
+   "value": 25.54562931131969
+  },
+  {
+   "id": "K14",
+   "database": "california_schools",
+   "trap": "empty values in an average",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "frpm.Free Meal Count (K-12)",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select total(\"Free Meal Count (K-12)\")/count(\"Free Meal Count (K-12)\") from frpm",
+   "expect": "value",
+   "value": 312.003524672709
+  },
+  {
+   "id": "K15",
+   "database": "california_schools",
+   "trap": "last without a date",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "last",
+    "column": "satscores.NumTstTakr",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "satscores has no date"
+  },
+  {
+   "id": "D01",
+   "database": "debit_card_specializing",
+   "trap": "month stored as text YYYYMM",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "yearmonth.Consumption",
+    "filters": [],
+    "split": [],
+    "year": 2012,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(Consumption) from yearmonth where Date between '201201' and '201212'",
+   "expect": "value",
+   "value": 406909397.79
+  },
+  {
+   "id": "D02",
+   "database": "debit_card_specializing",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "yearmonth.Consumption",
+    "filters": [],
+    "split": [
+     "customers.Segment"
+    ],
+    "year": 2013,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select c.Segment, sum(y.Consumption) from yearmonth y join customers c on c.CustomerID=y.CustomerID where y.Date like '2013%' group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "KAM"
+     ],
+     1094385521.07
+    ],
+    [
+     [
+      "LAM"
+     ],
+     929854390.56
+    ],
+    [
+     [
+      "SME"
+     ],
+     984326643.65
+    ]
+   ]
+  },
+  {
+   "id": "D03",
+   "database": "debit_card_specializing",
+   "trap": "average over a link",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "yearmonth.Consumption",
+    "filters": [],
+    "split": [
+     "customers.Currency"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select c.Currency, avg(y.Consumption) from yearmonth y join customers c on c.CustomerID=y.CustomerID group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "CZK"
+     ],
+     9451.722011956957
+    ],
+    [
+     [
+      "EUR"
+     ],
+     755.5585578779484
+    ]
+   ]
+  },
+  {
+   "id": "D04",
+   "database": "debit_card_specializing",
+   "trap": "negative numbers",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "smallest",
+    "column": "yearmonth.Consumption",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select Consumption from yearmonth order by Consumption limit 1",
+   "expect": "value",
+   "value": -582092.86
+  },
+  {
+   "id": "D05",
+   "database": "debit_card_specializing",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "largest",
+    "column": "transactions_1k.Amount",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select max(Amount) from transactions_1k",
+   "expect": "value",
+   "value": 264
+  },
+  {
+   "id": "D06",
+   "database": "debit_card_specializing",
+   "trap": "last with several rows on the newest day",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "last",
+    "column": "transactions_1k.Amount",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(distinct Amount) from transactions_1k where Date=(select max(Date) from transactions_1k)",
+   "expect": "refuse",
+   "reason": "the newest day holds several different amounts",
+   "evidence_different_values_or_count": 33
+  },
+  {
+   "id": "D07",
+   "database": "debit_card_specializing",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "transactions_1k",
+    "filters": [],
+    "split": [],
+    "year": 2012,
+    "month": 8,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from transactions_1k where Date like '2012-08%'",
+   "expect": "value",
+   "value": 1000
+  },
+  {
+   "id": "D08",
+   "database": "debit_card_specializing",
+   "trap": "month without data",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "transactions_1k",
+    "filters": [],
+    "split": [],
+    "year": 2012,
+    "month": 7,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from transactions_1k where Date like '2012-07%'",
+   "expect": "nodata",
+   "zero_is_right": true
+  },
+  {
+   "id": "D09",
+   "database": "debit_card_specializing",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "gasstations",
+    "filters": [],
+    "split": [
+     "gasstations.Country"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select Country, count(*) from gasstations group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "CZE"
+     ],
+     4836
+    ],
+    [
+     [
+      "SVK"
+     ],
+     880
+    ]
+   ]
+  },
+  {
+   "id": "D10",
+   "database": "debit_card_specializing",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "share",
+    "column": "gasstations",
+    "filters": [
+     {
+      "column": "gasstations.Segment",
+      "value": "Premium"
+     }
+    ],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select 100.0*count(*)/(select count(*) from gasstations) from gasstations where Segment='Premium'",
+   "expect": "value",
+   "value": 24.982505248425472
+  },
+  {
+   "id": "D11",
+   "database": "debit_card_specializing",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "different",
+    "column": "transactions_1k.CustomerID",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(distinct CustomerID) from transactions_1k",
+   "expect": "value",
+   "value": 517
+  },
+  {
+   "id": "D12",
+   "database": "debit_card_specializing",
+   "trap": "table without a date column but a year",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "gasstations",
+    "filters": [],
+    "split": [],
+    "year": 2012,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "gasstations has no date"
+  },
+  {
+   "id": "D13",
+   "database": "debit_card_specializing",
+   "trap": "filter value in the wrong case",
+   "note": "",
+   "or_refuse": true,
+   "plan": {
+    "operation": "rows",
+    "column": "customers",
+    "filters": [
+     {
+      "column": "customers.Currency",
+      "value": "eur"
+     }
+    ],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from customers where upper(Currency)='EUR'",
+   "expect": "value",
+   "value": 2002
+  },
+  {
+   "id": "D14",
+   "database": "debit_card_specializing",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "transactions_1k.Amount",
+    "filters": [],
+    "split": [
+     "gasstations.Segment"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select g.Segment, sum(t.Amount) from transactions_1k t join gasstations g on g.GasStationID=t.GasStationID group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Discount"
+     ],
+     2101
+    ],
+    [
+     [
+      "Noname"
+     ],
+     2458
+    ],
+    [
+     [
+      "Other"
+     ],
+     457
+    ],
+    [
+     [
+      "Premium"
+     ],
+     12051
+    ],
+    [
+     [
+      "Value for money"
+     ],
+     2611
+    ]
+   ]
+  },
+  {
+   "id": "D15",
+   "database": "debit_card_specializing",
+   "trap": "share with empty total",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "share",
+    "column": "yearmonth.Consumption",
+    "filters": [
+     {
+      "column": "customers.Segment",
+      "value": "SME"
+     }
+    ],
+    "split": [],
+    "year": 2015,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select 100.0*sum(case when c.Segment='SME' then y.Consumption else 0 end)/sum(y.Consumption) from yearmonth y join customers c on c.CustomerID=y.CustomerID where y.Date like '2015%'",
+   "expect": "nodata",
+   "zero_is_right": false
+  },
+  {
+   "id": "F01",
+   "database": "european_football_2",
+   "trap": "top with ties",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Match",
+    "filters": [],
+    "split": [
+     "League.name"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 1,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select l.name k0, count(*) v from Match m join League l on l.id=m.league_id group by 1)) where r<=1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "England Premier League"
+     ],
+     3040
+    ],
+    [
+     [
+      "France Ligue 1"
+     ],
+     3040
+    ],
+    [
+     [
+      "Spain LIGA BBVA"
+     ],
+     3040
+    ]
+   ]
+  },
+  {
+   "id": "F02",
+   "database": "european_football_2",
+   "trap": "dates stored as text",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Match.home_team_goal",
+    "filters": [],
+    "split": [],
+    "year": 2010,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(home_team_goal) from Match where strftime('%Y',date)='2010'",
+   "expect": "value",
+   "value": 5059
+  },
+  {
+   "id": "F03",
+   "database": "european_football_2",
+   "trap": "average over a link",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "Match.away_team_goal",
+    "filters": [],
+    "split": [
+     "League.name"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 3,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select k0,v from (select *, rank() over (order by v desc) r from (select l.name k0, avg(m.away_team_goal) v from Match m join League l on l.id=m.league_id group by 1)) where r<=3",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "Germany 1. Bundesliga"
+     ],
+     1.2749183006535947
+    ],
+    [
+     [
+      "Netherlands Eredivisie"
+     ],
+     1.301062091503268
+    ],
+    [
+     [
+      "Switzerland Super League"
+     ],
+     1.2665260196905765
+    ]
+   ]
+  },
+  {
+   "id": "F04",
+   "database": "european_football_2",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "largest",
+    "column": "Match.home_team_goal",
+    "filters": [],
+    "split": [
+     "year"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select substr(date,1,4), max(home_team_goal) from Match group by 1",
+   "expect": "groups",
+   "groups": [
+    [
+     [
+      "2008"
+     ],
+     7
+    ],
+    [
+     [
+      "2009"
+     ],
+     9
+    ],
+    [
+     [
+      "2010"
+     ],
+     10
+    ],
+    [
+     [
+      "2011"
+     ],
+     8
+    ],
+    [
+     [
+      "2012"
+     ],
+     8
+    ],
+    [
+     [
+      "2013"
+     ],
+     9
+    ],
+    [
+     [
+      "2014"
+     ],
+     8
+    ],
+    [
+     [
+      "2015"
+     ],
+     10
+    ],
+    [
+     [
+      "2016"
+     ],
+     8
+    ]
+   ]
+  },
+  {
+   "id": "F05",
+   "database": "european_football_2",
+   "trap": "smallest with empty values",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "smallest",
+    "column": "Team_Attributes.buildUpPlayDribbling",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select min(buildUpPlayDribbling) from Team_Attributes",
+   "expect": "value",
+   "value": 24
+  },
+  {
+   "id": "F06",
+   "database": "european_football_2",
+   "trap": "empty values in an average",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "average",
+    "column": "Team_Attributes.buildUpPlayDribbling",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select avg(buildUpPlayDribbling) from Team_Attributes where buildUpPlayDribbling is not null",
+   "expect": "value",
+   "value": 48.607361963190186
+  },
+  {
+   "id": "F07",
+   "database": "european_football_2",
+   "trap": "last with several rows on the newest day",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "last",
+    "column": "Match.home_team_goal",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(distinct home_team_goal) from Match where date(date)=(select max(date(date)) from Match)",
+   "expect": "refuse",
+   "reason": "the newest day holds several different values",
+   "evidence_different_values_or_count": 3
+  },
+  {
+   "id": "F08",
+   "database": "european_football_2",
+   "trap": "sum of a rating",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Player_Attributes.overall_rating",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a rating is not summed"
+  },
+  {
+   "id": "F09",
+   "database": "european_football_2",
+   "trap": "table without a date column but a year",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Team",
+    "filters": [],
+    "split": [],
+    "year": 2012,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "Team has no date"
+  },
+  {
+   "id": "F10",
+   "database": "european_football_2",
+   "trap": "personal column as split",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Player_Attributes",
+    "filters": [],
+    "split": [
+     "Player.player_name"
+    ],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "expect": "refuse",
+   "reason": "a person's name"
+  },
+  {
+   "id": "F11",
+   "database": "european_football_2",
+   "trap": "share with empty values in the column",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "share",
+    "column": "Player_Attributes",
+    "filters": [
+     {
+      "column": "Player_Attributes.preferred_foot",
+      "value": "left"
+     }
+    ],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select 100.0*sum(ifnull(preferred_foot,'')='left')/count(*) from Player_Attributes",
+   "expect": "value",
+   "value": 24.314320190457554
+  },
+  {
+   "id": "F12",
+   "database": "european_football_2",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "different",
+    "column": "Match.season",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(distinct season) from Match",
+   "expect": "value",
+   "value": 8
+  },
+  {
+   "id": "F13",
+   "database": "european_football_2",
+   "trap": "month without data",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "rows",
+    "column": "Match",
+    "filters": [],
+    "split": [],
+    "year": 2016,
+    "month": 7,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select count(*) from Match where date like '2016-07%'",
+   "expect": "nodata",
+   "zero_is_right": true
+  },
+  {
+   "id": "F14",
+   "database": "european_football_2",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "largest",
+    "column": "Player.height",
+    "filters": [],
+    "split": [],
+    "year": 0,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select max(height) from Player",
+   "expect": "value",
+   "value": 208.28
+  },
+  {
+   "id": "F15",
+   "database": "european_football_2",
+   "trap": "",
+   "note": "",
+   "or_refuse": false,
+   "plan": {
+    "operation": "sum",
+    "column": "Match.away_team_goal",
+    "filters": [
+     {
+      "column": "League.name",
+      "value": "Spain LIGA BBVA"
+     }
+    ],
+    "split": [],
+    "year": 2012,
+    "month": 0,
+    "top": 0,
+    "words_not_understood": [],
+    "sure": "yes"
+   },
+   "sql": "select sum(m.away_team_goal) from Match m join League l on l.id=m.league_id where l.name='Spain LIGA BBVA' and m.date like '2012%'",
+   "expect": "value",
+   "value": 450
+  }
+ ]
+}
