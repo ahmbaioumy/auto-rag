@@ -162,9 +162,6 @@ def candidates(question: str, view: Mapping[str, Any], clock: dt.date | dt.datet
                  gm.SHARE: f"percentage share of {target}"}.get(operation, f"{operation} of {target}")
         if per:
             label = f"first the total of {column} for each {per} record, then the {operation} of these totals"
-        meaning = entry.get("meaning", "")
-        if meaning and entry["kind"] != gm.TABLE:
-            label += f" ({meaning[:60]})"
         phrase = next((plan_list.found(question, n) for n, _ in plan_list.every_name(entry)
                        if plan_list.found(question, n)), "")
         add(score, "measure", {"operation": operation, "column": column, "counts": target, "per": per or "record",
@@ -269,7 +266,7 @@ def response_schema(filter_ids: Sequence[str], time_ids: Sequence[str], measure_
                 "items": {"type": "string", "enum": list(ids) or ["none"]}}
 
     fields = {"filters": many(filter_ids, 3), "time": pick(time_ids), "measure": pick(measure_ids),
-              "groups": many(group_ids, 2), "order": pick(order_ids), "unresolved": many(span_ids, 4)}
+              "groups": many(group_ids, 2), "order": pick(order_ids), "unresolved": many(span_ids, 0)}
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
@@ -306,7 +303,7 @@ def expand(choice: Mapping[str, Any], offered: Sequence[Mapping[str, Any]]) -> d
             "filters": [{"column": f["column"], "value": f["value"]} for f in filters],
             "split": [g.get("column", g.get("time_step")) for g in groups],
             "year": year, "month": 0 if not time or whole_year else int(time["from"][5:7]),
-            "top": order.get("limit", 0), "per": measure["per"] if measure.get("first") else "none",
+            "top": order.get("limit", 0), **({"per": measure["per"]} if measure.get("first") else {}),
             **({"date": time["date_column"]} if time else {})}
 
 
