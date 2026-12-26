@@ -242,8 +242,7 @@ class Answers:
 
     def ask(self, principal_id: str, conversation_id: str, question: str, *, without_ai: bool = False,
             thinking: str | None = None) -> ae.Answer:
-        if self._ai is not None:
-            self._ai.end_wording(principal_id)
+        self.end_wording(principal_id)
         with self._lock:
             engine, entrypoint, refusal, ai = self._engine, self._entry, self._refusal, self._ai
             if engine is not None:
@@ -321,6 +320,10 @@ class Answers:
                 with contextlib.suppress(Exception):
                     listener(*key)
         return dataclasses.replace(out, release_id=release_id)
+
+    def end_wording(self, principal_id: str) -> None:
+        if self._ai is not None:
+            self._ai.end_wording(principal_id)
 
     def wording_waits(self, release_id: str, principal_id: str) -> bool:
         runner = self._ai

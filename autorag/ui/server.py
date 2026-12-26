@@ -884,7 +884,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     while not work.done():
                         await asyncio.wait({work}, timeout=poll)
                         if not work.done() and await request.is_disconnected():
-                            stop_ai(principal)
+                            end = getattr(answers, "end_wording", None)  # the text only, never a running question
+                            if callable(end):
+                                end(principal)
                     text = work.result()
                     if text and not await run_in_threadpool(check, principal, turn.answer):
                         text = ""
