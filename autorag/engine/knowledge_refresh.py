@@ -58,6 +58,10 @@ COLUMN_TAGS = frozenset({TAG_PUBLIC, "restricted", TAG_PERSONAL, TAG_SECRET, TAG
 COLUMN_PATH_SEPARATOR = "/"
 
 
+def _dt_today() -> str:
+    return datetime.now().astimezone().date().isoformat()
+
+
 def sql_source_ids(cfg: EngineConfig) -> frozenset[str]:
     """Ids of the configured SQL sources: `id`, else `name`, of each sources.sql_connections entry."""
     conns = cfg.get("sources.sql_connections") or []
@@ -1450,6 +1454,16 @@ class RefreshCoordinator:
             cursors[:] = gated_cursors
             self._check_mark_secret(existing_marks, captures, invalid_marks)
             merged_items = preserved + safe_items
+            # run-layer L6: what changed against the stored structure, in THIS publish
+            from autorag.engine import knowledge_build as kb
+            from autorag.engine import layer_changes as lc
+
+            summary: dict[str, int] | None = None
+            for cap in captures:
+                if cap.structure is not None and cap.source_id in previous_structures:
+                    merged_items, summary = lc.apply(merged_items, previous_structures[cap.source_id], cap.structure,
+                                                     kb.confirmations_from_items(merged_items), befores.get(cap.source_id),
+                                                     _dt_today())
             source_ids = set(new_marks) | updated_ids | ({item_owner(item, sql_now) for item in merged_items} - {""})
             prior_classifications: dict[str, Any] = {}
             raw_classifications = read_active_file(_SOURCE_CLASSIFICATIONS_NAME)
@@ -1484,6 +1498,8 @@ class RefreshCoordinator:
             }
             if structures:
                 payload[_STRUCTURE_SNAPSHOTS_NAME] = json.dumps(structures, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            if summary is not None:  # the same bytes for every update without a change: nothing new is written
+                payload[lc.SUMMARY_FILE] = json.dumps(summary, sort_keys=True).encode("utf-8")
             values_file: dict[str, Any] = {}
             raw_values = read_active_file(vs.VALUES_FILE)
             if raw_values is not None:
@@ -1517,11 +1533,15 @@ class RefreshCoordinator:
                 payload[carried] = carried_bytes
             from autorag.engine import source_review as sr  # late import: the review module imports this one
 
-            if isinstance(payload.get(sr.REVIEW_FILE), bytes):  # a column a refresh found waits for the admin (step C1)
-                for cap in captures:
-                    if cap.structure is not None and cap.source_id in previous_structures:
-                        payload[sr.REVIEW_FILE] = sr.mark_new_columns(payload[sr.REVIEW_FILE], cap.source_id,
-                                                                      previous_structures[cap.source_id], cap.structure)
+            for cap in captures:  # a column or table a refresh found waits for the admin, listed in the SAME publish
+                if cap.structure is not None and cap.source_id in previous_structures:
+                    raw_review = payload.get(sr.REVIEW_FILE)
+                    listed = sr.mark_new_columns(raw_review if isinstance(raw_review, bytes) else b"{}", cap.source_id,
+                                                 previous_structures[cap.source_id], cap.structure,
+                                                 rows=(classification_rows.get(cap.source_id) or {}).get("columns") or {},
+                                                 config_service=self._config_service)
+                    if raw_review is not None or listed != b"{}":
+                        payload[sr.REVIEW_FILE] = listed
             if also_hidden:  # listed with the carried names (union): between this publish and the build's end nothing shows
                 carried_names = json.loads(payload[_HIDDEN_NAMES_NAME].decode("utf-8")) if _HIDDEN_NAMES_NAME in payload else []
                 payload[_HIDDEN_NAMES_NAME] = json.dumps(sorted({str(n) for n in (*carried_names, *also_hidden)}),
@@ -1535,6 +1555,7 @@ class RefreshCoordinator:
             return payload, new_marks
 
 
+        befores = {c.source_id: self._model_before(c.source_id) for c in captures if c.structure is not None}
         cursors = [c.cursor for c in captures]
         fresh_proofs = self._fresh_proofs(captures)  # B6: measured on each capture's own scan, before the publish
         try:
@@ -1573,6 +1594,17 @@ class RefreshCoordinator:
         refused, self._not_storable = self._not_storable, []
         vs.purge_quietly(self.store, refused)  # older files lose what may not be stored; unused files go
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
+
+    def _model_before(self, source_id: str) -> Any:
+        """The answer model of the version in use (links, usual dates) for the comparison; unreadable = None, then only the
+        columns themselves are compared."""
+        from autorag.engine import generated_measures as gm
+
+        try:
+            return gm.current_build(self.store, source_id, config_service=self._config_service)
+        except Exception as exc:  # noqa: BLE001
+            _LOG.error("model_before_update_not_read err=%s", type(exc).__name__)
+            return None
 
     def _prepare_values(self, captures: Sequence[rc.SourceCapture], classification_rows: Mapping[str, Any],
                         items: Sequence[km.KnowledgeItem], payload: Mapping[str, Any],

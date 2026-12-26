@@ -32,6 +32,7 @@ from autorag.engine.config import ConfigService
 _SECTION = "generated_measures"
 Q_MEASURE = "measure"  # Confirmation.kind of one admin decision about a column's measures
 # choices of the admin (Confirmation.choice); "" or WITHDRAWN = no decision (taken back)
+WAITS = "changed"  # never stored: an update changed the column, nothing is used by itself until the admin decides
 SUM, AVG, LAST, USE, HIDDEN, WITHDRAWN = "sum", "avg", "last", "use", "hidden", "withdrawn"
 CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only
 CLEAR, DOUBTFUL = "clear", "doubtful"
@@ -191,6 +192,7 @@ class Entry:
     usual: bool = False  # a link: the admin's usual way
     formula: str = ""  # a figure
     per: tuple[str, ...] = ()  # a figure: what it may be split by
+    changed: str = ""  # the day an update changed it (or what it rests on); it waits for the admin (run-layer L6)
 
     @property
     def ready(self) -> tuple[str, ...]:
@@ -546,7 +548,7 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     found += [(OP_MIN, bool(confirmed)), (OP_MAX, bool(confirmed))]
     # plain calculations need no admin: smallest, largest and average of a number; the sum only of what is an amount or a
     # quantity. A withdrawn or hidden column, a personal one and money in several currencies wait as before.
-    if personal or (decision is not None and decision.choice in (WITHDRAWN, HIDDEN)) or (
+    if personal or (decision is not None and decision.choice in (WITHDRAWN, HIDDEN, WAITS)) or (
             mixed and (role in (R_AMOUNT, R_PRICE) or _has(column, settings.money_words))):
         return tuple(found), ()
     plain = {OP_MIN, OP_MAX}
@@ -699,7 +701,7 @@ def expand_names(decisions: Sequence[Any], names: Mapping[str, tuple[str, discov
 def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
     """(plan table, column) of every column the administrator confirmed for use."""
     return frozenset(tuple(d.subject.rsplit(".", 1)) for d in decisions  # type: ignore[misc]
-                     if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN, HIDDEN))
+                     if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN, WAITS, HIDDEN))
 
 
 def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
@@ -713,7 +715,7 @@ def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table
         kind, proposal, certainty, why = P_GROUP, USE, CLEAR, "MEA-WHY-GROUP"
     else:
         kind, proposal, certainty, why = P_OTHER, USE, CLEAR, "MEA-WHY-OTHER"
-    stored = decision.choice if decision is not None else ""
+    stored = decision.choice if decision is not None and decision.choice != WAITS else ""
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, column=column, table=table),
                     (USE, HIDDEN), (decision.name if decision is not None and decision.name else spoken(column)), (), stored,
                     getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
@@ -822,7 +824,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     name = spoken(column)
     if shared[name.casefold()] > 1:
         name = _text(service, "MEA-IN-TABLE", name=name, table=spoken(table))
-    stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN) and kind_ok else ""
+    stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN, WAITS) and kind_ok else ""
     words = {"column": column, "currency": currency} if why == "MEA-WHY-CURRENCY" else {"column": column}
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
                     _allowed(column, settings, number),

@@ -522,7 +522,7 @@ class AdminIdClash(ValueError):
         self.item_id = item_id
 
 
-_SUGGESTION = "layer_suggestion"  # knowledge_layer.SUGGESTION_KIND
+_LEARNED = ("layer_suggestion", "layer_change")  # knowledge_layer.SUGGESTION_KIND, layer_changes.KIND
 
 
 def carry_admin_items(previous: Sequence[km.KnowledgeItem], rebuilt: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
@@ -534,7 +534,7 @@ def carry_admin_items(previous: Sequence[km.KnowledgeItem], rebuilt: Sequence[km
             raise AdminIdClash(item.item_id)
     replaced = {i.item_id for i in rebuilt if i.owner == _OWNER_ADMIN}
     rebuilt_ids = {i.item_id for i in rebuilt}
-    learned = [i for i in previous if i.kind == _SUGGESTION and i.item_id not in rebuilt_ids]  # L1: a rebuild keeps learned names
+    learned = [i for i in previous if i.kind in _LEARNED and i.item_id not in rebuilt_ids]  # L1: a rebuild keeps learned names
     return list(rebuilt) + [i for i in previous if i.item_id in admin_ids and i.item_id not in replaced] + learned
 
 

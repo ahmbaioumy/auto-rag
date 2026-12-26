@@ -110,22 +110,31 @@ def with_doubts(review: Mapping[str, Any], doubtful: Collection[str]) -> dict[st
     return _signed({**review, DOUBTFUL_KEY: sorted({*found, *(review.get(DOUBTFUL_KEY) or ())})})
 
 
-def mark_new_columns(raw: bytes, source_id: str, previous: discovery.Snapshot, current: discovery.Snapshot) -> bytes:
-    """The review file with the columns `current` has and `previous` did not, in tables `previous` already had, listed under
-    `NEW_KEY` (names only). Entries no longer in the data are dropped. Unchanged bytes when nothing is new."""
+def mark_new_columns(raw: bytes, source_id: str, previous: discovery.Snapshot, current: discovery.Snapshot, *,
+                     rows: Mapping[str, Mapping[str, str]] | None = None, config_service: ConfigService | None = None) -> bytes:
+    """The review file with the columns `current` has and `previous` did not (also those of a new table) listed under `NEW_KEY`
+    (names only) and, when their classification `rows` are given, offered for confirmation in the same step. Entries no longer
+    in the data are dropped. Unchanged bytes when nothing is new."""
     reviews = json.loads(raw.decode("utf-8"))
-    if not isinstance(reviews, dict) or not isinstance(reviews.get(source_id), Mapping):
+    if not isinstance(reviews, dict):
         return raw
-    review = dict(reviews[source_id])
     old = {path_of(t, c) for t in previous.tables for c in t.columns}
-    tables = {(t.schema_name, t.name) for t in previous.tables}
     present = {path_of(t, c) for t in current.tables for c in t.columns}
-    found = {path_of(t, c) for t in current.tables if (t.schema_name, t.name) in tables for c in t.columns} - old
+    found = present - old
+    held = reviews.get(source_id)
+    if not isinstance(held, Mapping) and not found:
+        return raw
+    review = dict(held) if isinstance(held, Mapping) else {"source_id": source_id, "columns": {}, "bindings": {}}
     listed = set(review.get(NEW_KEY) or ())
     wanted = sorted((listed | found) & present)
-    if wanted == sorted(listed):
+    offered: dict[str, str] = {}
+    if rows is not None and config_service is not None:
+        proposed = proposed_columns(rows, current, config_service)
+        offered = {p: kref.TAG_PUBLIC for p in wanted if p in proposed or (rows.get(p) or {}).get("tag") == kref.TAG_PUBLIC}
+    if wanted == sorted(listed) and set(offered) <= set(review.get("columns") or {}):
         return raw
     review[NEW_KEY] = wanted
+    review["columns"] = dict(sorted({**dict(review.get("columns") or {}), **offered}.items()))
     reviews[source_id] = _signed(review)
     return json.dumps(reviews, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
