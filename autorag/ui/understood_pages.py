@@ -32,6 +32,7 @@ _CHANGED, _REFUSED = "UI-LINKS-CHANGED", "UI-COLUMNS-REFUSED"
 _NAME_REFUSED = "UI-UNDERSTOOD-NAME-REFUSED"
 _NONE_TICKED = "UI-UNDERSTOOD-NONE-TICKED"
 _CAUSES = ("sums", "links", "dates", "tables", "kind")  # money first
+_NAMED = ("both", "declared", "name")  # what `generated_measures.role_basis` calls a reading the column name carries
 
 
 def _limit(service: Any) -> int:
@@ -86,12 +87,22 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
     unique = {am.physical_name(snapshot.dialect, t.schema_name, t.name) for t in snapshot.tables if t.row_count and any(
         c.distinct_count == t.row_count and c.fill_rate == 1 for c in t.columns)}  # measured: one row is one thing
     asked_columns = knowledge.columns(principal)["tables"]
+    whole = gm.Settings.read(knowledge._svc).integer_discount_types  # noqa: SLF001
+    measured: dict[str, set[str]] = {"flags": set(), "ids": set()}  # column ids: a true/false mark; a number that only names
+    for t in snapshot.tables:
+        for c in t.columns:
+            key = f"{am.physical_name(snapshot.dialect, t.schema_name, t.name)}.{c.name}"
+            if c.share_of_one and gm.base_type(c.type_name) in whole:
+                measured["flags"].add(key)
+            if t.row_count and c.distinct_count == t.row_count and c.fill_rate == 1 and gm.base_type(c.type_name) in whole:
+                measured["ids"].add(key)
+    measured["ids"] |= {f"{s.child}.{s.child_column}" for s in build.link_states}
     message = knowledge._svc.get_message  # noqa: SLF001
     when = lambda raw: pdf_library.date_time_text(raw, message) if raw else ""  # noqa: E731
     data: dict[str, Any] = {
         "documents": [e for e in build.layer if e.kind == gm.DOCUMENT], "when": when,
         "generation": generation, "entries": entries, "protected": protected, "proposals": proposals, "unique": unique,
-        "columns": dict(asked_columns),  # the Confirm data page's own list, for its fold of possibly personal columns
+        **measured, "columns": dict(asked_columns),  # the Confirm data page's own list, for its fold of possibly personal columns
         "decisions": decisions, "tables": tables,
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
         "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
@@ -123,6 +134,8 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             adding = next((c for op, c in ((gm.OP_SUM, gm.SUM), (gm.OP_LAST, gm.LAST))
                            if op in (*e.click, *e.needs_yes) and c in p.allowed), "")
+            if adding and e.id in data["flags"]:
+                continue  # a true/false column is never a sum question
             if adding:
                 add("sums", e, {"choice": adding}, {"choice": gm.USE if gm.USE in p.allowed else gm.HIDDEN}, adding=adding,
                     click=(gm.OP_SUM if adding == gm.SUM else gm.OP_LAST) in e.click)
@@ -148,20 +161,21 @@ def _mark(entry: Any, choice: str) -> str:
 
 
 def _per_table(data: dict[str, Any], doubts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """All sums of one table are ONE question with a tick per column; ticked where the name and the values agree."""
+    """One proposal per table: the figures whose column name says what they are (one Yes, single points under "Change").
+    A doubtful figure - two columns put together, or nothing says what it holds - stays a question of its own."""
     out: list[dict[str, Any]] = []
     groups: dict[str, dict[str, Any]] = {}
     for d in doubts:
-        if d["cause"] != "sums":
+        e = data["entries"][d["subject"]]
+        if d["cause"] != "sums" or e.kind == gm.PRODUCT or not (e.role == gm.R_STOCK or e.basis in _NAMED):
             out.append(d)
             continue
-        e = data["entries"][d["subject"]]
         group = groups.get(e.table)
         if group is None:
             table = next(t for t in data["tables"] if t.table == e.table)
             group = groups[e.table] = {"key": f"sums|{e.table}", "cause": "sums", "subject": table.id, "items": []}
             out.append(group)
-        group["items"].append({**d, "mark": _mark(e, d["yes"]["choice"]), "ticked": e.basis in ("both", "declared")})
+        group["items"].append({**d, "mark": _mark(e, d["yes"]["choice"]), "name_only": e.basis == "name"})
     return out
 
 

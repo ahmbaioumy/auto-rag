@@ -75,15 +75,17 @@ class ReadOnlyTest(_Case):
 
 class AnswerTest(_Case):
     def test_yes_to_a_product_confirms_it_as_yours(self) -> None:
-        group, item = self.product()
-        self.assertFalse(item["ticked"])  # a product rests on the names only: never ticked for the admin
-        self.assertEqual(up.answer_sums(self.admin, "admin", self.form_of(group, tick=item["subject"])), "saved")
-        found = self.entry(item["subject"])
+        doubt = self.product()  # two columns put together: a question of its own, never inside a table's proposal
+        self.assertEqual(self.answer(doubt["key"], "yes"), "saved")
+        found = self.entry(doubt["subject"])
         self.assertEqual((found.state, found.origin), (kl.CONFIRMED, kl.ADMIN))
-        self.assertNotIn(item["subject"], self.asked())
+        self.assertNotIn(doubt["subject"], self.asked())
 
-    def product(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        return next((d, i) for d in self.data()["doubts"] for i in d.get("items", ()) if "*" in i["subject"])
+    def product(self) -> dict[str, Any]:
+        return next(d for d in self.data()["doubts"] if d["cause"] == "sums" and "*" in d["subject"])
+
+    def group(self) -> dict[str, Any]:
+        return next(d for d in self.data()["doubts"] if "items" in d)
 
     def asked(self) -> set[str]:
         return {i["subject"] for d in self.data()["doubts"] for i in d.get("items", (d,))}
@@ -96,11 +98,14 @@ class AnswerTest(_Case):
                 fields[f"t_{place}"] = "1"
         return fields
 
-    def test_one_question_per_table_and_a_yes_counts_only_for_what_was_shown(self) -> None:
-        groups = [d for d in self.data()["doubts"] if d["cause"] == "sums"]
+    def test_one_proposal_per_table_and_a_yes_counts_only_for_what_was_shown(self) -> None:
+        groups = [d for d in self.data()["doubts"] if "items" in d]
         self.assertEqual(len(groups), len({d["key"] for d in groups}))
-        group, item = self.product()
-        self.assertIn('action="/admin/understood/sums"', self.page())
+        group = self.group()
+        item = group["items"][0]
+        page = self.page()
+        self.assertIn('action="/admin/understood/sums"', page)
+        self.assertNotIn("*", "".join(i["subject"] for d in groups for i in d["items"]))
         stale = {k: ("x" if k.startswith("m_") else v) for k, v in self.form_of(group, item["subject"]).items()}
         self.assertEqual(up.answer_sums(self.admin, "admin", stale), "UI-LINKS-CHANGED")
         self.assertEqual(up.answer_sums(self.admin, "admin", self.form_of(group, tick="")), "UI-UNDERSTOOD-NONE-TICKED")
@@ -109,11 +114,11 @@ class AnswerTest(_Case):
             del short[key]  # as if the other columns were new since the page was opened
         want = "saved+new" if len(group["items"]) > 1 else "saved"
         self.assertEqual(up.answer_sums(self.admin, "admin", short), want)
-        others = {i["subject"] for i in group["items"]} - {item["subject"]}
-        self.assertTrue(others <= self.asked())
+        self.assertNotIn(item["subject"], self.asked())
+        self.assertTrue({i["subject"] for i in group["items"]} - {item["subject"]} <= self.asked())
 
     def test_none_answers_no_to_all_that_was_shown(self) -> None:
-        group, _ = self.product()
+        group = self.group()
         self.assertEqual(up.answer_sums(self.admin, "admin", self.form_of(group, tick="", choice="none")), "saved")
         self.assertNotIn(group["key"], [d["key"] for d in self.data()["doubts"]])
 
@@ -165,6 +170,21 @@ class NamesTest(_Case):
 
 
 class JoinedWordsTest(_Case):
+    def test_a_table_is_called_by_its_learned_name_and_a_self_link_is_not_belonging_to_itself(self) -> None:
+        import dataclasses
+
+        data = self.data()
+        table = dataclasses.replace(data["entries"]["trips"], table="sales_order_header",
+                                    names=(("order", kl.AI, kl.DOUBTFUL), ("sales order", kl.AI, kl.DOUBTFUL)))
+        data["tables"] = [table]
+        view = uv._View(data, lambda key, **values: "manager" if key.endswith("MANAGER-WORD") else key, "", "")  # noqa: SLF001
+        self.assertEqual(view.shown_table("sales_order_header"), "sales order")
+        link = dataclasses.replace(data["entries"]["link:legs.trip_id>trips.id"], table="employees", to="employees.id",
+                                   column="ReportsTo")
+        self.assertEqual(view.sentence(link, [link]), "UI-UNDERSTOOD-LINK-SELF")
+        self.assertEqual(view.sentence(dataclasses.replace(link, column="manager_id"), [link]),
+                         "UI-UNDERSTOOD-LINK-SELF-MANAGER")
+
     def test_a_long_learned_sentence_is_no_name_of_a_row(self) -> None:
         from autorag.engine import knowledge_build as kb
 
@@ -287,8 +307,9 @@ class JoinedTest(_Case):
         data = self.data()
         for item in (i for d in data["doubts"] for i in d.get("items", ())):
             entry = data["entries"][item["subject"]]
-            if item["ticked"] or item["click"]:
-                self.assertEqual((entry.kind, entry.basis in ("both", "declared")), (gm.COLUMN, True), entry.id)
+            self.assertEqual(entry.kind, gm.COLUMN, entry.id)
+            if item["click"]:
+                self.assertIn(entry.basis, ("both", "declared"), entry.id)
 
     def test_a_share_of_one_is_a_rate_and_not_an_amount(self) -> None:
         from autorag.engine import discovery
