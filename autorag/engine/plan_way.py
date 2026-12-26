@@ -858,6 +858,7 @@ class PlanWay:
             e._record(principal_id, out, _Call(), {"declined_suggestions": True})  # noqa: SLF001
             return out
         form, sentence = pending.shown[word]
+        e._tls.asked = pending.question  # noqa: SLF001 - the words the person used
         out = self._confirm(form, principal_id, conversation_id)
         if out.message_id:
             return out

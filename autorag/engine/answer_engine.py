@@ -24,12 +24,14 @@ import time
 from dataclasses import dataclass, field, replace
 from numbers import Number
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 import sqlglot
 from sqlglot import expressions as exp
 
 from autorag.engine import ai_reasons
+from autorag.engine import result_wording as rw
 from autorag.engine import answer_router as ar
 from autorag.engine import ask_back
 from autorag.engine import answer_verifier as av
@@ -106,7 +108,11 @@ MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and wi
 MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed by the admin
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
+MSG_SHARE_TOTAL, MSG_SHARE_ROUNDED = "CAT-NOTE-SHARE-TOTAL", "CAT-NOTE-SHARE-ROUNDED"
+_WHOLE_TOLERANCE = Decimal("1e-9")  # technical constant: the exact shares of one whole add up to 100 but for this
 _NOTE_IDS = {
+    "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
+    "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
     "group_member_unknown": "MSG-SEM-24", "group_rows_limited": "MSG-SEM-25", "rows_after_today": MSG_ROWS_AFTER_TODAY,
@@ -248,6 +254,7 @@ class Answer:
     # read later is right; it is renewed at every refresh. Shown under "How I got this"; no measuring per question.
     checked_at: str = ""
     amount_labels: tuple[str, ...] = ()  # names of the values that are amounts (value_kind); any other value is shown as written
+    exact_values: tuple[str, ...] = ()  # "name: exact value" of the figures shown rounded; in the details only
     answer_notes: tuple[AnswerNote, ...] = ()
     note_texts: tuple[str, ...] = ()  # the notes as finished sentences (`note_sentences`), for numbers and refusals
     read_note: str = ""  # follow-up: the full reading and what was kept, shown above the number
@@ -259,6 +266,9 @@ class Answer:
     thoughts_note: str = ""
     ai_steps: int = 0  # how many steps the AI took ("How I got this"); 0 = the calculated path answered
     ai_model: str = ""  # the model that led, by name ("How I got this"); "" = no AI, or a company server
+    worded_text: str = field(default="", compare=False, repr=False)
+    # the text that may follow: (the released figures, the settings, the question); the app words it after the answer is shown
+    wording: Any = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -315,6 +325,11 @@ def note_sentences(notes: Sequence[AnswerNote]) -> tuple[str, ...]:
         if sentence not in out:
             out.append(sentence)
     return tuple(out)
+
+
+def _noted(out: Answer, note: AnswerNote) -> Answer:
+    notes = (*out.answer_notes, note)
+    return replace(out, answer_notes=notes, note_texts=note_sentences(notes))
 
 
 def _link_answer_notes(builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> list[AnswerNote]:
@@ -442,6 +457,8 @@ class _Call:
     loop: bool = False
     latest_forced: bool = False
     claims: list[av.ClaimRecord] = field(default_factory=list)  # the released figures of the core (for the loop's cells)
+    additive: set[str] = field(default_factory=set)  # measures whose groups add up (a share may be said)
+    summable: set[str] = field(default_factory=set)  # measures of which "total" may be said
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -560,6 +577,70 @@ def _model_for(spec: mb.MetricSpec, model: mg.Model) -> mg.Model:
     if not spec.built_by_app or not any(link.found for link in model.links):
         return model
     return replace(model, links=tuple(replace(link, accepted=False) if link.found else link for link in model.links))
+
+
+_CARD_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
+
+
+_SCALE = re.compile(r"\(\s*\d+\s*,\s*(\d+)\s*\)")  # DECIMAL(p,s): the decimals the column itself states
+
+
+def _places(formula: str, dialect: str, column_types: Sequence[str], settings: av.VerifierSettings, *,
+            outer: str = "") -> int | None:
+    """The decimals a figure of these columns is written with; None: the general setting. An average or a ratio may need more
+    places than its column, never fewer than the general setting. `outer`: the second step of a two-step figure, which is the
+    figure shown: it is calculated whatever the inner sum is."""
+    scales = [int(found[1]) for found in (_SCALE.search(str(kind or "")) for kind in column_types) if found]
+    if not scales:
+        return None
+    tree = sqlglot.parse_one(formula, dialect=dialect)
+    calculated = bool(outer) or tree.find(exp.Avg, exp.Div, exp.Mul, exp.Sub, exp.Add) is not None
+    return max(*scales, settings.display_decimals) if calculated else max(scales)
+
+
+def _exact(label: str, shown: str, value: object, percent: bool = False) -> str:
+    """"label: exact value" for the details when the figure was rounded, else ""."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return ""
+    exact = Decimal(str(value)) * (100 if percent else 1)
+    return f"{label}: {value}" if exact.is_finite() and Decimal(shown.removesuffix("%")) != exact else ""
+
+
+def _may_total(formula: str, dialect: str, additivity: Sequence[str], *, operation: str = "", outer: str = "",
+               overlap: bool = False, measures: int = 1) -> bool:
+    """May this SHOWN figure be totalled over the groups or shared? Only an outer sum or count of rows of one measure; every
+    other way a figure comes into being is no (the default). `operation`: the catalogue operation; `outer`: the second step of a
+    two-step figure, which is the figure shown; the inner sum says nothing about it."""
+    if measures != 1:
+        return False
+    if outer:
+        if cg._SECOND_STEPS.get(outer) not in (exp.Sum, exp.Count):  # noqa: SLF001
+            return False
+    elif operation and operation not in (gm.ROWS, gm.OP_SUM):
+        return False
+    return _addable(formula, dialect, additivity, overlap)
+
+
+def _addable(formula: str, dialect: str, additivity: Sequence[str], overlap: bool = False) -> bool:
+    """May the groups' figures be added to one total: a sum or a count of rows, the planner's own additivity rule says the
+    measures are additive (a stock over time is not), and no thing is counted in two groups."""
+    tree = sqlglot.parse_one(formula, dialect=dialect)
+    if overlap or not (isinstance(tree, exp.Sum) or (isinstance(tree, exp.Count) and not tree.find(exp.Distinct))):
+        return False
+    world = SimpleNamespace(measures={n: SimpleNamespace(additivity=kind) for n, kind in enumerate(additivity)})
+    return mg._metric_additivity(SimpleNamespace(additivity=""), world, range(len(additivity))) == "additive"  # noqa: SLF001
+
+
+def _unfinished(kinds: Any) -> bool:
+    """Some period of the result is not complete: no rise or fall is said."""
+    return any(kind.startswith("partial") or kind in ("period_not_over", "completeness_unconfirmed") for kind in kinds)
+
+
+def _by_date(groups: Sequence[str], dimensions: Sequence[Any], tables: Sequence[Any]) -> bool:
+    """One grouping, and its column is a date by the catalogue."""
+    times = {(t.name, t.time_column) for t in tables if t.time_column}
+    return len(groups) == 1 and any(d.id == groups[0] and ((d.table, d.column) in times or "date" in (d.column_type or "").lower())
+                                    for d in dimensions)
 
 
 class AnswerEngine:
@@ -750,6 +831,7 @@ class AnswerEngine:
         `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
+        self._tls.made = self._tls.asked = None
         if self._asks_protected(question, principal_id):
             out = Answer(ar.REFUSAL, message_id=cg.PROTECTED, message=get_message(cg.PROTECTED))
             self._record(principal_id, out, _Call())
@@ -762,7 +844,7 @@ class AnswerEngine:
         if confirmed is None:
             confirmed = self._plan_way.follow(question, principal_id, conversation_id, last)
         if confirmed is not None:
-            return confirmed
+            return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
         vs.GROUPED.set(())
         self._tls.typed = question
@@ -800,6 +882,12 @@ class AnswerEngine:
                 reading = self._plan_way.offer(question, principal_id, conversation_id, out.message_id)
                 if reading is not None and (reading.choices or not out.choices):  # a bare reason never takes buttons away
                     out, extra = reading, {**extra, "plan_shown": bool(reading.choices), "word_reader": out.message_id}
+            if not out.choices and not without_ai:
+                try:
+                    out = self._word_result(out, call, ai, question)
+                except Exception as error:
+                    self._record_failure(principal_id, error, call or _Call())
+                    raise
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             return out
@@ -832,6 +920,112 @@ class AnswerEngine:
         notes = (*out.answer_notes, AnswerNote(kind, (), why))
         return replace(out, answer_notes=notes, note_texts=note_sentences(notes))
 
+    def _word_result(self, out: Answer, call: _Call | None, ai: Any, question: str = "") -> Answer:
+        """A one-number result gets its sentence from code at once; a longer one carries what the app needs to word it later."""
+        if ai is None or call is None or out.message_id or not out.text or not call.claims:
+            return out
+        if any(claim.raw_value is None or claim.raw_value == 0 for claim in call.claims):
+            return out
+        return self._worded_by(out, lambda: self._wording_input(out, call), ai, question)
+
+    def _worded_by(self, out: Answer, make: Any, ai: Any, question: str) -> Answer:
+        try:
+            from autorag.engine import ai_path
+
+            def chosen(key: str) -> Any:
+                return ai_path.admin_choice(self._service, "words_results" + key)
+
+            if not chosen(""):
+                return out
+            item = make()
+            if item is None:
+                return out
+            if len(item.rows) < 2 or not item.groups:
+                sentence = rw.code_sentence(item)
+                return replace(out, worded_text=sentence) if sentence else out
+            settings = rw.WordingSettings(
+                enabled=True, timeout_ms=int(chosen("_timeout_ms")), max_sentences=int(chosen("_max_sentences")),
+                retry_limit=int(chosen("_retry_limit")), fact_limit=int(chosen("_fact_limit")),
+                even_ratio=float(chosen("_even_ratio")), wide_ratio=float(chosen("_wide_ratio")),
+                opening_words=str(ai_path.setting(self._service, "words_results_opening_words")),
+                connecting_words=str(ai_path.setting(self._service, "words_results_connecting_words")))
+            return replace(out, wording=(item, settings, question))
+        except EgressBlockedError:
+            raise
+        except Exception:
+            return out
+
+    def _wording_input(self, out: Answer, call: _Call) -> rw.ResultInput:
+        """Only what the released answer already shows: its figures, names, period and filters."""
+        verifier_settings = av.VerifierSettings.from_config(self._config)
+        claims = tuple(call.claims)
+        rows = tuple({"label": claim.label or claim.metric_id, "value": av._shown(claim, verifier_settings),  # noqa: SLF001
+                      "raw_value": claim.raw_value, "unit": claim.unit, "metric": claim.metric_id,
+                      "additive": claim.metric_id in call.additive, "summable": claim.metric_id in call.summable,
+                      "grouped": self._card_groups(out, claim.label or claim.metric_id)}
+                     for claim in claims)
+        periods = []
+        for span in {claim.period for claim in claims if claim.period is not None}:
+            start, end = (_dt.date.fromisoformat(day) for day in span)
+            month = av._calendar_month(span)  # noqa: SLF001
+            if month:
+                periods.append(f"{month.capitalize()} {start.year}")
+            if start.month == 1 and start.day == 1 and end == _dt.date(start.year + 1, 1, 1):
+                periods.append(str(start.year))
+        kinds = {note.kind for note in out.answer_notes}
+        line = out.source_lines[0] if out.source_lines else None
+        return rw.ResultInput(
+            rows=rows, period=line.period if line else "", source=line.source if line else "",
+            verifier_settings=verifier_settings, periods=tuple(periods),
+            measures=tuple(dict.fromkeys(entry.measure for entry in out.source_lines)),
+            filters=tuple(str(value) for _, value in (out.filters or ())), groups=tuple(call.group_by),
+            row_limited=out.row_limited, cut="group_rows_limited" in kinds or bool(call.masked), partial=_unfinished(kinds),
+            dated=len(call.group_by) == 1 and _by_date(tuple(call.group_by), self._catalogue.model.dimensions,
+                                                       self._catalogue.model.tables))
+
+    @staticmethod
+    def _card_groups(out: Answer, label: str) -> bool:
+        """Does the answer card write this line's figure with thousands separators (ui: an amount, or a breakdown of one figure)."""
+        names = {line.measure for line in out.source_lines}
+        labels = [m[1] for m in (_CARD_LINE.fullmatch(line) for line in out.text.split("\n")) if m]
+        return label in out.amount_labels or (len(names) == 1 and len(labels) > 1 and not names & set(labels))
+
+    def _word_calculated(self, out: Answer, ai: Any, question: str) -> Answer:
+        """The words for a calculation of the catalogue (a pressed reading or its follow-up)."""
+        made = getattr(self._tls, "made", None)
+        if ai is None or made is None or out.message_id or not out.text:
+            return out
+        return self._worded_by(out, lambda: self._calculated_input(out, *made), ai, question)
+
+    def _calculated_input(self, out: Answer, prepared: cg.Prepared, rows: Sequence[tuple[tuple[str, ...], Any]],
+                          cut: bool) -> rw.ResultInput | None:
+        """The figures as the card shows them, line by line; the values behind them decide what is true."""
+        lines = [_CARD_LINE.fullmatch(line) for line in out.text.split("\n")]
+        plan = prepared.plan
+        if (plan.operation == gm.SHARE or prepared.edge or prepared.text or len(lines) != len(rows) or not all(lines)
+                or any(not _is_number(value) or value == 0 for _, value in rows)):
+            return None
+        addable = _may_total(prepared.spec.formula, self._connector.dialect, [m.additivity for m in prepared.measures],
+                             operation=plan.operation, outer=plan.operation if plan.per else "", overlap=prepared.overlap)
+        keys = {gm.ROWS: "ROWS", gm.DIFFERENT: "DIFFERENT", gm.OP_SUM: "SUM", gm.OP_AVG: "AVG", gm.OP_MIN: "MIN",
+                gm.OP_MAX: "MAX", gm.OP_LAST: "LAST"}
+        # a two-step figure carries its own full name; any other is named with its operation
+        name = prepared.name if plan.per else rw.figure_name(keys.get(prepared.operation, ""), prepared.name)
+        data = tuple({"label": line[1] if plan.split else name, "value": line[2], "raw_value": value, "unit": "",
+                      "metric": name,
+                      "additive": addable, "summable": addable, "grouped": self._card_groups(out, line[1])}
+                     for line, (_, value) in zip(lines, rows))
+        entries = {e.id: e for e in self.catalogue_now().entries}
+        groups = tuple(entries[name].name if name in entries else name for name in plan.split)
+        dated = len(plan.split) == 1 and (bool(plan.time_split) or getattr(entries.get(plan.split[0]), "role", "") == gm.R_DATE)
+        line = out.source_lines[0] if out.source_lines else None
+        return rw.ResultInput(
+            rows=data, period=line.period if line else "", source=line.source if line else "",
+            verifier_settings=av.VerifierSettings.from_config(self._config),
+            periods=(str(plan.year),) if plan.year else (), measures=(name,),
+            filters=tuple(value for _, value in plan.filters), groups=groups, row_limited=out.row_limited,
+            cut=cut or bool(plan.top), partial=_unfinished({note.kind for note in out.answer_notes}), dated=dated)
+
     # ---- a calculation from the catalogue (run-catalog) ----------------------------------------------------------------------
 
     def catalogue_now(self) -> Catalogue:
@@ -847,6 +1041,7 @@ class AnswerEngine:
             catalogue = self.catalogue_now()
             self._plan_rights(catalogue, asked, principal_id)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
+            self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False
             if asked.operation == gm.SHARE or asked.time_split:  # several calculations, one result
                 access = self._ask_back._access(principal_id)  # noqa: SLF001
                 self._tls.part_resources = []
@@ -928,6 +1123,9 @@ class AnswerEngine:
         if out.message_id:
             return Calculation(out)
         read_at = out.source_lines[0].read_at if out.source_lines else self._wall().replace(microsecond=0).isoformat()
+        asked = getattr(self._tls, "asked_for", None)
+        if asked is not None:
+            self._tls.made = (asked, tuple(rows), self._tls.cut or out.row_limited)
         return Calculation(out, tuple(rows), read_at)
 
     def _calculate_one(self, prepared: cg.Prepared, principal_id: str,
@@ -951,6 +1149,8 @@ class AnswerEngine:
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             self._record(principal_id, out, call)
             getattr(self._tls, "part_resources", []).extend(out.resources)
+            if call.masked or any(note.kind == "group_rows_limited" for note in out.answer_notes):
+                self._tls.cut = True  # a part of a split that is not shown whole: no total over the parts
             return out, call
         finally:
             self._tls.catalogue = None
@@ -989,13 +1189,16 @@ class AnswerEngine:
         if last is None:
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         rows = cg_top(rows, plan.top, lambda row: row[1])
-        return self._calculation(self._combined(last, rows), rows)
+        places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
+                         av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
+        return self._calculation(self._combined(last, rows, places), rows)
 
     def _share(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         """Each part as a percentage of the total of the same period: with filters, the total without them (per group of the
         split); without filters, each group's part of the total without the split."""
         plan = prepared.plan
         base = replace(prepared, plan=replace(plan, operation=prepared.operation, top=0))
+        self._tls.principal = principal_id
         part = self._each(base, principal_id)
         if part.answer.message_id:
             return part
@@ -1005,23 +1208,64 @@ class AnswerEngine:
         if whole.answer.message_id:
             return whole
         totals = {labels: value for labels, value in whole.rows}
-        rows = []
-        for labels, value in part.rows:
-            total = totals.get(labels if plan.filters else ())
-            if not (_is_number(value) and _is_number(total) and total):
-                return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
-            rows.append((labels, float(value) * 100 / float(total)))
+        pairs = [(labels, value, totals.get(labels if plan.filters else ())) for labels, value in part.rows]
+        if not pairs or not all(_is_number(value) and _is_number(total) for _, value, total in pairs):
+            return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
+        parts = [av.exact_number(value) for _, value, _ in pairs]
+        wholes = [av.exact_number(total) for *_, total in pairs]
+        others = self._all_parts(base) if plan.filters else None
+        why = av.share_block([*parts, *(others or ())], wholes)
+        if why:
+            return self._no_share(prepared, part, why, None if split else wholes[0], principal_id)
+        rows = [(labels, part_value * 100 / whole_value) for (labels, _, _), part_value, whole_value
+                in zip(pairs, parts, wholes)]  # exact: no float on the way
         rows = cg_top(rows, plan.top, lambda row: row[1])
-        return self._calculation(self._combined(part.answer, rows), rows)
+        out = self._combined(part.answer, rows, percent=True)
+        shown = [Decimal(line.rpartition(" ")[2].removesuffix("%")) for line in out.text.split("\n")]
+        if abs(sum(value for _, value in rows) - 100) < _WHOLE_TOLERANCE and sum(shown) != 100:
+            out = _noted(out, AnswerNote("share_rounded", (), MSG_SHARE_ROUNDED))
+        return self._calculation(out, rows)
 
-    @staticmethod
-    def _combined(out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]]) -> Answer:
+    def _all_parts(self, base: cg.Prepared) -> list[Decimal] | None:
+        """Every part of the whole a filtered share is taken from (grouped by the filtered columns, no filter), so that a
+        negative one outside the filter is seen; None: these columns can not be grouped by."""
+        plan = base.plan
+        split = tuple(dict.fromkeys((*plan.split, *(column for column, _ in plan.filters))))
+        try:
+            every = cg.prepare(self.catalogue_now(), replace(plan, filters=(), split=split), operation_words=plan.operation)
+            found = self._each(every, self._tls.principal)
+        except cg.Refused:
+            return None
+        if found.answer.message_id:
+            return None
+        return [av.exact_number(value) for _, value in found.rows if _is_number(value)]
+
+    def _no_share(self, prepared: cg.Prepared, part: Calculation, why: str, total: Decimal | None,
+                  principal_id: str) -> Calculation:
+        """The plain figures instead of the share, with the true reason and, where there is one total, that total."""
+        settings = av.VerifierSettings.from_config(self._config)
+        places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures], settings,
+                         outer=prepared.operation if prepared.plan.per else "")
+        rows = cg_top(list(part.rows), prepared.plan.top, lambda row: row[1])
+        out = _noted(self._combined(part.answer, rows, places), AnswerNote(why, (), _NOTE_IDS[why]))
+        if total is not None:
+            written = av.number_text(total, settings, places, av.list_places([total, *(v for _, v in rows)], settings, places))
+            out = _noted(out, AnswerNote("share_total", (("total", written),), MSG_SHARE_TOTAL))
+        return self._calculation(out, rows)
+
+    def _combined(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], places: int | None = None,
+                  percent: bool = False) -> Answer:
         """The answer of several calculations: the lines of the rows, with the notes and source of the last one."""
-        text = "\n".join(f"{', '.join(labels)}: {value}" if labels else str(value) for labels, value in rows)
+        settings = av.VerifierSettings.from_config(self._config)
+        places, sign = (settings.display_percent_decimals, "%") if percent else (places, "")  # the unit of the SHOWN figure
+        listed = av.list_places([value for _, value in rows], settings, places)
+        written = [(", ".join(labels), av.number_text(value, settings, places, listed) + sign, value) for labels, value in rows]
+        text = "\n".join(f"{label}: {shown}" if label else shown for label, shown, _ in written)
+        exact = tuple(kept + sign for label, shown, value in written if (kept := _exact(label, shown, value)))
         # "not the whole period you asked for" is about ONE period of the split: said of the whole list it would be false
         notes = tuple(n for n in out.answer_notes if n.kind != "partial_data_range")
         return replace(out, text=text, period=None, data_range=None, handoff=None, answer_notes=notes,
-                       note_texts=note_sentences(notes))
+                       note_texts=note_sentences(notes), exact_values=exact)
 
     def _plan_range(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                     period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call) -> None:
@@ -2804,6 +3048,15 @@ class AnswerEngine:
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
             label = spec.name or spec.metric_id
+            known = {m.id: m for m in (*self._catalogue.model.measures, *(call.plan.measures if call.plan else ()))}
+            used = [known[c.name] for c in sqlglot.parse_one(spec.formula, dialect=self._connector.dialect).find_all(exp.Column)
+                    if c.name in known]
+            two_steps = call.plan.plan if call.plan is not None and call.plan.plan.per else None
+            if _may_total(spec.formula, self._connector.dialect, [m.additivity for m in used],
+                          outer=two_steps.operation if two_steps else "",
+                          overlap=bool(call.plan is not None and call.plan.overlap), measures=len(builds)):
+                call.additive.add(spec.metric_id)
+                call.summable.add(spec.metric_id)
             if spec.definition:  # run-measures G2: the definition in words at the number
                 call.group_notes.append(AnswerNote("definition", (("measure", label), ("text", spec.definition)), "MEA-DEF-NOTE"))
             if call.group_by:
@@ -2834,6 +3087,9 @@ class AnswerEngine:
             bound = av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
                             label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
                             certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
+            places = _places(spec.formula, self._connector.dialect, [m.column_type for m in used],
+                             av.VerifierSettings.from_config(self._config), outer=two_steps.operation if two_steps else "")
+            bound = av.as_list([replace(claim, places=places) for claim in bound], av.VerifierSettings.from_config(self._config))
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
                 bound = [replace(claim, label=_group_label(claim.label)) for claim in bound]
             if call.group_by and len(builds) > 1:  # n10 point E: several measures in one breakdown: measure AND group on every number
@@ -2928,7 +3184,10 @@ class AnswerEngine:
         text = "\n".join(part for part in (text, *(f"{label}: {day}" for label, day, _ in call.dated)) if part)
         labels = tuple(dict.fromkeys(note for _, built in builds for note in built.decision.notes))
         evidence = tuple(p.passage_id for p in found) + tuple(c.plan_certificate_id for c in claims) + tuple(c for _, _, c in call.dated)
-        return replace(Answer(route.kind), text=text, evidence=evidence, labels=labels)
+        exact = tuple(kept for claim in claims if (kept := _exact(
+            claim.label or claim.metric_id, av._shown(claim, settings) or "0", claim.raw_value,  # noqa: SLF001
+            claim.unit in av._PERCENT_UNITS)))  # noqa: SLF001
+        return replace(Answer(route.kind), text=text, evidence=evidence, labels=labels, exact_values=exact)
 
     def _record(self, principal_id: str, out: Answer, call: _Call, extra: Mapping[str, object] | None = None) -> None:
         """An audit failure raises, so nothing is returned unrecorded. Names typed by the user were cleaned before they got here."""

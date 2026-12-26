@@ -612,6 +612,58 @@ ai:
     recommended: true
     range: [true, false]
     topic: "AI model"
+  words_results:
+    name: "AI wording for calculated results"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI"
+  words_results_timeout_ms:
+    name: "AI result wording time limit"
+    default: 30000
+    recommended: 30000
+    range: [1000, 120000]
+    topic: "AI"
+  words_results_max_sentences:
+    name: "AI result wording sentence limit"
+    default: 3
+    recommended: 3
+    range: [1, 3]
+    topic: "AI"
+  words_results_retry_limit:
+    name: "AI result wording repair attempts"
+    default: 0
+    recommended: 0
+    range: [0, 1]
+    topic: "AI"
+  words_results_fact_limit:
+    name: "AI result wording facts offered to the AI"
+    default: 5
+    recommended: 5
+    range: [1, 12]
+    topic: "AI"
+  words_results_even_ratio:
+    name: "Result figures count as close up to this highest to lowest ratio"
+    default: 1.25
+    recommended: 1.25
+    range: [1.0, 2.0]
+    topic: "AI"
+  words_results_wide_ratio:
+    name: "Result figures count as widely spread from this highest to lowest ratio"
+    default: 3.0
+    recommended: 3.0
+    range: [2.0, 100.0]
+    topic: "AI"
+  words_results_opening_words:
+    name: "Words the AI text may open with"
+    default: "|To answer your question,|In short,|By {group},|Looking at {measure},"
+    recommended: "|To answer your question,|In short,|By {group},|Looking at {measure},"
+    topic: "AI"
+  words_results_connecting_words:
+    name: "Words the AI text may join facts with"
+    default: "|Also,|In addition,|Beyond that,|Worth knowing:"
+    recommended: "|Also,|In addition,|Beyond that,|Worth knowing:"
+    topic: "AI"
   waiting_limit:
     name: "Questions that may wait for the AI"
     default: 3

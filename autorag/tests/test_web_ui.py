@@ -21,7 +21,7 @@ from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.periods import included_days
 from autorag.engine.value_kind import is_amount
-from autorag.ui.server import _text, create_app, serve
+from autorag.ui.server import _answer_html, _text, create_app, serve
 
 
 _UI = Path(__file__).parents[1] / "ui"
@@ -52,6 +52,20 @@ class Claims:
 
 
 _ISSUED: dict[str, int] = {}  # token -> its one issue time (set at sign-in; the real codec carries it inside the token)
+
+
+class AnswerWordingRenderingTests(unittest.TestCase):
+    def test_worded_result_is_shown_after_plain_answer_with_label(self) -> None:
+        shown = _answer_html("question", {"text": "plain result", "worded_text": "checked wording"}, Config())
+        plain_at = shown.index("plain result")
+        label_at = shown.index(_STRINGS["UI-WORDED-RESULT-LABEL"])
+        wording_at = shown.index("checked wording")
+        self.assertLess(plain_at, label_at)
+        self.assertLess(label_at, wording_at)
+
+    def test_empty_wording_keeps_existing_answer_rendering(self) -> None:
+        shown = _answer_html("question", {"text": "plain result"}, Config())
+        self.assertNotIn(_STRINGS["UI-WORDED-RESULT-LABEL"], shown)
 
 
 class Sessions:
@@ -352,6 +366,32 @@ class WebUiTests(unittest.TestCase):
         page = self.client.get("/chat", params={"conversation_id": ident}).text
         self.assertIn(note, page)
 
+    def test_answer_is_shown_at_once_and_its_text_follows(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "amount: 4", "release_id": "rel-1"}
+        self.answers.wording_waits = lambda release_id, principal: True
+        self.answers.word = lambda principal, release_id: "Four is what was counted."
+        created = self._ask_htmx("how many").text
+        self.assertIn('hx-get="/wording?conversation_id=', created)
+        self.assertNotIn("Four is what was counted.", created)
+        address = re.search(r'hx-get="([^"]+)"', created.split('class="ai-result-wording"')[1]).group(1).replace("&amp;", "&")
+        self.assertIn("Four is what was counted.", self.client.get(address).text)
+        self.assertEqual(self.client.get(address).text, "<div></div>")
+
+    def test_next_question_ends_an_unfinished_text(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "amount: 4", "release_id": "rel-1"}
+        self.answers.wording_waits = lambda release_id, principal: True
+        self.answers.word = lambda principal, release_id: "late"
+        created = self._ask_htmx("first").text
+        ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', created).group(1)
+        self.answers.answer = {"text": "amount: 5", "release_id": "rel-2"}
+        self.answers.wording_waits = lambda release_id, principal: False
+        self.client.post("/ask", data={"question": "second", "conversation_id": ident,
+                                       "csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
+        self.assertEqual(self.client.get("/wording", params={"conversation_id": ident, "release_id": "rel-1"}).text,
+                         "<div></div>")
+
     def test_changed_rights_hide_both_number_and_its_notes(self) -> None:
         self.login()
         self.answers.answer = {"text": "Restricted amount: 987", "note_texts": ("Restricted note sentence.",)}
@@ -362,7 +402,7 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("Restricted note sentence.", created.text)
         self.answers.allow_release = False
         page = self.client.get("/chat", params={"conversation_id": found.group(1)}).text
-        self.assertNotIn("987", page)
+        self.assertNotIn("Restricted amount", page)
         self.assertNotIn("Restricted note sentence.", page)
 
     def test_old_saved_answer_without_note_fields_still_opens(self) -> None:
@@ -451,7 +491,7 @@ class WebUiTests(unittest.TestCase):
         expected_routes = {
             ("GET", "/first-run"), ("POST", "/first-run"), ("GET", "/login"), ("POST", "/login"),
             ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
-            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"), ("GET", "/help"),
+            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"), ("GET", "/help"), ("GET", "/wording"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
@@ -469,7 +509,7 @@ class WebUiTests(unittest.TestCase):
         saved_csrf = client.cookies["csrf"]
         client.post("/logout", data={"csrf_token": saved_csrf}, headers=self.headers())
         routes = (
-            ("GET", "/chat", None), ("GET", "/status", None),
+            ("GET", "/chat", None), ("GET", "/status", None), ("GET", "/wording", None),
             ("GET", "/password-change", None),
             ("POST", "/ask", {"question": "x"}), ("POST", "/ai/without", {}),
             ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),

@@ -1674,3 +1674,15 @@ layer_learn:
   filler_words: ["table", "list", "record", "records", "data", "database", "info", "information", "details", "detail", "log",
     "directory", "entry", "entries", "tracking", "link", "mapping", "find", "check", "view", "look", "up", "search"]
   role_choices: ["amount", "quantity", "price_or_rate", "score", "stock", "date", "group", "yes_no", "id"]
+numbers:
+  # How a figure is written. The exact value stays in the details.
+  significant_digits:
+    default: 2
+    recommended: 2
+    range: "1-6: digits kept of a value below 1 that its column's decimals would cut"
+    topic: Numbers
+  extra_places:
+    default: 4
+    recommended: 4
+    range: "0-10: how many decimals more than the column a list may use so that different values look different"
+    topic: Numbers
