@@ -71,6 +71,18 @@ class ClearDateTest(unittest.TestCase):
         self.assertIsNone(gm.clear_date("shipments", ["order_date", "due_date"], settings))
 
 
+class ReadableNamesTest(unittest.TestCase):
+    def test_counts_of_link_columns_and_totals_are_named_by_rule(self) -> None:
+        world = _Shop(self)
+        world.build()
+        gm.confirm_all_clear(world.store, world.model(), by="admin")
+        names = {s.name: s.aliases for s in world.model().generated}
+        self.assertIn("number of customers in order lines", names)
+        self.assertIn("number of different customer id", " ".join(names["number of customers in order lines"]))
+        self.assertIn("total amount of order lines", names)
+        self.assertIn("total amount", names["total amount of order lines"])
+
+
 class VerifierReadsRightNumbersTest(unittest.TestCase):
     def _ok(self, rows: list[dict[str, Any]], text: str | None = None) -> bool:
         settings = av.VerifierSettings.from_config(ConfigService().load())
@@ -199,9 +211,8 @@ class CalculateTest(unittest.TestCase):
         self.assertIn("customers.region", listed)
         self.assertNotIn("customers.first_name", listed)
 
-    def test_no_value_of_a_personal_column_is_stored_anywhere_in_the_generation(self) -> None:
-        generation = self.world.store.active_generation()
-        stored = b"".join(p.read_bytes() for p in Path(self.world.store.gen_dir(generation)).rglob("*") if p.is_file())
+    def test_no_value_of_a_personal_column_is_stored_anywhere_in_the_knowledge_folder(self) -> None:
+        stored = b"".join(p.read_bytes() for p in Path(self.world.store.root).rglob("*") if p.is_file())
         self.assertIn(b"West", stored)  # a group's values are kept for the word search
         for name in (b"Ann", b"Ben"):
             self.assertIsNone(re.search(rb"\b" + name + rb"\b", stored), name)
