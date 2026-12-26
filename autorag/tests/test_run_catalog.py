@@ -293,6 +293,29 @@ class SmallLookupTest(unittest.TestCase):
         self.assertNotIn(b"Eastwold", stored)
 
 
+class NameCardTest(unittest.TestCase):
+    """P7: one card per table about persons; recommended choices keep the names hidden, Yes makes them groups."""
+
+    def test_one_yes_for_the_names_of_a_table_and_only_then_they_are_a_group(self) -> None:
+        world = _Shop(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        gm.confirm_all_clear(world.store, world.model(), by="admin")
+        plan = _plan("sum", "order_lines.amount", split=["customers.first_name"])
+        self.assertEqual(world.engine(auth).calculate(plan, "ann").rows, ())
+        cards = [p for p in gm.list_proposals(world.model()) if p.kind == gm.P_NAMES]
+        self.assertEqual([(c.subject, c.decision) for c in cards], [("customers.*names", "")])
+        self.assertIn("customer names", cards[0].reason)
+        gm.confirm_one(world.store, world.model(), "customers.*names", gm.USE, by="admin")
+        result = world.engine(auth).calculate(plan, "ann")
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        with sqlite3.connect(world.db) as conn:
+            want = dict(conn.execute("SELECT c.first_name, SUM(o.amount) FROM order_lines o JOIN customers c "
+                                     "ON c.id=o.customer_id GROUP BY 1"))
+        self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
+
+
 class CalculateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.world = _Shop(self)

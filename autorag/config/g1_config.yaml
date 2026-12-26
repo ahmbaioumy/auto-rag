@@ -1193,6 +1193,11 @@ generated_measures:
     recommended: [company, product, city, country, album, category]
     range: words
     topic: measures
+  person_name_words:
+    default: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    range: words
+    topic: measures
   name_words:
     default: [name, title]
     recommended: [name, title]

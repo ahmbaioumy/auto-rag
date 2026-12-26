@@ -69,7 +69,7 @@ def confirm(world: World, *, everything: bool) -> None:
     roles = {e.id: e.role for e in build.entries}
     records = []
     for p in gm.list_proposals(build):
-        if p.decision or p.kind == gm.P_PERSONAL or not p.allowed:
+        if p.decision or p.kind in (gm.P_PERSONAL, gm.P_NAMES) or not p.allowed:
             continue
         choice = next((c for c in (gm.SUM, gm.AVG, gm.LAST, gm.USE) if c in p.allowed), "")
         if roles.get(p.subject) in (gm.R_ID, gm.R_PERSONAL) or not choice:

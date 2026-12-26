@@ -40,6 +40,7 @@ READY, WAITING = "ready", "waiting"
 P_AMOUNT, P_RATE, P_STOCK, P_UNKNOWN, P_FEW_VALUES, P_KIND_CHANGED = "amount", "rate", "stock", "unknown", "few_values", "kind_changed"
 P_DOUBT, P_CURRENCY, P_PERSONAL, P_STORED_AVG, P_DATE = "per_unit_or_limit", "currency", "personal", "stored_average", "date"
 P_GROUP, P_KEY, P_OTHER = "group", "identifier", "other"  # columns without a figure: use (groups and filters) or keep hidden
+P_NAMES, _NAMES = "names", "*names"  # one card for the names of a table about persons
 P_PRODUCT = "product"  # price times quantity (less discount) inside one table: never used before the admin confirms it
 # the catalogue: kind of an entry, role of a column, operation of a plan
 TABLE, COLUMN, PRODUCT = "table", "column", "product"
@@ -94,6 +95,7 @@ class Settings:
     yesno_types: frozenset[str] = frozenset()
     integer_discount_types: frozenset[str] = frozenset()
     unit_words: frozenset[str] = frozenset()
+    person_name_words: frozenset[str] = frozenset()
     name_words: frozenset[str] = frozenset()
 
     @classmethod
@@ -114,7 +116,7 @@ class Settings:
                    words("key_words"), words("thing_words"), words("score_words"),
                    words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
                    words("yesno_types"), words("integer_types_without_fraction"),
-                   words("unit_words"), words("name_words"))
+                   words("unit_words"), words("name_words"), words("person_name_words"))
 
 
 @dataclass(frozen=True)
@@ -436,6 +438,18 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
         found = _product_figures(entry, chosen.get(entry.id))
         measures += found[0]
         specs += found[1]
+    for plan, info in names.values():  # one card for the names of a table about persons, not one question per column
+        held = {f"{plan}.{c}" for c in name_columns(info.name, info, settings) if (plan, c) in listable}
+        if not held:
+            continue
+        decision = next((d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.subject == f"{plan}.{_NAMES}"), None)
+        stored = decision.choice if decision is not None and decision.choice != WITHDRAWN else ""
+        thing = _one_of(table_forms(info.name, settings)[0], settings)
+        proposals = [p for p in proposals if p.subject not in held or p.decision]
+        proposals.append(Proposal(f"{plan}.{_NAMES}", plan, _NAMES, P_NAMES, "", DOUBTFUL,
+                                  _text(config_service, "MEA-WHY-NAMES", table=thing), (USE, HIDDEN),
+                                  _text(config_service, "MEA-NAMES", table=thing), (), stored,
+                                  getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else ""))
     proposals = [replace(p, reason=f"{p.reason} {_text(config_service, 'MEA-AUTO')}")
                  if p.subject in found_alone and not p.decision else p for p in proposals]
     specs = _drop_taken(specs, taken)
@@ -611,6 +625,28 @@ def kept_hidden(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
     values became meanwhile, the column stays hidden until the administrator says otherwise."""
     return frozenset(tuple(d.subject.rsplit(".", 1)) for d in decisions  # type: ignore[misc]
                      if getattr(d, "kind", "") == Q_MEASURE and d.choice == HIDDEN)
+
+
+def name_columns(table: str, info: discovery.TableInfo, settings: Settings) -> tuple[str, ...]:
+    """The columns of a table about persons that hold their names."""
+    if not about_persons(table, settings):
+        return ()
+    return tuple(c.name for c in info.columns if _name_parts(c.name) & settings.person_name_words
+                 and is_personal(c.name, settings, table, c.address_values))
+
+
+def expand_names(decisions: Sequence[Any], names: Mapping[str, tuple[str, discovery.TableInfo]],
+                 settings: Settings) -> tuple[Any, ...]:
+    """The one Yes of a table's name card, as the decision of each of its name columns (an own decision of a column wins)."""
+    said = {d.subject for d in decisions if getattr(d, "kind", "") == Q_MEASURE}
+    out = list(decisions)
+    for plan, info in names.values():
+        card = next((d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.subject == f"{plan}.{_NAMES}"
+                     and d.choice == USE), None)
+        if card is not None:
+            out += [replace(card, subject=f"{plan}.{column}", table=plan, column=column)
+                    for column in name_columns(info.name, info, settings) if f"{plan}.{column}" not in said]
+    return tuple(out)
 
 
 def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:

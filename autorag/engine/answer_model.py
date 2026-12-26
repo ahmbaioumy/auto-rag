@@ -322,9 +322,10 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     data (binding_proof.prove_bindings, rule 7c); `rule_shares` (rule id -> measured share) is the older, name-exact form of it.
     `evidence`: the join evidence of the same scan, only to show the admin why a link is unproven."""
     settings = _Settings.read(config_service)
+    names, usable = usable_columns(snapshot, classes, hidden_names)
+    confirmations = gm.expand_names(confirmations, names, gm.Settings.read(config_service))
     chosen = {(c.kind, c.subject): c for c in confirmations}
     admin_items: list[AdminRecord] = list(proof.doubts) if proof is not None else []  # one question per doubt, with its measured shares
-    names, usable = usable_columns(snapshot, classes, hidden_names)
     if snapshot.dialect != "sqlite":  # there a "timestamp" is a row version, not a date: neither date nor number nor measure
         usable = {place: info for place, info in usable.items() if mg._base_type(info.type_name) not in settings.row_version_types}  # noqa: SLF001
     listable = usable  # what the admin page lists, kept-hidden columns included
