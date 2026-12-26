@@ -235,17 +235,20 @@ class SourcesController:
                 if column.get("format_review") and kind == "number" and number_format not in {
                         "period_decimal", "comma_decimal"}:
                     raise SourceOperationError("UI-SOURCE-EXCEL-NUMBER-FORMAT-REQUIRED")
+                if kind != "text" and column.get("reason") in {"UI-SOURCE-EXCEL-MIXED-TYPES",
+                                                               "UI-SOURCE-EXCEL-FORMULA-NO-RESULT"}:
+                    raise SourceOperationError(str(column["reason"]))
                 columns.append({**column, "type": kind, "number_format": number_format})
             exclude_total = data.get("total_" + str(table_index)) == "1"
-            total_row = table.get("total_candidate")
+            total_rows: list[int] = []
             if exclude_total:
                 try:
-                    total_row = int(data.get("total_row_" + str(table_index)) or "")
+                    total_rows = [int(part) for part in str(data.get("total_row_" + str(table_index)) or "").split(",")]
                 except ValueError as exc:
                     raise SourceOperationError("UI-SOURCE-EXCEL-TOTAL-ROW-INVALID", exc) from exc
             table_name = str(data.get("table_name_" + str(table_index)) or table["name"]).strip()
             choices[str(table["name"])] = {"name": table_name, "header_row": header, "columns": columns,
-                "exclude_total": exclude_total, "total_row": total_row}
+                "exclude_total": exclude_total, "total_rows": total_rows}
         if not choices:
             raise SourceOperationError("UI-SOURCE-EXCEL-SELECT-SHEET")
         try:

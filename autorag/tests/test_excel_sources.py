@@ -210,7 +210,7 @@ class WorkbookSourceTests(unittest.TestCase):
 
         class Connector:
             def consume_refresh_notice(self):
-                return True
+                return "refreshing"
 
         notes = _source_refresh_notes(Connector())
         self.assertTrue(notes)
@@ -299,7 +299,7 @@ class WorkbookSourceTests(unittest.TestCase):
             self.assertEqual(proposal["tables"][0]["delimiter"], ";")
             self.assertTrue(proposal["tables"][0]["columns"][1]["reason"])
 
-    def test_confirmed_mixed_number_column_omits_text_cells_but_keeps_other_rows(self) -> None:
+    def test_a_mixed_column_gives_no_figure_and_keeps_every_value(self) -> None:
         import sqlite3
 
         with tempfile.TemporaryDirectory() as folder:
@@ -314,8 +314,7 @@ class WorkbookSourceTests(unittest.TestCase):
             database = root / "managed.sqlite"
             publish_workbook(source, database, proposal, choices)
             with sqlite3.connect(database) as db:
-                self.assertEqual(db.execute('SELECT COUNT("amount") FROM "mixed"').fetchone()[0], 2)
-                self.assertEqual(db.execute('SELECT SUM("amount") FROM "mixed"').fetchone()[0], 26.0)
+                self.assertEqual([row[0] for row in db.execute('SELECT "amount" FROM "mixed"')], ["12", "unknown", "14"])
 
     def test_csv_number_format_requires_and_uses_the_admins_choice(self) -> None:
         import sqlite3

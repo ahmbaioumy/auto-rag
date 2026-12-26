@@ -102,6 +102,12 @@ MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that nam
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
+_SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_missing": "UI-SOURCE-EXCEL-MISSING",
+                 "source_locked": "UI-SOURCE-EXCEL-LOCKED",
+                 "source_structure_changed": "UI-SOURCE-EXCEL-STRUCTURE-CHANGED",
+                 "source_path_refused": "UI-SOURCE-EXCEL-PATH-REFUSED",
+                 "source_changed_during_read": "UI-SOURCE-EXCEL-CHANGED-DURING-READ",
+                 "source_unavailable": "UI-SOURCE-EXCEL-UNAVAILABLE"}
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
@@ -117,7 +123,7 @@ _NOTE_IDS = {
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
     "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
-    "source_refreshing": "UI-SOURCE-EXCEL-REFRESHING",
+    **_SOURCE_NOTES,  # the workbook could not be read now: the number is from the last reading, and why
     "stock_by_date_refused": MSG_STOCK_BY_DATE,  # AI loop: the split was refused, the answer says so
     **ai_reasons.NOTE_IDS,  # ai-wire W1: the AI was not used, and why (one line)
 }
@@ -130,7 +136,6 @@ _ROW_LIMITED = "MSG-SEM-16"
 # line is given as structured fields only (`Answer.source_lines`) and `Answer.source_text` stays "" (no text in code, OWN-10).
 # Proposed text: "{measure}: source {source}, tables {tables}, period {period}, filters {filters}, read at {read_at}."
 MSG_SOURCE_LINE = "MSG-SEM-18"
-MSG_SOURCE_REFRESHING = "UI-SOURCE-EXCEL-REFRESHING"
 _ADMIN_PARAMETER = "MSG-SEM-07-ADMIN"
 _ADMIN_TYPE = "MSG-SEM-08-ADMIN"
 # M1 rule 8: two accepted ways = refusal plus this admin record. The kit text is only proposed (M1 report); until the kit step adds it,
@@ -266,8 +271,11 @@ class SourceLine:
 
 def _source_refresh_notes(connector: Any) -> tuple[AnswerNote, ...]:
     consume = getattr(connector, "consume_refresh_notice", None)
-    if callable(consume) and consume():
-        return (AnswerNote("source_refreshing", (), MSG_SOURCE_REFRESHING),)
+    state = consume() if callable(consume) else ""
+    if state:
+        kind = "source_" + str(state)
+        kind = kind if kind in _SOURCE_NOTES else "source_unavailable"
+        return (AnswerNote(kind, (), _SOURCE_NOTES[kind]),)
     return ()
 
 
