@@ -901,7 +901,12 @@ class AnswerEngine:
             return None
         addable = _addable(prepared.spec.formula, self._connector.dialect, [m.additivity for m in prepared.measures],
                            overlap=prepared.overlap)
-        data = tuple({"label": line[1], "value": line[2], "raw_value": float(value), "unit": "", "metric": prepared.name,
+        keys = {gm.ROWS: "ROWS", gm.DIFFERENT: "DIFFERENT", gm.OP_SUM: "SUM", gm.OP_AVG: "AVG", gm.OP_MIN: "MIN",
+                gm.OP_MAX: "MAX", gm.OP_LAST: "LAST"}
+        # a two-step figure carries its own full name; any other is named with its operation
+        name = prepared.name if plan.per else rw.figure_name(keys.get(prepared.operation, ""), prepared.name)
+        data = tuple({"label": line[1] if plan.split else name, "value": line[2], "raw_value": float(value), "unit": "",
+                      "metric": name,
                       "additive": addable, "summable": addable, "grouped": self._card_groups(out, line[1])}
                      for line, (_, value) in zip(lines, rows))
         entries = {e.id: e for e in self.catalogue_now().entries}
@@ -911,7 +916,7 @@ class AnswerEngine:
         return rw.ResultInput(
             rows=data, period=line.period if line else "", source=line.source if line else "",
             verifier_settings=av.VerifierSettings.from_config(self._config),
-            periods=(str(plan.year),) if plan.year else (), measures=(prepared.name,),
+            periods=(str(plan.year),) if plan.year else (), measures=(name,),
             filters=tuple(value for _, value in plan.filters), groups=groups, row_limited=out.row_limited,
             cut=cut or bool(plan.top), partial=_unfinished({note.kind for note in out.answer_notes}), dated=dated)
 

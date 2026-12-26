@@ -12,6 +12,7 @@ from autorag.engine import answer_engine as ae
 from autorag.engine import answer_verifier as av
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine import ai_path
+from autorag.engine import result_wording
 from autorag.engine.result_wording import (ResultInput, WordingSettings, code_sentence, compose, facts_of, validate_wording,
                                            word_result)
 
@@ -88,6 +89,30 @@ class ReviewOneTests(unittest.TestCase):
         dated = ResultInput(rows=tuple({**row, "label": day} for row, day in zip(rows, ("2025", "2024"))),
                             verifier_settings=_CHECK, dated=True)
         self.assertFalse({"overall", "latest", "step"} & {f.kind for f in facts_of(dated)})
+
+    def test_a_calculated_figure_is_named_by_what_was_calculated(self) -> None:
+        def calculated(operation, name, lines, values):
+            engine = object.__new__(ae.AnswerEngine)
+            engine._connector = SimpleNamespace(dialect="sqlite")
+            engine._config = SimpleNamespace(get=lambda key: {"verifier.timeout_ms": 1200, "verifier.decimal_abs_tol": 0,
+                                                             "verifier.percent_abs_tol": 0, "verifier.display_decimals": 2,
+                                                             "verifier.display_percent_decimals": 2}[key])
+            engine.catalogue_now = lambda: SimpleNamespace(entries=[])
+            prepared = SimpleNamespace(
+                plan=SimpleNamespace(operation=operation, split=("country",), time_split="", top=0, per="", year=0, filters=()),
+                edge="", text=False, overlap=False, operation=operation, name=name,
+                spec=SimpleNamespace(formula="AVG(x)" if operation == "average" else "COUNT(x)"),
+                measures=(SimpleNamespace(additivity="additive"),))
+            out = ae.Answer("data", text=lines)
+            item = engine._calculated_input(out, prepared, tuple(((), v) for v in values), False)
+            return " | ".join(f.text for f in facts_of(item))
+
+        mean = calculated(ae.gm.OP_AVG, "invoice total", "Chile: 6.66\nHungary: 6.52", (6.66, 6.52))
+        self.assertIn("Chile has the highest average invoice total: 6.66", mean)
+        counted = calculated(ae.gm.ROWS, "invoices", "USA: 91\nCanada: 56", (91, 56))
+        self.assertIn("USA has the most invoices: 91", counted)
+        self.assertIn("USA is 35 invoices ahead of Canada", counted)
+        self.assertEqual(result_wording.figure_name("SUM", "total fee"), "total fee")
 
     def test_time_facts_only_for_a_date_column(self) -> None:
         departments = _item(("2024", 10), ("2025", 20), unit="employees", metric="employees", groups=("department",))

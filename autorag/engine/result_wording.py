@@ -463,6 +463,14 @@ def _counted(unit: str) -> str:
     return word if word.isalpha() and word.endswith("s") and word.casefold() != "counts" else ""
 
 
+def figure_name(operation: str, name: str) -> str:
+    """A calculated figure named by what was done with it: the average of a column is not the column."""
+    template = loop_string_values.load().get(_SAY + "OF-" + operation)
+    if not template or template.split()[0] in name.casefold().split():
+        return name
+    return template.format(name=name)
+
+
 def _things(row: _Row, name: str) -> str:
     """The counted thing of a row: its unit, or what a measure named "number of ..." counts."""
     counted = "" if row.percent else _counted(row.unit)
@@ -546,7 +554,7 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
         a, b = ranked[0], ranked[1]
         gap = amount(rows[a].raw - rows[b].raw)
         if _proven(f"{rows[a].label} is higher than {rows[b].label} by {gap}{' points' if percent else ''}.", item):
-            found["gap"] = _say("GAP" if all(r.additive for r in rows) else "GAP-VALUE", first=rows[a].label, second=rows[b].label, gap=points(rows[a].raw - rows[b].raw))
+            found["gap"] = _say("GAP" if all(r.additive for r in rows) and not item.dated else "GAP-VALUE", first=rows[a].label, second=rows[b].label, gap=points(rows[a].raw - rows[b].raw))
     summable = not percent and all(r.additive for r in rows) and not item.cut and not item.row_limited
     total = sum((r.raw for r in rows), Decimal())
     if summable and total > 0 and all(r.raw >= 0 for r in rows):
