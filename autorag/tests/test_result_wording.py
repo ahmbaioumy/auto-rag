@@ -193,6 +193,7 @@ class ResultWordingTests(unittest.TestCase):
         self.assertEqual(code_sentence(_item(("Invoice sales", 12), unit="", filters=("March",))),
                          "The invoice sales is 12 for March.")
         self.assertEqual(code_sentence(_item(("Customers", 0), unit="customers")), "")
+        self.assertEqual(code_sentence(_item(("number of actors", 200), unit="count")), "There are 200 actors.")
         self.assertEqual(code_sentence(self.item), "")
 
     def test_the_model_only_chooses_and_a_banned_word_is_never_offered(self) -> None:

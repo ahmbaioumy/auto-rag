@@ -416,6 +416,7 @@ def validate_wording(text: str, item: ResultInput, max_sentences: int) -> bool:
 
 _PLACEHOLDER = re.compile(r"\{F(\d+)\}")
 _SAY = "AI-RESULT-SAY-"
+_COUNT_OF = "number of "
 
 
 @dataclass(frozen=True)
@@ -453,6 +454,12 @@ def _counted(unit: str) -> str:
     return word if word.isalpha() and word.endswith("s") and word.casefold() != "counts" else ""
 
 
+def _things(row: _Row, name: str) -> str:
+    """The counted thing of a row: its unit, or what a measure named "number of ..." counts."""
+    counted = "" if row.percent else _counted(row.unit)
+    return counted or ("" if row.percent else name[len(_COUNT_OF):] if name.startswith(_COUNT_OF) else "")
+
+
 def _proven(sentence: str, item: ResultInput) -> bool:
     """The second net: the clause reader must agree with the calculation, else the fact is not offered."""
     return validate_wording(sentence, item, 99)
@@ -464,7 +471,8 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
     rows, settings = _rows(item), item.verifier_settings
     if not _comparable(rows):
         return ()
-    measure, unit = _measure(item, rows[0]), _counted(rows[0].unit)
+    measure = _measure(item, rows[0])
+    unit = _things(rows[0], measure)
     percent = rows[0].percent
     after = f" {unit}" if unit else ""
     groups = _many(item.groups[0]) if item.groups else "rows"
@@ -560,8 +568,9 @@ def code_sentence(item: ResultInput) -> str:
     named = ", ".join(item.filters)
     out = []
     for row in rows:
-        unit, name = _counted(row.unit), _lower_first(row.label)
-        if unit and not row.percent:
+        name = _lower_first(row.label)
+        unit = _things(row, name)
+        if unit:
             sentence = _say("ONE-COUNT-SINGLE", value=row.shown, unit=unit.removesuffix("s")) if row.raw == 1 \
                 else _say("ONE-COUNT", value=row.shown, unit=unit)
         else:
