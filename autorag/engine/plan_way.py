@@ -1451,6 +1451,40 @@ class PlanWay:
             return direct or self._confirmed.get(key)
         return self._confirmed.pop(key, None) or direct
 
+    def answered(self, question: str, principal_id: str, conversation_id: str, numbers: Sequence[Any]) -> None:
+        """A number was shown without a card: the next sentence may continue it."""
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        catalogue = e.catalogue_now()
+        e._tls.catalogue = None  # noqa: SLF001
+        if not catalogue.entries:
+            return
+        self._direct[(principal_id, conversation_id)] = _Direct(
+            question, tuple(numbers), e._ask_back._access(principal_id), _mark(catalogue), e._wall())  # noqa: SLF001
+        while len(self._direct) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
+            self._direct.popitem(last=False)
+
+    def _plan_of(self, direct: _Direct, principal_id: str, conversation_id: str, catalogue: Any,
+                 entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> Any:
+        """The plan of a direct answer: a reading of its question that gives exactly the numbers shown. Else None."""
+        e = self.engine
+        if (direct.access, direct.mark) != (e._ask_back._access(principal_id), _mark(catalogue)):  # noqa: SLF001
+            return None
+        asked = dated(direct.question, e._wall().date(), first=True)  # noqa: SLF001
+        values = self._values(catalogue, entries, asked, principal_id)
+        wanted = _as_numbers(direct.numbers)
+        e._tls.quiet = True  # noqa: SLF001
+        try:
+            for form, _ in candidates(asked, entries, values, words)[: int(self._set("question_plan_choices")) ** 2]:
+                e._tls.catalogue = None  # noqa: SLF001
+                got = e.calculate(form, principal_id)
+                if got.answer.message_id is None and _as_numbers([value for _, value in got.rows]) == wanted:
+                    return followup.Confirmed(dict(form), principal_id, conversation_id, direct.mark, direct.at)
+        finally:
+            e._tls.quiet = False  # noqa: SLF001
+            e._tls.catalogue = catalogue  # noqa: SLF001
+        return None
+
     def follow(self, question: str, principal_id: str, conversation_id: str, last: Any) -> Any:
         """The reply to a sentence that continues the last confirmed reading; None: a question of its own."""
         from autorag.engine.answer_engine import Answer, _Call

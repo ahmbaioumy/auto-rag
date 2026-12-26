@@ -45,7 +45,7 @@ def commit_for(product: str, config: dict, parent: str) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         _run(["git", "read-tree", product], env=env)
-        _run(["git", "rm", "--cached", "-r", "-q", "--ignore-unmatch", ".github/workflows", "scripts/bench"], env=env)
+        _run(["git", "rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", ".github/workflows", "scripts/bench"], env=env)
 
         def add(path: str, blob: str) -> None:
             _run(["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}"], env=env)

@@ -91,7 +91,7 @@ def one(engine: Any, way: Any, user: str, row: dict[str, Any], key_rows: list[An
         if all(filters) else []
     tries = 0
     for measure, when, picked, grouped in itertools.product(by["measure"], times or [None], filter_sets, group_sets):
-        if record["complete"] or tries >= 400 or key["periods"] and not times:
+        if record["complete"] or tries >= 120 or key["periods"] and not times:
             break
         try:
             form = rc.expand({"filters": picked, "time": when["id"] if when else "none", "measure": measure["id"],
