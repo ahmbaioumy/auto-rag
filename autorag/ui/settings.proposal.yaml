@@ -87,9 +87,9 @@ sources_admin:
     topic: source_admin
   connection_limit:
     type: int
-    default: 1
-    recommended: 1
-    range: [1, 1]
+    default: 5
+    recommended: 5
+    range: [1, 5]
     topic: source_admin
     screen: Sources
     help: UI-SOURCE-ONE-DATABASE
