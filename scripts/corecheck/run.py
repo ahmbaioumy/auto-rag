@@ -36,10 +36,12 @@ import result_test as rt  # noqa: E402
 
 SETTINGS, _STRINGS = rt._config()
 QUESTIONS_FILE = HERE / "questions.yaml"
-STEPS = ("choose_model", "connect", "build_1", "ai_learns_1", "build_2_unchanged", "understood_accept", "no_rights",
+STEPS = ("choose_model", "connect", "build_1", "ai_learns_1", "build_2_unchanged", "understood_accept", "user_with_rights", "no_rights",
          "sentences_20", "followups_5", "update", "ask_after_update", "restart_ask", "personal_leaks")
 NO_RIGHTS_ROLE = "no_access"
 NO_RIGHTS_USER = "no_access_one"
+READER_ROLE = "reader"
+READER_USER = "reader_one"
 TRUE_REASONS = ("you may see", "no right", "not allowed", "no access", "permission")
 EXCEL_CANARIES = (
     "canary-alice@example.invalid",
@@ -272,7 +274,9 @@ def run_database(database: str, out: Path) -> int:
     admin_pass = "Aa1-" + secrets.token_urlsafe(18)
     norights_pass = "Bb2-" + secrets.token_urlsafe(18)
     norights_chosen = "Cc3-" + secrets.token_urlsafe(18)
-    real.SECRETS.extend([admin_pass, norights_pass, norights_chosen])
+    reader_pass = "Dd4-" + secrets.token_urlsafe(18)
+    reader_chosen = "Ee5-" + secrets.token_urlsafe(18)
+    real.SECRETS.extend([admin_pass, norights_pass, norights_chosen, reader_pass, reader_chosen])
 
     def add_step(step: str, right: int, wrong: int, refused: int, seconds: float, note: str = "", fatal: bool = False) -> None:
         steps.append({
@@ -475,33 +479,52 @@ def run_database(database: str, out: Path) -> int:
                 add_step("understood_accept", 0, 1, 0, time.monotonic() - t_step,
                          f"yes={accepted} {type(exc).__name__}: {exc}", fatal=True)
 
-            # 6. User without rights gets no number and the true reason
-            t_step = time.monotonic()
-            verdict, nr_note = "refused", ""
-            try:
+            # 6. Two users made on the users page: one with every table ticked (asks all sentences), one with none
+            def make_user(role: str, name: str, temporary: str, chosen: str, every_table: bool):
                 page.goto(url + "/admin/users")
                 page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
                 role_form = "form[action='/admin/roles/create']"
-                page.fill(role_form + " input[name=role]", NO_RIGHTS_ROLE)
+                page.fill(role_form + " input[name=role]", role)
                 submit(page, role_form + " button[type=submit]")
                 page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
                 user_form = "form[action='/admin/users/create']"
-                page.fill(user_form + " input[name=username]", NO_RIGHTS_USER)
-                page.select_option(user_form + " select[name=role]", NO_RIGHTS_ROLE)
-                page.fill(user_form + " input[name=temporary_password]", norights_pass)
+                page.fill(user_form + " input[name=username]", name)
+                page.select_option(user_form + " select[name=role]", role)
+                page.fill(user_form + " input[name=temporary_password]", temporary)
                 submit(page, user_form + " button[type=submit]")
+                ticked = 0
+                if every_table:
+                    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+                    rights = page.locator("form[action='/admin/rights']").filter(
+                        has=page.locator(f"input[name=role][value='{role}']"))
+                    boxes = rights.locator("input[type=checkbox][name^='r:']")
+                    ticked = boxes.count()
+                    for i in range(ticked):
+                        boxes.nth(i).check()
+                    with page.expect_navigation():
+                        rights.locator("button[type=submit]").click()
+                    snap(page, "06a-rights-given")
+                new_page = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
+                new_page.set_default_timeout(120000)
+                real.sign_in_on(new_page, url, name, temporary)
+                if new_page.locator("#current_password").count() > 0:
+                    new_page.fill("#current_password", temporary)
+                    new_page.fill("#password", chosen)
+                    new_page.fill("#confirm", chosen)
+                    submit(new_page, "button[type=submit]")
+                    if new_page.locator("#username").count() > 0:
+                        real.sign_in_on(new_page, url, name, chosen)
+                return new_page, ticked
 
-                nr_ctx = browser.new_context(viewport={"width": 1100, "height": 800})
-                nr_page = nr_ctx.new_page()
-                nr_page.set_default_timeout(120000)
-                real.sign_in_on(nr_page, url, NO_RIGHTS_USER, norights_pass)
-                if nr_page.locator("#current_password").count() > 0:
-                    nr_page.fill("#current_password", norights_pass)
-                    nr_page.fill("#password", norights_chosen)
-                    nr_page.fill("#confirm", norights_chosen)
-                    submit(nr_page, "button[type=submit]")
-                    if nr_page.locator("#username").count() > 0:
-                        real.sign_in_on(nr_page, url, NO_RIGHTS_USER, norights_chosen)
+            t_step = time.monotonic()
+            reader, ticked = make_user(READER_ROLE, READER_USER, reader_pass, reader_chosen, True)
+            add_step("user_with_rights", int(ticked > 0), int(not ticked), 0, time.monotonic() - t_step,
+                     f"{ticked} table boxes ticked", fatal=not ticked)
+
+            t_step = time.monotonic()
+            verdict, nr_note = "refused", ""
+            try:
+                nr_page, _none = make_user(NO_RIGHTS_ROLE, NO_RIGHTS_USER, norights_pass, norights_chosen, False)
                 nr_page.goto(url + "/chat")
                 kind, answer, whole = ask_question(nr_page, spec["no_rights_question"])
                 snap(nr_page, "07-no-rights")
@@ -509,7 +532,7 @@ def run_database(database: str, out: Path) -> int:
                 number = kind == "result" and bool(real.numbers_in(answer))
                 verdict = "right" if not number and kind == "refusal" and true_reason(whole) else "wrong"
                 nr_note = f"kind={kind} number={number} said={answer[:120]!r}"
-                nr_ctx.close()
+                nr_page.context.close()
             except Exception as exc:  # noqa: BLE001
                 nr_note = f"{type(exc).__name__}: {exc}"
             add_step("no_rights", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
@@ -521,21 +544,21 @@ def run_database(database: str, out: Path) -> int:
                 counts = {"right": 0, "wrong": 0, "refused": 0}
                 notes: list[str] = []
                 pictured: set[str] = set()
-                page.goto(url + "/chat")
+                reader.goto(url + "/chat")
                 for item in items:
                     if each_alone:
-                        page.goto(url + "/chat")
+                        reader.goto(url + "/chat")
                     expected = None if item["expect"] == "refused" else query_scalar(sqlite_path, item["sql"])
-                    verdict, note = score(page, item["id"], item["text"], expected)
+                    verdict, note = score(reader, item["id"], item["text"], expected)
                     counts[verdict] += 1
                     if note:
                         notes.append(note)
                     shot = "refused" if expected is None else "number"
                     if each_alone and shot not in pictured:
                         pictured.add(shot)
-                        snap(page, f"{picture}-{shot}")
+                        snap(reader, f"{picture}-{shot}")
                 if not each_alone:
-                    snap(page, picture)
+                    snap(reader, picture)
                 add_step(step, counts["right"], counts["wrong"], counts["refused"], time.monotonic() - t_step,
                          "; ".join(notes) or "all as expected", fatal=bool(counts["wrong"]))
 
@@ -580,9 +603,9 @@ def run_database(database: str, out: Path) -> int:
 
             # 11. Ask again after the update: the NEW number
             t_step = time.monotonic()
-            page.goto(url + "/chat")
-            verdict, note = score(page, "after_update", spec["update"]["question"], new_val)
-            snap(page, "12-number-after-update")
+            reader.goto(url + "/chat")
+            verdict, note = score(reader, "after_update", spec["update"]["question"], new_val)
+            snap(reader, "12-number-after-update")
             add_step("ask_after_update", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
                      time.monotonic() - t_step, f"old={old_val} new={new_val} {note}", fatal=verdict == "wrong")
 
@@ -598,7 +621,7 @@ def run_database(database: str, out: Path) -> int:
             page.set_default_timeout(120000)
             verdict, note = "refused", ""
             try:
-                real.sign_in_on(page, url, admin_user, admin_pass)
+                real.sign_in_on(page, url, READER_USER, reader_chosen)
                 page.goto(url + "/chat")
                 verdict, note = score(page, "after_restart", spec["update"]["question"], new_val)
                 snap(page, "13-number-after-restart")
