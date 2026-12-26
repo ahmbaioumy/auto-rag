@@ -578,7 +578,8 @@ def _places(formula: str, dialect: str, column_types: Sequence[str], settings: a
     if not scales:
         return None
     tree = sqlglot.parse_one(formula, dialect=dialect)
-    return max(*scales, settings.display_decimals) if tree.find(exp.Avg, exp.Div) else max(scales)
+    calculated = tree.find(exp.Avg, exp.Div, exp.Mul, exp.Sub, exp.Add) is not None
+    return max(*scales, settings.display_decimals) if calculated else max(scales)
 
 
 def _exact(label: str, shown: str, value: object, percent: bool = False) -> str:
@@ -1150,7 +1151,15 @@ class AnswerEngine:
     def _combined(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], places: int | None = None) -> Answer:
         """The answer of several calculations: the lines of the rows, with the notes and source of the last one."""
         settings = av.VerifierSettings.from_config(self._config)
-        written = [(", ".join(labels), av.number_text(value, settings, places), value) for labels, value in rows]
+        shared_places = places
+        numeric = [Decimal(str(value)) for _, value in rows if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)]
+        if len(numeric) > 1:
+            shared_places = max(settings.display_decimals, places or 0,
+                                *(max(0, 1 - value.copy_abs().adjusted()) + 1 for value in numeric if value and value.is_finite()))
+            distinct = {value for value in numeric if value.is_finite()}
+            while len({value.quantize(Decimal(1).scaleb(-shared_places), rounding=av.ROUND_HALF_UP) for value in distinct}) < len(distinct):
+                shared_places += 1
+        written = [(", ".join(labels), av.number_text(value, settings, shared_places), value) for labels, value in rows]
         text = "\n".join(f"{label}: {shown}" if label else shown for label, shown, _ in written)
         exact = tuple(kept for label, shown, value in written if (kept := _exact(label, shown, value)))
         # "not the whole period you asked for" is about ONE period of the split: said of the whole list it would be false

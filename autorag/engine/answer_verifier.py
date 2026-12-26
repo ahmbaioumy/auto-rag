@@ -177,21 +177,36 @@ def _shown(claim: ClaimRecord, settings: VerifierSettings) -> str:
     if value is None:
         return ""
     if claim.unit in _PERCENT_UNITS:  # also a whole number: 1 is 100.00% (minor 5)
-        step = Decimal(1).scaleb(-settings.display_percent_decimals)
-        return f"{(Decimal(str(value)) * _HUNDRED).quantize(step, rounding=ROUND_HALF_UP)}%"
+        return f"{number_text(Decimal(str(value)) * _HUNDRED, settings, settings.display_percent_decimals)}%"
     return number_text(value, settings, claim.places)
 
 
 def number_text(value: object, settings: VerifierSettings, places: int | None = None) -> str:
-    """THE way a figure is written (card, lists, AI text): a whole number as it is, else rounded half up to the places of its
-    column (`places`), else to `verifier.display_decimals`. The exact value is kept beside it, never changed."""
+    """THE way a figure is written: clean float tails, preserve integers, and retain two significant digits for nonzero values.
+    `places` is the column precision; `verifier.display_decimals` is the minimum for derived values. Exact values stay untouched."""
     if isinstance(value, int) or not isinstance(value, (float, Decimal)):
         return str(value)
     exact = Decimal(str(value))
     if not exact.is_finite():
         return str(value)
-    step = Decimal(1).scaleb(-(settings.display_decimals if places is None else places))
-    return str(exact.quantize(step, rounding=ROUND_HALF_UP))
+    if exact == exact.to_integral_value():
+        return str(int(exact))
+    # A float's decimal spelling can expose a binary remainder. Fifteen significant digits
+    # retain useful measurement precision while removing that representation noise.
+    exact = Decimal(format(float(exact), ".15g")) if isinstance(value, float) else exact
+    if exact == exact.to_integral_value():
+        return str(int(exact))
+    minimum = settings.display_decimals if places is None else places
+    if places is None:
+        minimum = settings.display_decimals
+    significant_places = max(0, 2 - exact.copy_abs().adjusted())
+    precision = max(minimum, significant_places)
+    step = Decimal(1).scaleb(-precision)
+    shown = exact.quantize(step, rounding=ROUND_HALF_UP)
+    if shown == 0:
+        precision = max(precision, -exact.copy_abs().adjusted() + 1)
+        shown = exact.quantize(Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP)
+    return str(shown)
 
 
 def grouped_thousands(number: str) -> str:
