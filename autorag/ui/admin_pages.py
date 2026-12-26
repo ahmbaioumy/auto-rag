@@ -277,11 +277,14 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if undecided:  # not part of the button: these stay hidden from users and from the AI
         undecided = "<details><summary>{} ({})</summary><p>{}</p><ul>{}</ul></details>".format(
             _t(ctx, "UI-ADMIN-DECIDE"), len(review["undecided"]), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
-    listed = _links_body(ctx, request) + _columns_body(ctx, request, principal)
+    links = _links_body(ctx, request)
+    asked = "<h3>" in links  # a link or a way waits under its heading: "nothing to confirm" would not be true
+    listed = links + _columns_body(ctx, request, principal)
     head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal), _all_box(ctx, request))
     doubtful = _doubtful(ctx, request, review)
     if not (review["open"] and (review["columns"] or review["bindings"])):
-        return "{}<p>{}</p>{}{}{}".format(head, _t(ctx, "UI-ADMIN-DATA-NOTHING"), undecided, doubtful, listed)
+        nothing = "" if asked else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
+        return "{}{}{}{}{}".format(head, nothing, undecided, doubtful, listed)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
     columns = "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}" \

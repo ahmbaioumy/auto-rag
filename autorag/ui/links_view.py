@@ -96,8 +96,8 @@ def _way(number: int, way: Mapping[str, Any], say: Callable[..., str], t: Callab
                                                   _way_label(o["path"], say)) for o in way["options"])
     question = escape(_sentence(t("UI-LINKS-WAY-QUESTION", start=words(way["start"]), goal=words(way["goal"]))))
     return ('<li data-way="{}"><form method="post" action="/admin/data/way">{}<input type="hidden" name="subject" value="{}">'
-            '<input type="hidden" name="generation" value="{}"><label for="{}">{}</label><select id="{}" name="choice">{}</select>'
-            '<button type="submit">{}</button></form></li>').format(
+            '<input type="hidden" name="generation" value="{}"><label for="{}">{}</label><div class="button-row"><select id="{}" name="choice">{}</select>'
+            '<button type="submit">{}</button></div></form></li>').format(
                 escape(way["subject"]), guard, escape(way["subject"]), generation, ident, question, ident, options,
                 say("UI-LINKS-WAY-SAVE"))
 
