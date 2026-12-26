@@ -31,6 +31,7 @@ PENDING_FILE = "layer_pending.json"  # the work file of an unfinished run; empty
 _SECTION = "layer_learn"
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _FIGURE_ROLES = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK)
+_AROUND = " .,;:\"'`[]{}"
 _LOG = logging.getLogger(__name__)
 
 
@@ -174,23 +175,25 @@ class Checks:
                 found.update(gm.table_forms(e.table.split(".")[-1], settings))
             self.own[e.id] = {" ".join(str(n).split()).casefold() for n in found if n}
         self.personal = tuple({n for e in build.entries if e.role == gm.R_PERSONAL for n in self.own[e.id]})
-        self.endings = settings.plural_endings
         self.money = frozenset(self.one(str(w)) for w in self.limits["money_words"])
         self.own_one = {i: {self.one(n) for n in names} for i, names in self.own.items()}
+        self.title = {e.id: frozenset(self._ones(gm.spoken(e.column or e.table.split(".")[-1]))) for e in build.entries}
         self.kinds: dict[str, frozenset[str]] = {}  # entry id -> the money kinds its own name or confirmed role says
         for e in build.entries:
             said = [*self.own[e.id], *([e.role.replace("_", " ")] if getattr(e, "state", "") == kl.CONFIRMED else [])]
             self.kinds[e.id] = frozenset(w for text in said for w in self._ones(text) if w in self.money)
 
-    def _ones(self, text: str) -> list[str]:
-        """The words of a name, each in the singular (the ending rules of the settings)."""
+    @staticmethod
+    def _ones(text: str) -> list[str]:
+        """The words of a name in one comparison form (never shown): singular and plural give the same, also "movie" /
+        "movies" and "city" / "cities"."""
         out = []
         for word in _WORD.findall(text.casefold()):
-            for plural, singular in self.endings:
-                if word.endswith(plural) and len(word) > len(plural) and not word.endswith("ss"):
-                    word = word[: -len(plural)] + singular
-                    break
-            out.append(word)
+            if len(word) > 2 and word.endswith("s") and not word.endswith("ss"):
+                word = word[:-1]
+                if word.endswith(("xe", "che", "she", "sse")):
+                    word = word[:-1]
+            out.append(word[:-2] + "y" if len(word) > 3 and word.endswith("ie") else word)
         return out
 
     def one(self, text: str) -> str:
@@ -201,11 +204,11 @@ class Checks:
         """The name as it is kept, or "" (refused)."""
         if not isinstance(word, str):
             return ""
-        parts = word.split()
+        parts = word.strip(_AROUND).split()  # a model's reply may leave brackets or quotes around a word
         if drop_filler:
             filler = {f.casefold() for f in self.limits["filler_words"]}
             parts = [p for p in parts if p.casefold().strip(".,;:()") not in filler]
-        clean = " ".join(parts).strip(" .,;:\"'")
+        clean = " ".join(parts).strip(_AROUND)
         tokens = _WORD.findall(clean)
         folded = clean.casefold()
         if (not tokens or len(tokens) > int(self.limits["max_words"]) or len(clean) > int(self.limits["max_length"])
@@ -234,13 +237,33 @@ class Checks:
                 found.setdefault(clean.casefold(), clean)
         return list(found.values())[:int(most)]
 
-    def shared(self, names: Mapping[str, Sequence[str]]) -> set[str]:
-        """The names (compared form) that more than one entry got: they are dropped from all of them."""
+    def shared(self, found: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+        """A name (compared form) that more than one entry got -> the ONE entry that keeps it, "" on a real tie (no entry
+        keeps it). `found`: entry id -> its names, row sentence ("one") and meaning. The fit, strongest first: the name's
+        words in the entry's own name; the entry is the plain thing the others are named after ("film" before "film text");
+        the name's words in its row sentence; in its meaning."""
         seen: dict[str, set[str]] = {}
-        for subject, words in names.items():
-            for word in words:
+        for subject, content in found.items():
+            for word in content.get("names") or ():
                 seen.setdefault(self.one(word), set()).add(subject)
-        return {word for word, subjects in seen.items() if len(subjects) > 1}
+        out = {}
+        for word, subjects in seen.items():
+            if len(subjects) < 2:
+                continue
+            said = set(word.split())
+
+            def fit(subject: str) -> tuple[int, int, int, int]:
+                title = self.title.get(subject, frozenset())
+                others = [self.title.get(s, frozenset()) for s in subjects if s != subject]
+                plain = bool(title) and any(title < o for o in others) and not any(o and o < title for o in others)
+                content = found[subject]
+                return (len(said & title), int(plain), len(said & set(self._ones(str(content.get("one") or "")))),
+                        len(said & set(self._ones(str(content.get("meaning") or "")))))
+
+            best = max(fit(s) for s in subjects)
+            winners = [s for s in subjects if fit(s) == best]
+            out[word] = winners[0] if len(winners) == 1 else ""
+        return out
 
     def reply(self, reply: Any, item: Mapping[str, Any]) -> list[dict[str, Any]] | None:
         """The suggestions of one table (arguments of `knowledge_layer.suggestion_item`), None for a bad reply."""
@@ -530,19 +553,23 @@ class Learner:
         with knowledge.store.reader_for(generation) as reader:
             published = {i.subject: i.content for i in reader.read_items()
                          if i.kind == kl.SUGGESTION_KIND and i.owner == "system" and i.content.get("origin") == kl.AI}
-        both = {**{subject: c.get("names") or [] for subject, c in published.items()},
-                **{subject: s["names"] for subject, s in fresh.items()}}
-        drop = checks.shared(both) | set(shared)  # one name, two entries: neither keeps it
+        # one name, two entries: the one it fits best keeps it; a real tie (also an earlier one) drops it from all
+        owner = {**checks.shared({**published, **fresh}), **{word: "" for word in shared}}
+
+        def keeps(subject: str, word: str) -> bool:
+            return owner.get(checks.one(word), subject) == subject
+
         for subject, content in published.items():
-            if subject not in fresh and any(checks.one(w) in drop for w in content.get("names") or ()):
+            if subject not in fresh and not all(keeps(subject, w) for w in content.get("names") or ()):
                 fresh[subject] = {"subject": subject, "names": content["names"], "meaning": content.get("meaning", ""),
                                   "one": content.get("one", ""), "role": content.get("role", ""),
                                   "learned_from": content.get("learned_from", "")}
-        items = [kl.suggestion_item(**{**s, "names": [w for w in s["names"] if checks.one(w) not in drop]})
-                 for s in fresh.values()]
+        items = [kl.suggestion_item(**{**s, "names": [w for w in s["names"] if keeps(subject, w)]})
+                 for subject, s in fresh.items()]
         kb.republish(knowledge.store, generation, add_items=items)  # raced: kept, next round
         tables = sum(bool(held.get("items")) for held in pending.values())
-        self._keep(knowledge, {t: {**held, "items": []} for t, held in pending.items() if held.get("figures")}, drop)
+        self._keep(knowledge, {t: {**held, "items": []} for t, held in pending.items() if held.get("figures")},
+                   [word for word, subject in owner.items() if not subject])
         return tables
 
     # ---- the admin's words, for the layer page ----------------------------------------------------------------------

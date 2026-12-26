@@ -63,9 +63,9 @@ class _Model:
         self.calls.append(("table", table))
         if table in self.bad:
             return {"table_is": "x", "columns": []}
-        extra = ["carriage"] if table == "trips" else []
+        extra = ["carriage", "[waybill']"] if table == "trips" else []  # brackets and quotes a reply may leave
         return {"table_is": f"Journeys kept in {table}.", "one_row_is": "one journey",
-                "table_names": [f"haulage {table} run", "run records", f"{table} table", "late run", "12 runs"],
+                "table_names": [f"haulage {table} run", *(["consignment"] if table in ("trips", "legs") else []), "run records", f"{table} table", "late run", "12 runs"],
                 "columns": [{"column": c["name"], "meaning": f"What {c['name']} holds.",
                              "everyday_names": [f"{table} {c['name'].replace('_', ' ')}"[:40], "shared word",
                                                 f"{table} {c['name'].replace('_', ' ')} fee"[:40],
@@ -105,10 +105,13 @@ class LearnTest(_Case):
         trips = self.words("trips")
         self.assertEqual(trips["haulage trips run"], (kl.AI, kl.DOUBTFUL))  # first prompt
         self.assertIn("trips journey", trips)  # second prompt
+        self.assertNotIn("consignment", trips)  # two tables got it and nothing says whose it is: neither keeps it
+        self.assertNotIn("consignment", self.words("legs"))
         for refused in ("trips table", "late run", "12 runs", "run", "silly goose"):  # "run": three tables got it
             self.assertNotIn(refused, trips)
         freight, price = self.words("trips.freight"), self.words("trips.unit_price")
         self.assertEqual(freight["carriage"], (kl.AI, kl.DOUBTFUL))
+        self.assertIn("waybill", freight)
         self.assertIn("trips freight takings", freight)  # the second prompt's words of a figure
         self.assertNotIn("shared word", freight)  # one name, two entries: neither keeps it
         self.assertNotIn("shared word", price)
@@ -168,6 +171,28 @@ class ClickTest(_Case):
         self.assertIsNone(confirmed.message_id, confirmed.message)
         again = engine.answer("and the largest carriage?", "ann", conversation_id="c")
         self.assertIsNotNone(again.message_id, again.text)
+
+
+class SharedNameTest(_Case):
+    def test_the_entry_the_name_fits_best_keeps_it_and_only_a_tie_drops_both(self) -> None:
+        def table(name: str) -> Any:
+            return types.SimpleNamespace(id=name, kind=gm.TABLE, table=name, column="", name=name.replace("_", " "),
+                                         role=gm.R_TABLE, state="")
+
+        checks = ll.Checks(types.SimpleNamespace(entries=[table(n) for n in ("film", "film_text", "store", "shop", "staff")]),
+                           config_service=self.world.svc)
+        said = lambda names, one="", meaning="": {"names": names, "one": one, "meaning": meaning}  # noqa: E731
+        owner = checks.shared({
+            "film": said(["movie", "branch"], "a single movie"),
+            "film_text": said(["Movies"], "the text of a movie"),  # film is the plain thing: it keeps the word
+            "store": said(["outlet", "counter", "branch"], "one branch of the business"),  # its row sentence says "branch"
+            "shop": said(["outlet"], "a place"),
+            "staff": said(["counter"], "a person")})
+        self.assertEqual(owner[checks.one("movie")], "film")
+        self.assertEqual([checks.one(w) for w in ("movies", "cities", "taxes", "prices")],
+                         [checks.one(w) for w in ("movie", "city", "tax", "price")])
+        self.assertEqual(owner[checks.one("branch")], "store")
+        self.assertEqual((owner[checks.one("outlet")], owner[checks.one("counter")]), ("", ""))  # a real tie
 
 
 class SentTest(_Case):
