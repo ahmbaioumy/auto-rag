@@ -830,12 +830,15 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], chosen: Mapping[tuple[str, str], Confirmation],
            settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any], measure_settings: gm.Settings,
            source_confirmation: Confirmation | None = None, *, stock_tables: Collection[str] = ()) -> mg.Table:
-    """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). Exactly one
-    usable date column is the time column; several wait for the admin's choice, so a period question is refused until then."""
+    """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). The time
+    column is the admin's choice, else the date the table judgment names; several without one wait for the admin."""
     dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types  # noqa: SLF001
              and not usable[(name, c.name)].person]  # a birthday never dates the rows
     pick = chosen.get((Q_TIME, name))
-    time = pick.column if pick is not None and pick.column in dated else gm.clear_date(info.name, dated, measure_settings)
+    judgment = getattr(info, "table_judgment", None) or {}
+    judged = judgment.get("usual_date") or (judgment.get("named_date") or {}).get("column")
+    time = pick.column if pick is not None and pick.column in dated else judged if judged in dated else (
+        dated[0] if len(dated) == 1 else None)
     if time is None and len(dated) > 1:
         admin_items.append(AdminRecord(Q_TIME, name, R_SEVERAL_DATES, choices=tuple(dated)))
     via, unit = None, settings.time_units[0] if time else None

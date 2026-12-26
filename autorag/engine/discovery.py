@@ -140,6 +140,8 @@ class TableInfo(_SnapModel):
     comment: str | None = None
     samples: list[dict[str, Any]] = Field(default_factory=list)
     persons: bool = Field(default=False, exclude_if=lambda value: not value)  # one row is a person
+    table_facts: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    table_judgment: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @field_validator("samples", mode="before")
     @classmethod
