@@ -144,8 +144,8 @@ def facts(database: Path, name: str, described: dict, authors: tuple[list, list]
             child, column, parent, key = link
             with contextlib.suppress(sqlite3.Error):
                 total, orphan = db.execute(
-                    f"SELECT COUNT(*), SUM(NOT EXISTS (SELECT 1 FROM {_q(parent)} p WHERE p.{_q(key)} = c.{_q(column)})) "
-                    f"FROM {_q(child)} c WHERE c.{_q(column)} IS NOT NULL").fetchone()
+                    f"SELECT COUNT(*), SUM({_q(column)} NOT IN (SELECT {_q(key)} FROM {_q(parent)} WHERE {_q(key)} IS NOT NULL)) "
+                    f"FROM {_q(child)} WHERE {_q(column)} IS NOT NULL").fetchone()
                 rows_, distinct = db.execute(f"SELECT COUNT(*), COUNT(DISTINCT {_q(key)}) FROM {_q(parent)}").fetchone()
                 measured.append({"link": list(link), "child_values": total, "orphans": orphan or 0,
                                  "parent_unique": rows_ == distinct})
@@ -257,7 +257,7 @@ def main() -> int:
 
             rt = _result_module()
             settings = dict(rt._config()[0], **SETTINGS["download"])
-            wanted = range(len(fresh.SOURCES)) if args.mode == "facts" else [args.index]
+            wanted = range(len(fresh.SOURCES)) if args.index is None else [args.index]
             for number in wanted:
                 database, digest = fresh.build(number, work, lambda a, p: rt._download(a, p, settings))
                 material.append((number, database, f"{args.set}-{number}", {}, ([], []), digest))
@@ -277,7 +277,7 @@ def main() -> int:
                 got["sha256"] = digest
                 (out / f"facts-{number}.json").write_text(json.dumps(got, ensure_ascii=False, default=str), encoding="utf-8")
                 print(f"db {number}: tables {len(got['tables'])} columns "
-                      f"{sum(len(t['columns']) for t in got['tables'].values())}")
+                      f"{sum(len(t['columns']) for t in got['tables'].values())}", flush=True)
         else:
             _number, source, _name, _described, _authors, digest = material[0]
             database = work / "source.sqlite"

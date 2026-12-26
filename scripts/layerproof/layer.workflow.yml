@@ -9,6 +9,11 @@ jobs:
     if: ${{ contains(github.ref_name, 'facts') }}
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        db: ${{ fromJSON(contains(github.ref_name, 'new') && '[0,1,2,3,4,5]' || '[-1]') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -22,7 +27,7 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
       - name: Outside material of the key
         shell: pwsh
-        run: python scripts/layerproof/layer_probe.py facts --out out --set ${{ contains(github.ref_name, 'new') && 'new' || contains(github.ref_name, 'fresh') && 'fresh' || 'bird' }}
+        run: python -u scripts/layerproof/layer_probe.py facts ${{ matrix.db >= 0 && format('--index {0}', matrix.db) || '' }} --out out --set ${{ contains(github.ref_name, 'new') && 'new' || contains(github.ref_name, 'fresh') && 'fresh' || 'bird' }}
       - name: Encrypt (the repository is public)
         if: always()
         shell: bash
@@ -30,7 +35,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: sealed-facts
+          name: sealed-facts-${{ matrix.db }}
           path: sealed/*
           retention-days: 5
   layer:
