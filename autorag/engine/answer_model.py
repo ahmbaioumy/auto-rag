@@ -20,7 +20,7 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
-from autorag.engine.join_evidence import DENSE_OVERLAP, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
+from autorag.engine.join_evidence import DENSE_OVERLAP, NOT_ASKED, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
 from autorag.engine.join_evidence import name_score as link_name_score
 
 if TYPE_CHECKING:
@@ -422,6 +422,17 @@ def _join_only(names: Mapping[str, tuple[str, discovery.TableInfo]], classes: Ma
                                       and bool(hidden) and km.redact_hidden(column.name, hidden) != column.name))}
 
 
+def _only_values_point_there(edge: JoinEdge | None) -> bool:
+    """A pair that was never asked because no name points to it, although every value of the column is found in a column that
+    never repeats. A database without declared keys and with other names on the two sides has nothing else. It is only LISTED,
+    so that the administrator can say yes; it is no link and no open question for an answer, and no one-click choice takes it."""
+    return bool(
+        edge is not None and NOT_ASKED in edge.corroboration_flags and edge.orphan_rows == 0
+        and edge.cardinality != "one_to_one" and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"}
+        and not any(found.kind == "type_match" and not found.ok for found in edge.evidence)
+    )
+
+
 def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], keys: Mapping[str, list[tuple[str, ...]]],
            chosen: Mapping[tuple[str, str], Confirmation], evidence: JoinEvidence | None,
@@ -435,6 +446,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     out: list[mg.Link] = []
     open_links: list[mg.Link] = []  # asked, not yet confirmed: never joined over
     asked: list[tuple[mg.Link, LinkState]] = []  # what the page says of each open link that stays open
+    values_only: list[tuple[tuple[str, str], LinkState]] = []  # no name points there: on the page for a yes, nothing else
     joined: set[tuple[str, str]] = set()
     for item in items:
         content = item.content
@@ -473,16 +485,17 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         if decision is not None and decision.choice == REJECT:
             states.append(LinkState(item.item_id, *ends, L_REJECTED, W_REJECTED, share, can_accept=True))
             continue
+        declared_key = parent_cols in keys.get(parent, ())
+        # a key that never repeats in the data is a key the administrator may say yes to, also while nothing else proves the link
+        unrepeated = bool(edge is not None and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"})
+        usable_key = declared_key or (unrepeated and (edge.accepted or (decision is not None and decision.choice == ACCEPT)))
         if content.get("cardinality") not in _ONE_PARENT or len(child_cols) != 1 or len(parent_cols) != 1:
             reason = R_SHAPE
-        elif parent_cols not in keys.get(parent, ()) and not (
-            edge is not None and (edge.accepted or (decision is not None and decision.choice == ACCEPT)) and edge.unique_parent_key
-            and edge.parent_key_origin in {"declared", "measured"}
-        ):
+        elif not declared_key and not unrepeated:
             reason = R_PARENT_KEY
         elif ((child, child_cols[0]) not in usable or (parent, parent_cols[0]) not in usable) and not hidden_declared_proof:
             reason = R_COLUMN
-        elif (not (wait and _found(content)) and ((item.eligible and content.get("accepted") is True) or (
+        elif usable_key and (not (wait and _found(content)) and ((item.eligible and content.get("accepted") is True) or (
             edge is not None and edge.accepted and edge.unique_parent_key
             and (edge.orphan_rows == 0 or "orphans_tolerated" in edge.corroboration_flags)
         ))) or (decision is not None and decision.choice == ACCEPT and not item.admin_conflict):
@@ -507,7 +520,8 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             ))
             yes = decision is not None and decision.choice == ACCEPT
             why = W_CONFIRMED if yes else W_FOUND if _found(content) else W_DECLARED
-            states.append(LinkState(item.item_id, *ends, L_CONFIRMED if yes else L_UNCONFIRMED, why, share))
+            # a found link is in use for the company's figures only: the page asks for its yes (answer_engine._model_for)
+            states.append(LinkState(item.item_id, *ends, L_CONFIRMED if yes else L_UNCONFIRMED, why, share, can_accept=found))
             joined.update({(child, c) for c in child_cols} | {(parent, c) for c in parent_cols})
             continue
         else:
@@ -522,9 +536,14 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             link = open_links[-1]
             liftable = reason == R_NOT_PROVEN
             clear = (liftable and link.evidenced and not link.chance and edge is not None and not edge.orphan_rows
-                     and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
+                     and (declared_key or edge.accepted) and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
             why = W_CHANCE if liftable and link.chance and not link.evidenced else reason
             asked.append((link, LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=liftable, clear=clear)))
+        elif reason == R_NOT_PROVEN and not item.admin_conflict and _only_values_point_there(edge):
+            why = W_CHANCE if DENSE_OVERLAP in edge.corroboration_flags else reason
+            values_only.append(((child, child_cols[0]), LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=True)))
+    used = {(k.child_table, k.child_column) for k in out}
+    states.extend(state for column, state in values_only if column not in used)
     still = _still_open(open_links, out)
     out.extend(still)
     kept_open = {id(link) for link in still}

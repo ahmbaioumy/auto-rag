@@ -628,7 +628,7 @@ join_evidence:
   text_domain_exponent: 9
   # Key types only (R6): number and text keys. Float, real, decimal, numeric and money columns are measures and match no family.
   type_families:
-    integer: [int, integer, bigint, smallint, tinyint]
+    integer: [int, integer, bigint, smallint, tinyint, mediumint, int2, int4, int8]
     text: [char, nchar, varchar, nvarchar, text, ntext]
 
 answer:
