@@ -1,4 +1,4 @@
-﻿"""Conservative spreadsheet proposals and atomic SQLite materialization."""
+"""Conservative spreadsheet proposals and atomic SQLite materialization."""
 
 from __future__ import annotations
 

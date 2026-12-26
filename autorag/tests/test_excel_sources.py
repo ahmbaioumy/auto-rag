@@ -1,7 +1,9 @@
-﻿"""Excel and CSV source reader coverage."""
+"""Excel and CSV source reader coverage."""
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,7 +57,7 @@ class WorkbookSourceTests(unittest.TestCase):
             original.write_text("name,amount\nA,18\n", encoding="utf-8")
             current = refresh_managed_workbook(database, ConfigService())
             self.assertEqual(current["status"], "current")
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "original"').fetchone()[0], 18.0)
 
             upload = root / "upload.csv"
@@ -69,7 +71,7 @@ class WorkbookSourceTests(unittest.TestCase):
             upload_database.with_suffix(".csv").write_text("name,amount\nA,18\n", encoding="utf-8")
             status = refresh_managed_workbook(upload_database, ConfigService())
             self.assertEqual(status["status"], "one_time")
-            with sqlite3.connect(upload_database) as db:
+            with contextlib.closing(sqlite3.connect(upload_database)) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "upload"').fetchone()[0], 12.0)
 
     def test_original_file_missing_or_structure_changed_keeps_last_managed_database(self) -> None:
@@ -92,7 +94,7 @@ class WorkbookSourceTests(unittest.TestCase):
             original.unlink()
             missing = refresh_managed_workbook(database, ConfigService())
             self.assertEqual(missing["status"], "missing")
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "source"').fetchone()[0], 12.0)
 
     def test_changed_timestamp_with_same_hash_does_not_rewrite_managed_sqlite(self) -> None:
@@ -139,7 +141,7 @@ class WorkbookSourceTests(unittest.TestCase):
                        side_effect=excel_source.WorkbookReadError("UI-SOURCE-EXCEL-LOCKED")):
                 status = refresh_managed_workbook(database, ConfigService())
             self.assertEqual(status["status"], "locked")
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "source"').fetchone()[0], 12.0)
 
     def test_excel_save_lock_keeps_previous_state_until_the_workbook_is_closed(self) -> None:
@@ -166,13 +168,13 @@ class WorkbookSourceTests(unittest.TestCase):
             lock_file.write_text("", encoding="utf-8")
             status = refresh_managed_workbook(database, ConfigService())
             self.assertEqual(status["status"], "locked")
-            with sqlite3.connect(database) as db:
-                self.assertEqual(db.execute('SELECT COUNT(*) FROM "source"').fetchone()[0], 1)
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM "Sheet"').fetchone()[0], 1)
             lock_file.unlink()
             current = refresh_managed_workbook(database, ConfigService())
             self.assertEqual(current["status"], "current")
-            with sqlite3.connect(database) as db:
-                self.assertEqual(db.execute('SELECT COUNT(*) FROM "source"').fetchone()[0], 2)
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM "Sheet"').fetchone()[0], 2)
 
     def test_simultaneous_answer_connectors_share_one_refresh_lock_and_report_wait(self) -> None:
         import threading
@@ -185,7 +187,7 @@ class WorkbookSourceTests(unittest.TestCase):
         release = threading.Event()
         calls = []
 
-        def refresh(_database, _service):
+        def refresh(_database, _service, _data_root=None):
             calls.append(True)
             waiting.set()
             release.wait(1)
@@ -267,7 +269,7 @@ class WorkbookSourceTests(unittest.TestCase):
                 {**columns[0], "type": "text"}, {**columns[1], "type": "number"}]}}
             materialize_workbook(path, database, proposal, choices)
             import sqlite3
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM "Visible"').fetchone()[0], 1)
 
     def test_proposal_lists_visible_tables_and_flags_ambiguous_or_formula_columns(self) -> None:
@@ -287,8 +289,8 @@ class WorkbookSourceTests(unittest.TestCase):
             self.assertEqual([item["name"] for item in proposal["tables"]], ["Orders"])
             orders = proposal["tables"][0]
             self.assertEqual(orders["header_row"], 1)
-            self.assertIn("mixed", orders["columns"][2]["reason"])
-            self.assertIn("formula", orders["columns"][3]["reason"])
+            self.assertIn("MIXED", orders["columns"][2]["reason"])
+            self.assertIn("FORMULA", orders["columns"][3]["reason"])
             self.assertIn("Private", proposal["excluded_sheets"])
 
     def test_csv_proposal_keeps_ambiguous_separators_and_number_formats_unresolved(self) -> None:
@@ -313,7 +315,7 @@ class WorkbookSourceTests(unittest.TestCase):
                 {**table["columns"][0], "type": "text"}, {**table["columns"][1], "type": "number"}]}}
             database = root / "managed.sqlite"
             publish_workbook(source, database, proposal, choices)
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual([row[0] for row in db.execute('SELECT "amount" FROM "mixed"')], ["12", "unknown", "14"])
 
     def test_csv_number_format_requires_and_uses_the_admins_choice(self) -> None:
@@ -330,7 +332,7 @@ class WorkbookSourceTests(unittest.TestCase):
                             {**table["columns"][1], "type": "number", "number_format": "comma_decimal"}]}}
             database = root / "managed.sqlite"
             publish_workbook(source, database, proposal, choices)
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT "amount" FROM "ConfirmedSales"').fetchone()[0], 1234.0)
 
     def test_unresolved_formatted_number_keeps_previous_database(self) -> None:
@@ -365,7 +367,7 @@ class WorkbookSourceTests(unittest.TestCase):
             source.write_text("name,amount\nA,18\nB,20\n", encoding="utf-8")
             status = refresh_managed_workbook(database, ConfigService())
             self.assertEqual(status["status"], "current")
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "sales"').fetchone()[0], 38.0)
 
     def test_changed_workbook_structure_keeps_the_previous_sqlite_state(self) -> None:
@@ -384,7 +386,7 @@ class WorkbookSourceTests(unittest.TestCase):
             source.write_text("name,amount,region\nA,18,East\n", encoding="utf-8")
             status = refresh_managed_workbook(database, ConfigService())
             self.assertEqual(status["status"], "structure_changed")
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "sales"').fetchone()[0], 12.0)
 
     def test_missing_workbook_keeps_the_previous_sqlite_state(self) -> None:
@@ -408,7 +410,7 @@ class WorkbookSourceTests(unittest.TestCase):
             path = Path(folder) / "dates.csv"
             path.write_text("name,date\nA,01/02/2025\nB,2025-03-04\n", encoding="utf-8")
             proposal = propose_workbook(path)
-            self.assertIn("date", proposal["tables"][0]["columns"][1]["reason"])
+            self.assertIn("DATE", proposal["tables"][0]["columns"][1]["reason"])
 
     def test_changed_input_is_rejected_before_publication(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -449,7 +451,7 @@ class WorkbookSourceTests(unittest.TestCase):
                 "exclude_total": False, "total_row": 3}}
             database = root / "managed.sqlite"
             materialize_workbook(source, database, proposal, choices)
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM "sales"').fetchone()[0], 2)
 
     def test_publish_is_atomic_and_excludes_only_confirmed_total_row(self) -> None:
@@ -471,7 +473,7 @@ class WorkbookSourceTests(unittest.TestCase):
                                               {"name": "Amount", "type": "number"}]}}
             materialize_workbook(path, dest, proposal, choice)
             import sqlite3
-            with sqlite3.connect(dest) as db:
+            with contextlib.closing(sqlite3.connect(dest)) as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM "Orders"').fetchone()[0], 1)
                 self.assertEqual(db.execute('SELECT "Order", "Amount" FROM "Orders"').fetchone(), ("A", 12.0))
 
@@ -534,7 +536,7 @@ class WorkbookSourceTests(unittest.TestCase):
             with patch("autorag.engine.excel_source.os.replace", side_effect=fail_database_publish):
                 status = refresh_managed_workbook(database, ConfigService())
             self.assertEqual(status["status"], "unavailable")
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "sales"').fetchone()[0], 12.0)
 
 

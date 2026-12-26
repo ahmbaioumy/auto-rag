@@ -211,6 +211,7 @@ class SourcesControllerTests(unittest.TestCase):
             release_picker.set()
 
     def test_native_picker_path_is_previewed_and_cancel_leaves_state_untouched(self) -> None:
+        import contextlib
         import sqlite3
         import tempfile
         from pathlib import Path
@@ -257,7 +258,7 @@ class SourcesControllerTests(unittest.TestCase):
             refreshed = controller.confirm_excel("admin", {"pending_id": changed["pending_id"], "include_0": "1",
                 "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
             self.assertEqual(refreshed["database"], saved["database"])
-            with sqlite3.connect(refreshed["database"]) as db:
+            with contextlib.closing(sqlite3.connect(refreshed["database"])) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "selected"').fetchone()[0], 18.0)
             controller._picker_lock.acquire()
             try:
@@ -267,7 +268,10 @@ class SourcesControllerTests(unittest.TestCase):
                 controller._picker_lock.release()
 
     def test_excel_upload_confirm_publishes_managed_sqlite_without_showing_its_path(self) -> None:
+        import contextlib
         import sqlite3
+        import tempfile
+        from pathlib import Path
         from autorag.ui.sources_pages import SourcesController
 
         current = {"sources.sql_connections": [], "sources.selected_tables": []}
@@ -294,7 +298,7 @@ class SourcesControllerTests(unittest.TestCase):
             database = Path(saved["database"])
             self.assertTrue(database.is_file())
             self.assertNotIn(str(root), str(controller.state()))
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT "amount" FROM "sales"').fetchone()[0], 12.0)
 
     def test_refusal_codes_are_specific_and_failure_logging_has_no_connection_values(self) -> None:
