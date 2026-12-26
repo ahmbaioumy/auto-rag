@@ -690,6 +690,9 @@ class AnswerEngine:
         `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
+        # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
+        planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
+        self._tls.planner = planner
         confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
         if confirmed is not None:
             return confirmed
@@ -700,7 +703,7 @@ class AnswerEngine:
 
         def run(asked: str) -> tuple[Answer, _Call]:
             not_used.clear()
-            if ai is None:
+            if ai is None or planner is not None:
                 return self._once(asked, principal_id, period, filters, draft, default_period)
             why = ai_reasons.WHY_WITHOUT if without_ai else ""
             if not why:
@@ -736,6 +739,7 @@ class AnswerEngine:
         finally:
             self._tls.catalogue = None
             self._tls.typed = ""
+            self._tls.planner = None
 
     def _ai_exits(self, question: str, led: Any) -> Answer:
         """ai-wire W2: the loop's answer through the exits of `_once` (latest guard, wording, hidden names now), its own question

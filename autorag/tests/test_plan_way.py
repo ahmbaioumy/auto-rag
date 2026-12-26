@@ -127,6 +127,35 @@ class TheOfferStaysTrue(_Offer):
         self.assertNotIn("Total", " ".join(c.value for c in (out.choices if out else ())))
 
 
+class TheModelReads(_Offer):
+    def setUp(self) -> None:
+        super().setUp()
+        settings = {"question_plan_choices": 3, "release_records_max": 10, "question_plan_thinking": "automatic",
+                    "question_plan_ai_seconds": 1, "question_plan_ai_tokens": 1, "question_plan_think_tokens": 1,
+                    "question_plan_limits": {"year_first": 2000, "year_last": 2030, "most_filters": 1, "most_splits": 1,
+                                             "most_unknown": 1, "value_length": 9, "top_most": 9}}
+        self.way.engine._service = SimpleNamespace(engine_setting=lambda s, k: settings.get(k, WORDS),
+                                                   load_prompt=lambda key: "read")
+        self.thought: list = []
+        good = {"operation": "sum", "column": "Invoice.Freight", "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
+        forms = {False: {**good, "year": 1999}, True: good}  # the first plan invents a year: the checks reject it
+
+        def plan_form(question, principal_id, **more):
+            self.thought.append(more["think"])
+            return forms[more["think"]]
+
+        self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form)
+
+    def test_a_rejected_plan_is_thought_about_and_the_model_stands_first(self) -> None:
+        out = self.way.offer("What is the total freight?", "ann", "c")
+        self.assertEqual(self.thought, [False, True])
+        self.assertIn("Freight", out.choices[0].value)
+
+    def test_a_late_model_leaves_the_readings_written_by_code(self) -> None:
+        self.way.engine._tls.planner = SimpleNamespace(plan_form=lambda *a, **k: None)
+        self.assertIn("Total", self.offer().choices[0].value)
+
+
 class OneReleaseForAllParts(unittest.TestCase):
     def test_f_rights_that_changed_between_the_parts_give_no_number(self) -> None:
         answer = Answer(ar.METRIC, text="1")

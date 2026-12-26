@@ -31,6 +31,7 @@ class _Pending:
     question: str
     access: object
     mark: str  # the catalogue the readings were made from
+    thought: bool = False  # the model has already thought about this question
 
 
 def _mark(catalogue: Any) -> str:
@@ -145,6 +146,27 @@ def _score(question: set[str], entry: Mapping[str, Any], table: str, explained: 
     score = 3 * len(question & (name | own)) / max(len(name), 1)
     score += 2 * bool(explained) + 0.5 * bool(explained and entry["kind"] == gm.PRODUCT)  # "sales": a line's total first
     return score + (len(question & of_table) / max(len(of_table), 1) if score else 0)
+
+
+def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+             words: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The model's plan under the same checks as a plan written by code. The words understood by the column's meaning, or
+    None when something speaks against the plan."""
+    known = {x["id"]: x for x in qp.listed(entries)}
+    entry = known.get(form.get("column", ""))
+    named = [*(f["column"] for f in form["filters"]), *form["split"]]
+    if entry is None or any(n not in known and n not in (cg.YEAR, cg.MONTH) for n in named):
+        return None
+    explained = tuple(_said(question.casefold(), words["roles"].get(entry["role"], ())))
+    if qp.unused(question, form, entries, words, (*explained, *_related(question, form))):
+        return None
+    if [c for c in qp.checks(question, form, entries, words) if c not in ("unused", "operation")]:
+        return None
+    asked = [op for op, group in words["operations"].items() if _said(question.casefold(), group)]
+    ranking = bool(_said(question.casefold(), words["rank"]))
+    if asked and form["operation"] not in asked and not (form["operation"] == gm.ROWS and ranking):
+        return None
+    return explained
 
 
 def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
@@ -306,7 +328,42 @@ class PlanWay:
         return [(c, v) for c, v in found
                 if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)]
 
-    def offer(self, question: str, principal_id: str, conversation_id: str, after: str = "") -> Any:
+    def model_leads(self, ai: Any) -> bool:
+        """The chosen local model is the plan maker: switched on, ready, and the catalogue of a Build is there."""
+        if self._set("question_plan_ai") != "plan" or not hasattr(ai, "plan_form") or not ai.enabled() \
+                or ai.ready_adapter() is None:
+            return False
+        try:
+            return bool(self.engine.catalogue_now().entries)
+        finally:
+            self.engine._tls.catalogue = None  # noqa: SLF001
+
+    def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],
+                    words: Mapping[str, Any], planner: Any, again: bool) -> tuple[dict[str, Any], tuple[str, ...]] | None:
+        """The model's reading, checked. Thinking `automatic`: without first; with, when the checks reject that plan or
+        after "None of these"."""
+        e = self.engine
+        hidden = e._hidden()  # noqa: SLF001
+        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
+        if not qp.listed(seen):
+            return None
+        mode = str(self._set("question_plan_thinking"))
+        tries = {"always": (True,), "off": (False,)}.get(mode, (True,) if again else (False, True))
+        system = e._service.load_prompt("question_plan_prompt") + "\n" + qp.list_text(seen)  # noqa: SLF001
+        schema = qp.schema(seen, self._set("question_plan_limits"))
+        for think in tries:
+            tokens = int(self._set("question_plan_ai_tokens")) + (int(self._set("question_plan_think_tokens")) if think else 0)
+            form = planner.plan_form(question, principal_id, system_prompt=system, schema=schema, think=think,
+                                     seconds=float(self._set("question_plan_ai_seconds")), max_tokens=tokens)
+            if form is None:
+                return None  # late or broken: a second wait would only be longer
+            explained = accepted(question, form, seen, words)
+            if explained is not None:
+                return dict(form), explained
+        return None
+
+    def offer(self, question: str, principal_id: str, conversation_id: str, after: str = "", *, again: bool = False,
+              without: Sequence[str] = ()) -> Any:
         """The reply that offers readings of the question; else the true reason why there is none; None: nothing better than
         `after` (the message the word reader gave) can be said."""
         from autorag.engine.answer_engine import Answer
@@ -330,7 +387,13 @@ class PlanWay:
         why: list[tuple[str, dict[str, str]]] = []
         hidden = e._hidden()  # noqa: SLF001
         core_said: list[tuple[str, dict[str, str]]] = []  # what the core says about the best reading it refuses
-        for place, (form, explained) in enumerate(candidates(question, entries, values, words, why)[: most * most]):
+        plans = candidates(question, entries, values, words, why)
+        planner = getattr(e._tls, "planner", None)  # noqa: SLF001
+        modelled = self._model_plan(question, principal_id, entries, words, planner, again) \
+            if planner is not None and not why else None
+        if modelled is not None:
+            plans = [modelled, *plans]
+        for place, (form, explained) in enumerate(plans[: most * most]):
             if len(shown) >= most:
                 break
             try:
@@ -352,7 +415,7 @@ class PlanWay:
             if explained:
                 took = get_message("PLAN-SAY-TOOK", words=", ".join(explained), column=known[form["column"]]["name"])
                 sentence, value = f"{sentence} {took}", f"{value} ({', '.join(explained)})"
-            if value in shown or km.find_restricted(f"{value} {sentence}", hidden):
+            if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden):
                 continue
             shown[value] = (form, sentence)
             sentences.append(sentence)
@@ -369,7 +432,8 @@ class PlanWay:
         if access != e._ask_back._access(principal_id) or (  # noqa: SLF001 - rights moved while the readings were made
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
-        self._pending[key] = _Pending(shown, question, access, mark)
+        thought = again or (planner is not None and str(self._set("question_plan_thinking")) == "always")
+        self._pending[key] = _Pending(shown, question, access, mark, thought)
         while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._pending.popitem(last=False)
         none = get_message("PLAN-SAY-NONE")
@@ -444,6 +508,11 @@ class PlanWay:
                 return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED",  # noqa: SLF001
                                         message=get_message("PLAN-SAY-CHANGED")))
             e._tls.catalogue = None  # noqa: SLF001
+        if none and getattr(e._tls, "planner", None) is not None and not pending.thought \
+                and str(self._set("question_plan_thinking")) != "off":  # noqa: SLF001 - think once, then other readings
+            more = self.offer(pending.question, principal_id, conversation_id, again=True, without=tuple(pending.shown))
+            if more is not None and more.choices:
+                return more
         if none:
             out = e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-NOTHING",  # noqa: SLF001
                                    message=get_message("PLAN-SAY-NOTHING")))
