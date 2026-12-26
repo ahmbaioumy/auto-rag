@@ -28,6 +28,7 @@ import psutil
 import yaml
 
 from autorag.packaging.build_windows import build_release
+from autorag.testsupport.native_tools import system_directory
 
 CHECKOUT = Path(__file__).resolve().parents[2]
 LONG_PATH_LIMIT = 260  # Windows without the long path option
@@ -84,7 +85,7 @@ def command_file(root: Path, name: str) -> None:
     """Exactly what a double-click does, without the double-click."""
     env = {key: value for key, value in os.environ.items() if key.upper() not in ("PYTHONPATH", "PYTHONHOME")}
     env["BROWSER"] = "cmd.exe /c rem %s"  # no desktop browser on the runner; the proof's own browser opens the page
-    result = subprocess.run(["cmd.exe", "/c", str(root / name)], cwd=root, env=env, stdin=subprocess.DEVNULL, check=False,
+    result = subprocess.run([str(Path(system_directory()) / "cmd.exe"), "/c", str(root / name)], cwd=root, env=env, stdin=subprocess.DEVNULL, check=False,
                             timeout=600)
     if result.returncode:
         raise RuntimeError(f"{name} ended with code {result.returncode}")
@@ -101,7 +102,7 @@ def prove(archive: Path, work: Path, out: Path, model: Path | None) -> None:
     package = settings["package"]
     out.mkdir(parents=True, exist_ok=True)
     run = rs.Run(out)
-    who = subprocess.run(["whoami"], capture_output=True, text=True, check=False).stdout.strip()  # USERNAME is inherited
+    who = subprocess.run([str(Path(system_directory()) / "whoami.exe")], capture_output=True, text=True, check=False).stdout.strip()  # USERNAME is inherited
     run.step("the proof runs as a standard user without administrator rights",
              who.casefold().endswith("\\pkguser") and not ctypes.windll.shell32.IsUserAnAdmin(), who)
     svc = ConfigService()
