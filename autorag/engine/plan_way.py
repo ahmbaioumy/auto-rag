@@ -89,7 +89,7 @@ def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: 
         return []
     known = [w for e in entries for text in (e["name"], e["id"], e["table"], e["meaning"])
              for w in (*re.findall(r"[^\W_]+", text), *gm.words_of(text))]
-    known += [w for part in ("operations", "roles", "numbers") for group in words[part].values() for w in group]
+    known += [w for part in ("operations", "numbers") for group in words[part].values() for w in group]
     known += [*words["split"], *words["rank"], *words["time"], *language.load().months]
     known += [w + "s" for w in known] + [w.removesuffix("s") for w in known]
     form = {"operation": gm.ROWS, "column": table["id"], "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
