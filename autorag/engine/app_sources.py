@@ -86,9 +86,10 @@ class _WorkbookRefreshConnector:
         self._lock = managed_refresh_lock(database)
         self._notice = threading.local()
 
-    def consume_refresh_notice(self) -> bool:
-        pending = bool(getattr(self._notice, "pending", False))
-        self._notice.pending = False
+    def consume_refresh_notice(self) -> str:
+        """What the last reads have to say about the file: "" (current), "refreshing" or its stored state."""
+        pending = str(getattr(self._notice, "pending", "") or "")
+        self._notice.pending = ""
         self._notice.deadline = None
         return pending
 
@@ -100,7 +101,7 @@ class _WorkbookRefreshConnector:
             self._notice.deadline = deadline
         remaining = max(0.0, deadline - time.monotonic())
         if not self._lock.acquire(timeout=remaining):
-            self._notice.pending = True
+            self._notice.pending = "refreshing"
             return
         completed = threading.Event()
 
@@ -122,7 +123,10 @@ class _WorkbookRefreshConnector:
             self._lock.release()
             raise
         if not completed.wait(max(0.0, deadline - time.monotonic())):
-            self._notice.pending = True
+            self._notice.pending = "refreshing"
+            return
+        state = str(managed_workbook_status(self._database).get("status") or "")
+        self._notice.pending = "" if state in {"current", "one_time"} else state
 
     def execute_query(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         self._refresh_before_read()

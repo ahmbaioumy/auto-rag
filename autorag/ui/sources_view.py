@@ -12,6 +12,8 @@ _KINDS = ("sql_server", "sqlite")
 _NUMBER_FORMAT_LABELS = {
     "period_decimal": "UI-SOURCE-EXCEL-NUMBER-FORMAT-period_decimal",
     "comma_decimal": "UI-SOURCE-EXCEL-NUMBER-FORMAT-comma_decimal",
+    "day_first": "UI-SOURCE-EXCEL-DATE-FORMAT-day_first",
+    "month_first": "UI-SOURCE-EXCEL-DATE-FORMAT-month_first",
 }
 
 
@@ -49,12 +51,12 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str]) -> 
             table_index, t("UI-SOURCE-EXCEL-INCLUDE-SHEET")))
         parts.append('<label for="excel-header-{}">{}</label><input id="excel-header-{}" name="header_{}" type="number" value="{}">'.format(
             table_index, t("UI-SOURCE-EXCEL-HEADER-ROW"), table_index, table_index, escape(str(table.get("header_row") or ""))))
-        candidate = table.get("total_candidate")
-        parts.append('<label for="excel-total-{}">{}</label><input id="excel-total-{}" name="total_row_{}" type="number" value="{}">'.format(
+        candidates = table.get("total_rows") or [row for row in (table.get("total_candidate"),) if row]
+        parts.append('<label for="excel-total-{}">{}</label><input id="excel-total-{}" name="total_row_{}" inputmode="numeric" value="{}">'.format(
             table_index, t("UI-SOURCE-EXCEL-TOTAL-ROW"), table_index, table_index,
-            escape(str(candidate or ""))))
-        parts.append('<label><input type="checkbox" name="total_{}" value="1">{}</label>'.format(
-            table_index, t("UI-SOURCE-EXCEL-EXCLUDE-TOTAL")))
+            escape(", ".join(map(str, candidates)))))
+        parts.append('<label><input type="checkbox" name="total_{}" value="1"{}>{}</label>'.format(
+            table_index, " checked" if candidates else "", t("UI-SOURCE-EXCEL-EXCLUDE-TOTAL")))
         for column_index, column in enumerate(table.get("columns", ())):
             field = "type_{}_{}".format(table_index, column_index)
             kind_labels = {"text": "UI-SOURCE-EXCEL-TYPE-text", "number": "UI-SOURCE-EXCEL-TYPE-number",
@@ -68,9 +70,11 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str]) -> 
                 parts.append('<p role="status">{}</p>'.format(t(str(column["reason"]))))
             if column.get("format_review"):
                 format_field = "format_{}_{}".format(table_index, column_index)
-                format_options = "".join('<option value="{}">{}</option>'.format(
-                    format_name, t(_NUMBER_FORMAT_LABELS[format_name]))
-                    for format_name in ("period_decimal", "comma_decimal"))
+                names = (("day_first", "month_first") if column.get("reason") == "UI-SOURCE-EXCEL-DATE-TEXT-REVIEW"
+                         else ("period_decimal", "comma_decimal"))
+                format_options = "".join('<option value="{}"{}>{}</option>'.format(
+                    format_name, " selected" if format_name == column.get("number_format") else "",
+                    t(_NUMBER_FORMAT_LABELS[format_name])) for format_name in names)
                 parts.append('<label for="{}">{}</label><select id="{}" name="{}"><option value="">{}</option>{}</select>'.format(
                     format_field, t("UI-SOURCE-EXCEL-NUMBER-FORMAT-CHOOSE"), format_field, format_field,
                     t("UI-SOURCE-EXCEL-NUMBER-FORMAT-UNCLEAR"), format_options))

@@ -26,7 +26,7 @@ from autorag.engine import app_sources, answer_model, discovery, knowledge_build
 from autorag.engine.sql_connector import ReadOnlySqlConnector, SqliteCatalogReader
 from autorag.ui import sources_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused, rights_notice
-from autorag.ui.server import _local_time, _post_is_same_origin, _text
+from autorag.ui.server import _form, _local_time, _post_is_same_origin, _text
 
 
 _SERVICE_SEPARATOR = ":"
@@ -235,17 +235,20 @@ class SourcesController:
                 if column.get("format_review") and kind == "number" and number_format not in {
                         "period_decimal", "comma_decimal"}:
                     raise SourceOperationError("UI-SOURCE-EXCEL-NUMBER-FORMAT-REQUIRED")
+                if kind != "text" and column.get("reason") in {"UI-SOURCE-EXCEL-MIXED-TYPES",
+                                                               "UI-SOURCE-EXCEL-FORMULA-NO-RESULT"}:
+                    raise SourceOperationError(str(column["reason"]))
                 columns.append({**column, "type": kind, "number_format": number_format})
             exclude_total = data.get("total_" + str(table_index)) == "1"
-            total_row = table.get("total_candidate")
+            total_rows: list[int] = []
             if exclude_total:
                 try:
-                    total_row = int(data.get("total_row_" + str(table_index)) or "")
+                    total_rows = [int(part) for part in str(data.get("total_row_" + str(table_index)) or "").split(",")]
                 except ValueError as exc:
                     raise SourceOperationError("UI-SOURCE-EXCEL-TOTAL-ROW-INVALID", exc) from exc
             table_name = str(data.get("table_name_" + str(table_index)) or table["name"]).strip()
             choices[str(table["name"])] = {"name": table_name, "header_row": header, "columns": columns,
-                "exclude_total": exclude_total, "total_row": total_row}
+                "exclude_total": exclude_total, "total_rows": total_rows}
         if not choices:
             raise SourceOperationError("UI-SOURCE-EXCEL-SELECT-SHEET")
         try:
@@ -727,7 +730,8 @@ class SourcesController:
         fd, temp_name = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=str(path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(self._state, ensure_ascii=False))
+                handle.write(json.dumps({key: value for key, value in self._state.items() if key != "excel_preview"},
+                                        ensure_ascii=False))  # rows of a file are never written to disk here
             os.replace(temp_name, path)
         except Exception:
             with contextlib.suppress(OSError):
@@ -900,14 +904,15 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             return refused(ctx, request, token, "UI-REQUEST-TOO-LARGE", 413)
         if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/x-www-form-urlencoded":
             return refused(ctx, request, token, "UI-REQUEST-REFUSED", 400)
-        try:
-            form = await request.form()
-        except Exception:
-            return refused(ctx, request, token, "UI-REQUEST-REFUSED", 400)
-        values = {str(key): str(value) for key, value in form.multi_items() if not hasattr(value, "filename")}
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                return refused(ctx, request, token, "UI-REQUEST-TOO-LARGE", 413)
+            body.extend(chunk)
+        values = _form(bytes(body))
         if not _post_is_same_origin(request, values, ctx.sessions):
             return refused(ctx, request, token, "UI-REQUEST-REFUSED", 403)
-        return admin, token, values, form
+        return admin, token, values, values
 
     def failure(request: Request, token: str, admin: str, action: str, exc: Exception,
                 fallback: str = "UI-SOURCE-CHANGE-REFUSED", *, values: Mapping[str, Any] | None = None) -> Response:
@@ -952,7 +957,8 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         connections = controller._connections()
         for row in connections:  # this computer's local date and time, as everywhere in the pages
             for key in ("last_reading", "last_tested", "excel_read_at"):
-                row[key] = _local_time(ctx.config, row[key])
+                if key in row:
+                    row[key] = _local_time(ctx.config, row[key])
         state["pack_name"] = str(cfg.get("knowledge.active_domain_pack") or "")
         state["notice"] = rights_notice(ctx)
         html = sources_view.build_page(

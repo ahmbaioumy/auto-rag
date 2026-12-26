@@ -1,7 +1,9 @@
-﻿"""Conservative spreadsheet proposals and atomic SQLite materialization."""
+"""Conservative spreadsheet proposals and atomic SQLite materialization."""
 
 from __future__ import annotations
 
+import contextlib
+import contextlib
 import csv
 import hashlib
 import io
@@ -62,72 +64,314 @@ def _safe_name(value: Any, index: int) -> str:
     return name
 
 
-def _csv_delimiter(sample: str) -> tuple[str, str]:
-    candidates = [delimiter for delimiter in (",", ";", "\t", "|") if sample.count(delimiter)]
-    if not candidates:
-        raise WorkbookReadError("UI-SOURCE-EXCEL-SEPARATOR-UNCLEAR")
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters="".join(candidates))
-    except csv.Error as exc:
-        raise WorkbookReadError("UI-SOURCE-EXCEL-SEPARATOR-UNCLEAR") from exc
-    rows = list(csv.reader(io.StringIO(sample), dialect))
-    if not rows or len({len(row) for row in rows if row}) != 1:
-        raise WorkbookReadError("UI-SOURCE-EXCEL-SEPARATOR-UNCLEAR")
-    return dialect.delimiter, "utf-8-sig"
+_TOTAL_LABEL = re.compile(r"^\s*(?:(?:grand|sub)[\s_-]*)?totals?\s*:?\s*$", re.IGNORECASE)
+_TOTAL_START = re.compile(r"^\s*(?:(?:grand|sub)[\s_-]*)?total\b", re.IGNORECASE)
+_SUM_DOWN = re.compile(r"^=\s*(?:SUM|SUBTOTAL)\((?:\d+\s*,)?\$?([A-Z]+)\$?\d+:\$?([A-Z]+)\$?\d+\)$", re.IGNORECASE)
+_ISO_DATE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
+_OTHER_DATE = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})")
+_NUMBER_FORMATS = ("period_decimal", "comma_decimal")
+_DATE_FORMATS = ("day_first", "month_first")
+_BLOCKING = {"UI-SOURCE-EXCEL-MIXED-TYPES", "UI-SOURCE-EXCEL-FORMULA-NO-RESULT"}  # no figure from such a column
 
+
+def _filled(value: Any) -> bool:
+    return value is not None and bool(str(value).strip())
+
+
+_TOTAL_LABEL = re.compile(r"^\s*(?:(?:grand|sub)[\s_-]*)?totals?\s*:?\s*$", re.IGNORECASE)
+_TOTAL_START = re.compile(r"^\s*(?:(?:grand|sub)[\s_-]*)?total\b", re.IGNORECASE)
+_SUM_DOWN = re.compile(r"^=\s*(?:SUM|SUBTOTAL)\((?:\d+\s*,)?\$?([A-Z]+)\$?\d+:\$?([A-Z]+)\$?\d+\)$", re.IGNORECASE)
+_ISO_DATE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
+_OTHER_DATE = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})")
+_NUMBER_FORMATS = ("period_decimal", "comma_decimal")
+_DATE_FORMATS = ("day_first", "month_first")
+_BLOCKING = {"UI-SOURCE-EXCEL-MIXED-TYPES", "UI-SOURCE-EXCEL-FORMULA-NO-RESULT"}  # no figure from such a column
+
+
+def _filled(value: Any) -> bool:
+    return value is not None and bool(str(value).strip())
+
+
+def _csv_delimiter(text: str) -> str:
+    lines = [line for line in text[:65536].splitlines() if line.strip()][:200]
+    best: tuple[float, int, str] | None = None
+    for delimiter in (",", ";", "\t", "|"):
+        widths = [len(row) for row in csv.reader(lines, delimiter=delimiter) if row]
+        if not widths:
+            continue
+        modal = max(set(widths), key=widths.count)
+        if modal < 2:
+            continue
+        score = (widths.count(modal) / len(widths), modal, delimiter)
+        if best is None or score[:2] > best[:2]:
+            best = score
+    if best is None or best[0] < 0.8:
+        raise WorkbookReadError("UI-SOURCE-EXCEL-SEPARATOR-UNCLEAR")
+    return best[2]
+
+
+def _csv_rows(content: bytes, delimiter: str | None = None) -> tuple[str, list[list[str]]]:
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise WorkbookReadError("UI-SOURCE-EXCEL-ENCODING-UNCLEAR") from exc
+    delimiter = delimiter or _csv_delimiter(text)
+    return delimiter, list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
 
 
 def _hidden_dimensions(content: bytes, sheet: Any) -> tuple[set[int], set[int], list[str]]:
     path = str(getattr(sheet, "_worksheet_path", "")).lstrip("/")
     if not path:
         return set(), set(), []
-    try:
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            root = ET.fromstring(archive.read(path))
-    except (KeyError, OSError, ET.ParseError, zipfile.BadZipFile):
-        raise WorkbookReadError("UI-SOURCE-EXCEL-UNREADABLE")
     hidden_rows: set[int] = set()
     hidden_columns: set[int] = set()
     merged_ranges: list[str] = []
-    for item in root.iter():
-        tag = item.tag.rsplit("}", 1)[-1]
-        if tag == "row" and str(item.attrib.get("hidden") or "").casefold() in {"1", "true"}:
-            try:
-                hidden_rows.add(int(item.attrib["r"]))
-            except (KeyError, ValueError):
-                continue
-        elif tag == "col" and str(item.attrib.get("hidden") or "").casefold() in {"1", "true"}:
-            try:
-                first, last = int(item.attrib["min"]), int(item.attrib["max"])
-                hidden_columns.update(range(first, last + 1))
-            except (KeyError, ValueError):
-                continue
-        elif tag == "mergeCell" and item.attrib.get("ref"):
-            merged_ranges.append(str(item.attrib["ref"]))
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive, archive.open(path) as stream:
+            for _event, item in ET.iterparse(stream):
+                tag = item.tag.rsplit("}", 1)[-1]
+                hidden = str(item.attrib.get("hidden") or "").casefold() in {"1", "true"}
+                if tag == "row":
+                    if hidden and str(item.attrib.get("r") or "").isdigit():
+                        hidden_rows.add(int(item.attrib["r"]))
+                    item.clear()
+                elif tag == "col" and hidden:
+                    first, last = int(item.attrib["min"]), int(item.attrib["max"])
+                    hidden_columns.update(range(first, last + 1))
+                elif tag == "mergeCell" and item.attrib.get("ref"):
+                    merged_ranges.append(str(item.attrib["ref"]))
+    except (KeyError, ValueError, OSError, ET.ParseError, zipfile.BadZipFile):
+        raise WorkbookReadError("UI-SOURCE-EXCEL-UNREADABLE")
     return hidden_rows, hidden_columns, merged_ranges
 
 
-def _type_and_reason(values: Sequence[Any], formulas_without_values: bool) -> tuple[str, str, bool]:
-    nonempty = [value for value in values if value is not None and str(value).strip()]
-    text_values = [str(value).strip() for value in nonempty if not isinstance(value, (int, float, date, datetime))]
-    format_review = any(re.search(r"[0-9].*[,.][0-9]", value) or re.search(r"[$\u20ac\u00a3\u00a5]", value)
-                        for value in text_values)
+def _number_value(value: Any, number_format: str) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    original = str(value).strip()
+    text = original.replace(" ", "").replace("\u00a0", "")
+    text = re.sub(r"^([+-]?)[$\u20ac\u00a3\u00a5]", r"\1", text)
+    text = re.sub(r"[$\u20ac\u00a3\u00a5]$", "", text)
+    if number_format == "period_decimal":
+        if not re.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?", text):
+            raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
+        text = text.replace(",", "")
+    elif number_format == "comma_decimal":
+        if not re.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?", text):
+            raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
+        text = text.replace(".", "").replace(",", ".")
+    elif re.search(r"[,.]|[$\u20ac\u00a3\u00a5]", original):
+        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-REQUIRED")
+    elif not re.fullmatch(r"[+-]?\d+", text):
+        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
+    try:
+        number = Decimal(text)
+        parsed = float(number)
+    except (InvalidOperation, OverflowError) as exc:
+        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID") from exc
+    if not number.is_finite() or not math.isfinite(parsed):
+        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
+    return parsed
+
+
+def _date_value(value: Any, date_format: str) -> str:
+    """One stored form (YYYY-MM-DD, with a time only when the cell has one), so periods compare correctly."""
+    if isinstance(value, datetime):
+        return value.date().isoformat() if value.time() == value.time().min else value.isoformat(sep=" ")
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    match = _ISO_DATE.fullmatch(text)
+    if match:
+        year, month, day = (int(part) for part in match.groups())
+    else:
+        match = _OTHER_DATE.fullmatch(text)
+        if not match:
+            raise WorkbookReadError("UI-SOURCE-EXCEL-DATE-INVALID")
+        if date_format not in _DATE_FORMATS:
+            raise WorkbookReadError("UI-SOURCE-EXCEL-DATE-FORMAT-REQUIRED")
+        first, second, year = (int(part) for part in match.groups())
+        day, month = (first, second) if date_format == "day_first" else (second, first)
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError as exc:
+        raise WorkbookReadError("UI-SOURCE-EXCEL-DATE-INVALID") from exc
+
+
+def _formats_that_fit(texts: Sequence[str], formats: Sequence[str]) -> list[str]:
+    fits = []
+    for name in formats:
+        try:
+            for text in texts:
+                _number_value(text, name)
+        except WorkbookReadError:
+            continue
+        fits.append(name)
+    return fits
+
+
+def _looks_number(value: Any) -> bool:
+    if isinstance(value, (int, float)):
+        return True
+    return bool(_formats_that_fit([str(value)], _NUMBER_FORMATS))
+
+
+def _type_and_reason(values: Sequence[Any], formulas_without_values: bool) -> tuple[str, str, bool, str]:
+    """(type, reason, the admin must look at the format, proposed format). A doubtful reading is never chosen."""
     if formulas_without_values:
-        return "text", "UI-SOURCE-EXCEL-FORMULA-NO-RESULT", format_review
+        return "text", "UI-SOURCE-EXCEL-FORMULA-NO-RESULT", False, ""
+    nonempty = [value for value in values if _filled(value)]
     if not nonempty:
-        return "text", "", False
-    kinds = {"date" if isinstance(value, (date, datetime)) else
-             "number" if isinstance(value, (int, float)) and not isinstance(value, bool) else "text"
-             for value in nonempty}
-    if len(kinds) > 1:
-        return "text", "UI-SOURCE-EXCEL-MIXED-TYPES", format_review
-    kind = next(iter(kinds))
-    if kind == "text":
-        if format_review:
-            return "text", "UI-SOURCE-EXCEL-NUMBER-FORMAT-REVIEW", True
-        if any(re.fullmatch(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}", value) for value in text_values):
-            return "text", "UI-SOURCE-EXCEL-DATE-TEXT-REVIEW", False
-    return kind, "", False
+        return "text", "", False, ""
+    texts = [value.strip() for value in nonempty if isinstance(value, str)]
+    if not texts:
+        if all(isinstance(value, (date, datetime)) for value in nonempty):
+            return "date", "", False, ""
+        if all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in nonempty):
+            return "number", "", False, ""
+        return "text", "UI-SOURCE-EXCEL-MIXED-TYPES", False, ""
+    if len(texts) != len(nonempty):
+        return "text", "UI-SOURCE-EXCEL-MIXED-TYPES", False, ""
+    if all(_ISO_DATE.fullmatch(text) or _OTHER_DATE.fullmatch(text) for text in texts):
+        others = [match for match in (_OTHER_DATE.fullmatch(text) for text in texts) if match]
+        if not others:
+            return "date", "UI-SOURCE-EXCEL-DATE-TEXT-REVIEW", False, ""
+        day_first = any(int(match[1]) > 12 for match in others)
+        month_first = any(int(match[2]) > 12 for match in others)
+        if day_first != month_first:
+            return "date", "UI-SOURCE-EXCEL-DATE-TEXT-REVIEW", True, "day_first" if day_first else "month_first"
+        return "text", "UI-SOURCE-EXCEL-DATE-TEXT-REVIEW", True, ""
+    if any(re.match(r"[+-]?0\d", text) for text in texts):
+        return "text", "", False, ""  # codes such as 007 stay text
+    fits = _formats_that_fit(texts, _NUMBER_FORMATS)
+    if fits:
+        if not any(re.search(r"[,.$\u20ac\u00a3\u00a5]", text) for text in texts):
+            return "number", "", False, ""
+        if len(fits) == 1:
+            return "number", "UI-SOURCE-EXCEL-NUMBER-FORMAT-REVIEW", True, fits[0]
+        return "text", "UI-SOURCE-EXCEL-NUMBER-FORMAT-REVIEW", True, ""
+    if sum(_looks_number(text) for text in texts) * 2 >= len(texts):
+        return "text", "UI-SOURCE-EXCEL-MIXED-TYPES", False, ""
+    return "text", "", False, ""
+
+
+def _header_index(rows: Sequence[tuple[int, list[Any]]]) -> int:
+    """Index of the row of column names: the first wide row of words among the first rows (titles above it are skipped)."""
+    counts = [sum(_filled(value) for value in row) for _number, row in rows[:200]]
+    widest = max(counts)
+    wanted = max(2, math.ceil(widest * 0.6)) if widest >= 2 else 1
+    for index, (_number, row) in enumerate(rows[:20]):
+        if counts[index] >= wanted and not any(_filled(value) and (not isinstance(value, str) or _looks_number(value))
+                                               for value in row):
+            return index
+    return 0
+
+
+def _total_rows(data: Sequence[tuple[int, list[Any]]], summed: set[int]) -> list[int]:
+    """Rows that look like a total: a cell saying only "total", a column sum formula, or a last row starting with it."""
+    found = []
+    for position, (number, row) in enumerate(data):
+        labels = [value for value in row if isinstance(value, str)]
+        if (number in summed or any(_TOTAL_LABEL.match(value) for value in labels)
+                or (position == len(data) - 1 and any(_TOTAL_START.match(value) for value in labels))):
+            found.append(number)
+    return found
+
+
+def _xlsx_sheets(content: bytes, max_rows: int, max_columns: int) -> tuple[list[dict[str, Any]], list[str]]:
+    """Every visible sheet in one pass: stored values, rows whose cell sums its own column, formulas without a result."""
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+
+    try:
+        formulas = load_workbook(io.BytesIO(content), read_only=True, data_only=False, keep_vba=False)
+        values_book = load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_vba=False)
+    except Exception as exc:
+        raise WorkbookReadError("UI-SOURCE-EXCEL-UNREADABLE") from exc
+    sheets: list[dict[str, Any]] = []
+    hidden_sheets: list[str] = []
+    try:
+        for sheet in formulas.worksheets:
+            if sheet.sheet_state != "visible":
+                hidden_sheets.append(sheet.title)
+                continue
+            value_sheet = values_book[sheet.title]
+            hidden_rows, hidden_columns, merged = _hidden_dimensions(content, sheet)
+            sheet.reset_dimensions()
+            value_sheet.reset_dimensions()
+            rows: list[list[Any]] = []
+            uncached: set[tuple[int, int]] = set()
+            summed: set[int] = set()
+            width = 0
+            pairs = zip(sheet.iter_rows(values_only=True), value_sheet.iter_rows(values_only=True))
+            for number, (formula_row, value_row) in enumerate(pairs, start=1):
+                row = list(value_row)
+                for column, cell in enumerate(formula_row, start=1):
+                    if isinstance(cell, str) and cell.startswith("="):
+                        match = _SUM_DOWN.match(cell)
+                        if match and match[1].upper() == match[2].upper() == get_column_letter(column):
+                            summed.add(number)
+                        if column > len(row) or row[column - 1] is None:
+                            uncached.add((number, column))
+                if any(value is not None for value in formula_row):
+                    if number > max_rows or len(formula_row) > max_columns:
+                        raise WorkbookReadError("UI-SOURCE-EXCEL-LIMIT")
+                    width = max(width, len(formula_row))
+                rows.append(row)
+            sheets.append({"title": sheet.title, "rows": rows, "width": width, "uncached": uncached, "summed": summed,
+                           "hidden_rows": hidden_rows, "hidden_columns": hidden_columns, "merged": merged})
+    except WorkbookReadError:
+        raise
+    except Exception as exc:
+        raise WorkbookReadError("UI-SOURCE-EXCEL-UNREADABLE") from exc
+    finally:
+        formulas.close()
+        values_book.close()
+    return sheets, hidden_sheets
+
+
+def _shown(row: Sequence[Any]) -> list[str]:
+    """A preview row as text (the page and its state hold no date objects)."""
+    return ["" if value is None else _date_value(value, "") if isinstance(value, (date, datetime)) else str(value)
+            for value in row]
+
+
+def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int) -> dict[str, Any] | None:
+    from openpyxl.utils import range_boundaries
+
+    visible = [c for c in range(1, sheet["width"] + 1) if c not in sheet["hidden_columns"]]
+    populated = []
+    for number, raw in enumerate(sheet["rows"], start=1):
+        if number in sheet["hidden_rows"]:
+            continue
+        row = [raw[c - 1] if c <= len(raw) else None for c in visible]
+        if any(_filled(value) for value in row) or any((number, c) in sheet["uncached"] for c in visible):
+            populated.append((number, row))
+    if not populated:
+        return None
+    start = _header_index(populated)
+    header_row, header_values = populated[start]
+    data = populated[start + 1:]
+    if any(range_boundaries(ref)[3] >= header_row for ref in sheet["merged"]):
+        raise WorkbookReadError("UI-SOURCE-EXCEL-MERGED-CELLS")
+    totals = _total_rows(data, sheet["summed"])
+    total_set = set(totals)
+    plain = [(number, row) for number, row in data if number not in total_set]
+    columns = []
+    for offset, column_number in enumerate(visible):
+        values = [row[offset] for _number, row in plain]
+        uncached = any((number, column_number) in sheet["uncached"] for number, _row in plain)
+        if not uncached and not _filled(header_values[offset]) and not any(_filled(value) for value in values):
+            continue
+        kind, reason, format_review, number_format = _type_and_reason(values, uncached)
+        columns.append({"name": _safe_name(header_values[offset], column_number), "type": kind, "reason": reason,
+                        "format_review": format_review, "number_format": number_format, "source_column": column_number})
+    return {"name": name, "sheet": sheet["title"],
+            "range": f"rows {header_row}-{populated[-1][0]}, columns 1-{sheet['width']}", "header_row": header_row,
+            "total_row": None, "total_candidate": totals[0] if totals else None, "total_rows": totals,
+            "columns": columns, "hidden_rows": sorted(sheet["hidden_rows"]),
+            "preview_first": [_shown(row) for _number, row in data[:preview_rows]],
+            "preview_last": [_shown(row) for _number, row in data[-preview_rows:]]}
 
 
 def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_bytes: int, preview_rows: int) -> dict[str, Any]:
@@ -146,123 +390,53 @@ def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_b
     if len(content) > max_bytes:
         raise WorkbookReadError("UI-SOURCE-EXCEL-TOO-LARGE")
     suffix = source.suffix.casefold()
-    if suffix == ".csv":
-        try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError as exc:
-            raise WorkbookReadError("UI-SOURCE-EXCEL-ENCODING-UNCLEAR") from exc
-        delimiter, encoding = _csv_delimiter(text[:max_bytes])
-        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
-        if len(rows) > max_rows or max((len(row) for row in rows), default=0) > max_columns:
-            raise WorkbookReadError("UI-SOURCE-EXCEL-LIMIT")
-        if not rows:
-            raise WorkbookReadError("UI-SOURCE-EXCEL-EMPTY")
-        header = rows[0]
-        columns = []
-        for index, name in enumerate(header):
-            values = [row[index] if index < len(row) else "" for row in rows[1:]]
-            kind, reason, format_review = _type_and_reason(values, False)
-            columns.append({"name": _safe_name(name, index + 1), "type": kind, "reason": reason, "format_review": format_review})
-        table = {"name": source.stem, "sheet": source.stem, "range": f"rows 1-{len(rows)}, columns 1-{len(header)}",
-                 "header_row": 1, "total_row": None, "total_candidate": None,
-                 "delimiter": delimiter, "encoding": encoding, "columns": columns,
-                 "preview_first": rows[:preview_rows], "preview_last": rows[-preview_rows:]}
-        return {"file_name": source.name, "fingerprint": fingerprint, "tables": [table],
-                "excluded_sheets": [], "excluded_rows": [], "excluded_columns": []}
-    if suffix not in {".xlsx", ".xlsm"}:
-        raise WorkbookReadError("UI-SOURCE-EXCEL-FORMAT-UNSUPPORTED")
-    try:
-        from openpyxl import load_workbook
-        formulas = load_workbook(io.BytesIO(content), read_only=True, data_only=False, keep_vba=False)
-        values_book = load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_vba=False)
-    except Exception as exc:
-        raise WorkbookReadError("UI-SOURCE-EXCEL-UNREADABLE") from exc
     tables: list[dict[str, Any]] = []
-    hidden_sheets, hidden_rows, hidden_columns = [], [], []
-    try:
-        for sheet in formulas.worksheets:
-            if sheet.sheet_state != "visible":
-                hidden_sheets.append(sheet.title)
-                continue
-            value_sheet = values_book[sheet.title]
-            max_row = min(int(sheet.max_row or 0), max_rows)
-            max_col = min(int(sheet.max_column or 0), max_columns)
-            if int(sheet.max_row or 0) > max_rows or int(sheet.max_column or 0) > max_columns:
-                raise WorkbookReadError("UI-SOURCE-EXCEL-LIMIT")
-            hidden_row_ids, hidden_col_ids, merged_ranges = _hidden_dimensions(content, sheet)
-            if merged_ranges:
-                raise WorkbookReadError("UI-SOURCE-EXCEL-MERGED-CELLS")
-            hidden_rows.extend(f"{sheet.title}:{index}" for index in sorted(hidden_row_ids))
-            hidden_columns.extend(f"{sheet.title}:{index}" for index in sorted(hidden_col_ids))
-            visible_rows = [index for index in range(1, max_row + 1) if index not in hidden_row_ids]
-            visible_cols = [index for index in range(1, max_col + 1) if index not in hidden_col_ids]
-            populated = [(r, [sheet.cell(r, c).value for c in visible_cols]) for r in visible_rows]
-            populated = [(r, row) for r, row in populated if any(value is not None for value in row)]
-            if not populated:
-                continue
-            header_row, header_values = populated[0]
-            data = [(r, row) for r, row in populated[1:]]
-            cols = []
-            for offset, column_number in enumerate(visible_cols):
-                col_values = [row[offset] for _row_number, row in data]
-                uncached = any(sheet.cell(r, column_number).data_type == "f" and
-                               value_sheet.cell(r, column_number).value is None
-                               for r, _row in data)
-                kind, reason, format_review = _type_and_reason(col_values, uncached)
-                name = _safe_name(header_values[offset], offset + 1)
-                cols.append({"name": name, "type": kind, "reason": reason, "format_review": format_review, "source_column": column_number})
-            last_row = data[-1][1] if data else []
-            total_candidate = (data[-1][0] if data and any(
-                "total" in str(value or "").casefold() for value in last_row) else None)
-            tables.append({"name": _safe_name(sheet.title, len(tables) + 1), "sheet": sheet.title,
-                           "range": f"rows {header_row}-{max_row}, columns 1-{max_col}", "header_row": header_row,
-                           "total_row": None, "total_candidate": total_candidate, "columns": cols,
-                           "hidden_rows": sorted(hidden_row_ids),
-                           "preview_first": [row for _r, row in data[:preview_rows]],
-                           "preview_last": [row for _r, row in data[-preview_rows:]]})
-    finally:
-        formulas.close()
-        values_book.close()
+    hidden_sheets: list[str] = []
+    hidden_rows: list[str] = []
+    hidden_columns: list[str] = []
+    if suffix == ".csv":
+        delimiter, rows = _csv_rows(content)
+        width = max((len(row) for row in rows), default=0)
+        if len(rows) > max_rows or width > max_columns:
+            raise WorkbookReadError("UI-SOURCE-EXCEL-LIMIT")
+        table = _propose_table({"title": source.stem, "rows": rows, "width": width, "uncached": set(), "summed": set(),
+                                "hidden_rows": set(), "hidden_columns": set(), "merged": []}, source.stem, preview_rows)
+        if table is None:
+            raise WorkbookReadError("UI-SOURCE-EXCEL-EMPTY")
+        header_width = max((index + 1 for index, value in enumerate(rows[table["header_row"] - 1]) if value.strip()),
+                           default=0)
+        if any(any(value.strip() for value in row[header_width:]) for row in rows[table["header_row"]:]):
+            raise WorkbookReadError("UI-SOURCE-EXCEL-SEPARATOR-UNCLEAR")  # more cells than column names: never dropped
+        tables.append({**table, "delimiter": delimiter, "encoding": "utf-8-sig"})
+    elif suffix in {".xlsx", ".xlsm"}:
+        sheets, hidden_sheets = _xlsx_sheets(content, max_rows, max_columns)
+        for sheet in sheets:
+            hidden_rows.extend(f"{sheet['title']}:{index}" for index in sorted(sheet["hidden_rows"]))
+            hidden_columns.extend(f"{sheet['title']}:{index}" for index in sorted(sheet["hidden_columns"]))
+            table = _propose_table(sheet, _safe_name(sheet["title"], len(tables) + 1), preview_rows)
+            if table is not None:
+                tables.append(table)
+    else:
+        raise WorkbookReadError("UI-SOURCE-EXCEL-FORMAT-UNSUPPORTED")
     if not tables:
         raise WorkbookReadError("UI-SOURCE-EXCEL-EMPTY")
     return {"file_name": source.name, "fingerprint": fingerprint, "tables": tables,
-            "excluded_sheets": hidden_sheets, "excluded_rows": hidden_rows,
-            "excluded_columns": hidden_columns}
+            "excluded_sheets": hidden_sheets, "excluded_rows": hidden_rows, "excluded_columns": hidden_columns}
 
 
+def _chosen_total_rows(choice: Mapping[str, Any]) -> list[int]:
+    if not choice.get("exclude_total"):
+        return []
+    rows = choice.get("total_rows") or ([choice["total_row"]] if choice.get("total_row") else [])
+    return [int(row) for row in rows]
 
-def _number_value(value: Any, number_format: str) -> float:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    original = str(value).strip()
-    text = original.replace(" ", "")
-    text = re.sub(r"^[$\u20ac\u00a3\u00a5]", "", text)
-    text = re.sub(r"[$\u20ac\u00a3\u00a5]$", "", text)
-    if number_format == "period_decimal":
-        if not re.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?", text):
-            raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
-        text = text.replace(",", "")
-    elif number_format == "comma_decimal":
-        if not re.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?", text):
-            raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
-        text = text.replace(".", "").replace(",", ".")
-    elif re.search(r"[,.]|[$\u20ac\u00a3\u00a5]", original):
-        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-REQUIRED")
-    try:
-        number = Decimal(text)
-        parsed = float(number)
-    except (InvalidOperation, OverflowError) as exc:
-        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID") from exc
-    if not number.is_finite() or not math.isfinite(parsed):
-        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
-    return parsed
 
 def materialize_workbook(path: str | Path, destination: str | Path, proposal: Mapping[str, Any],
                          choices: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Write confirmed tables to a sibling temporary database and replace the managed file atomically."""
     source = Path(path)
     content, fingerprint = _snapshot(source)
-    if fingerprint != proposal.get("fingerprint"):
+    if fingerprint["sha256"] != (proposal.get("fingerprint") or {}).get("sha256"):  # the content, not the copy's time
         raise WorkbookReadError("UI-SOURCE-EXCEL-CHANGED-REVIEW")
     dest = Path(destination)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -270,21 +444,21 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
     os.close(fd)
     temporary = Path(temp_name)
     try:
-        suffix = source.suffix.casefold()
-        if suffix == ".csv":
-            text = content.decode("utf-8-sig")
-            delimiter = str(proposal["tables"][0]["delimiter"])
-            rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
-            sheet_rows = {str(proposal["tables"][0]["name"]): rows}
+        if source.suffix.casefold() == ".csv":
+            _delimiter, rows = _csv_rows(content, str(proposal["tables"][0]["delimiter"]))
+            sheet_rows = {str(proposal["tables"][0]["sheet"]): rows}
         else:
             from openpyxl import load_workbook
             book = load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_vba=False)
             try:
-                sheet_rows = {sheet.title: [list(row) for row in sheet.iter_rows(values_only=True)]
-                              for sheet in book.worksheets if sheet.sheet_state == "visible"}
+                sheet_rows = {}
+                for sheet in book.worksheets:
+                    if sheet.sheet_state == "visible":
+                        sheet.reset_dimensions()
+                        sheet_rows[sheet.title] = [list(row) for row in sheet.iter_rows(values_only=True)]
             finally:
                 book.close()
-        with sqlite3.connect(temporary) as db:
+        with contextlib.closing(sqlite3.connect(temporary)) as db:
             created_tables: set[str] = set()
             for table in proposal["tables"]:
                 source_name = str(table["name"])
@@ -303,51 +477,48 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
                 if not columns:
                     raise WorkbookReadError("UI-SOURCE-EXCEL-COLUMN-NAMES")
                 header_values = data_source[header_row - 1]
-                source_indices = [int(column["source_column"]) - 1 if "source_column" in column else index
-                                  for index, column in enumerate(columns)]
-                names = [_safe_name(header_values[source_index] if source_index < len(header_values) else "", index + 1)
-                         for index, source_index in enumerate(source_indices)]
-                if not names or len(set(item.casefold() for item in names)) != len(names):
+                indices = [int(column["source_column"]) - 1 if "source_column" in column else index
+                           for index, column in enumerate(columns)]
+                names = [_safe_name(header_values[i] if i < len(header_values) else "", i + 1) for i in indices]
+                if len({item.casefold() for item in names}) != len(names):
                     raise WorkbookReadError("UI-SOURCE-EXCEL-COLUMN-NAMES")
-                quoted_table = '"' + name.replace('"', '""') + '"'
-                definitions = ",".join('"' + item.replace('"', '""') + '" ' +
-                                    ("REAL" if column.get("type") == "number" else "TEXT")
-                                    for item, column in zip(names, columns))
-                db.execute(f"CREATE TABLE {quoted_table} ({definitions})")
-                total_row = int(choice.get("total_row") or 0) if choice.get("exclude_total") else 0
-                if total_row and (total_row <= header_row or total_row > len(data_source)):
+                total_rows = set(_chosen_total_rows(choice))
+                if any(row <= header_row or row > len(data_source) for row in total_rows):
                     raise WorkbookReadError("UI-SOURCE-EXCEL-TOTAL-ROW-INVALID")
-                hidden_rows = set(int(row) for row in table.get("hidden_rows", ()))
-                for index, raw in enumerate(data_source, start=1):
-                    if index <= header_row or index == total_row or index in hidden_rows:
+                skipped = total_rows | {int(row) for row in table.get("hidden_rows", ())}
+                selected_rows = []
+                for number in range(header_row + 1, len(data_source) + 1):
+                    if number in skipped:
                         continue
-                    if not any(value is not None for value in raw):
-                        continue
-                    selected = []
-                    for column in columns:
-                        source_column = (int(column["source_column"]) - 1 if "source_column" in column
-                                         else columns.index(column))
-                        value = raw[source_column] if source_column < len(raw) else None
-                        if isinstance(value, (date, datetime)):
-                            value = value.isoformat()
-                        if value is None:
-                            selected.append(None)
-                        elif column.get("type") == "text":
-                            selected.append(str(value))
-                        elif column.get("type") == "number":
-                            try:
-                                selected.append(_number_value(value, str(column.get("number_format") or "")))
-                            except WorkbookReadError as exc:
-                                if column.get("reason") == "UI-SOURCE-EXCEL-MIXED-TYPES" and str(exc) == "UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID":
-                                    selected.append(None)
-                                else:
-                                    raise
+                    raw = data_source[number - 1]
+                    picked = [raw[i] if i < len(raw) else None for i in indices]
+                    if any(_filled(value) for value in picked):
+                        selected_rows.append(picked)
+                definitions = []
+                for position, column in enumerate(columns):
+                    kind = "text" if column.get("reason") in _BLOCKING else str(column.get("type") or "text")
+                    number_format = str(column.get("number_format") or "")
+                    whole = True
+                    for picked in selected_rows:
+                        value = picked[position]
+                        if not _filled(value):
+                            picked[position] = None
+                        elif kind == "number":
+                            parsed = _number_value(value, number_format)
+                            whole = whole and parsed.is_integer()
+                            picked[position] = parsed
+                        elif kind == "date":
+                            picked[position] = _date_value(value, number_format)
                         elif isinstance(value, (date, datetime)):
-                            selected.append(value.isoformat())
+                            picked[position] = _date_value(value, "")
                         else:
-                            selected.append(str(value))
-                    db.execute(f"INSERT INTO {quoted_table} VALUES ({','.join('?' for _ in names)})", selected)
-            if not choices:
+                            picked[position] = str(value)
+                    sql_type = {"number": "INTEGER" if whole else "REAL", "date": "DATE"}.get(kind, "TEXT")
+                    definitions.append('"' + names[position].replace('"', '""') + '" ' + sql_type)
+                quoted_table = '"' + name.replace('"', '""') + '"'
+                db.execute(f"CREATE TABLE {quoted_table} ({','.join(definitions)})")
+                db.executemany(f"INSERT INTO {quoted_table} VALUES ({','.join('?' for _ in names)})", selected_rows)
+            if not created_tables:
                 raise WorkbookReadError("UI-SOURCE-EXCEL-EMPTY")
             db.commit()
         with temporary.open("rb+") as handle:
@@ -363,14 +534,35 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
 
 
 def _structure_signature(proposal: Mapping[str, Any]) -> dict[str, Any]:
+    """What must stay the same for a changed file to be read again without the admin."""
     return {"tables": [{"name": table["name"], "sheet": table["sheet"], "header_row": table["header_row"],
-                       "total_candidate": table.get("total_candidate"), "delimiter": table.get("delimiter"),
-                       "columns": [{key: column.get(key) for key in ("name", "type", "reason", "format_review", "source_column")}
-                                  for column in table["columns"]]}
-                      for table in proposal["tables"]],
+                        "delimiter": table.get("delimiter"), "total_count": len(table.get("total_rows") or ()),
+                        "columns": [{"name": column.get("name"), "source_column": column.get("source_column"),
+                                     "no_figure": column.get("reason") in _BLOCKING} for column in table["columns"]]}
+                       for table in proposal["tables"]],
             "excluded_sheets": list(proposal.get("excluded_sheets", ())),
             "excluded_rows": list(proposal.get("excluded_rows", ())),
             "excluded_columns": list(proposal.get("excluded_columns", ()))}
+
+
+def _total_rows_by_table(proposal: Mapping[str, Any]) -> dict[str, list[int]]:
+    return {str(table["name"]): list(table.get("total_rows") or ()) for table in proposal["tables"]}
+
+
+def _moved_choices(choices: Mapping[str, Any], old: Mapping[str, Sequence[int]],
+                   new: Mapping[str, Sequence[int]]) -> dict[str, Any] | None:
+    """The total rows left out move with the file; a row the admin typed by hand cannot be found again (None)."""
+    moved: dict[str, Any] = {}
+    for name, choice in choices.items():
+        rows = _chosen_total_rows(choice)
+        if rows:
+            found = list(old.get(name) or ())
+            if not set(rows) <= set(found):
+                return None
+            rows = [new[name][found.index(row)] for row in rows]
+            choice = {**choice, "total_rows": rows, "total_row": rows[0]}
+        moved[name] = choice
+    return moved
 
 
 def _metadata_path(database: Path) -> Path:
@@ -443,7 +635,7 @@ def publish_workbook(path: str | Path, destination: str | Path, proposal: Mappin
     """Publish a stable workbook copy, its confirmed tables, and private refresh metadata."""
     source = Path(path)
     content, fingerprint = _snapshot(source)
-    if fingerprint != proposal.get("fingerprint"):
+    if fingerprint["sha256"] != (proposal.get("fingerprint") or {}).get("sha256"):  # the content, not the copy's time
         raise WorkbookReadError("UI-SOURCE-EXCEL-CHANGED-REVIEW")
     database = Path(destination)
     suffix = source.suffix.casefold()
@@ -453,7 +645,7 @@ def publish_workbook(path: str | Path, destination: str | Path, proposal: Mappin
     workbook_copy = database.with_suffix(suffix)
     metadata = {"file_name": source.name, "source_suffix": suffix, "fingerprint": fingerprint,
                 "read_at": datetime.now().astimezone().isoformat(), "choices": dict(choices),
-                "structure": _structure_signature(proposal),
+                "structure": _structure_signature(proposal), "total_rows": _total_rows_by_table(proposal),
                 "status": "current" if original_path is not None else "one_time",
                 "source_mode": "original" if original_path is not None else "one_time"}
     if original_path is not None:
@@ -502,6 +694,8 @@ def refresh_managed_workbook(database_path: str | Path, svc: Any, *, source_path
         before_size = workbook.stat().st_size
         before_mtime = workbook.stat().st_mtime_ns
         prior = metadata.get("fingerprint") or {}
+        if [before_size, before_mtime] == metadata.get("rejected"):  # already read once and not usable
+            return metadata
         if before_size == prior.get("size") and before_mtime == prior.get("mtime_ns"):
             if metadata.get("status") != "current":
                 metadata = {**metadata, "status": "current"}
@@ -518,20 +712,26 @@ def refresh_managed_workbook(database_path: str | Path, svc: Any, *, source_path
             metadata = {**metadata, "fingerprint": observed, "status": "current"}
             _write_metadata(database, metadata)
             return metadata
-        proposal = propose_workbook(workbook, svc)
-        if _structure_signature(proposal) != metadata.get("structure"):
-            metadata = {**metadata, "status": "structure_changed"}
+        from autorag.engine.app_sources import propose_workbook as propose_with_settings
+        proposal = propose_with_settings(workbook, svc)
+        choices = None
+        if _structure_signature(proposal) == metadata.get("structure"):
+            choices = _moved_choices(metadata["choices"], metadata.get("total_rows") or {}, _total_rows_by_table(proposal))
+        if choices is None:
+            metadata = {**metadata, "status": "structure_changed", "rejected": [observed["size"], observed["mtime_ns"]]}
             _write_metadata(database, metadata)
             return metadata
-        updated = {**metadata, "fingerprint": proposal["fingerprint"],
+        updated = {**metadata, "fingerprint": proposal["fingerprint"], "choices": choices,
+                   "total_rows": _total_rows_by_table(proposal),
                    "read_at": datetime.now().astimezone().isoformat(), "status": "current"}
+        updated.pop("rejected", None)
         staged: list[tuple[Path, Path]] = []
         try:
             fd, database_temp_name = tempfile.mkstemp(prefix=database.name, suffix=".tmp", dir=str(database.parent))
             os.close(fd)
             database_temporary = Path(database_temp_name)
             staged.append((database_temporary, database))
-            materialize_workbook(workbook, database_temporary, proposal, metadata["choices"])
+            materialize_workbook(workbook, database_temporary, proposal, choices)
             fd, metadata_temp_name = tempfile.mkstemp(prefix=metadata_path.name, suffix=".tmp", dir=str(database.parent))
             os.close(fd)
             metadata_temporary = Path(metadata_temp_name)
@@ -564,7 +764,8 @@ def refresh_managed_workbook(database_path: str | Path, svc: Any, *, source_path
         return result
     except WorkbookReadError as exc:
         status = ("locked" if str(exc) == "UI-SOURCE-EXCEL-LOCKED" else
-                  "changed_during_read" if str(exc) == "UI-SOURCE-EXCEL-CHANGED-DURING-READ" else "unavailable")
+                  "changed_during_read" if str(exc) == "UI-SOURCE-EXCEL-CHANGED-DURING-READ" else
+                  "structure_changed" if "FORMAT" in str(exc) or "DATE" in str(exc) else "unavailable")
         result = {**metadata, "status": status} if "metadata" in locals() and isinstance(metadata, dict) else {"status": status}
         if "metadata" in locals() and isinstance(metadata, dict):
             try:
