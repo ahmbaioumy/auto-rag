@@ -430,7 +430,7 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
     """Write confirmed tables to a sibling temporary database and replace the managed file atomically."""
     source = Path(path)
     content, fingerprint = _snapshot(source)
-    if fingerprint != proposal.get("fingerprint"):
+    if fingerprint["sha256"] != (proposal.get("fingerprint") or {}).get("sha256"):  # the content, not the copy's time
         raise WorkbookReadError("UI-SOURCE-EXCEL-CHANGED-REVIEW")
     dest = Path(destination)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -629,7 +629,7 @@ def publish_workbook(path: str | Path, destination: str | Path, proposal: Mappin
     """Publish a stable workbook copy, its confirmed tables, and private refresh metadata."""
     source = Path(path)
     content, fingerprint = _snapshot(source)
-    if fingerprint != proposal.get("fingerprint"):
+    if fingerprint["sha256"] != (proposal.get("fingerprint") or {}).get("sha256"):  # the content, not the copy's time
         raise WorkbookReadError("UI-SOURCE-EXCEL-CHANGED-REVIEW")
     database = Path(destination)
     suffix = source.suffix.casefold()

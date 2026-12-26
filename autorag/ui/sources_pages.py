@@ -266,6 +266,7 @@ class SourcesController:
         except app_sources.SourceRefused as exc:
             raise SourceOperationError(exc.message_id, exc) from exc
         except Exception as exc:
+            _LOG.warning("excel debug", exc_info=True)
             raise SourceOperationError("UI-SOURCE-EXCEL-PUBLISH-FAILED", exc) from exc
         with self._lock:
             self._excel_pending.pop(pending_id, None)
