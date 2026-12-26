@@ -30,6 +30,120 @@ def _item(*pairs, unit="orders", metric="orders", additive=True, **more):
     return ResultInput(rows=rows, verifier_settings=_CHECK, **more)
 
 
+_VERIFY = {"verifier.timeout_ms": 1200, "verifier.decimal_abs_tol": 0.005, "verifier.percent_abs_tol": 0,
+           "verifier.display_decimals": 2, "verifier.display_percent_decimals": 2}
+
+
+def _engine():
+    engine = object.__new__(ae.AnswerEngine)
+    engine._connector = SimpleNamespace(dialect="sqlite")
+    engine._config = SimpleNamespace(get=_VERIFY.__getitem__)
+    engine.catalogue_now = lambda: SimpleNamespace(entries=[])
+    return engine
+
+
+def _calculated(operation, lines, values, *, per="", formula="SUM(x)", shown_operation="", additivity=("additive",),
+                overlap=False):
+    """The words' input of one catalogue calculation, the way the engine makes it."""
+    inner = shown_operation or (ae.gm.OP_SUM if per else operation)
+    prepared = SimpleNamespace(
+        plan=SimpleNamespace(operation=operation, split=("country",), time_split="", top=0, per=per, year=0, filters=()),
+        edge="", text=False, overlap=overlap, operation=inner, name="invoice total", spec=SimpleNamespace(formula=formula),
+        measures=tuple(SimpleNamespace(additivity=kind, column_type="REAL") for kind in additivity))
+    return _engine()._calculated_input(ae.Answer("data", text=lines), prepared, tuple(((), v) for v in values), False)
+
+
+class ReviewTwoTests(unittest.TestCase):
+    """reviews/wording2 and PM order part 4."""
+
+    # every way a figure can come into the words: (way, the shown figure's arguments, may it be totalled and shared)
+    WAYS = (
+        ("plain sum", {"operation": "sum"}, True),
+        ("plain count of rows", {"operation": "rows", "formula": "COUNT(x)"}, True),
+        ("plain average", {"operation": "average", "formula": "AVG(x)"}, False),
+        ("plain smallest", {"operation": "smallest", "formula": "MIN(x)"}, False),
+        ("plain largest", {"operation": "largest", "formula": "MAX(x)"}, False),
+        ("different things", {"operation": "different", "formula": "COUNT(DISTINCT x)"}, False),
+        ("two steps: average of totals", {"operation": "average", "per": "customers"}, False),
+        ("two steps: smallest of totals", {"operation": "smallest", "per": "customers"}, False),
+        ("two steps: largest of totals", {"operation": "largest", "per": "customers"}, False),
+        ("two steps: anything else", {"operation": "sum", "per": "customers"}, False),
+        ("share of the whole", {"operation": "share", "shown_operation": "sum"}, False),
+        ("last value", {"operation": "last", "additivity": ("semi_additive:last",)}, False),
+        ("sum of a stock", {"operation": "sum", "additivity": ("semi_additive:last",)}, False),
+        ("calculated product, summed", {"operation": "sum", "formula": "SUM(a * b)", "additivity": ("additive", "additive")}, True),
+        ("calculated product, averaged", {"operation": "average", "formula": "AVG(a * b)"}, False),
+        ("counted through a link table", {"operation": "rows", "shown_operation": "different", "formula": "COUNT(DISTINCT x)",
+                                          "overlap": True}, False),
+        ("unknown operation", {"operation": "median"}, False),
+    )
+
+    def test_only_an_outer_sum_or_count_of_rows_is_totalled_or_shared(self) -> None:
+        # customer totals North = [30, 30], South = [10]: the averages 30 and 10 add up to nothing true
+        for way, how, may in self.WAYS:
+            with self.subTest(way=way):
+                how = dict(how)
+                operation = how.pop("operation")
+                item = _calculated(operation, "North: 30\nSouth: 10", (30, 10), **how)
+                kinds = set() if item is None else {f.kind for f in facts_of(item, "How much altogether?")}
+                self.assertEqual(bool({"total", "share"} & kinds), may, kinds)
+
+    def test_one_table_query_and_several_measures(self) -> None:
+        for formula, kinds, measures, may in (
+                ("SUM(x)", ("additive",), 1, True), ("COUNT(x)", ("additive",), 1, True),
+                ("SUM(x) / SUM(n)", ("additive", "additive"), 1, False), ("AVG(x)", ("additive",), 1, False),
+                ("COUNT(DISTINCT x)", ("additive",), 1, False), ("SUM(x)", (), 1, False), ("SUM(x)", ("additive",), 2, False)):
+            with self.subTest(formula=formula, measures=measures):
+                self.assertEqual(ae._may_total(formula, "sqlite", kinds, measures=measures), may)
+
+    def test_switched_off_while_the_call_runs_gives_no_text(self) -> None:
+        from autorag import app_main
+        state = {"on": True}
+
+        class Adapter:
+            def complete_json(self, *args, **kwargs):
+                state["on"] = False  # the administrator switches off while the model writes
+                return {"parsed": {"o": "", "m": []}}
+
+        item = _item(("North", 30), ("South", 10))
+        self.assertIsNone(word_result(Adapter(), item, _ON, still_on=lambda: state["on"]))
+
+        class Runner:
+            def words_on(self):
+                return state["on"]
+
+            def word(self, principal_id, write):
+                state["on"] = False
+                return result_wording.WordingResult(text="North has the most orders: 30.")
+
+        answers = app_main.Answers(None, None, max_records=5)
+        answers._ai = Runner()
+        answers._released[("alice", "r")] = SimpleNamespace(texts=())
+        answers._to_word[("alice", "r")] = (item, _ON, "")
+        state["on"] = True
+        with mock.patch.object(app_main.dataclasses, "replace", lambda record, **more: record):
+            self.assertEqual(answers.word("alice", "r"), "")
+
+    def test_whole_numbers_stay_whole_and_add_up_exactly(self) -> None:
+        big = 9007199254740993
+        item = _calculated("sum", "North: 9007199254740993\nSouth: 1", (big, 1))
+        said = {f.kind: f.text for f in facts_of(item, "How much altogether?")}
+        self.assertIn("9,007,199,254,740,994", said["total"])
+
+    def test_one_rule_for_the_figures_of_card_and_text(self) -> None:
+        settings = av.VerifierSettings.from_config(SimpleNamespace(get=_VERIFY.__getitem__))
+        self.assertEqual(av.number_text(514.1800000000001, settings), "514.18")
+        self.assertEqual(av.number_text(9007199254740993, settings), "9007199254740993")
+        self.assertEqual(av.number_text(1.23456, settings, 3), "1.235")
+        self.assertEqual(ae._places("SUM(x)", "sqlite", ("DECIMAL(10,3)",), settings), 3)
+        self.assertEqual(ae._places("AVG(x)", "sqlite", ("DECIMAL(10,0)",), settings), 2)  # at most 2 more than the column
+        self.assertIsNone(ae._places("SUM(x)", "sqlite", ("REAL",), settings))
+        out = _engine()._combined(ae.Answer("data", text=""), [(("2006-02",), 514.1800000000001), (("2005-05",), 4824.43),
+                                                               (("2005-06",), 7)])
+        self.assertEqual(out.text, "2006-02: 514.18\n2005-05: 4824.43\n2005-06: 7")
+        self.assertEqual(out.exact_values, ("2006-02: 514.1800000000001",))  # the exact figure stays in the details
+
+
 class ReviewOneTests(unittest.TestCase):
     """reviews/wording1: true numbers, false statement. One test per point, with the example of the review."""
 
