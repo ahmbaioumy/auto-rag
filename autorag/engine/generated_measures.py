@@ -106,6 +106,7 @@ class Settings:
     count_joiners: frozenset[str] = frozenset()
     singular_endings: tuple[str, ...] = ()
     irregular_words: tuple[tuple[str, str], ...] = ()
+    no_sum_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -127,7 +128,7 @@ class Settings:
                    words("yesno_types"), words("integer_types_without_fraction"),
                    words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
                    words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))),
-                   wording.words(service)[1])
+                   wording.words(service)[1], words("no_sum_words"))
 
 
 @dataclass(frozen=True)
@@ -852,7 +853,7 @@ def _is_rate(column: str, info: discovery.ColumnInfo, settings: Settings) -> boo
 def _allowed(column: str, settings: Settings, number: bool = True, rate: bool = False) -> tuple[str, ...]:
     """Dates and stored averages: smallest / largest only. Rates, percentages, ratios, scores, prices: never a sum. Balances and
     stock: last value, never a sum over time."""
-    if not number or _has(column, settings.average_words):
+    if not number or _has(column, settings.average_words) or _has(column, settings.no_sum_words):
         return (USE, HIDDEN)
     if rate or _has(column, settings.rate_words) or _has(column, settings.score_words):
         return (AVG, USE, HIDDEN)

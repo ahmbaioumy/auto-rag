@@ -135,6 +135,11 @@ class JoinedWordsTest(_Case):
         self.assertIn("countries", gm.table_forms("country", settings))
         self.assertIn("category", gm.table_forms("categories", settings))
 
+    def test_a_status_or_a_flag_is_never_added_up(self) -> None:
+        settings = gm.Settings.read(self.world.svc)
+        for column in ("Status", "OnlineOrderFlag"):
+            self.assertNotIn(gm.SUM, gm._allowed(column, settings), column)  # noqa: SLF001
+
     def test_a_typed_name_goes_through_the_learning_checks(self) -> None:
         learner = mock.Mock()
         learner.add_name.return_value = False

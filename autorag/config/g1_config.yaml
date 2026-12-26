@@ -1432,6 +1432,12 @@ generated_measures:
     recommended: [price]
     range: words
     topic: measures
+  # Plain name: "Words of a state or a yes/no mark". A number column with one of these is a code: no sum is offered.
+  no_sum_words:
+    default: [status, stage, flag]
+    recommended: [status, stage, flag]
+    range: words
+    topic: measures
   discount_words:
     default: [discount]
     recommended: [discount]
