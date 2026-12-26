@@ -25,6 +25,7 @@ YEAR, MONTH = "year", "month"
 NONE = "none"
 _TIME_SPLITS = (YEAR, MONTH)
 _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
+_TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nchar", "ntext"})  # types that hold words
 _PLAN_ID = "plan_figure"
 _PLAN_MEASURE = "gm_plan"
 _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM: "SUM({})", gm.OP_AVG: "AVG({})",
@@ -189,7 +190,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         return Refused(OPERATION, operation=said, name=entry.name, reason=reason_id)
 
     if plan.operation not in ready:
-        adding = plan.operation in _ADDING or plan.operation == gm.SHARE
+        adding = plan.operation in (gm.OP_SUM, gm.SHARE)  # an average may be refused for another reason
         raise no(NEVER_SUM if adding and entry.role in _NEVER_SUM else NOT_ALLOWED)
     operation = plan.operation
     if operation == gm.SHARE:
@@ -226,7 +227,9 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             column, column_type = entry.column, entry.column_type or types.get(entry.column)
         if operation == gm.OP_LAST:
             additivity = mg._SEMI_PREFIX + mg._SEMI_LAST  # noqa: SLF001
-        measures = (mg.Measure(_PLAN_MEASURE, entry.table, column, additivity=additivity, column_type=column_type, generated=True),)
+        measures = (mg.Measure(_PLAN_MEASURE, entry.table, column, additivity=additivity, column_type=column_type, generated=True,
+                               aggregate=mg.ROW_COUNT if operation == gm.ROWS else
+                               mg.FOLDED if operation == gm.DIFFERENT and str(column_type).split("(")[0].strip().lower() in _TEXT_TYPES else None),)
         inner = _PLAN_MEASURE
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", entry.name, definition=entry.meaning,
                          built_by_app=True)

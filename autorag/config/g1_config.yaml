@@ -21,6 +21,9 @@ paths:
     description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
+  # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
+  question_plan_prompt:
+    default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
   loop_system_prompt:
     default: "autorag/config/prompts/loop_system.md"
@@ -161,6 +164,26 @@ app_model:
     recommended: 0.5
     range: [0.1, 10]
     topic: "model"
+  health_freshness_sec:
+    default: 300
+    recommended: 300
+    range: [1, 3600]
+    topic: "model"
+  health_check_every_sec:
+    default: 120
+    recommended: 120
+    range: [1, 3600]
+    topic: "model"
+  fingerprint_file_name:
+    default: "model-test-fingerprint.json"
+    recommended: "model-test-fingerprint.json"
+    range: "one local file name under the application data folder"
+    topic: "model"
+  win32_create_suspended_flag:
+    default: 4
+    recommended: 4
+    range: [4, 4]
+    topic: "model"
   shutdown_timeout_sec:
     default: 10
     recommended: 10
@@ -214,6 +237,11 @@ app_model:
   job_assign_error:
     default: "AssignProcessToJobObject failed"
     recommended: "AssignProcessToJobObject failed"
+    range: "plain operating system error"
+    topic: "model"
+  job_resume_error:
+    default: "NtResumeProcess failed"
+    recommended: "NtResumeProcess failed"
     range: "plain operating system error"
     topic: "model"
 
@@ -700,6 +728,68 @@ answer:
   # Topic: answers. Plain name: "Openings before the words for the data as a whole". Default and recommended: in the, of the,
   # from the. Range: short openings. Editable list.
   whole_store_openings: ["in the", "of the", "from the"]
+  # Topic: answers. Plain name: "Words that stand for a part of a calculation". A word of a question counts as used only when
+  # the plan has that part. Editable lists.
+  question_plan_words:
+    operations:
+      rows: ["how many", "number of", "count"]
+      different: ["different", "distinct", "unique"]
+      sum: ["total", "sum", "how much", "overall"]
+      average: ["average", "mean", "avg"]
+      smallest: ["smallest", "lowest", "minimum", "cheapest", "earliest"]
+      largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
+      last: ["latest", "newest", "current", "last"]
+      share: ["share", "percentage", "percent", "proportion"]
+    split: ["each", "per", "by", "broken down"]
+    rank: ["most", "top", "least", "best", "worst"]
+    time: ["year", "years", "month", "months", "monthly", "yearly"]
+    numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    # words that carry no part of a calculation
+    harmless: ["are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
+      "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
+    # words that narrow a question: used only as part of a name or a stored value, otherwise no number
+    conditions: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
+      "failed", "overdue", "excluding", "except", "without", "not", "no", "only", "my", "our", "other", "than", "over", "under",
+      "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this", "next", "previous",
+      "active", "inactive", "new", "old"]
+    # words a column of one role is understood by; shown to the person in the sentence
+    roles:
+      amount: ["sales", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
+      quantity: ["units", "sold"]
+      price_or_rate: ["price", "cost", "expensive", "cheapest", "rate"]
+    # words that ask for a detail about a person: never shown, and the refusal says so
+    personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary",
+      "pin"]
+  # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
+  question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-KNW-04", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
+    "MSG-SEM-94"]
+  # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
+  question_plan_nothing_after: ["MSG-SEM-31"]
+  # Topic: answers. Plain name: "Refusals that are replaced by the reason the best reading cannot be calculated". Range: message ids.
+  question_plan_reason_after: ["MSG-SEM-10", "MSG-SEM-31"]
+  # Topic: answers. Plain name: "Reasons of the calculation that are shown as they are". Range: message ids.
+  question_plan_core_reasons: ["MSG-GRD-05"]
+  # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
+  # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
+  question_plan_ai: "plan"
+  # Topic: answers. Plain name: "Thinking while reading a question into a plan". Default automatic (without thinking first;
+  # with thinking after "None of these" or when the checks reject the plan). Range: automatic | always | off.
+  question_plan_thinking: "automatic"
+  # Topic: answers. Plain name: "Longest wait for the model's reading (seconds)". Default 180, recommended 180, range 5-600. The first
+  # question after a start is slow: the model reads the list once.
+  question_plan_ai_seconds: 180
+  # Topic: answers. Plain name: "Longest reading form of the model (tokens)". Default 400, recommended 400, range 100-2000.
+  question_plan_ai_tokens: 400
+  # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 256, recommended 256, range 64-4096.
+  question_plan_think_tokens: 256
+  # Topic: answers. Plain name: "Longest wait for a reading with thinking (seconds)". Default 60, recommended 60, range 5-600.
+  question_plan_think_seconds: 60
+  # Topic: answers. Plain names: first and last year, most filters, splits and unknown words, longest filter value, largest
+  # "top" number of the model's form. Range: year 1900-2100; counts 1-20; value_length 10-200; top_most 1-1000.
+  question_plan_limits: {year_first: 1995, year_last: 2040, most_filters: 3, most_splits: 2, most_unknown: 6, value_length: 60,
+    top_most: 100}
+  # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
+  question_plan_choices: 3
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
