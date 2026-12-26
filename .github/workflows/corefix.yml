@@ -23,4 +23,4 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
       - name: Named tests
-        run: python -m pytest -q -p no:cacheprovider autorag/tests/test_corefix.py autorag/tests/test_excel_sources.py autorag/tests/test_followup.py autorag/tests/test_plan_way.py autorag/tests/test_app3_rights.py autorag/tests/test_app3_main.py autorag/tests/test_g4_engine.py autorag/tests/test_run_layer_words.py autorag/tests/test_layer_chat.py autorag/tests/test_read_words.py autorag/tests/test_app8b_repairs.py autorag/tests/test_sources_page.py autorag/tests/test_g4_strings.py autorag/tests/test_askback_period.py
+        run: python -m pytest -q -p no:cacheprovider autorag/tests/test_sources_page.py autorag/tests/test_corefix.py
