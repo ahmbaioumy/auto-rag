@@ -349,6 +349,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "note_texts": [str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)],
         "day_notice": str(_answer_value(answer, "day_notice", "") or ""),
         "read_note": str(_answer_value(answer, "read_note", "") or ""),
+        "exact_values": [str(item) for item in _answer_value(answer, "exact_values", ()) or ()],
         # ai-wire W3: the asking user's own history only (the turn is kept per user); never logged or audited
         "thoughts": str(_answer_value(answer, "thoughts", "") or ""),
         "thoughts_note": str(_answer_value(answer, "thoughts_note", "") or ""),
@@ -1165,6 +1166,9 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
     if inner and notes:  # "I read ... as ..." belongs to how the number was got (askback3)
         inner += "<ul>{}</ul>".format(notes)
+    exact = "".join("<li>{}</li>".format(_escape(str(item))) for item in _answer_value(answer, "exact_values", ()) or ())
+    if exact:  # the figures above are rounded; here they are as the database returned them
+        inner += "<p>{}</p><ul>{}</ul>".format(t("UI-EXACT-VALUES"), exact)
     inner = _day_html(answer) + inner if inner else inner
     inner += "<p>{}</p>".format(_escape(_answered_with(answer, config)))  # every answer says which path answered
     if inner:

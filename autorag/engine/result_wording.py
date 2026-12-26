@@ -702,6 +702,8 @@ def word_result(adapter: Any, item: ResultInput, settings: WordingSettings, ques
             prompt, {"o", "m"}, system_prompt=system, schema_name="result_wording", deadline=effective_deadline,
             retry_limit=settings.retry_limit, schema=schema_of(facts, leads, joins),
             template_args={"enable_thinking": False})  # a choice from a list: no thinking time
+        if still_on is not None and not still_on():  # switched off while the model wrote: nothing is handed out
+            return None
         parsed = reply.get("parsed", {})
         chosen = [(m["w"], m["f"]) for m in parsed.get("m", [])][:max(settings.max_sentences - 1, 0)]
         text = compose(parsed.get("o", ""), chosen, facts, leads, joins)

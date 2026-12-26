@@ -219,6 +219,7 @@ MSG-SEM-45: "These balances were last updated on different days ({first} and {la
 MSG-SEM-46: "I can show this balance for one day, not yet as a list of days."
 UI-READING-TIME: "Reading time"
 UI-READING-TIME-UNKNOWN: "Not provided"
+UI-EXACT-VALUES: "Exact values"
 UI-SOURCE-LINE: "{measure} — from {source}; tables: {tables}; period: {period}; filters: {filters}; reading time: {read_at}"
 UI-SOURCE-STATUS: "{health}; last reading: {last_reading_time}"
 UI-UNKNOWN: "Unknown"

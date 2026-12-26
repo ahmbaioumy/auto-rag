@@ -131,6 +131,7 @@ class ClaimRecord:
     plan_certificate_id: str = ""
     filters: tuple[tuple[str, str], ...] = ()  # the filters the query applied
     latest_day: str | None = None  # set only when the engine selected a latest-data day
+    places: int | None = None  # the decimals of the column, when its type states them
 
 
 @dataclass(frozen=True)
@@ -175,13 +176,22 @@ def _shown(claim: ClaimRecord, settings: VerifierSettings) -> str:
     value = claim.raw_value
     if value is None:
         return ""
-    exact = Decimal(str(value))
     if claim.unit in _PERCENT_UNITS:  # also a whole number: 1 is 100.00% (minor 5)
         step = Decimal(1).scaleb(-settings.display_percent_decimals)
-        return f"{(exact * _HUNDRED).quantize(step, rounding=ROUND_HALF_UP)}%"
-    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{(Decimal(str(value)) * _HUNDRED).quantize(step, rounding=ROUND_HALF_UP)}%"
+    return number_text(value, settings, claim.places)
+
+
+def number_text(value: object, settings: VerifierSettings, places: int | None = None) -> str:
+    """THE way a figure is written (card, lists, AI text): a whole number as it is, else rounded half up to the places of its
+    column (`places`), else to `verifier.display_decimals`. The exact value is kept beside it, never changed."""
+    if isinstance(value, int) or not isinstance(value, (float, Decimal)):
         return str(value)
-    return str(exact.quantize(Decimal(1).scaleb(-settings.display_decimals), rounding=ROUND_HALF_UP))
+    exact = Decimal(str(value))
+    if not exact.is_finite():
+        return str(value)
+    step = Decimal(1).scaleb(-(settings.display_decimals if places is None else places))
+    return str(exact.quantize(step, rounding=ROUND_HALF_UP))
 
 
 def grouped_thousands(number: str) -> str:

@@ -128,7 +128,7 @@ class ReviewTwoTests(unittest.TestCase):
         big = 9007199254740993
         item = _calculated("sum", "North: 9007199254740993\nSouth: 1", (big, 1))
         said = {f.kind: f.text for f in facts_of(item, "How much altogether?")}
-        self.assertIn("9,007,199,254,740,994", said["total"])
+        self.assertIn("9007199254740994", said["total"])
 
     def test_one_rule_for_the_figures_of_card_and_text(self) -> None:
         settings = av.VerifierSettings.from_config(SimpleNamespace(get=_VERIFY.__getitem__))
