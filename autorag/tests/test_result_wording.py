@@ -21,6 +21,8 @@ _ON = WordingSettings(enabled=True, timeout_ms=30000, max_sentences=4, retry_lim
                       connecting_words="|Also,|and|because")
 
 
+
+
 def _item(*pairs, unit="orders", metric="orders", additive=True, **more):
     rows = tuple({"label": label, "value": str(value), "raw_value": value, "unit": unit, "metric": metric,
                   "additive": additive, "summable": additive} for label, value in pairs)
@@ -162,6 +164,9 @@ class ResultWordingTests(unittest.TestCase):
         one = {f.kind: f.text for f in facts_of(_item(("North", 13), ("South", 12), ("East", 1)))}
         self.assertEqual(one["gap"], "North is 1 order ahead of South")
         self.assertNotIn("half", one)
+        mean = {f.kind: f.text for f in facts_of(_item(("North", 13), ("South", 12), unit="", additive=False))}
+        self.assertEqual(mean["gap"], "North is 1 higher than South")
+        self.assertIn("sales are 5", code_sentence(_item(("sales", 5), unit="", metric="sales")))
         blank = facts_of(_item(("North", 9), ("South", 8), ("(no group name)", 7), ("East", 1), ("West", 1), ("Mid", 1)))
         self.assertNotIn("half", [f.kind for f in blank])
         self.assertFalse([f.text for f in blank if "(no group name)" in f.text])
@@ -197,7 +202,7 @@ class ResultWordingTests(unittest.TestCase):
         self.assertEqual(code_sentence(_item(("Customers", 59), unit="customers")), "There are 59 customers.")
         self.assertEqual(code_sentence(_item(("Customers", 1), unit="customers")), "There is 1 customer.")
         self.assertEqual(code_sentence(_item(("Invoice sales", 12), unit="", filters=("March",))),
-                         "The invoice sales is 12 for March.")
+                         "The invoice sales are 12 for March.")
         self.assertEqual(code_sentence(_item(("Customers", 0), unit="customers")), "")
         self.assertEqual(code_sentence(_item(("number of actors", 200), unit="count")), "There are 200 actors.")
         self.assertEqual(code_sentence(self.item), "")

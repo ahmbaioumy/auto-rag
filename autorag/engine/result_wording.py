@@ -529,7 +529,7 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
         a, b = ranked[0], ranked[1]
         gap = amount(rows[a].raw - rows[b].raw)
         if _proven(f"{rows[a].label} is higher than {rows[b].label} by {gap}{' points' if percent else ''}.", item):
-            found["gap"] = _say("GAP", first=rows[a].label, second=rows[b].label, gap=points(rows[a].raw - rows[b].raw))
+            found["gap"] = _say("GAP" if all(r.additive for r in rows) else "GAP-VALUE", first=rows[a].label, second=rows[b].label, gap=points(rows[a].raw - rows[b].raw))
     summable = not percent and all(r.additive for r in rows) and not item.cut and not item.row_limited
     total = sum((r.raw for r in rows), Decimal())
     if summable and total > 0 and all(r.raw >= 0 for r in rows):
@@ -584,7 +584,8 @@ def code_sentence(item: ResultInput) -> str:
             sentence = _say("ONE-COUNT-SINGLE", value=row.shown, unit=unit.removesuffix("s")) if row.raw == 1 \
                 else _say("ONE-COUNT", value=row.shown, unit=unit)
         else:
-            sentence = _say("ONE", measure=name, value=row.shown)
+            many = name.endswith("s") and not name.endswith("ss")  # "invoice sales are", "total fee is"
+            sentence = _say("ONE-MANY" if many else "ONE", measure=name, value=row.shown)
         out.append(sentence + (_say("FOR", filters=named) if named else "") + ".")
     return " ".join(out)
 
