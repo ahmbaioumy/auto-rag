@@ -1304,6 +1304,56 @@ class SnapshotIntegrityTests(unittest.TestCase):
         self.assertEqual(snap.content_sha256, self._third_party_hash(raw))
         self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
 
+    def test_binary_samples_are_not_stored_and_column_is_not_usable(self) -> None:
+        sql = ["CREATE TABLE files (id INTEGER PRIMARY KEY, payload BLOB)"]
+        sql.extend(f"INSERT INTO files VALUES ({i}, X'{(bytes([i % 256, 255, 0, 1, 2]) if i == 11 else bytes([i % 256, 255, 0])).hex()}')" for i in range(1, 12))
+        snap, raw = self._written(sql)
+        col = next(c for c in snap.tables[0].columns if c.name == "payload")
+        self.assertTrue(col.sensitive or col.unreadable or col.not_comparable)
+        self.assertEqual(col.max_length, 5)
+        self.assertTrue(all("payload" not in row for row in snap.tables[0].samples))
+        self.assertNotIn(b"\xff", raw)
+        self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
+        self.assertTrue(any("binary" in b.reason_id for b in snap.blind_spots))
+
+    def test_one_picture_or_unreadable_column_never_stops_the_others(self) -> None:
+        sql = ["CREATE TABLE gear (id INTEGER PRIMARY KEY, label TEXT, photo BLOB, sketch TEXT, torn TEXT, "
+               "nul TEXT, bought DATE, weight INTEGER)"]
+        sql.extend(
+            f"INSERT INTO gear VALUES ({i}, 'kind {i % 4}', X'FFD8FF00{i:02x}', X'FFD8{i:02x}', "
+            f"CAST(X'FFD8{i:02x}41' AS TEXT), 'a' || char(0) || 'b{i}', '2026-11-{i % 28 + 1:02d}', {i % 7})"
+            for i in range(1, 31)
+        )
+        snap, raw = self._written(sql)
+        cols = {c.name: c for c in snap.tables[0].columns}
+        for name in ("photo", "sketch", "torn", "nul"):
+            self.assertTrue(cols[name].sensitive, name)
+            self.assertEqual(cols[name].sensitive_reason, "binary_value", name)
+            self.assertTrue(all(name not in row for row in snap.tables[0].samples), name)
+        for name in ("label", "bought", "weight"):
+            self.assertFalse(cols[name].sensitive or cols[name].unreadable, name)
+        self.assertTrue(snap.tables[0].samples)
+        spots = [b.column for b in snap.blind_spots if b.reason_id == "binary_value_not_usable"]
+        self.assertEqual(sorted(spots), ["nul", "photo", "sketch", "torn"])
+        self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
+
+    def test_sqlite_timestamp_text_stays_usable(self) -> None:
+        sql = ["CREATE TABLE events (id INTEGER PRIMARY KEY, occurred_at TIMESTAMP)"]
+        sql.extend(f"INSERT INTO events VALUES ({i}, '2026-12-{i:02d} 12:00:00')" for i in range(1, 12))
+        snap, _ = self._written(sql)
+        col = next(c for c in snap.tables[0].columns if c.name == "occurred_at")
+        self.assertFalse(col.sensitive)
+        self.assertNotEqual(col.sensitive_reason, "binary_value")
+        self.assertTrue(col.checked)
+        self.assertTrue(any("occurred_at" in sample for sample in snap.tables[0].samples))
+
+    def test_hash_handles_lone_surrogates_nul_and_very_long_text(self) -> None:
+        snap = self._snap()
+        snap.tables[0].samples = [{"v": "nul\x00" + ("x" * 200_000) + "\ud800"}]
+        first = discovery.snapshot_content_sha256(snap)
+        self.assertRegex(first, r"^[0-9a-f]{64}$")
+        self.assertEqual(first, discovery.snapshot_content_sha256(snap))
+
     def test_snapshot_with_an_unknown_field_is_refused_not_silently_dropped(self) -> None:
         doc = self._snap().model_dump(mode="json")
         doc["tables"][0]["surprise"] = 1

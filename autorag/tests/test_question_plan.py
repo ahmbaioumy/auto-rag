@@ -1,0 +1,122 @@
+"""run-form3: the sentence for the click is written by code from the checked plan (every wrong part must be readable in it), and
+the core, not the model, says which words of the question are used."""
+
+from __future__ import annotations
+
+import unittest
+
+from autorag.engine import question_plan as qp
+
+ENTRIES = [
+    {"id": "Invoice", "kind": "table", "table": "Invoice", "name": "Invoice", "role": "unknown", "group": False,
+     "operations": ["rows"], "waiting": [], "meaning": "", "date": "InvoiceDate"},
+    {"id": "Invoice.Total", "kind": "column", "table": "Invoice", "name": "Total", "role": "amount", "group": False,
+     "operations": ["sum", "average"], "waiting": [], "meaning": "", "date": "InvoiceDate"},
+    {"id": "Invoice.Freight", "kind": "column", "table": "Invoice", "name": "Freight", "role": "amount", "group": False,
+     "operations": ["sum"], "waiting": [], "meaning": "", "date": "InvoiceDate"},
+    {"id": "Invoice.Country", "kind": "column", "table": "Invoice", "name": "Country", "role": "group", "group": True,
+     "operations": ["different"], "waiting": [], "meaning": "", "date": "InvoiceDate"},
+    {"id": "Invoice.City", "kind": "column", "table": "Invoice", "name": "City", "role": "group", "group": True,
+     "operations": ["different"], "waiting": [], "meaning": "", "date": "InvoiceDate"},
+]
+RIGHT = {"operation": "sum", "column": "Invoice.Total", "filters": [{"column": "Invoice.Country", "value": "Canada"}],
+         "split": [], "year": 2012, "month": 3, "top": 0, "words_not_understood": [], "sure": "yes"}
+WRONG = {
+    "operation": {"operation": "average"},
+    "column": {"column": "Invoice.Freight"},
+    "value": {"filters": [{"column": "Invoice.Country", "value": "Brazil"}]},
+    "filter column": {"filters": [{"column": "Invoice.City", "value": "Canada"}]},
+    "missing filter": {"filters": []},
+    "wrong year": {"year": 2013},
+    "wrong month": {"month": 4},
+    "no period": {"year": 0, "month": 0},
+    "extra split": {"split": ["Invoice.City"]},
+    "top": {"split": ["Invoice.City"], "top": 5},
+}
+
+
+class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
+    def test_ten_wrong_plans_are_each_visible_as_wrong(self) -> None:
+        right = qp.sentence(RIGHT, ENTRIES)
+        for part in ("Total", "Canada", "Country", "March 2012"):
+            self.assertIn(part, right)
+        seen = {right}
+        for name, change in WRONG.items():
+            said = qp.sentence({**RIGHT, **change}, ENTRIES)
+            self.assertNotIn(said, seen, name)
+            seen.add(said)
+        self.assertEqual(len(seen), len(WRONG) + 1)
+
+    def test_words_not_used_are_named(self) -> None:
+        self.assertIn("unpaid", qp.sentence(RIGHT, ENTRIES, unused=("unpaid",)))
+
+
+class TheCoreSaysWhichWordsAreUsed(unittest.TestCase):
+    def test_a_word_no_part_of_the_plan_accounts_for_is_left_over(self) -> None:
+        question = "What was the total of unpaid invoices in Canada in March 2012?"
+        self.assertEqual(qp.unused(question, RIGHT, ENTRIES, WORDS), ("unpaid",))
+        self.assertEqual(qp.unused(question.replace("unpaid ", ""), RIGHT, ENTRIES, WORDS), ())
+
+    def test_the_model_cannot_claim_a_word_and_a_dropped_filter_is_seen(self) -> None:
+        plan = {**RIGHT, "filters": []}
+        self.assertIn("Canada", qp.unused("Total invoices in Canada in March 2012", plan, ENTRIES, WORDS))
+
+    def test_checks_fire_on_a_wrong_operation_period_and_an_invented_value(self) -> None:
+        question = "What was the average invoice total in Canada in March 2012?"
+        self.assertIn("operation", qp.checks(question, RIGHT, ENTRIES, WORDS))
+        self.assertIn("period", qp.checks(question, {**RIGHT, "operation": "average", "year": 2011}, ENTRIES, WORDS))
+        invented = {**RIGHT, "filters": [{"column": "Invoice.Country", "value": "Brazil"}]}
+        self.assertIn("value", qp.checks(question, invented, ENTRIES, WORDS))
+        self.assertEqual(qp.checks(question, {**RIGHT, "operation": "average"}, ENTRIES, WORDS), [])
+
+
+class WholeSentenceContracts(unittest.TestCase):
+    def test_filter_collision_requires_the_exact_value_as_a_whole_word(self) -> None:
+        plan = {**RIGHT, "filters": [{"column": "Invoice.Country", "value": "Art"}]}
+        self.assertIn("value", qp.checks("What was the total at the start?", plan, ENTRIES, WORDS))
+
+    def test_reader_filter_must_match_authorised_column_and_value(self) -> None:
+        from autorag.engine import plan_rules
+
+        plan = {**RIGHT, "filters": [{"column": "Invoice.Country", "value": "Art"}]}
+        self.assertIn("filter", plan_rules.validate_reading("What was the total at the start?", plan, ENTRIES,
+                                                              [("Invoice.Country", "Art")], WORDS))
+        self.assertIn("filter", plan_rules.validate_reading("What was the total in Canada?", RIGHT, ENTRIES,
+                                                              [("Invoice.City", "Canada")], WORDS))
+
+    def test_two_readers_inventing_the_same_filter_are_both_rejected(self) -> None:
+        from autorag.engine import plan_rules
+
+        wrong = {**RIGHT, "filters": [{"column": "Invoice.Country", "value": "all"}]}
+        for _ in range(2):
+            self.assertIn("filter", plan_rules.validate_reading("Show all invoice totals", wrong, ENTRIES,
+                                                                  [], WORDS))
+
+    def test_declared_unaccounted_phrase_prevents_a_card(self) -> None:
+        from autorag.engine import plan_rules
+
+        plan = {**RIGHT, "words_not_understood": ["rake in"]}
+        self.assertIn("unused", plan_rules.validate_reading("How much did invoices rake in?", plan, ENTRIES,
+                                                              [], WORDS))
+
+    def test_shared_validation_allows_an_inherited_filter_only_from_the_confirmed_form(self) -> None:
+        from autorag.engine import plan_rules
+
+        inherited = {**RIGHT, "year": 2012}
+        self.assertEqual(plan_rules.validate_reading("and in 2012", inherited, ENTRIES, [], WORDS,
+                                                     context={"inherited_form": RIGHT}), ())
+        self.assertIn("filter", plan_rules.validate_reading("and in 2012", inherited, ENTRIES, [], WORDS))
+
+    def test_reader_comparison_keeps_same_named_groups_from_distinct_tables(self) -> None:
+        from autorag.engine import plan_rules
+
+        entries = [*ENTRIES, {**ENTRIES[3], "id": "Place.Country", "table": "Place"}]
+        left = {**RIGHT, "split": ["Invoice.Country"]}
+        right = {**RIGHT, "split": ["Place.Country"]}
+        self.assertFalse(plan_rules.same_to_read(left, right, entries))
+
+
+WORDS = qp.words_of_the_app()
+
+if __name__ == "__main__":
+    unittest.main()
