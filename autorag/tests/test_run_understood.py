@@ -96,16 +96,16 @@ class AnswerTest(_Case):
 
 class ChangeTest(_Case):
     def test_meaning_row_and_names_are_yours_and_a_removed_name_stays_away(self) -> None:
-        self.assertEqual(self.change("trips", meaning="Every run of a truck.", row="one run", names="runs"), "saved")
+        self.assertEqual(self.change("trips", meaning="Every run of a truck.", row="run", names="runs"), "saved")
         table = self.entry("trips")
         self.assertEqual((table.meaning, table.meaning_from, table.row, table.row_from, table.state),
-                         ("Every run of a truck.", kl.ADMIN, "one run", kl.ADMIN, kl.CONFIRMED))
+                         ("Every run of a truck.", kl.ADMIN, "run", kl.ADMIN, kl.CONFIRMED))
         words = {w: s for w, _, s in table.names}
         self.assertEqual(words["runs"], kl.CONFIRMED)
         self.assertEqual(words["trips"], kl.REJECTED)
         self.world.build()
         self.assertEqual({w: s for w, _, s in self.entry("trips").names}["trips"], kl.REJECTED)
-        self.assertIn("one run", self.page())
+        self.assertIn("One row is one run", self.page())
 
     def test_saving_a_form_unchanged_stores_nothing(self) -> None:
         before = self.data()["generation"]
@@ -145,7 +145,7 @@ class HonestTest(_Case):
         from autorag.ui.server import _text
 
         page = uv.page(data, lambda key, **values: _text(self.world.svc, key, **values), "")
-        self.assertIn("personal, not used in answers", page)
+        self.assertIn("1 personal column, protected", page)
 
     def admin_add(self, *items: Any) -> None:
         from autorag.engine import knowledge_build as kb
@@ -155,3 +155,63 @@ class HonestTest(_Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JoinedTest(_Case):
+    """After the join with L2: what the owner saw as silly or wrong on the pictures of the first candidate."""
+
+    def test_only_a_link_with_nearly_all_rows_and_a_name_or_key_is_a_question(self) -> None:
+        self.assertTrue(kl.askable(0.99, evidenced=True, keyed=False, chance=False, enough=0.95))
+        self.assertTrue(kl.askable(1.0, evidenced=False, keyed=True, chance=False, enough=0.95))
+        for share, evidenced, keyed, chance in ((0.44, True, True, False), (None, True, False, False),
+                                                (1.0, False, False, False), (1.0, True, True, True)):
+            self.assertFalse(kl.askable(share, evidenced=evidenced, keyed=keyed, chance=chance, enough=0.95),
+                             (share, evidenced, keyed, chance))
+
+    def _with_link(self, **fields: Any) -> str:
+        import dataclasses
+
+        from autorag.ui.server import _text
+
+        data = self.data()
+        link = "link:legs.trip_id>trips.id"
+        data["entries"][link] = dataclasses.replace(data["entries"][link], **fields)
+        return html.unescape(uv.page(data, lambda key, **values: _text(self.world.svc, key, **values), ""))
+
+    def test_a_doubtful_link_is_a_perhaps_and_an_unlikely_one_is_only_folded(self) -> None:
+        page = self._with_link(state=kl.DOUBTFUL)
+        self.assertIn("Perhaps: Each leg belongs to one trip.", page)
+        page = self._with_link(state=kl.DOUBTFUL, unlikely=True)
+        self.assertNotIn("Perhaps:", page)
+        self.assertIn("Unlikely links (1)", page)
+        self.assertEqual(page.count("Each leg belongs to one trip."), 1)
+
+    def test_no_total_is_shown_on_a_name_alone_and_a_product_needs_the_yes(self) -> None:
+        data = self.data()
+        for doubt in data["doubts"]:
+            entry = data["entries"][doubt["subject"]]
+            if doubt["cause"] == "sums" and doubt["click"]:
+                self.assertEqual((entry.kind, entry.basis in ("both", "declared")), (gm.COLUMN, True), entry.id)
+
+    def test_a_share_of_one_is_a_rate_and_not_an_amount(self) -> None:
+        from autorag.engine import discovery
+
+        settings = gm.Settings.read(self.world.svc)
+        info = discovery.ColumnInfo(name="discount", type_name="REAL", nullable=False, ordinal=1, min_value=0, max_value=0.25,
+                                    distinct_count=5)
+        self.assertEqual(gm._role("discount", info, settings, False, False), gm.R_PRICE)  # noqa: SLF001
+        money = info.model_copy(update={"max_value": 250.0})
+        self.assertEqual(gm._role("discount", money, settings, False, False), gm.R_AMOUNT)  # noqa: SLF001
+
+    def test_the_card_says_one_row_is_one_and_counts_personal_columns_in_one_line(self) -> None:
+        import dataclasses
+
+        from autorag.ui.server import _text
+
+        data = self.data()
+        for ident in ("trips.rating", "trips.freight"):
+            data["entries"][ident] = dataclasses.replace(data["entries"][ident], role=gm.R_PERSONAL, operations=(),
+                                                         automatic=())
+        page = uv.page(data, lambda key, **values: _text(self.world.svc, key, **values), "")
+        self.assertIn("2 personal columns, protected", page)
+        self.assertIn("One row is one trip", page)

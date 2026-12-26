@@ -1507,6 +1507,11 @@ generated_measures:
     recommended: [dim, fact, tbl, t, vw, v, stg]
     range: "words"
     topic: measures
+  irregular_words:
+    default: ["people:person", "children:child", "men:man", "women:woman", "movies:movie", "statuses:status", "buses:bus", "campuses:campus", "bonuses:bonus", "staff:staff", "series:series", "data:data", "media:media", "news:news", "goods:goods", "equipment:equipment", "information:information"]
+    recommended: ["people:person", "children:child", "men:man", "women:woman", "movies:movie", "statuses:status", "buses:bus", "campuses:campus", "bonuses:bonus", "staff:staff", "series:series", "data:data", "media:media", "news:news", "goods:goods", "equipment:equipment", "information:information"]
+    range: "words"
+    topic: measures
   plural_endings:
     default: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
     recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]

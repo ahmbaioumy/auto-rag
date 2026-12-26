@@ -4,6 +4,7 @@ through the ways that exist (the column choice, the link choice, `knowledge_buil
 
 from __future__ import annotations
 
+import functools
 import math
 from typing import Any
 
@@ -18,6 +19,7 @@ from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import source_review as src_review
+from autorag.engine import wording
 from autorag.engine.knowledge_store import StoreRefusedError
 from autorag.ui import understood_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused
@@ -70,12 +72,13 @@ def collect(knowledge: Any, principal: str) -> dict[str, Any] | None:
         "generation": generation, "entries": entries, "protected": protected, "proposals": proposals,
         "decisions": decisions, "tables": tables,
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
-        "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED for e in entries.values()),
+        "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
         "figures": sum(e.kind == gm.FIGURE and e.state != kl.REJECTED for e in entries.values()),
-        "limit": _limit(knowledge._svc, len(tables))}  # noqa: SLF001
+        "limit": _limit(knowledge._svc, len(tables)),  # noqa: SLF001
+        "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
     data["doubts"] = _doubts(data)
     asked = {d["subject"] for d in data["doubts"]}
-    counted = [e for e in entries.values() if e.id not in protected and e.role != gm.R_PERSONAL]
+    counted = [e for e in entries.values() if e.id not in protected and e.role != gm.R_PERSONAL and not e.unlikely]
     data["sure"] = sum(e.kind != gm.FIGURE and e.state in (kl.SURE, kl.CONFIRMED) and e.id not in asked for e in counted)
     data["waiting"] = sum(e.kind != gm.FIGURE and e.state == kl.DOUBTFUL and e.id not in asked for e in counted)
     data["learned"] = any(kl.AI in (e.meaning_from, e.row_from) or any(n[1] in (kl.AI, kl.LEARNED) for n in e.names)
@@ -106,7 +109,7 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
                 use = next((c for c in (p.proposal, gm.USE, gm.AVG) if c in p.allowed and c != gm.HIDDEN), "")
                 if use:
                     add("kind", e, {"choice": use}, {"choice": gm.HIDDEN}, click=bool(e.ready or e.click))
-        elif e.kind == gm.LINK and e.state == kl.DOUBTFUL and e.id in data["states"]:
+        elif e.kind == gm.LINK and e.state == kl.DOUBTFUL and not e.unlikely and e.id in data["states"]:
             state = data["states"][e.id]
             add("links", e, {"choice": am.ACCEPT} if understood_view.may_accept(state) else None, {"choice": am.REJECT},
                 click=state.state == am.L_UNCONFIRMED)

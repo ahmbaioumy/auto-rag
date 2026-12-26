@@ -198,6 +198,7 @@ class Entry:
     per: tuple[str, ...] = ()  # a figure: what it may be split by
     meaning_from: str = ""  # origin of `meaning`: database | ai | learned | admin | code (made from the name)
     row_from: str = ""  # a table: origin of `row`
+    unlikely: bool = False  # a link only equal values point to: listed folded, never a question and not on a table's card
     basis: str = ""  # an amount or quantity: declared | both (name and values agree) | name | facts (`role_basis`)
 
     @property
@@ -548,6 +549,8 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
         return R_NAME if _has(column, settings.name_words) else R_GROUP
     if _has(column, settings.score_words):
         return R_SCORE
+    if _has(column, settings.discount_words) and _share_of_one(info):
+        return R_PRICE  # a rate, never added up
     if _has(column, settings.rate_words):
         return R_PRICE
     if _has(column, settings.stock_words):
@@ -559,6 +562,14 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
     if base_type(info.type_name) not in settings.integer_discount_types:
         return R_AMOUNT  # no name says it, but numbers with decimals are an amount of something: doubtful, never added by itself
     return R_UNKNOWN
+
+
+def _share_of_one(info: discovery.ColumnInfo) -> bool:
+    """Every measured value lies between 0 and 1."""
+    try:
+        return 0 <= float(info.min_value) and float(info.max_value) <= 1
+    except (TypeError, ValueError):
+        return False
 
 
 def role_basis(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, rows: int | None, few: int) -> str:

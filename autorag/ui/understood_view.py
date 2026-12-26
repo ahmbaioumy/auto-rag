@@ -58,8 +58,8 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     if learn:
         out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-LEARN-LATER")))
     out.append(view.doubts())
-    out.append('<h2>{}</h2><div class="u-grid">{}</div>'.format(
-        say("UI-UNDERSTOOD-TABLES"), "".join(view.card(n, e) for n, e in enumerate(data["tables"], 1))))
+    out.append(view.unlikely())
+    out.append(view.cards())
     out.append('<p><a href="/admin/data">{}</a></p><details id="help"{}><summary>{}</summary><p>{}</p></details>'.format(
         say("UI-UNDERSTOOD-OTHER"), " open" if open_id == "help" else "", say("UI-UNDERSTOOD-HELP-LINK"),
         say("UI-UNDERSTOOD-HELP")))
@@ -86,7 +86,13 @@ class _View:
 
     def row_of(self, table: str) -> str:
         entry = self.tables.get(table)
-        return entry.row if entry is not None and entry.row else gm.spoken(table.split(".")[-1])
+        if entry is None or not entry.row:
+            return gm.spoken(table.split(".")[-1])
+        return self.one(entry)
+
+    def one(self, table: Any) -> str:
+        """What one row is called: somebody's own word as said; the app's own word in the singular."""
+        return self.data["one"](table.row) if table.row_from in ("", kl.CODE) else table.row
 
     def names(self, entry: Any) -> str:
         """The everyday names, those of one origin and state under one mark."""
@@ -169,11 +175,11 @@ class _View:
     def card(self, number: int, table: Any) -> str:
         mine = [e for e in self.entries.values() if e.table == table.table]
         columns = [e for e in mine if e.kind in (gm.COLUMN, gm.PRODUCT)]
-        links = [e for e in mine if e.kind == gm.LINK]
+        links = [e for e in mine if e.kind == gm.LINK and not e.unlikely]
         out = ['<article class="card" id="{}"><h3><span class="u-name">{}</span>{}</h3>'.format(
             _anchor(table.id), self.table_name(table.table), self.tag(table.origin, table.state))]
         out.append("<p>{}{}</p>".format(
-            self.say("UI-UNDERSTOOD-ROW", row=table.row),
+            self.say("UI-UNDERSTOOD-ROW", row=self.one(table)),
             self.tag(table.row_from, kl.CONFIRMED if table.row_from == kl.ADMIN else kl.DOUBTFUL)
             if table.row_from in (kl.ADMIN, kl.AI, kl.LEARNED) else ""))
         out.append(self.meaning(table))
@@ -184,22 +190,30 @@ class _View:
             out.append("<p>{} {}</p>".format(self.say("UI-UNDERSTOOD-DATES"), ", ".join(
                 self.name(e) + (" <strong>({})</strong>".format(self.say("UI-UNDERSTOOD-USUAL")) if e.id == table.date else "")
                 + (self.tag(e.origin, e.state) if e.state == kl.DOUBTFUL else "") for e in dates)))
-        added = []
-        for e in columns:
-            ops = (gm.OP_SUM, gm.OP_LAST)
-            if e.id in self.data["protected"] or e.state == kl.REJECTED:
-                continue
-            if any(op in e.ready for op in ops):
-                added.append(self.name(e))
-            elif any(op in e.click for op in ops):
-                added.append("{} <em>({})</em>".format(self.name(e), self.say("UI-UNDERSTOOD-UNCONFIRMED")))
-            elif any(op in e.needs_yes for op in ops):
-                added.append("{} <em>({})</em>".format(self.name(e), self.say("UI-UNDERSTOOD-ASK-FIRST")))
-        if added:
-            out.append("<p>{} {}</p>".format(self.say("UI-UNDERSTOOD-ADDED"), ", ".join(added)))
-        if links:
-            out.append("<ul>{}</ul>".format("".join("<li>{}{}</li>".format(self.sentence(e, links), self.tag(e.origin, e.state))
-                                                    for e in links)))
+        for label, op in (("UI-UNDERSTOOD-ADDED", gm.OP_SUM), ("UI-UNDERSTOOD-LATEST", gm.OP_LAST)):
+            found = []
+            for e in columns:
+                if e.id in self.data["protected"] or e.state == kl.REJECTED:
+                    continue
+                if op in e.ready:
+                    found.append(self.name(e))
+                elif op in e.click:
+                    found.append("{} <em>({})</em>".format(self.name(e), self.say("UI-UNDERSTOOD-UNCONFIRMED")))
+                elif op in e.needs_yes and self.allows(e, gm.SUM if op == gm.OP_SUM else gm.LAST):
+                    found.append("{} <em>({})</em>".format(self.name(e), self.say("UI-UNDERSTOOD-ASK-FIRST")))
+            if found:
+                out.append("<p>{} {}</p>".format(self.say(label), ", ".join(found)))
+        sure = [e for e in links if e.state in (kl.SURE, kl.CONFIRMED)]
+        perhaps = [e for e in links if e.state == kl.DOUBTFUL and not e.unlikely]
+        if sure or perhaps:
+            lines = ["<li>{}{}</li>".format(self.sentence(e, links), self.tag(e.origin, e.state)) for e in sure]
+            lines += ["<li>{} {}{}</li>".format(self.say("UI-UNDERSTOOD-PERHAPS"), self.sentence(e, links),
+                                               self.tag(e.origin, e.state)) for e in perhaps]
+            out.append("<ul>{}</ul>".format("".join(lines)))
+        hidden = sum(self.personal(e) for e in columns)
+        if hidden:
+            out.append("<p>{}</p>".format(self.say("UI-UNDERSTOOD-PERSONAL-ONE" if hidden == 1 else "UI-UNDERSTOOD-PERSONAL",
+                                                   number=hidden)))
         out.append(self.more(number, table, columns, links, dates))
         return "".join(out) + "</article>"
 
@@ -219,28 +233,52 @@ class _View:
         if dates:
             inner += self.select(ident, "date", "UI-UNDERSTOOD-DATE-FIELD", [(e.column, self.name(e)) for e in dates])
         out = [self.form(table.id, inner)]
-        for link in links:
-            state = self.data["states"].get(link.id)
-            yes = self.button("change", {"subject": link.id, "choice": "accept"}, "UI-UNDERSTOOD-YES") \
-                if state is not None and may_accept(state) and link.state != kl.CONFIRMED else ""
-            no = self.button("change", {"subject": link.id, "choice": "reject"}, "UI-UNDERSTOOD-NO", True) \
-                if state is not None and link.state != kl.REJECTED else ""
-            out.append('<div class="u-line"><p>{}{}</p><div class="u-buttons">{}{}</div></div>'.format(
-                self.sentence(link, links), self.tag(link.origin, link.state), yes, no))
-        protected = 0
-        for place, e in enumerate(columns, 1):
-            if e.id in self.data["protected"]:
-                protected += 1
-                name = self.data["protected"][e.id]
-                out.append('<p class="u-line">{}: {}</p>'.format(
-                    escape(gm.spoken(name)) if name else self.say("UI-UNDERSTOOD-PROTECTED", number=protected),
-                    self.say("UI-UNDERSTOOD-PERSONAL")))
-            elif e.role == gm.R_PERSONAL and not e.ready and not e.click:
-                out.append('<p class="u-line">{}: {}</p>'.format(self.name(e), self.say("UI-UNDERSTOOD-PERSONAL")))
-            else:
-                out.append(self.column("t{}c{}".format(number, place), e))
+        out += [self.link_line(link, links) for link in links]
+        out += [self.column("t{}c{}".format(number, place), e) for place, e in enumerate(columns, 1) if not self.personal(e)]
         return '<details{}><summary>{}</summary>{}</details>'.format(
             " open" if opened else "", self.say("UI-UNDERSTOOD-MORE", number=len(columns)), "".join(out))
+
+    def link_line(self, link: Any, others: list[Any]) -> str:
+        state = self.data["states"].get(link.id)
+        yes = self.button("change", {"subject": link.id, "choice": "accept"}, "UI-UNDERSTOOD-YES") \
+            if state is not None and may_accept(state) and link.state != kl.CONFIRMED else ""
+        no = self.button("change", {"subject": link.id, "choice": "reject"}, "UI-UNDERSTOOD-NO", True) \
+            if state is not None and link.state != kl.REJECTED else ""
+        return '<div class="u-line"><p>{}{}</p><div class="u-buttons">{}{}</div></div>'.format(
+            self.sentence(link, others), self.tag(link.origin, link.state), yes, no)
+
+    def unlikely(self) -> str:
+        found = [e for e in self.entries.values() if e.kind == gm.LINK and e.unlikely and e.state != kl.REJECTED]
+        if not found:
+            return ""
+        return "<details><summary>{}</summary>{}</details>".format(
+            self.say("UI-UNDERSTOOD-UNLIKELY", number=len(found)), "".join(self.link_line(e, found) for e in found))
+
+    # ---------------------------------------------------------------------------------------------- the order of the cards
+
+    def personal(self, entry: Any) -> bool:
+        return entry.id in self.data["protected"] or (entry.role == gm.R_PERSONAL and not entry.ready and not entry.click)
+
+    def allows(self, entry: Any, choice: str) -> bool:
+        proposal = self.data["proposals"].get(entry.id)
+        return proposal is not None and choice in proposal.allowed
+
+    def cards(self) -> str:
+        """Tables with figures first, then the others; pure link tables last and folded."""
+        figures = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK)
+        first: list[str] = []
+        other: list[str] = []
+        joins: list[str] = []
+        for number, table in enumerate(self.data["tables"], 1):
+            mine = [e for e in self.entries.values() if e.table == table.table]
+            roles = [e.role for e in mine if e.kind == gm.COLUMN]
+            pure = sum(e.kind == gm.LINK and not e.unlikely for e in mine) > 1 and all(r in (gm.R_ID, gm.R_DATE) for r in roles)
+            (joins if pure else first if any(r in figures for r in roles) else other).append(self.card(number, table))
+        out = '<h2>{}</h2><div class="u-grid">{}</div>'.format(self.say("UI-UNDERSTOOD-TABLES"), "".join(first + other))
+        if joins:
+            out += '<details><summary>{}</summary><div class="u-grid">{}</div></details>'.format(
+                self.say("UI-UNDERSTOOD-LINK-TABLES", number=len(joins)), "".join(joins))
+        return out
 
     def column(self, ident: str, entry: Any) -> str:
         inner = self.field(ident, "meaning", "UI-UNDERSTOOD-MEANING", said(entry.meaning_from, entry.meaning)) \

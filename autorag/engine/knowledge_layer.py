@@ -239,6 +239,12 @@ def refresh(store: Any) -> bool:
 
 # ------------------------------------------------------------------------------------------------ suggestions and names
 
+def askable(share: float | None, *, evidenced: bool, keyed: bool, chance: bool, enough: float) -> bool:
+    """Whether a doubtful link the database does not declare is worth a question: nearly every row has its partner AND a
+    name or a key on the column's side says it, and the values are not just small numbers that always fit."""
+    return share is not None and share >= enough and (evidenced or keyed) and not chance
+
+
 def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI,
                     personal: bool = False) -> Any:
     """An AI suggestion or learned name about one entry (`subject` = its id; "table.column=value" for a value). It is stored as
@@ -372,7 +378,8 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             origin, state, why = DATABASE, SURE, say("LAYER-EV-TYPE", type=declared)
         else:  # the role rests on the name, on the values alone or on nothing: never sure
             origin, state = CODE, DOUBTFUL
-            why = say({"both": "LAYER-EV-BOTH", "facts": "LAYER-EV-DECIMALS"}.get(
+            why = say({"both": "LAYER-EV-BOTH-AMOUNT" if entry.role == gm.R_AMOUNT else "LAYER-EV-BOTH",
+                       "facts": "LAYER-EV-DECIMALS"}.get(
                 entry.basis, "LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME"), column=entry.column)
         meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning, personal)
         ops = dict(entry.operations)
@@ -428,6 +435,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
 
     more: list[Any] = []
     usual = {(start, goal) for start, goal, _ in build.model.usual_ways}
+    said_so = {(k.child_table, k.child_column, k.parent_table): k for k in build.model.links}
+    enough = float(config_service.engine_setting("answer_model", "declared_link_min_share"))
+    roles = {e.id: e.role for e in entries}
     for s in build.link_states:
         if not s.child_column or not s.parent_column or s.why in am.WEAK:
             continue
@@ -443,6 +453,12 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             state = REJECTED if s.state == am.L_REJECTED else DOUBTFUL
         if s.state == am.L_REJECTED or s.why == am.W_CONFIRMED:
             origin = ADMIN
+        if origin == CODE and state != CONFIRMED and gm.R_PERSONAL in (roles[child], roles[parent]):
+            continue  # nothing personal is ever offered as a link
+        found = said_so.get((s.child, s.child_column, s.parent))
+        unlikely = origin == CODE and state == DOUBTFUL and not askable(
+            s.share, evidenced=found is not None and found.evidenced, keyed=(s.child, s.child_column) in keys,
+            chance=s.why == am.W_CHANCE or (found is not None and found.chance), enough=enough)
         count = "one-to-one" if (s.child, s.child_column) in alone else "many-to-one"
         why = say("LAYER-EV-SHARE", percent=int(s.share * 100)) if s.share is not None else say("LAYER-EV-LINK", parent=s.parent)
         name = f"{s.child} > {s.parent}"
@@ -450,7 +466,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                              say("LAYER-LINK", child=s.child, parent=s.parent), gm.R_LINK, (), origin=origin, state=state,
                              evidence=why, depends_on=(child, parent), to=parent,
                              names=names_of(f"link:{child}>{parent}", [(name, CODE, state if state == REJECTED else SURE)]), count=count, usual=(s.child, s.parent) in usual,
-                             fingerprint=_digest(s.state, s.why, count), version=version))
+                             fingerprint=_digest(s.state, s.why, count), version=version, unlikely=unlikely))
 
     groups = tuple(f"{d.table}.{d.column}" for d in build.model.dimensions)
     for spec in build.generated:

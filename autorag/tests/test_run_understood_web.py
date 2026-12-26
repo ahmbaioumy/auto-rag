@@ -26,9 +26,9 @@ class UnderstoodRoutes(unittest.TestCase):
             self.assertNotIn(value, page)
         self.assertIn('href="/admin/understood"', admin.get("/admin", headers=_HOST).text)
         generation = re.search(r'name="generation" value="(\d+)"', page).group(1)
-        result = self._post(admin, "/admin/understood/change", generation=generation, subject="sale", row="one till slip")
+        result = self._post(admin, "/admin/understood/change", generation=generation, subject="sale", row="till slip")
         self.assertEqual(result.status_code, 303, result.text)
-        self.assertIn("One row: one till slip", admin.get("/admin/understood", headers=_HOST).text)
+        self.assertIn("One row is one till slip", admin.get("/admin/understood", headers=_HOST).text)
         self.assertEqual(self._post(admin, "/admin/understood/change", generation=generation, subject="sale",
                                     row="x").status_code, 409)
         self.assertEqual(self._post(admin, "/admin/understood/learn").status_code, 303)
