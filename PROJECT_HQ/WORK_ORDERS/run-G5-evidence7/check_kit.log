@@ -1,2 +1,0 @@
-KIT_CHECK_OK schema_keys=252 locked_keys=22 profiles=2 map_rows=115 doc_refs=415 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
-exit 0

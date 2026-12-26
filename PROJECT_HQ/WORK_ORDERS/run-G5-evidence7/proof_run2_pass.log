@@ -1,2 +1,0 @@
-G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_replays=3 scheduler_runs=3 leakscan=clean
-exit 0

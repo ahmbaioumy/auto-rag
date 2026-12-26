@@ -1,7 +1,0 @@
-# AutoRAG hash-pinned --no-deps requirements (tokenizers only; its Requires-Dist huggingface-hub is deliberately NOT installed)
-# Install offline in two steps:
-#   1) pip install --no-index --find-links autorag_staging/wheelhouse --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
-#   2) pip install --no-index --find-links autorag_staging/wheelhouse --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
-
-tokenizers==0.23.3 \
-    --hash=sha256:1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3

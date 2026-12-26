@@ -1,3 +1,0 @@
-Id=26018
-TimeCreated=2026-12-11T08:20:34.7630171+04:00
-Message=A self-generated certificate was successfully loaded for encryption.

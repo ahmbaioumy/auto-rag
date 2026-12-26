@@ -1,6 +1,0 @@
-# Screenshot job only (GitHub runner, never shipped). Install AFTER requirements-ci.txt:
-#   pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
-playwright==1.66.1 \
-    --hash=sha256:da81808829484d9986f571d8cf85781d12e9d747e44a77c2bc2abd5ae13e31db
-greenlet==3.5.6 \
-    --hash=sha256:7ac4abb3877c43af320392c664774eef6fa2cc063c79a55fc02d844a3cbe7395
