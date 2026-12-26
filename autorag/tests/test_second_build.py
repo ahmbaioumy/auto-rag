@@ -21,6 +21,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine.app_update import create_update_service
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as rm
 
@@ -74,6 +75,18 @@ def _linked_years(path: Path) -> Path:
                  ("INSERT INTO schools VALUES (?, ?)", [(i, ("north", "south")[i % 2]) for i in range(1, 41)]),
                  ("CREATE TABLE terms (school_id INTEGER REFERENCES schools(id), year INTEGER, pupils INTEGER)", []),
                  ("INSERT INTO terms VALUES (?, ?, ?)", [(1 + i % 40, 2000 + i % 5, i % 90) for i in range(1, 201)]))
+
+
+def _state_link(path: Path) -> Path:
+    """`depots.state` is almost empty at first, so it is hidden; `shops.state` is a link column of the same name."""
+    states = [f"S{i:02d}" for i in range(1, 41)]
+    return _fill(path,
+                 ("CREATE TABLE depots (id INTEGER PRIMARY KEY, state TEXT, bays INTEGER)", []),
+                 ("INSERT INTO depots VALUES (?, ?, ?)", [(i, "D1" if i < 3 else None, i % 9) for i in range(1, 41)]),
+                 ("CREATE TABLE regions (state TEXT PRIMARY KEY, zone TEXT)", []),
+                 ("INSERT INTO regions VALUES (?, ?)", [(v, ("north", "south")[i % 2]) for i, v in enumerate(states)]),
+                 ("CREATE TABLE shops (id INTEGER PRIMARY KEY, state TEXT REFERENCES regions(state), takings INTEGER)", []),
+                 ("INSERT INTO shops VALUES (?, ?, ?)", [(i, states[i % 40], i % 90) for i in range(1, 201)]))
 
 
 def _become_personal(path: Path) -> None:
@@ -138,6 +151,33 @@ class SecondBuildIsReady(_Case):
         self.assertNotIn("example.org", json.dumps(second[:2]))
         self.build(world)
         self.assertEqual(self.stored(world), second)
+
+
+class ALinkOnAHiddenName(_Case):
+    def test_is_left_out_and_never_stops_the_build(self) -> None:
+        world = self.world(_state_link)
+        self.build(world)
+        self.assertIn("state", self.stored(world)[2])
+        with sqlite3.connect(world.db) as conn:
+            conn.execute("UPDATE depots SET state = 'D' || (id % 5)")
+        self.build(world)  # no column called `state` is marked any more, the name is still on the stored hide list
+        items = self.stored(world)[0]
+        self.assertFalse([content for _ident, content, _usable in items if '"from_cols": ["state"]' in content])
+        self.build(world)
+
+
+class AColumnTooBigToCount(_Case):
+    def test_is_looked_up_live_and_never_stops_the_build(self) -> None:
+        world = self.world(_hidden_link)
+        real = ReadOnlySqlConnector.execute_query
+
+        def slow(connector: Any, sql: str, *args: Any, **more: Any) -> Any:
+            if "member_count" in sql and "shift" in sql:
+                raise sqlite3.OperationalError("interrupted")  # what the query time limit raises on a very large table
+            return real(connector, sql, *args, **more)
+
+        with patch.object(ReadOnlySqlConnector, "execute_query", slow):
+            self.build(world)
 
 
 class ATableNoLongerChosen(_Case):

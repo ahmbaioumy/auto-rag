@@ -279,6 +279,9 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
     return tuple(found)
 
 
+_TIMED_OUT = "interrupted"  # what SQLite says when the query time limit stops a statement
+
+
 def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
                    hidden_names: Collection[str], config_service: ConfigService, *, source_id: str = "",
                    denied: Collection[str] = ()) -> dict[str, Any]:
@@ -316,21 +319,26 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
                 if any(path[:len(parts)] == parts for parts in refused):
                     columns[vs.column_key(table, column)] = {"over": True}
                     continue
-                count_query = _member_count_query(table, column, connector.dialect)
-                count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
-                count_rows = connector.execute_query(count_plan.sql(connector.dialect))
-                count = int(count_rows[0][_MEMBER_COUNT_ALIAS]) if count_rows else 0
-                if count > min(per_column, left):
-                    columns[vs.column_key(table, column)] = {"over": True}
-                    continue
-                query = _member_query(table, column, connector.dialect)
-                plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
-                raw = connector.execute_query(plan.sql(connector.dialect))
-                if len(raw) < count:  # the query row limit cut the list: never a part of a column as all of it
-                    columns[vs.column_key(table, column)] = {"over": True}
-                    continue
-                left -= count
-                columns[vs.column_key(table, column)] = {"values": _visible_members(column, raw, release, redact)}
+                try:
+                    count_query = _member_count_query(table, column, connector.dialect)
+                    count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
+                    count_rows = connector.execute_query(count_plan.sql(connector.dialect))
+                    count = int(count_rows[0][_MEMBER_COUNT_ALIAS]) if count_rows else 0
+                    if count > min(per_column, left):
+                        columns[vs.column_key(table, column)] = {"over": True}
+                        continue
+                    query = _member_query(table, column, connector.dialect)
+                    plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
+                    raw = connector.execute_query(plan.sql(connector.dialect))
+                    if len(raw) < count:  # the query row limit cut the list: never a part of a column as all of it
+                        columns[vs.column_key(table, column)] = {"over": True}
+                        continue
+                    left -= count
+                    columns[vs.column_key(table, column)] = {"values": _visible_members(column, raw, release, redact)}
+                except Exception as exc:  # noqa: BLE001 - only the query time limit is passed over
+                    if _TIMED_OUT not in str(exc):
+                        raise
+                    columns[vs.column_key(table, column)] = {"over": True}  # too large to read in time: looked up live
         finally:
             close = getattr(connector, "close", None)
             if callable(close):
