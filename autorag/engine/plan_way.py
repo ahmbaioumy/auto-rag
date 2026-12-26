@@ -862,12 +862,15 @@ class PlanWay:
             return _Chosen()
         try:
             form = read_candidates.expand(choice, offered)
-        except ValueError:
+        except ValueError as wrong:  # the log names the rule that stopped it, never a word of the question
+            _LOG.warning("PLAN-MODEL time choose_stopped=%s", wrong)
             return _Chosen("PLAN-SAY-READER-UNCLEAR")
         if read_candidates.lost(question, form, view):
+            _LOG.warning("PLAN-MODEL time choose_stopped=said value or year not used")
             return _Chosen("PLAN-SAY-READER-UNCLEAR")
         forms = read_candidates.twins(question, form, view)
         if len(forms) > 2:  # more meanings than a card can put side by side: asked, never guessed
+            _LOG.warning("PLAN-MODEL time choose_stopped=%d meanings", len(forms))
             return _Chosen("PLAN-SAY-READER-UNCLEAR")
         ready = []
         known = {x["id"]: x for x in view["entries"]}
@@ -884,7 +887,9 @@ class PlanWay:
             sentence, value = qp.sentence(form, view["entries"], qp.unused(question, form, view["entries"], words)), \
                 qp.plan_words(form, view["entries"])
             columns = list(prepared.columns)
-            if self._computes(form, principal_id) is not None:  # what the core would refuse is no button
+            refusal = self._computes(form, principal_id)
+            if refusal is not None:  # what the core would refuse is no button
+                _LOG.warning("PLAN-MODEL time choose_stopped=%s", refusal.message_id)
                 continue
             used = [p + (f"/{column}" if column else "") for table, column in columns
                     for p in mb.table_paths((table,), catalogue.source_id)]
