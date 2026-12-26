@@ -223,6 +223,8 @@ class _View:
         for place, item in enumerate(doubt["items"]):
             entry = self.entries[item["subject"]]
             only = " <em>({})</em>".format(self.say("UI-UNDERSTOOD-NAME-ONLY")) if item["name_only"] else ""
+            if entry.kind == gm.PRODUCT and len(entry.parts) > 2:  # the Yes covers the discount too: say it
+                only += " ({})".format(self.say("UI-UNDERSTOOD-LESS-DISCOUNT"))
             (latest if item["adding"] == gm.LAST else adds).append(self.name(entry) + only)
             ticks.append('<label class="u-tick"><input type="checkbox" name="t_{0}" value="1" checked> {1}</label>'
                          '<input type="hidden" name="s_{0}" value="{2}"><input type="hidden" name="m_{0}" value="{3}">'
@@ -293,8 +295,11 @@ class _View:
             if table.row_from in (kl.ADMIN, kl.AI, kl.LEARNED) else ""))
         judged = self.data["judged"].get(table.table) or {}
         if judged.get("kind"):  # what the one table judgement reads this table as, and whether it is sure
-            unsure = " " + self.say("UI-UNDERSTOOD-NOT-SURE") if judged.get("state") == "doubtful" else ""
-            out.append('<p class="muted">{}{}</p>'.format(self.say("UI-UNDERSTOOD-KIND-" + judged["kind"]), unsure))
+            kind, doubtful = judged["kind"], judged.get("state") == "doubtful"
+            if doubtful and kind in ("thing", "organisation"):  # a guess between the two: never "companies" for a music track
+                kind = "thing_or_organisation"
+            unsure = " " + self.say("UI-UNDERSTOOD-NOT-SURE") if doubtful and kind != "unknown" else ""
+            out.append('<p class="muted">{}{}</p>'.format(self.say("UI-UNDERSTOOD-KIND-" + kind), unsure))
         out.append(self.source(table))
         out.append(self.meaning(table))
         if self.names(table):

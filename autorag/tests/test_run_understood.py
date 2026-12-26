@@ -79,6 +79,7 @@ class AnswerTest(_Case):
         product = next(i["subject"] for i in group["items"] if "*" in i["subject"])
         sentence = self.page().split('data-doubt="{}"'.format(group["key"]))[1].split("<form")[0]
         self.assertIn(self.entry(product).name, sentence)
+        self.assertEqual("discount taken off" in sentence, len(self.entry(product).parts) > 2)
         fields = {**self.form_of(group, tick=""), **{f"t_{p}": "1" for p in range(len(group["items"]))}}
         self.assertEqual(up.answer_sums(self.admin, "admin", fields), "saved")
         found = self.entry(product)

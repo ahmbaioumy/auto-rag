@@ -466,7 +466,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning, personal)
         guessed = next((c["role"] for c in suggested.get(entry.id, ()) if c.get("role")), "")
         if guessed and entry.role == gm.R_UNKNOWN and state != CONFIRMED:  # it opens no calculation
-            why = f"{why} {say('LAYER-EV-AI-ROLE', role=guessed)}"
+            why = f"{why}. {say('LAYER-EV-AI-ROLE', role=guessed)}"
         ops = dict(entry.operations)
         money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
         currency = next((c.name for c in tables[entry.table].columns if money and gm._has(c.name, settings.currency_words)  # noqa: SLF001
