@@ -423,6 +423,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
     model_file = cache / model_cfg["file"]
     _fetch_verified(model_cfg["url"], model_file, model_cfg["sha256"])
 
+    from autorag.engine import read_words
     from autorag.engine.ai_path import AiRunner
     from autorag.engine.app_model import AppModelService
 
@@ -452,14 +453,14 @@ def cmd_ask(args: argparse.Namespace) -> int:
         if not bench.engine._plan_way.model_leads(runner):  # noqa: SLF001
             raise RuntimeError("the model does not lead: this run would measure the app without AI")
         readings: list[Any] = []
-        plan_form = runner.plan_form
+        read = read_words.read
 
-        def recording(*a: Any, **k: Any) -> Any:  # watches only: what the model read, per sentence
-            form = plan_form(*a, **k)
-            readings.append(copy.deepcopy(form))
-            return form
+        def recording(*a: Any, **k: Any) -> Any:  # watches only: the word step reads twice (list turned round), A and B
+            answers = read(*a, **k)
+            readings.extend(copy.deepcopy(answers or []))
+            return answers
 
-        runner.plan_form = recording
+        read_words.read = recording
         pid = _server_pid(server)
 
         def memory() -> None:
@@ -556,8 +557,11 @@ def cmd_report(args: argparse.Namespace) -> int:
     ]
     two = [r for r in records if len(r.get("readings") or []) > 1]
     agreed_wrong = [r["id"] for r in two if judge.judge_readings(r, STRINGS)["agreed_but_wrong_and_offered"]]
+    agreed = sum(judge.judge_readings(r, STRINGS)["agreed"] for r in two)
     lines.append(str(_setting("pair_summary")).format(count=len(agreed_wrong))
-                 + f" (sentences the model read twice: {len(two)}) {' '.join(agreed_wrong)}")
+                 + f" (sentences the word step read twice: {len(two)}, agreed: {agreed}) {' '.join(agreed_wrong)}")
+    asked = [r for r in records if r["expected_kind"] == "ask"]
+    lines.append(f"ASK sentences: {len(asked)}, asked back with buttons={sum(bool((r.get('card') or {}).get('choices')) for r in asked)}")
     halves: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for r in records:
         if r.get("pair"):
@@ -581,6 +585,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         card = r.get("card") or {}
         lines.append(f"{r['id']} {r['database']} [{r['kind']}] {r['verdict']} {r['seconds']}s | {r['sentence']}")
         lines.append(f"    key={r['key'][:3] or r['expected_kind']} {r.get('note', '')}")
+        if len(r.get("readings") or []) > 1:
+            lines.append(f"    A={r['readings'][0]} B={r['readings'][1]} agreed={r['readings'][0] == r['readings'][1]}")
         if card.get("choices"):
             lines.append(f"    card: {card['choices']}")
         for reply in r.get("replies", []):
