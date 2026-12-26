@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-followup-1 (from local/app-followup 860d541da15803e17f9c35affd645cf2662620c3)
+ALL
