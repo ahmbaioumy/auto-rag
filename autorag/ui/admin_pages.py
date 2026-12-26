@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import value_store
 from autorag.engine.auth_session import AuthError
 from autorag.ui import columns_view, links_view
 from autorag.ui.csv_import import preview_users_csv
@@ -44,6 +45,7 @@ class AdminContext:
     knowledge: Any = None  # app_main.AdminKnowledge, or None when no source is configured
     update: Any = None  # app_update.AppUpdateService, or None when no source is configured
     sources: Any = None  # sources_pages.SourcesController
+    model: Any = None  # app_model.AppModelService
 
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:
@@ -243,9 +245,10 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return checked
         _principal, token, _ = checked
         body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li>' \
-               '<li><a href="/admin/sources">{}</a></li><li><a href="/admin/update">{}</a></li></ul>'.format(
+               '<li><a href="/admin/sources">{}</a></li><li><a href="/admin/update">{}</a></li>' \
+               '<li><a href="/admin/model">{}</a></li></ul>'.format(
             _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES-PAGE"),
-            _t(ctx, "UI-ADMIN-UPDATE"))
+            _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-MODEL"))
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")
@@ -259,6 +262,13 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                                error_id=failed.message_id or "MSG-REF-04")
                 body += '<p class="error-card"><a href="/admin/update">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
                        reason=reason, next_step=action))
+            from autorag.ui.update_pages import changes_notice, structure_button  # late: that module imports this one
+
+            if failed is not None:
+                body += structure_button(ctx, failed)
+            body += changes_notice(ctx, request, snapshot.get("changes") or ())
+        if getattr(ctx.update, "store", None) is not None and value_store.waiting(ctx.update.store):
+            body += '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-VALUES-NOT-REMOVED"))
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result

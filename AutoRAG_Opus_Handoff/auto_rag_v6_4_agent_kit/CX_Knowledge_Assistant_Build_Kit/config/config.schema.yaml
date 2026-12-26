@@ -1553,6 +1553,84 @@ refresh:
     recommended: scheduled
     group: refresh
     tier: Basic
+  schedule_kind:
+    type: enum
+    allowed:
+    - daily
+    - every_n_hours
+    default: daily
+    screen: Refresh
+    help: Run the update once a day at a set time, or every few hours between two times.
+    admin_label: Update schedule
+    description: Run the update once a day at a set time, or every few hours between two times.
+    recommended: daily
+    group: refresh
+    tier: Basic
+  every_hours:
+    type: int
+    range:
+    - 1
+    - 24
+    default: 4
+    screen: Refresh
+    help: Used with the every few hours schedule.
+    admin_label: Hours between updates
+    description: Used with the every few hours schedule.
+    recommended: 4
+    group: refresh
+    tier: Basic
+  window_from:
+    type: time
+    default: '08:00'
+    screen: Refresh
+    help: Used with the every few hours schedule.
+    admin_label: First update of the day
+    description: Used with the every few hours schedule.
+    recommended: '08:00'
+    group: refresh
+    tier: Basic
+  window_to:
+    type: time
+    default: '18:00'
+    screen: Refresh
+    help: Used with the every few hours schedule. A time before the first one means the next morning.
+    admin_label: No update starts after
+    description: Used with the every few hours schedule. A time before the first one means the next morning.
+    recommended: '18:00'
+    group: refresh
+    tier: Basic
+  weekdays:
+    type: list[string]
+    allowed:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
+    default:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
+    screen: Refresh
+    help: Days on which scheduled updates run.
+    admin_label: Update days
+    description: Days on which scheduled updates run.
+    recommended:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
+    group: refresh
+    tier: Basic
   daily_time:
     type: time
     default: 02:00
@@ -2634,6 +2712,71 @@ answer:
     admin_label: Max model calls per question
     description: Most model calls one question may use, to keep answers fast.
     recommended: 6
+    group: answer
+    tier: Advanced
+  max_queries_per_question:
+    type: int
+    default: 12
+    range:
+    - 1
+    - 60
+    screen: Settings > Answers > Advanced
+    help: Most database reads the AI may start for one question (each trend point and each breakdown counts as one read).
+    admin_label: Max database reads per question
+    description: Most database reads the AI may start for one question, to keep answers fast and the database calm.
+    recommended: 12
+    group: answer
+    tier: Advanced
+  max_thought_chars:
+    type: int
+    default: 300
+    range:
+    - 50
+    - 2000
+    screen: Settings > Answers > Advanced
+    help: Longest note the AI may write before it chooses a tool.
+    admin_label: Max length of the AI's step note (characters)
+    description: Longest note the AI may write before it chooses a tool, to keep each step short.
+    recommended: 300
+    group: answer
+    tier: Advanced
+  max_tokens_per_step:
+    type: int
+    default: 400
+    range:
+    - 64
+    - 4000
+    screen: Settings > Answers > Advanced
+    help: Longest reply of the AI for one step when its thinking is off.
+    admin_label: Max reply length per step (tokens)
+    description: Longest reply of the AI for one step when its thinking is off.
+    recommended: 400
+    group: answer
+    tier: Advanced
+  max_tokens_per_thinking_step:
+    type: int
+    default: 1500
+    range:
+    - 128
+    - 16000
+    screen: Settings > Answers > Advanced
+    help: Longest reply of the AI for one step including its thinking.
+    admin_label: Max reply length per thinking step (tokens)
+    description: Longest reply of the AI for one step including its thinking.
+    recommended: 1500
+    group: answer
+    tier: Advanced
+  max_tokens_final_text:
+    type: int
+    default: 800
+    range:
+    - 128
+    - 8000
+    screen: Settings > Answers > Advanced
+    help: Longest reply once the AI has figures or passages and may write the answer.
+    admin_label: Max reply length for the answer text (tokens)
+    description: Longest reply once the AI has figures or passages and may write the answer.
+    recommended: 800
     group: answer
     tier: Advanced
   max_alternative_values:

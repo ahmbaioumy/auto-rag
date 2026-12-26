@@ -41,6 +41,8 @@ def _item(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]
     buttons = []
     if row["state"] == "waiting":
         buttons = (["accept"] if row["can_accept"] else []) + ["reject"]
+    elif row["state"] == "unconfirmed" and row["can_accept"]:  # found by the search: the app's own figures wait for a yes
+        buttons = ["accept", "reject"]
     elif row["state"] == "confirmed":
         buttons = ["reject"]
     elif row["state"] == "rejected":
@@ -95,7 +97,9 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
     weak = [item(r) for r in waiting if r["can_accept"] and r["weak"]]
     clear = [item(r) for r in waiting if r["clear"]]
     unusable = [item(r) for r in waiting if not r["can_accept"]]
-    done = [item(r) for r in rows if r["state"] in ("confirmed", "unconfirmed")]
+    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"]]
+    doubtful += [item(r) for r in found]
+    done = [item(r) for r in rows if r["state"] in ("confirmed", "unconfirmed") and r not in found]
     rejected = [item(r) for r in rows if r["state"] == "rejected"]
     out = [heading, "<p>{}</p>".format(say("UI-LINKS-HELP"))]
     if clear:

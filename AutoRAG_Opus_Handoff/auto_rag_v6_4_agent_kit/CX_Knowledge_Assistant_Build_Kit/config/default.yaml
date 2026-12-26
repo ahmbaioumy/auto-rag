@@ -177,6 +177,18 @@ refresh:
   semantic_drift_threshold: 0.2
   mode: scheduled
   daily_time: 02:00
+  schedule_kind: daily
+  every_hours: 4
+  window_from: '08:00'
+  window_to: '18:00'
+  weekdays:
+  - monday
+  - tuesday
+  - wednesday
+  - thursday
+  - friday
+  - saturday
+  - sunday
   sql_schedule: daily_time
   sql_max_age_hours: 24
   sql_retries: 3
@@ -297,6 +309,11 @@ answer:
   self_correction_rounds: 2
   confidence_samples: 3
   max_llm_calls_per_question: 6
+  max_queries_per_question: 12
+  max_thought_chars: 300
+  max_tokens_per_step: 400
+  max_tokens_per_thinking_step: 1500
+  max_tokens_final_text: 800
   max_alternative_values: 2
   number_leak_check: true
   assumption_label_check: true

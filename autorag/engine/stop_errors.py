@@ -8,6 +8,12 @@ class ModelAdapterError(RuntimeError):
     """Raised when loopback, offline, checksum, timeout, backlog, or schema checks fail."""
 
 
+class ModelEmptyAnswerError(ModelAdapterError):
+    """The model server replied without any answer content; the admin page shows this text."""
+
+    message_id = "UI-ADMIN-MODEL-EMPTY-CONTENT"
+
+
 class ModelStoppedError(ModelAdapterError):
     """The caller's deadline passed or the caller cancelled; carries the catalogue message ID, never an answer."""
 

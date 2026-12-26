@@ -40,6 +40,14 @@ READY, WAITING = "ready", "waiting"
 P_AMOUNT, P_RATE, P_STOCK, P_UNKNOWN, P_FEW_VALUES, P_KIND_CHANGED = "amount", "rate", "stock", "unknown", "few_values", "kind_changed"
 P_DOUBT, P_CURRENCY, P_PERSONAL, P_STORED_AVG, P_DATE = "per_unit_or_limit", "currency", "personal", "stored_average", "date"
 P_GROUP, P_KEY, P_OTHER = "group", "identifier", "other"  # columns without a figure: use (groups and filters) or keep hidden
+P_PRODUCT = "product"  # price times quantity (less discount) inside one table: never used before the admin confirms it
+# the catalogue: kind of an entry, role of a column, operation of a plan
+TABLE, COLUMN, PRODUCT = "table", "column", "product"
+R_AMOUNT, R_QUANTITY, R_PRICE, R_SCORE, R_STOCK = "amount", "quantity", "price_or_rate", "score", "stock"
+R_DATE, R_GROUP, R_YESNO, R_ID, R_PERSONAL, R_UNKNOWN, R_TABLE = "date", "group", "yes_no", "id", "personal", "unknown", "table"
+ROWS, DIFFERENT, SHARE = "rows", "different", "share"
+OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST = "sum", "average", "smallest", "largest", "last"
+OPERATIONS = (ROWS, DIFFERENT, OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST, SHARE)
 # order of a figure in every list: the company's own (pack or confirmed by the admin) first, the counts after them, extremes last
 RANK_OWN, RANK_COUNT, RANK_EXTREME = 0, 1, 2
 _MONEY_TYPES = frozenset({"money", "smallmoney"})
@@ -73,6 +81,18 @@ class Settings:
     plural_endings: tuple[tuple[str, str], ...]
     time_types: frozenset[str]
     group_types: frozenset[str]
+    identity_words: frozenset[str] = frozenset()
+    person_tables: frozenset[str] = frozenset()
+    person_columns: frozenset[str] = frozenset()
+    key_words: frozenset[str] = frozenset()
+    thing_words: frozenset[str] = frozenset()
+    score_words: frozenset[str] = frozenset()
+    quantity_words: frozenset[str] = frozenset()
+    price_words: frozenset[str] = frozenset()
+    discount_words: frozenset[str] = frozenset()
+    bookkeeping_words: frozenset[str] = frozenset()
+    yesno_types: frozenset[str] = frozenset()
+    integer_discount_types: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -87,7 +107,11 @@ class Settings:
                    words("average_words"), words("money_words"), words("currency_words"), words("personal_words"),
                    words("table_prefixes"), endings,  # type: ignore[arg-type]
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")),
-                   frozenset(str(t).lower() for t in service.engine_setting("answer_model", "dimension_types")))
+                   frozenset(str(t).lower() for t in service.engine_setting("answer_model", "dimension_types")),
+                   words("identity_words"), words("person_tables"), words("person_columns"),
+                   words("key_words"), words("thing_words"), words("score_words"),
+                   words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
+                   words("yesno_types"), words("integer_types_without_fraction"))
 
 
 @dataclass(frozen=True)
@@ -120,6 +144,23 @@ class Proposal:
     decision: str = ""  # the admin's stored choice ("" = none)
     decided_by: str = ""
     decided_at: str = ""
+    column_type: str = ""  # the column's declared type now; a decision keeps it, so a later other kind is asked again
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One line of the catalogue: a table, a permitted column or a proposed product. `operations`: (operation, ready now); one that
+    is not ready waits for the admin's confirmation. `parts`: the column a row count counts, or the factors of a product."""
+    id: str
+    kind: str  # TABLE | COLUMN | PRODUCT
+    table: str
+    column: str
+    name: str
+    meaning: str
+    role: str  # R_*
+    operations: tuple[tuple[str, bool], ...]
+    column_type: str = ""
+    parts: tuple[tuple[str, str], ...] = ()  # (column, declared type)
 
 
 @dataclass(frozen=True)
@@ -128,6 +169,7 @@ class Generated:
     specs: tuple[GeneratedSpec, ...]
     proposals: tuple[Proposal, ...]
     time_choices: Mapping[str, str]  # plan table name -> date column the admin chose through a measure decision
+    entries: tuple[Entry, ...] = ()  # the catalogue
 
 
 def _text(service: ConfigService, key: str, **values: Any) -> str:
@@ -183,9 +225,44 @@ def _has(name: str, vocabulary: Collection[str]) -> bool:
     return bool(folded & set(vocabulary))
 
 
-def is_personal(column: str, settings: Any) -> bool:
-    """Whether a column's name says it holds something personal (the setting `personal_words`): never usable without the admin."""
-    return _has(column, settings.personal_words)
+def _name_parts(name: str) -> set[str]:
+    """The words of a name without digits, and every two neighbouring words written as one ("Adm L Name1" holds "lname")."""
+    words = [w for w in (re.sub(r"\d", "", w).casefold() for w in words_of(name)) if w]
+    return {*words, *(a + b for a, b in zip(words, words[1:])), "".join(words)}
+
+
+def is_personal(column: str, settings: Any, table: str = "", address_values: bool = False) -> bool:
+    """Whether a column may say something about one person: its words (`personal_words`), a part of its name that names a person
+    or where they live (`identity_words`), a name-like column of a table of persons, or values that look like street addresses.
+    Such a column is never usable without the admin; in doubt it waits."""
+    if _has(column, settings.personal_words) or address_values:
+        return True
+    words = words_of(column)
+    if words and words[-1].casefold() in settings.key_words:
+        return False  # a key points at a row; what that row says is judged on its own columns
+    parts = _name_parts(column)
+    if parts & settings.identity_words:
+        return True
+    if not table or not parts & settings.person_columns or parts & settings.thing_words:
+        return False
+    persons = _name_parts(table.rsplit(".", 1)[-1])
+    persons |= {form for word in persons for form in _other_number(word, settings.plural_endings)}
+    return bool(persons & settings.person_tables)
+
+
+def clear_date(table: str, dated: Sequence[str], settings: Any) -> str | None:
+    """The date column of a table: the only one; else the only one that is not about the record itself (changed, entered); else
+    the only one named after the table. None = the admin chooses."""
+    if len(dated) <= 1:
+        return dated[0] if dated else None
+    own = [c for c in dated if not _name_parts(c) & settings.bookkeeping_words]
+    if len(own) == 1:
+        return own[0]
+    label = table.rsplit(".", 1)[-1]
+    named_like = {w.casefold() for w in words_of(label)}
+    named_like |= {form for word in named_like for form in _other_number(word, settings.plural_endings)}
+    named = [c for c in own if named_like & {w.casefold() for w in words_of(c)}]
+    return named[0] if len(named) == 1 else None
 
 
 def _ident(*parts: str) -> str:
@@ -244,7 +321,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             decision = chosen.get(f"{plan}.{c.name}")
             if decision is not None and decision.time_column and decision.time_column in dated and plan not in time_picks:
                 time_choices.setdefault(plan, decision.time_column)
-        time = time_picks.get(plan) or time_choices.get(plan) or (dated[0] if len(dated) == 1 else None)
+        time = time_picks.get(plan) or time_choices.get(plan) or clear_date(table, dated, settings)
         date_words = _date_words(config_service, plan, time, dated, usable)
         status = _status_column(plan, info, usable, settings)
         status_words = _text(config_service, "MEA-DEF-STATUS", status=status) if status else ""
@@ -337,12 +414,154 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                 continue
             proposals.append(_plain_proposal(config_service, settings, plan, labels[plan], listable[place], place in keyed or
                                              place in linked, chosen.get(subject)))
+    entries = _catalogue(config_service, settings, names, usable, listable, keys, keyed, linked, chosen, shared)
+    for entry in [e for e in entries if e.kind == PRODUCT]:
+        proposals.append(_product_proposal(config_service, settings, entry, chosen.get(entry.id)))
+        found = _product_figures(entry, chosen.get(entry.id))
+        measures += found[0]
+        specs += found[1]
     specs = _drop_taken(specs, taken)
     measures = _checked(measures, specs)
     checked = {m.id for m in measures}
     specs = [replace(s, metric_id=_FIGURE + s.metric_id[len(_PREFIX):]) for s in specs
              if s.state == WAITING or _formula_names(s.formula) <= checked]  # figure ids never equal a measure id
-    return Generated(tuple(measures), tuple(specs), tuple(sorted(proposals, key=lambda p: p.subject)), time_choices)
+    return Generated(tuple(measures), tuple(specs), tuple(sorted(proposals, key=lambda p: p.subject)), time_choices, entries)
+
+
+def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal: bool, identifier: bool) -> str:
+    if personal:
+        return R_PERSONAL
+    if base_type(info.type_name) in settings.yesno_types:
+        return R_YESNO
+    if identifier or _has(column, settings.no_measure_words):
+        return R_ID
+    if _is_date(info, settings):
+        return R_DATE
+    if not _is_number(info):
+        return R_GROUP
+    if _has(column, settings.score_words):
+        return R_SCORE
+    if _has(column, settings.rate_words):
+        return R_PRICE
+    if _has(column, settings.stock_words):
+        return R_STOCK
+    if _has(column, settings.quantity_words):
+        return R_QUANTITY
+    if _has(column, settings.amount_words) or _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES:
+        return R_AMOUNT
+    return R_UNKNOWN
+
+
+def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, decision: Any,
+                       personal: bool) -> tuple[tuple[str, bool], ...]:
+    """The operations of one column, as `_allowed` and the admin's one decision say: counting different values at once (a personal
+    column only after "use"), everything that shows or adds a value after the confirmation."""
+    kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(info.type_name)
+    confirmed = decision.choice if decision is not None and kind_ok else ""
+    if info.not_comparable:
+        return ()
+    found = [(DIFFERENT, not personal or bool(confirmed))]
+    date, number = _is_date(info, settings), _is_number(info)
+    if role in (R_ID, R_YESNO) or _has(column, settings.no_measure_words) or not (date or number):
+        return tuple(found)
+    allowed = _allowed(column, settings, number and not date)
+    confirmed = confirmed if confirmed in allowed else ""
+    for choice, operation in ((SUM, OP_SUM), (AVG, OP_AVG), (LAST, OP_LAST)):
+        if choice in allowed:
+            amount = choice == AVG and confirmed == SUM  # what the admin lets add up is an amount
+            found.append((operation, confirmed == choice or amount))
+    found += [(OP_MIN, bool(confirmed)), (OP_MAX, bool(confirmed))]
+    return tuple(found)
+
+
+def _products(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, str], discovery.ColumnInfo],
+              settings: Settings, excluded: Collection[tuple[str, str]]) -> list[tuple[str, ...]]:
+    """(price, quantity[, discount]) of one table: only the plain case of one price, one quantity and at most one discount."""
+    numbers = [c.name for c in info.columns if (plan, c.name) in usable and (plan, c.name) not in excluded
+               and _is_number(usable[(plan, c.name)]) and not usable[(plan, c.name)].not_comparable
+               and not _has(c.name, settings.no_measure_words)]
+    discounts = [c for c in numbers if _has(c, settings.discount_words)]
+    prices = [c for c in numbers if c not in discounts and _has(c, settings.price_words) and not _has(c, settings.average_words)]
+    amounts = [c for c in numbers if c not in discounts and c not in prices and _has(c, settings.quantity_words)
+               and not _has(c, settings.stock_words) and not _has(c, settings.doubtful_words)]
+    if len(prices) != 1 or len(amounts) != 1:
+        return []
+    fraction = [c for c in discounts if base_type(usable[(plan, c)].type_name) not in settings.integer_discount_types]
+    return [(prices[0], amounts[0], *(fraction if len(discounts) == 1 else ()))]
+
+
+def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, tuple[str, discovery.TableInfo]],
+               usable: Mapping[tuple[str, str], discovery.ColumnInfo], listable: Mapping[tuple[str, str], discovery.ColumnInfo],
+               keys: Mapping[str, list[tuple[str, ...]]], keyed: Collection[tuple[str, str]],
+               linked: Collection[tuple[str, str]], chosen: Mapping[str, Any], shared: Counter[str]) -> tuple[Entry, ...]:
+    """One line per table, permitted column and product. A column the admin keeps hidden is not listed."""
+    entries: list[Entry] = []
+    for plan, info in names.values():
+        table = info.name
+        one = _one_of(table_forms(table, settings)[0], settings)
+        row_column = _row_column(plan, info, usable, keys)
+        if row_column is not None:
+            entries.append(Entry(plan, TABLE, plan, "", table_forms(table, settings)[0],
+                                 _text(service, "CAT-MEANING-TABLE", table=one), R_TABLE, ((ROWS, True), (SHARE, True)),
+                                 parts=((row_column, usable[(plan, row_column)].type_name),)))
+        for c in info.columns:
+            place = (plan, c.name)
+            found = usable.get(place)
+            if found is None:
+                continue
+            decision = chosen.get(f"{plan}.{c.name}")
+            personal = is_personal(c.name, settings, table, found.address_values)
+            role = _role(c.name, found, settings, personal, place in keyed or place in linked)
+            operations = _column_operations(c.name, found, settings, role, decision, personal)
+            if (OP_SUM in dict(operations)):
+                operations += ((SHARE, dict(operations)[OP_SUM]),)
+            name = str(getattr(decision, "name", "") or "") or spoken(c.name)
+            meaning = _text(service, f"CAT-MEANING-{role.upper()}", column=spoken(c.name), table=one)
+            entries.append(Entry(f"{plan}.{c.name}", COLUMN, plan, c.name, name, meaning, role, operations, found.type_name))
+        for factors in _products(plan, info, usable, settings, ()):
+            subject = f"{plan}.{'*'.join(factors[:2])}"
+            decision = chosen.get(subject)
+            if decision is not None and decision.choice == HIDDEN:
+                ready = False
+            else:
+                ready = decision is not None and decision.choice == SUM
+            words = {"price": spoken(factors[0]), "quantity": spoken(factors[1]), "table": one}
+            if len(factors) > 2:
+                words["discount"] = spoken(factors[2])
+            formula = _text(service, "CAT-PRODUCT-DISCOUNT" if len(factors) > 2 else "CAT-PRODUCT", **words)
+            name = str(getattr(decision, "name", "") or "") or _text(service, "CAT-PRODUCT-NAME", **words)
+            entries.append(Entry(subject, PRODUCT, plan, "*".join(factors[:2]), name, formula, R_AMOUNT,
+                                 tuple((op, ready) for op in (OP_SUM, OP_AVG, OP_MIN, OP_MAX, SHARE)),
+                                 parts=tuple((f, usable[(plan, f)].type_name) for f in factors)))
+    return tuple(entries)
+
+
+def product_formula(measures: Sequence[str]) -> str:
+    """price * quantity, less the discount (a part of 1) when there is one."""
+    price, quantity, *discount = measures
+    return f"{price} * {quantity}" + (f" * (1 - {discount[0]})" if discount else "")
+
+
+def product_measures(entry: Entry, additivity: str) -> list[mg.Measure]:
+    """The factors as measures of their own: they are read only inside the product (a price alone is never added up)."""
+    return [mg.Measure(_ident(entry.table, column, PRODUCT), entry.table, column, additivity=additivity, column_type=kind,
+                       generated=True) for column, kind in entry.parts]
+
+
+def _product_figures(entry: Entry, decision: Any) -> tuple[list[mg.Measure], list[GeneratedSpec]]:
+    """The confirmed product as a figure of its own (its total), under the admin's or the Build's name."""
+    if decision is None or decision.choice != SUM:
+        return [], []
+    measures = product_measures(entry, _ADDITIVE)
+    spec = GeneratedSpec(f"{_ident(entry.table, entry.column)}_{SUM}", entry.name, f"SUM({product_formula([m.id for m in measures])})",
+                         tuple(getattr(decision, "words", ()) or ()), entry.meaning, READY, entry.table, entry.column, RANK_OWN)
+    return measures, [spec]
+
+
+def _product_proposal(service: ConfigService, settings: Settings, entry: Entry, decision: Any) -> Proposal:
+    stored = decision.choice if decision is not None and decision.choice != WITHDRAWN else ""
+    return Proposal(entry.id, entry.table, entry.column, P_PRODUCT, SUM, DOUBTFUL, entry.meaning, (SUM, HIDDEN), entry.name, (),
+                    stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "")
 
 
 def kept_hidden(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
@@ -361,7 +580,7 @@ def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
 def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
                     decision: Any) -> Proposal:
     column = info.name
-    if is_personal(column, settings):
+    if is_personal(column, settings, table, info.address_values):
         kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
     elif is_key or _has(column, settings.no_measure_words):
         kind, proposal, certainty, why = P_KEY, USE, CLEAR, "MEA-WHY-KEY"
@@ -372,7 +591,8 @@ def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table
     stored = decision.choice if decision is not None else ""
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, column=column, table=table),
                     (USE, HIDDEN), (decision.name if decision is not None and decision.name else spoken(column)), (), stored,
-                    getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "")
+                    getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
+                    info.type_name or "")
 
 
 def _hidden(name: str, hidden_names: Collection[str]) -> bool:
@@ -440,7 +660,7 @@ def _allowed(column: str, settings: Settings, number: bool = True) -> tuple[str,
     stock: last value, never a sum over time."""
     if not number or _has(column, settings.average_words):
         return (USE, HIDDEN)
-    if _has(column, settings.rate_words):
+    if _has(column, settings.rate_words) or _has(column, settings.score_words):
         return (AVG, USE, HIDDEN)
     if _has(column, settings.stock_words):
         return (LAST, AVG, USE, HIDDEN)
@@ -455,7 +675,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     money = _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES
     if not kind_ok:
         kind, proposal, certainty, why = P_KIND_CHANGED, "", DOUBTFUL, "MEA-WHY-KIND-CHANGED"
-    elif _has(column, settings.personal_words):
+    elif is_personal(column, settings, table, info.address_values):
         kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
     elif not number:
         kind, proposal, certainty, why = P_DATE, USE, CLEAR, "MEA-WHY-DATE"
@@ -482,7 +702,8 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
                     _allowed(column, settings, number),
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
-                    stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "")
+                    stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
+                    info.type_name or "")
 
 
 def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],
@@ -540,14 +761,15 @@ def decision(subject: str, choice: str, *, by: str, table: str = "", column: str
 
 
 def current_build(store: Any, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any] | None = None,
-                  hidden_names: Sequence[str] = ()) -> Any:
+                  hidden_names: Sequence[str] = (), generation: int | None = None) -> Any:
     """The answer model of the active generation exactly as the answers build it (`answer_factory.GenerationModels`: structure
     snapshot, G5 tags with the admin's accepted review, stored admin decisions, binding proof, hidden names). None = no build yet."""
     from autorag.engine import answer_model as am  # late imports: these modules import this one
     from autorag.engine import knowledge_build as kb
     from autorag.engine import source_review as sr
 
-    generation = store.active_generation()
+    if generation is None:
+        generation = store.active_generation()
     if generation is None:
         return None
     snapshot = kb.read_structure(store, generation, source_id)
@@ -582,16 +804,9 @@ def _save(store: Any, records: Sequence[Any], audit: Any, config_service: Config
     return result
 
 
-def _column_type(build: Any, proposal: Proposal) -> str:
-    for measure in getattr(build.model, "measures", ()):
-        if (measure.table, measure.column) == (proposal.table, proposal.column) and measure.column_type:
-            return measure.column_type
-    return ""
-
-
 def confirm_all_clear(store: Any, build: Any, *, by: str, audit: Any = None, config_service: ConfigService | None = None) -> tuple[str, ...]:
     """"Use the recommended choices": every CLEAR proposal without a decision gets its proposal. Doubtful ones stay one by one."""
-    records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=_column_type(build, p),
+    records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=p.column_type,
                         time_column=p.date_columns[0] if len(p.date_columns) == 1 else "")
                for p in list_proposals(build) if p.certainty == CLEAR and p.proposal and not p.decision]
     if records:
@@ -607,7 +822,7 @@ def confirm_one(store: Any, build: Any, subject: str, choice: str, *, by: str, n
         raise ValueError(subject)
     if found.date_columns and time_column and time_column not in found.date_columns:
         raise ValueError(time_column)
-    record = decision(subject, choice, by=by, table=found.table, column=found.column, column_type=_column_type(build, found),
+    record = decision(subject, choice, by=by, table=found.table, column=found.column, column_type=found.column_type,
                       name=name, words=words, time_column=time_column)  # only a name the admin typed; else the Build's
     _save(store, [record], audit, config_service, "confirm_one", by)
     return record

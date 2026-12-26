@@ -341,7 +341,10 @@ class EndToEndTests(unittest.TestCase):
         world.engine._catalogue = dataclasses.replace(world.engine._catalogue,
                                                       pending_terms=(("payroll", "Payroll", ("src/secret",)),))
         hidden, unknown = world.ask("What is payroll?"), world.ask("What is zorble?")
-        self.assertEqual((hidden.message_id, hidden.message), (unknown.message_id, unknown.message))
+        # the list is ordered by likeness to the typed word: the SAME word without the waiting term must give the same reply
+        plain = World(self).ask("What is payroll?")
+        self.assertEqual((hidden.message_id, hidden.message), (plain.message_id, plain.message))
+        self.assertEqual(hidden.message_id, unknown.message_id)
         self.assertNotIn("Payroll", hidden.message)
         world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/secret", pg.Effect.ALLOW)))
         self.assertEqual(world.ask("What is payroll?").message_id, "MSG-KNW-04")
@@ -1314,11 +1317,14 @@ class EndToEndTests(unittest.TestCase):
         label = get_message(_HIDDEN_LABEL)
         unknown = world.ask("what is aht for cora?")
         self.assertEqual(unknown.message_id, ae.MSG_UNKNOWN_WORD)
-        self.assertIn(label, unknown.message)
+        # the word the person typed comes back as typed: a label in its place would confirm the guess (run-speed part 3)
+        self.assertNotIn(label, unknown.message)
+        self.assertIn("cora", unknown.message)
+        self.assertNotIn("nilsen", unknown.message.casefold())  # not typed: never shown
         parameter = world.ask("Calculate AHT using cora_nilsen=5")
         self.assertEqual(parameter.message_id, "MSG-SEM-07")
         self.assertEqual(parameter.admin_record["parameter_name"], label)
-        everything = json.dumps(world.events()) + unknown.message + parameter.message + parameter.admin_message
+        everything = json.dumps(world.events()) + json.dumps(dict(parameter.admin_record))  # audit and admin record stay masked
         for word in ("cora", "nilsen"):
             self.assertNotIn(word, everything.casefold())
 
@@ -1337,7 +1343,10 @@ class EndToEndTests(unittest.TestCase):
             for question in questions:
                 out = world.ask(question)
                 self.assertIsNotNone(out.message_id, question)
-                texts += [out.message, out.admin_message, out.text, json.dumps(dict(out.admin_record))]
+                texts += [out.text, json.dumps(dict(out.admin_record))]
+                for word in (first.casefold(), last.casefold()):
+                    if word not in question.casefold():  # a word the person did not type is never shown
+                        self.assertNotIn(word, f"{out.message} {out.admin_message}".casefold(), (seed, word, question))
             texts.append(json.dumps(world.events()))
             joined = " ".join(texts).casefold()
             for word in (first.casefold(), last.casefold()):
