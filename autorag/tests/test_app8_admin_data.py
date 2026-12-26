@@ -105,7 +105,9 @@ class ConfirmData(unittest.TestCase):
         out = answers.ask("ann", "c", _AMOUNT_Q)
         self.assertIn(self.world.app.total("sale", "amount"), _numbers(out.text), out)
         page = admin.get("/admin/data", headers=_HOST)
-        self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DATA-NOTHING"), page.text)
+        self.assertNotIn('action="/admin/data/confirm"', page.text)  # the source review is done
+        self.assertIn("<h3>Please decide", page.text)  # one link still waits, so the page does not say "nothing to confirm"
+        self.assertNotIn(_text(self.world.app.svc, "UI-ADMIN-DATA-NOTHING"), page.text)
         actions = [(k, d.get("action"), d.get("target")) for k, d in self.world.audit() if k == "admin_action"]
         self.assertIn(("admin_action", "data_confirm", SRC), actions)
 
