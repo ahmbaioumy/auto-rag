@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-catalog-4 (from catalog-target a441111c5ba0c3f82ab097922a6d297d4a4f032e)
+ALL
