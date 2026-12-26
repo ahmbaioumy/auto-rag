@@ -197,11 +197,22 @@ class JoinedTest(_Case):
         from autorag.engine import discovery
 
         settings = gm.Settings.read(self.world.svc)
-        info = discovery.ColumnInfo(name="discount", type_name="REAL", nullable=False, ordinal=1, min_value=0, max_value=0.25,
+        info = discovery.ColumnInfo(name="discount", type_name="REAL", nullable=False, ordinal=1, share_of_one=True,
                                     distinct_count=5)
         self.assertEqual(gm._role("discount", info, settings, False, False), gm.R_PRICE)  # noqa: SLF001
-        money = info.model_copy(update={"max_value": 250.0})
+        money = info.model_copy(update={"share_of_one": False})
         self.assertEqual(gm._role("discount", money, settings, False, False), gm.R_AMOUNT)  # noqa: SLF001
+
+    def test_a_rate_is_known_from_a_real_build_and_latest_value_is_only_said_of_a_stock(self) -> None:
+        import sqlite3
+
+        with sqlite3.connect(self.world.db) as conn:
+            conn.execute("ALTER TABLE trips ADD COLUMN discount REAL")
+            conn.execute("UPDATE trips SET discount = (id % 5) * 0.05")
+        self.world.build()
+        self.assertEqual(self.entry("trips.discount").role, gm.R_PRICE)
+        self.assertNotIn(gm.OP_SUM, dict(self.entry("trips.discount").operations))
+        self.assertNotIn("Latest value:", self.page())
 
     def test_the_card_says_one_row_is_one_and_counts_personal_columns_in_one_line(self) -> None:
         import dataclasses

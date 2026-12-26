@@ -430,7 +430,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             base = _ident(plan, c.name)
             kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(column_info.type_name)
             confirmed = decision.choice if decision is not None and kind_ok else ""
-            allowed = _allowed(c.name, settings, number)
+            allowed = _allowed(c.name, settings, number, _is_rate(c.name, column_info, settings))
             if confirmed and confirmed not in allowed:
                 confirmed = ""  # a choice the rules forbid (sum of a rate) is never used, whatever is stored
             additivity = _ADDITIVE if confirmed in (SUM, AVG) else _NON_ADDITIVE
@@ -549,7 +549,7 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
         return R_NAME if _has(column, settings.name_words) else R_GROUP
     if _has(column, settings.score_words):
         return R_SCORE
-    if _has(column, settings.discount_words) and _share_of_one(info):
+    if _is_rate(column, info, settings):
         return R_PRICE  # a rate, never added up
     if _has(column, settings.rate_words):
         return R_PRICE
@@ -562,14 +562,6 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
     if base_type(info.type_name) not in settings.integer_discount_types:
         return R_AMOUNT  # no name says it, but numbers with decimals are an amount of something: doubtful, never added by itself
     return R_UNKNOWN
-
-
-def _share_of_one(info: discovery.ColumnInfo) -> bool:
-    """Every measured value lies between 0 and 1."""
-    try:
-        return 0 <= float(info.min_value) and float(info.max_value) <= 1
-    except (TypeError, ValueError):
-        return False
 
 
 def role_basis(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, rows: int | None, few: int) -> str:
@@ -600,7 +592,7 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     date, number = _is_date(info, settings), _is_number(info)
     if role in (R_ID, R_YESNO) or is_coded(column, settings) or not (date or number):
         return tuple(found), ()
-    allowed = _allowed(column, settings, number and not date)
+    allowed = _allowed(column, settings, number and not date, _is_rate(column, info, settings))
     confirmed = confirmed if confirmed in allowed else ""
     for choice, operation in ((SUM, OP_SUM), (AVG, OP_AVG), (LAST, OP_LAST)):
         if choice in allowed:
@@ -847,12 +839,17 @@ def _date_words(service: ConfigService, plan: str, time: str | None, dated: Sequ
     return ""
 
 
-def _allowed(column: str, settings: Settings, number: bool = True) -> tuple[str, ...]:
+def _is_rate(column: str, info: discovery.ColumnInfo, settings: Settings) -> bool:
+    """A discount whose every value lies between 0 and 1 is a share of a price, not an amount."""
+    return info.share_of_one and _has(column, settings.discount_words)
+
+
+def _allowed(column: str, settings: Settings, number: bool = True, rate: bool = False) -> tuple[str, ...]:
     """Dates and stored averages: smallest / largest only. Rates, percentages, ratios, scores, prices: never a sum. Balances and
     stock: last value, never a sum over time."""
     if not number or _has(column, settings.average_words):
         return (USE, HIDDEN)
-    if _has(column, settings.rate_words) or _has(column, settings.score_words):
+    if rate or _has(column, settings.rate_words) or _has(column, settings.score_words):
         return (AVG, USE, HIDDEN)
     if _has(column, settings.stock_words):
         return (LAST, AVG, USE, HIDDEN)
@@ -875,7 +872,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
         kind, proposal, certainty, why = P_STORED_AVG, "", DOUBTFUL, "MEA-WHY-STORED-AVG"
     elif _has(column, settings.doubtful_words):
         kind, proposal, certainty, why = P_DOUBT, "", DOUBTFUL, "MEA-WHY-DOUBT"
-    elif _has(column, settings.rate_words):
+    elif _has(column, settings.rate_words) or _is_rate(column, info, settings):
         kind, proposal, certainty, why = P_RATE, AVG, DOUBTFUL, "MEA-WHY-RATE"
     elif currency and money:
         kind, proposal, certainty, why = P_CURRENCY, "", DOUBTFUL, "MEA-WHY-CURRENCY"
@@ -892,7 +889,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN) and kind_ok else ""
     words = {"column": column, "currency": currency} if why == "MEA-WHY-CURRENCY" else {"column": column}
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
-                    _allowed(column, settings, number),
+                    _allowed(column, settings, number, _is_rate(column, info, settings)),
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
                     stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
                     info.type_name or "")

@@ -193,7 +193,8 @@ class _View:
         for label, op in (("UI-UNDERSTOOD-ADDED", gm.OP_SUM), ("UI-UNDERSTOOD-LATEST", gm.OP_LAST)):
             found = []
             for e in columns:
-                if e.id in self.data["protected"] or e.state == kl.REJECTED:
+                if e.id in self.data["protected"] or e.state == kl.REJECTED or (
+                        op == gm.OP_LAST and e.role != gm.R_STOCK and op not in e.ready):  # not every number has a latest value
                     continue
                 if op in e.ready:
                     found.append(self.name(e))

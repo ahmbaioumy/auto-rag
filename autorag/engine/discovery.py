@@ -64,6 +64,13 @@ class BlindSpot(_SnapModel):
     error_type: str | None = None
 
 
+def _between_zero_and_one(low: Any, high: Any) -> bool:
+    try:
+        return 0 <= float(low) and float(high) <= 1
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 class ColumnInfo(_SnapModel):
     name: str
     type_name: str
@@ -80,6 +87,8 @@ class ColumnInfo(_SnapModel):
     not_comparable: bool = False
     # most sample values look like a street address: the column waits for the admin like a personal one
     address_values: bool = Field(default=False, exclude_if=lambda value: not value)
+    # every value of a number column lies between 0 and 1: a rate (the values themselves are not kept in a generation)
+    share_of_one: bool = Field(default=False, exclude_if=lambda value: not value)
     # why the table and the kind of values say the column is about a person (`person_evidence.judge`); "" = they do not
     person: str = Field(default="", exclude_if=lambda value: not value)
     fill_rate: float | None = None
@@ -1037,6 +1046,7 @@ class _Scanner:
                 continue
             # S8-M1: the privacy check only saw a sample, so the lowest/highest value of the whole table is checked again here,
             # once at the source. The snapshot (JSON) and the HTML report both read this masked value.
+            c.share_of_one = _between_zero_and_one(row.get(f"lo{i}"), row.get(f"hi{i}"))
             c.min_value, c.max_value = self._mask_sample(row.get(f"lo{i}")), self._mask_sample(row.get(f"hi{i}"))
 
     def _mask_sample(self, value: Any) -> Any:
