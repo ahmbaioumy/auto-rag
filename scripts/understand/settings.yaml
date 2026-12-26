@@ -22,6 +22,7 @@ settings:
   value_length: {name: Longest filter value, default: 60, recommended: 60, range: 10 to 200, topic: form}
   top_most: {name: Largest top number, default: 100, recommended: 100, range: 1 to 1000, topic: form}
   suggestions: {name: Suggestions of the meaning way, default: 3, recommended: 3, range: 1 to 10, topic: meaning}
+  calc_cap_seconds: {name: Longest calculation of one plan, default: 90, recommended: 90, range: 5 to 900, topic: report}
 llama:
   tag: b13269
   zip_url: https://github.com/ggml-org/llama.cpp/releases/download/b13269/llama-b13269-bin-win-cpu-x64.zip
