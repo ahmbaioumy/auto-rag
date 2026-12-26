@@ -46,6 +46,7 @@ P_PRODUCT = "product"  # price times quantity (less discount) inside one table: 
 TABLE, COLUMN, PRODUCT = "table", "column", "product"
 R_AMOUNT, R_QUANTITY, R_PRICE, R_SCORE, R_STOCK = "amount", "quantity", "price_or_rate", "score", "stock"
 R_DATE, R_GROUP, R_YESNO, R_ID, R_PERSONAL, R_UNKNOWN, R_TABLE = "date", "group", "yes_no", "id", "personal", "unknown", "table"
+R_NAME, R_TEXT = "name", "text"
 R_LINK, R_FIGURE, R_VALUE = "link", "figure", "value"
 LINK, FIGURE, VALUE = "LINK", "FIGURE", "VALUE"  # entry kinds beside the calculable ones (`ModelBuild.layer`)
 ROWS, DIFFERENT, SHARE = "rows", "different", "share"
@@ -100,6 +101,9 @@ class Settings:
     name_words: frozenset[str] = frozenset()
     person_name_words: frozenset[str] = frozenset()
     lookup_words: frozenset[str] = frozenset()
+    count_number_words: frozenset[str] = frozenset()
+    count_joiners: frozenset[str] = frozenset()
+    singular_endings: tuple[str, ...] = ()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -119,7 +123,8 @@ class Settings:
                    words("key_words"), words("thing_words"), words("score_words"),
                    words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
                    words("yesno_types"), words("integer_types_without_fraction"),
-                   words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"))
+                   words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
+                   words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))))
 
 
 @dataclass(frozen=True)
@@ -260,6 +265,8 @@ def table_forms(label: str, settings: Settings) -> tuple[str, ...]:
 def _one_of(label: str, settings: Settings) -> str:
     """The spoken table name for one row of it: "orders" -> "order", "invoice" stays."""
     head, _, last = label.rpartition(" ")
+    if last.casefold().endswith(tuple(settings.singular_endings)):
+        return label  # "status", "analysis", "address": the word is one already
     one = next((w for w in _other_number(last, settings.plural_endings) if len(w) < len(last)), last)
     return f"{head} {one}".strip()
 
@@ -406,7 +413,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             column_info = listable.get(place)
             if column_info is None or place in keyed or place in linked or column_info.not_comparable:
                 continue
-            if _has(c.name, settings.no_measure_words):
+            if is_coded(c.name, settings):
                 continue  # ids, codes, years, phone and postal numbers: no measure
             date, number = _is_date(column_info, settings), _is_number(column_info)
             if not (date or number):
@@ -506,17 +513,37 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
 MONTH_FORMS = ("month", "month_number")  # a text column whose every value is a month (discovery `date_form`)
 
 
-def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal: bool, identifier: bool) -> str:
+def is_coded(column: str, settings: Settings) -> bool:
+    """A name that says the value identifies or codes something ("order number"), and not how many there are ("number of
+    seats", "num students")."""
+    if not _has(column, settings.no_measure_words):
+        return False
+    words = [w.casefold() for w in words_of(column)]
+    for place, word in enumerate(words[:-1]):
+        if word in settings.count_number_words:
+            last = words[-1]
+            plural = last != _one_of(last, settings)
+            if words[place + 1] in settings.count_joiners or plural:
+                return False
+    return True
+
+
+def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal: bool, linked: bool, keyed: bool = False) -> str:
+    """`linked`: a link or the declared key holds the column; `keyed`: its values only happen to be all different."""
     if personal:
         return R_PERSONAL
     if base_type(info.type_name) in settings.yesno_types:
         return R_YESNO
-    if identifier or _has(column, settings.no_measure_words):
-        return R_ID
     if _is_date(info, settings) or info.date_form in MONTH_FORMS:
-        return R_DATE
+        return R_DATE  # a date that is part of a key stays a date
+    if linked or info.looks == "code" or (keyed and _is_number(info)) or is_coded(column, settings):
+        return R_ID
+    if info.looks == "number_text":
+        return R_UNKNOWN  # numbers stored as text: nothing is added up until the column holds numbers
     if not _is_number(info):
-        return R_GROUP
+        if info.looks == "text":
+            return R_TEXT
+        return R_NAME if _has(column, settings.name_words) else R_GROUP
     if _has(column, settings.score_words):
         return R_SCORE
     if _has(column, settings.rate_words):
@@ -558,7 +585,7 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
         return (), ()
     found = [(DIFFERENT, not personal or bool(confirmed))]
     date, number = _is_date(info, settings), _is_number(info)
-    if role in (R_ID, R_YESNO) or _has(column, settings.no_measure_words) or not (date or number):
+    if role in (R_ID, R_YESNO) or is_coded(column, settings) or not (date or number):
         return tuple(found), ()
     allowed = _allowed(column, settings, number and not date)
     confirmed = confirmed if confirmed in allowed else ""
@@ -599,7 +626,7 @@ def _products(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, s
     """(price, quantity[, discount]) of one table: only the plain case of one price, one quantity and at most one discount."""
     numbers = [c.name for c in info.columns if (plan, c.name) in usable and (plan, c.name) not in excluded
                and _is_number(usable[(plan, c.name)]) and not usable[(plan, c.name)].not_comparable
-               and not _has(c.name, settings.no_measure_words)]
+               and not is_coded(c.name, settings)]
     discounts = [c for c in numbers if _has(c, settings.discount_words)]
     prices = [c for c in numbers if c not in discounts and _has(c, settings.price_words) and not _has(c, settings.average_words)]
     amounts = [c for c in numbers if c not in discounts and c not in prices and _has(c, settings.quantity_words)
@@ -633,7 +660,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
                 continue
             decision = chosen.get(f"{plan}.{c.name}")
             personal = is_personal(c.name, settings, table, found.about_a_person)
-            role = _role(c.name, found, settings, personal, place in keyed or place in linked)
+            role = _role(c.name, found, settings, personal, place in linked or c.name in info.primary_key, place in keyed)
             basis = role_basis(c.name, found, settings, role, info.row_count,
                                int(service.load().get("auto_build.min_value_check_rows")))
             operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings),
@@ -654,7 +681,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
                 ready = False
             else:
                 ready = decision is not None and decision.choice == SUM
-            automatic = () if decision is not None or _mixed(info, settings) else (OP_SUM, OP_AVG, OP_MIN, OP_MAX, SHARE)
+            automatic: tuple[str, ...] = ()  # a price times a count is always the admin's Yes (LAYER-FORM 0a)
             words = {"price": spoken(factors[0]), "quantity": spoken(factors[1]), "table": one}
             if len(factors) > 2:
                 words["discount"] = spoken(factors[2])

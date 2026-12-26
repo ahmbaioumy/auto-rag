@@ -162,6 +162,13 @@ answer:
     topic: "Answers"
 
 # run-measures: the measures the Build makes itself (engine section generated_measures in g1_config.yaml)
+answer_model:
+  declared_link_min_share:
+    name: "Share of rows with a partner from which a declared link is used"
+    default: 0.95
+    recommended: 0.95
+    range: [0.0, 1.0]
+    topic: "Links"
 generated_measures:
   enabled:
     name: "The app makes simple measures itself"
@@ -307,8 +314,8 @@ generated_measures:
     topic: "Measures"
   quantity_words:
     name: "Words of a quantity (a price may be multiplied with it)"
-    default: [qty, quantity, units]
-    recommended: [qty, quantity, units]
+    default: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
+    recommended: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
     range: words
     topic: "Measures"
   price_words:
@@ -425,6 +432,24 @@ generated_measures:
     recommended: 10
     range: [1, 100]
     topic: "Privacy"
+  count_number_words:
+    name: "Words for number that start a count"
+    default: [number, num, nbr]
+    recommended: [number, num, nbr]
+    range: words
+    topic: "Measures"
+  count_joiners:
+    name: "Words between number and the thing counted"
+    default: [of]
+    recommended: [of]
+    range: words
+    topic: "Measures"
+  singular_endings:
+    name: "Word endings that are already one of a kind"
+    default: [ss, us, is]
+    recommended: [ss, us, is]
+    range: words
+    topic: "Measures"
   address_value_share:
     name: "Share of sample values that must look like a street address"
     default: 0.5

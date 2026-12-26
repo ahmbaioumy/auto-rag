@@ -57,6 +57,27 @@ def _kinds(values: Sequence[Any], rules: _Rules) -> set[str]:
     return found
 
 
+def _number(text: str) -> bool:
+    try:
+        float(text.replace(",", "."))
+    except ValueError:
+        return False
+    return True
+
+
+def _looks(values: Sequence[Any], rows: int, distinct: int, rules: _Rules) -> str:
+    """What the text of a column is, besides text: never a value, only the answer."""
+    texts = [v.strip() for v in values if isinstance(v, str) and v.strip()]
+    if len(texts) < rules.few:
+        return ""
+    if sum(map(len, texts)) >= rules.long * len(texts):
+        return "text"
+    if sum(map(_number, texts)) >= rules.share * len(texts):
+        return "number_text"
+    code = sum(any(ch.isdigit() for ch in t) and " " not in t for t in texts)
+    return "code" if code >= rules.share * len(texts) and distinct >= rules.distinct * rows else ""
+
+
 def _born(column: Any, rules: _Rules) -> bool:
     """Dates that can only be birthdays: none before the first year, none younger than the youngest age, spread over years."""
     years = [str(v)[:4] for v in (column.min_value, column.max_value)]
@@ -107,6 +128,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             if not why and place in persons and _born(c, rules):
                 why = BIRTH
             text = bool(values.get(key)) and isinstance(values[key][0], str) and not c.type_inferred and not c.date_form
+            c.looks = _looks(values.get(key, ()), rows, distinct or 0, rules) if text else ""
             # a key is a code, not a person, unless its values read like names
             code = key in keys and FULL_NAME not in found and not (
                 NAME_LIKE in found and any(isinstance(v, str) and not v.isupper() for v in values.get(key, ())))

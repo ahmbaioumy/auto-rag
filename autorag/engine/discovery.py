@@ -96,6 +96,10 @@ class ColumnInfo(_SnapModel):
     type_inference_mixed: bool = False
     type_inference_shares: dict[str, float] = Field(default_factory=dict)
 
+    # what the values of a text column are besides text: "code" (identifies), "number_text" (numbers stored as text),
+    # "text" (free text); "" = none of these
+    looks: str = Field(default="", exclude_if=lambda value: not value)
+
     @property
     def about_a_person(self) -> bool:
         """What the values say, for the one rule `generated_measures.is_personal`."""

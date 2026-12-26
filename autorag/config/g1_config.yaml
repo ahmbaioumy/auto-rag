@@ -858,6 +858,7 @@ answer:
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
+  declared_link_min_share: 0.95
   route_step_limit: 20000
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
@@ -1376,9 +1377,24 @@ generated_measures:
     recommended: [score, rating, rank, grade]
     range: words
     topic: measures
+  count_number_words:
+    default: [number, num, nbr]
+    recommended: [number, num, nbr]
+    range: words
+    topic: measures
+  count_joiners:
+    default: [of]
+    recommended: [of]
+    range: words
+    topic: measures
+  singular_endings:
+    default: [ss, us, is]
+    recommended: [ss, us, is]
+    range: words
+    topic: measures
   quantity_words:
-    default: [qty, quantity, units]
-    recommended: [qty, quantity, units]
+    default: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
+    recommended: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
     range: words
     topic: measures
   price_words:
