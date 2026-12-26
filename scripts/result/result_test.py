@@ -1067,6 +1067,9 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
                         trail = {**trail, **second}
                 print(f"CHOICE q={number} asked_back={asked_back} offered={len(offered)} right_choice={picked} "
                       f"first={first_verdict} best={verdict}", flush=True)
+                if reveal and verdict not in right:  # public practice questions only: why, for the repair by rule
+                    print(f"WHY q={number} id={message_id} said={answer[:200]!r} offered={offered} "
+                          f"question={question['question']!r}", flush=True)
                 records.append(public_record(number, question, verdict, seconds, answer, asked_back=asked_back,
                                               precision=int(settings["seconds_precision_digits"]), message_id=message_id))
                 private_rows.append({"question_number": number, "question": question["question"],

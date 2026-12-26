@@ -1249,7 +1249,8 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
                 rows = sql(statement)
                 note = ""
                 if name == "09-refused":
-                    named = [n for n in FORBIDDEN_NAMES if n in got["all"].lower()]
+                    # the reply may repeat the person's own words, never a name of ours (PM ruling words p3)
+                    named = [n for n in FORBIDDEN_NAMES if n in got["all"].lower() and n not in question.lower()]
                     equal = got["status"] == 200 and not got["card"] and bool(got["message_id"]) and not named \
                         and not shows(got["all"], rows[0][0])
                     note = "refused without naming the table" if equal else f"named: {named}"

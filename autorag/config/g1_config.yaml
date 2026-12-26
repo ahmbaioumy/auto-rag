@@ -742,16 +742,15 @@ answer:
       share: ["share", "percentage", "percent", "proportion"]
     split: ["each", "per", "by", "broken down"]
     rank: ["most", "top", "least", "best", "worst"]
+    # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
+    rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
+    # words that name a thing's summed figure ("order value", "invoice total")
+    figure_words: ["value", "total", "totals", "amount"]
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
     # words that carry no part of a calculation
     harmless: ["are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
       "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
-    # words that narrow a question: used only as part of a name or a stored value, otherwise no number
-    conditions: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
-      "failed", "overdue", "excluding", "except", "without", "not", "no", "only", "my", "our", "other", "than", "over", "under",
-      "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this", "next", "previous",
-      "active", "inactive", "new", "old"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
       amount: ["sales", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
@@ -762,13 +761,15 @@ answer:
       "pin"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-KNW-04", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
-    "MSG-SEM-94"]
+    "MSG-SEM-94", "MSG-SEM-66"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]
+  # Topic: answers. Plain name: "Refusals that are replaced by saying why the figure cannot be split". Range: message ids.
+  question_plan_no_split_after: ["MSG-SEM-10"]
   # Topic: answers. Plain name: "Refusals that are replaced by the reason the best reading cannot be calculated". Range: message ids.
-  question_plan_reason_after: ["MSG-SEM-10", "MSG-SEM-31"]
+  question_plan_reason_after: ["MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-09"]
   # Topic: answers. Plain name: "Reasons of the calculation that are shown as they are". Range: message ids.
-  question_plan_core_reasons: ["MSG-GRD-05"]
+  question_plan_core_reasons: ["MSG-GRD-05", "CAT-REFUSE-OPERATION", "CAT-REFUSE-GROUP", "CAT-REFUSE-NO-DATE"]
   # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
   # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
   question_plan_ai: "plan"

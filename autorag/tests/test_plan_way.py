@@ -52,7 +52,7 @@ SHOP = [
     _entry("orders.ShippedDate", "date", ["last"]),
     _entry("orders.ShipCountry", "group", ["different"], group=True),
     _entry("lines", "unknown", ["rows"], kind="table", date=""),
-    _entry("lines.Price", "amount", ["sum", "average", "largest"], date=""),
+    dict(_entry("lines.Price", "amount", ["sum", "average", "largest"], date=""), parents=("orders",)),
 ]
 
 
@@ -74,9 +74,59 @@ class TheReviewRulings(unittest.TestCase):
         form = {"operation": "average", "column": "lines.Price", "filters": [], "split": [], "year": 0, "month": 0,
                 "top": 0}
         self.assertIn("single", qp.sentence(form, SHOP))
-        why: list = []
-        self.assertEqual(plan_way.candidates("What is the average order value?", SHOP, [], WORDS, why), [])
-        self.assertEqual(why[0][0], "PLAN-SAY-PER-WHOLE")
+        first = _plans("What is the average order value?", SHOP)[0]  # never the line figure: the two steps
+        self.assertEqual((first["column"], first["per"]), ("lines.Price", "orders"))
+
+
+def _group(i):
+    return dict(_entry(i, "group", ["different"], group=True, date=""))
+
+
+def _child(i, role="amount", kind="column", parents=("orders",)):
+    return dict(_entry(i, role, ["sum", "average", "smallest", "largest"], kind=kind, date=""), parents=parents,
+                name=i.split(".")[-1].replace("*", " times "))
+
+
+ORDERS = [
+    _entry("orders", "unknown", ["rows"], kind="table", date=""),
+    _entry("lines", "unknown", ["rows"], kind="table", date=""),
+    _child("lines.price*quantity", kind="product"),
+    _child("lines.price", "price_or_rate"),
+    _entry("regions", "unknown", ["rows"], kind="table", date=""),
+    _group("regions.name"),
+]
+
+
+class FaultsFromOutside(unittest.TestCase):
+    def test_r9s_an_average_of_the_parent_thing_is_over_its_totals(self) -> None:
+        for question in ("What is the average order value?", "What is the average value of an order?",
+                         "What was the highest order total?", "What is the average amount per order?"):
+            forms = _plans(question, ORDERS)
+            self.assertTrue(forms, question)
+            self.assertEqual({(f["column"], f.get("per")) for f in forms}, {("lines.price*quantity", "orders")}, question)
+            self.assertIn("first added up for each orders", qp.sentence(forms[0], ORDERS))
+
+    def test_r9s_the_models_line_average_gets_the_two_steps_or_is_rejected(self) -> None:
+        line = {"operation": "average", "column": "lines.price*quantity", "filters": [], "split": [], "year": 0,
+                "month": 0, "top": 0}
+        form = dict(line)
+        self.assertIsNotNone(plan_way.accepted("What is the average order value?", form, ORDERS, WORDS))
+        self.assertEqual(form["per"], "orders")
+        self.assertIsNone(plan_way.accepted("What is the average order value?", {**line, "column": "lines.price"},
+                                            ORDERS, WORDS))
+
+    def test_b1_which_group_had_the_highest_total_in_three_wordings(self) -> None:
+        for question in ("Which region had the highest price quantity?", "Which region had the most price quantity?",
+                         "Which region has the biggest price quantity?", "What region had the top price quantity?"):
+            forms = _plans(question, ORDERS)
+            self.assertTrue(forms, question)
+            self.assertEqual((forms[0]["operation"], forms[0]["split"], forms[0]["top"]), ("sum", ["regions.name"], 1),
+                             question)
+
+    def test_b2_total_with_two_amounts_is_asked_back(self) -> None:
+        entries = [_entry("bills", "unknown", ["rows"], kind="table", date=""),
+                   _child("bills.net", parents=()), _child("bills.gross", parents=())]
+        self.assertEqual({f["column"] for f in _plans("What is the total?", entries)}, {"bills.net", "bills.gross"})
 
 
 class WordsAlone(unittest.TestCase):
@@ -146,7 +196,7 @@ class TheModelReads(_Offer):
                                                    load_prompt=lambda key: "read")
         self.thought: list = []
         good = {"operation": "sum", "column": "Invoice.Freight", "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
-        forms = {False: {**good, "year": 1999}, True: good}  # the first plan invents a year: the checks reject it
+        forms = {False: good, True: good}
 
         def plan_form(question, principal_id, **more):
             self.thought.append(more["think"])
@@ -154,9 +204,9 @@ class TheModelReads(_Offer):
 
         self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form)
 
-    def test_a_rejected_plan_is_thought_about_and_the_model_stands_first(self) -> None:
+    def test_the_first_plan_is_never_thought_about_and_the_model_stands_first(self) -> None:
         out = self.way.offer("What is the total freight?", "ann", "c")
-        self.assertEqual(self.thought, [False, True])
+        self.assertEqual(self.thought, [False])
         self.assertIn("Freight", out.choices[0].value)
 
     def test_a_late_model_leaves_the_readings_written_by_code(self) -> None:

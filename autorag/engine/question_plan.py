@@ -85,6 +85,9 @@ def _named(form: Mapping[str, Any]) -> list[str]:
             if i not in (cg.NONE, cg.YEAR, cg.MONTH)]
 
 
+TWO_QUESTIONS = "?"  # stands for "two questions in one": no reading
+
+
 def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
            words: Mapping[str, Any], explained: Sequence[str] = ()) -> tuple[str, ...]:
     """The words (and numbers) of the question that no part of the plan accounts for. THE one word rule of the app
@@ -110,15 +113,12 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         names += [str(form["year"]), *words["time"]]
     if form["month"] and form["month"] in _months_named(question):
         names.append(language.load().months[form["month"] - 1])
-    # a condition word ("late", "not", "my") is used only as part of a name or a stored value: never by meaning, never harmless
-    condition = [w for w in words.get("conditions", ())]
-    own = {w.casefold() for w in names}
-    names += [w for w in (*explained, *words.get("harmless", ())) if w.casefold() not in condition]
-    spans = language.phrase_spans(question, names, [])
-    rest = language.unused_words(question, used=spans)
-    text = language.blank(question, language.phrase_spans(question, sorted(own), []))
-    held = [w for w in condition if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text, re.IGNORECASE)]
-    return tuple(dict.fromkeys((*held, *rest.words, *rest.numbers)))
+    # THE word rule of the app: names only as they stand letter for letter; what is understood by meaning or harmless never
+    # explains a condition word (`answer.condition_words`)
+    rest = language.unused_words(question, used=language.phrase_spans(question, names, []),
+                                 meant=[*explained, *words.get("harmless", ())])
+    two = (TWO_QUESTIONS,) if rest.two else ()
+    return tuple(dict.fromkeys((*two, *rest.words, *rest.numbers, *rest.signs)))
 
 
 def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
@@ -175,7 +175,9 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
     parts = [get_message(f"PLAN-SAY-{operation}", name=name(form["column"]))]
     entry = known.get(form["column"], {})
     table = entry.get("table", "")
-    if form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and entry.get("kind") != gm.TABLE \
+    if form.get("per"):  # two steps, said as two steps
+        parts.append(get_message("PLAN-SAY-STEPS", thing=known.get(form["per"], {}).get("name", form["per"])))
+    elif form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and entry.get("kind") != gm.TABLE \
             and entry.get("role") != gm.R_DATE:  # the grain: one value per record, never per whole order or invoice
         parts.append(get_message("PLAN-SAY-PER-LINE", table=known.get(table, {}).get("name", table)))
     parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=f["value"]) for f in form["filters"]]
