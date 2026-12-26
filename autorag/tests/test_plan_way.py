@@ -131,6 +131,12 @@ class FaultsFromOutside(unittest.TestCase):
 
 
 class ReadingsThatGaveAnotherNumber(unittest.TestCase):
+    def test_the_largest_payment_is_no_group_of_payments(self) -> None:
+        entries = [dict(_entry("payment", "unknown", ["rows"], kind="table", date=""), group=True),
+                   _entry("payment.amount", "amount", ["sum", "average", "smallest", "largest"], date="")]
+        first = _plans("What was the largest single payment?", entries)[0]
+        self.assertEqual((first["operation"], first["column"], first["split"]), ("largest", "payment.amount", []))
+
     def test_the_highest_total_is_the_largest_value(self) -> None:
         entries = [_entry("Invoice", "unknown", ["rows"], kind="table", date=""),
                    _entry("Invoice.Total", "amount", ["sum", "average", "smallest", "largest"], date="")]

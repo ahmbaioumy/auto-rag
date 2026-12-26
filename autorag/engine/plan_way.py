@@ -298,6 +298,9 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                 and column & set(words["place_words"]):
             named.append((1.0, e["id"]))  # "by country": also the country an order was shipped to
     named.sort(key=lambda item: -item[0])
+    if set(asked) & {gm.OP_MAX, gm.OP_MIN} and text.lstrip().startswith("what") and not _said(text, words["split"]):
+        things = {e["id"] for e in usable if e["kind"] == gm.TABLE}
+        named = [n for n in named if n[1] not in things]  # "what was the largest payment": the thing measured is no group
     # "the highest invoice total": the largest value of the column Total - its name, not a sum and not groups
     for e in usable:
         noun = " ".join(_tokens(" ".join(gm.words_of(e["table"]))))
