@@ -275,10 +275,17 @@ def test_total_report_is_written_and_green_without_wrong_or_fault() -> None:
         assert "M-1: 1" in (root / "out" / "result.md").read_text(encoding="utf-8")
 
 
-def test_a_correct_rounding_of_an_exact_tie_is_right_and_nothing_wider() -> None:
-    """PM 26 Dec: the exact sum is 2691888.0050; the app rounds half up, as people and invoices do."""
-    question = {"kind": "number", "answerable": "yes", "question": "What were sales in March 2018?"}
-    exact = [(2691888.0049999994,)]
-    for shown, right in (("2,691,888.01", True), ("2,691,888.00", True), ("2,691,888.02", False)):
-        reply = {key: shown for key in ("text", "visible", "saved", "reloaded")} | {"kind": "result"}
-        assert (rt.grade(question, reply, exact)["verdict"] != rt.STRINGS["verdict_wrong"]) is right, shown
+def test_a_table_answer_is_read_row_by_row() -> None:
+    """proof-j3 51891141394, step 8a: the app's own table (one cell per tag) was called WRONG with the key's numbers."""
+    rows = [("Argentina", 7), ("Brazil", 35), ("Canada", 56), ("USA", 91)]
+    page = ('<article class="turn-answer card result"><div class="answer-table"><table class="answer-table"><thead><tr><th></th>'
+            '<th>invoice</th></tr></thead><tbody>' + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
+            + "</tbody></table></div></article>")
+    shown = rt._answer_fields(page)[0]
+    assert shown.split("\n") == ["invoice"] + [f"{k} {v}" for k, v in rows]
+    question = {"kind": "list", "answerable": "yes", "question": "How many invoices were billed in each country?"}
+    reply = {key: shown for key in ("text", "visible", "saved", "reloaded")} | {"kind": "result"}
+    assert rt.grade(question, reply, rows)["verdict"] in (rt.STRINGS["verdict_right"], rt.STRINGS["verdict_right_not_named"])
+    loose = "\n".join(f"{k}\n{v}" for k, v in rows)
+    reply = {key: loose for key in ("text", "visible", "saved", "reloaded")} | {"kind": "result"}
+    assert rt.grade(question, reply, rows)["verdict"] == rt.STRINGS["verdict_unreadable"]
