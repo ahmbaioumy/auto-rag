@@ -158,12 +158,15 @@ class ResultWordingTests(unittest.TestCase):
         self.assertEqual(said["share"], "North holds 60.00% of the total")
         self.assertEqual(said["spread"], "the figures differ widely, from 5 to 30")
         self.assertEqual(facts_of(self.item, "Which region has the fewest orders?")[0].text, "East has the fewest orders: 5")
-        self.assertEqual(facts_of(self.item, "What is the total?")[0].kind, "total")
+        self.assertEqual(facts_of(self.item, "How many are there altogether?")[0].kind, "total")
+        one = {f.kind: f.text for f in facts_of(_item(("North", 13), ("South", 12), ("East", 1)))}
+        self.assertEqual(one["gap"], "North is 1 order ahead of South")
+        self.assertNotIn("half", one)
 
     def test_time_facts_say_only_what_the_rows_say(self) -> None:
         item = _item(("2024", 10), ("2025", 14), ("2026", 9), groups=("year",))
         said = {f.kind: f.text for f in facts_of(item, "How many orders were there by year?")}
-        self.assertEqual(said["overall"], "from 2024 to 2026, orders fell by 1 orders")
+        self.assertEqual(said["overall"], "from 2024 to 2026, orders fell by 1 order")
         self.assertEqual(said["turn"], "orders turned down after 2025")
         self.assertEqual(said["step"], "the biggest single change was a fall of 5 orders from 2025 to 2026")
         self.assertNotIn("share", said)
@@ -200,7 +203,7 @@ class ResultWordingTests(unittest.TestCase):
         seen = {}
 
         class Adapter:
-            reply = {"lead": "In short,", "more": [{"words": "Also,", "fact": "F2"}]}
+            reply = {"o": "In short,", "m": [{"w": "Also,", "f": "F2"}]}
 
             def complete_json(self, prompt, keys, **kwargs):
                 seen.update(kwargs, prompt=prompt)
@@ -208,9 +211,9 @@ class ResultWordingTests(unittest.TestCase):
         model = Adapter()
         result = word_result(model, self.item, _ON, "Which region has the most orders?")
         self.assertTrue(result.text.startswith("In short, North has the most orders: 30. Also, "))
-        offered = seen["schema"]["properties"]["more"]["items"]["properties"]["words"]["enum"]
+        offered = seen["schema"]["properties"]["m"]["items"]["properties"]["w"]["enum"]
         self.assertNotIn("because", offered)
-        model.reply = {"lead": "In short,", "more": [{"words": "because", "fact": "F2"}]}
+        model.reply = {"o": "In short,", "m": [{"w": "because", "f": "F2"}]}
         self.assertIsNone(word_result(model, self.item, _ON))
 
     def test_disabled_single_or_zero_result_does_not_call_model(self) -> None:

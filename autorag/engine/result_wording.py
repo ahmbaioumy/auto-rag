@@ -54,7 +54,7 @@ class WordingSettings:
     timeout_ms: int
     max_sentences: int
     retry_limit: int
-    fact_limit: int = 8
+    fact_limit: int = 6
     even_ratio: float = 1.25
     wide_ratio: float = 3.0
     opening_words: str = ""
@@ -466,7 +466,7 @@ def _proven(sentence: str, item: ResultInput) -> bool:
 
 
 def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25, wide_ratio: float = 3.0,
-             limit: int = 12) -> tuple[Fact, ...]:
+             limit: int = 12) -> tuple[Fact, ...]:  # best first
     """Finished true facts about a result with two or more comparable rows, the one that answers the question first."""
     rows, settings = _rows(item), item.verifier_settings
     if not _comparable(rows):
@@ -484,8 +484,12 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
     def amount(value: Decimal) -> str:
         return _shown_amount(value, rows[0].unit, settings).replace("%", "")
 
+    def counted(value: Decimal) -> str:
+        written = amount(value)
+        return written + (" " + unit.removesuffix("s") if unit and value == 1 else after)
+
     def points(value: Decimal) -> str:
-        return amount(value) + (" points" if percent else after)
+        return amount(value) + " points" if percent else counted(value)
 
     if not item.cut:
         for kind, edge in (("highest", rows[ranked[0]].raw), ("lowest", rows[ranked[-1]].raw)):
@@ -512,7 +516,7 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
                     f"to {rows[j].label}."
             if _proven(proof, item):
                 found[kind] = _say(f"{key}-{way}", measure=measure, first=rows[i].label, last=rows[j].label,
-                                   gap=gap + (" points" if percent else after))
+                                   gap=points(abs(rows[j].raw - rows[i].raw)))
 
         change("overall", "CHANGE", order[0], order[-1])
         change("latest", "CHANGE", order[-2], order[-1])
@@ -541,7 +545,7 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
                 running, count = running + rows[i].raw, count + 1
                 if running * 2 >= total:
                     break
-            if len(rows) >= 4 and count < len(rows) / 2:
+            if 2 <= count < len(rows) / 2:
                 found["half"] = _say("HALF" if running * 2 > total else "HALF-EXACT", count=count, all=len(rows), groups=groups)
     low, high = rows[ranked[-1]], rows[ranked[0]]
     if not item.cut and len(rows) >= 3 and low.raw > 0:
@@ -627,11 +631,11 @@ def prompt_of(item: ResultInput, facts: Sequence[Fact], question: str) -> tuple[
 
 
 def schema_of(facts: Sequence[Fact], leads: Sequence[str], joins: Sequence[str]) -> dict[str, Any]:
-    more = {"type": "object", "additionalProperties": False, "required": ["words", "fact"], "properties": {
-        "words": {"type": "string", "enum": list(joins)},
-        "fact": {"type": "string", "enum": [f"F{i}" for i in range(2, len(facts) + 1)] or ["F1"]}}}
-    return {"type": "object", "additionalProperties": False, "required": ["lead", "more"], "properties": {
-        "lead": {"type": "string", "enum": list(leads)}, "more": {"type": "array", "maxItems": 2, "items": more}}}
+    more = {"type": "object", "additionalProperties": False, "required": ["w", "f"], "properties": {
+        "w": {"type": "string", "enum": list(joins)},
+        "f": {"type": "string", "enum": [f"F{i}" for i in range(2, len(facts) + 1)] or ["F1"]}}}
+    return {"type": "object", "additionalProperties": False, "required": ["o", "m"], "properties": {
+        "o": {"type": "string", "enum": list(leads)}, "m": {"type": "array", "maxItems": 2, "items": more}}}
 
 
 def word_result(adapter: Any, item: ResultInput, settings: WordingSettings, question: str = "", *,
@@ -651,12 +655,12 @@ def word_result(adapter: Any, item: ResultInput, settings: WordingSettings, ques
         prompt, system = prompt_of(item, facts, question)
         effective_deadline = deadline if deadline is not None else time.monotonic() + settings.timeout_ms / 1000
         reply = adapter.complete_json(
-            prompt, {"lead", "more"}, system_prompt=system, schema_name="result_wording", deadline=effective_deadline,
+            prompt, {"o", "m"}, system_prompt=system, schema_name="result_wording", deadline=effective_deadline,
             retry_limit=settings.retry_limit, schema=schema_of(facts, leads, joins),
             template_args={"enable_thinking": False})  # a choice from a list: no thinking time
         parsed = reply.get("parsed", {})
-        chosen = [(m["words"], m["fact"]) for m in parsed.get("more", [])][:max(settings.max_sentences - 1, 0)]
-        text = compose(parsed.get("lead", ""), chosen, facts, leads, joins)
+        chosen = [(m["w"], m["f"]) for m in parsed.get("m", [])][:max(settings.max_sentences - 1, 0)]
+        text = compose(parsed.get("o", ""), chosen, facts, leads, joins)
         if text and time.monotonic() <= effective_deadline:
             return WordingResult(text=text)
     except EgressBlockedError:

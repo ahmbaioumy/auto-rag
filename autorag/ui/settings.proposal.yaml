@@ -208,8 +208,8 @@ ai:
     topic: "AI"
   words_results_fact_limit:
     name: "AI result wording facts offered to the AI"
-    default: 8
-    recommended: 8
+    default: 6
+    recommended: 6
     range: [1, 12]
     topic: "AI"
   words_results_even_ratio:
