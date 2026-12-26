@@ -94,7 +94,6 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
           DATASET_ROOT: ${{ github.event.inputs.dataset_root }}
-          RESULT_MODEL: ${{ startsWith(github.ref_name, 'ci/result-ai') && 'pinned' || '' }}
         run: |
           $arguments = @('--dataset', "${{ matrix.folder }}", '--out', "result-output/${{ matrix.database }}/${{ matrix.policy }}", '--policy', "${{ matrix.policy }}", '--reveal')
           if (-not [string]::IsNullOrWhiteSpace($env:DATASET_ROOT) -and -not $env:DATASET_ROOT.StartsWith('scripts/result/tuning')) { $arguments = $arguments | Where-Object { $_ -ne '--reveal' } }
