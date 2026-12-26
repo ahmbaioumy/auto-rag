@@ -97,6 +97,7 @@ def _reject_build_paths(work: Path, roots: tuple[Path, ...]) -> None:
 
 
 def build_release(checkout: Path, staging: Path, output: Path) -> Path:
+    given = (Path(checkout).absolute(), Path(staging).absolute())  # a path may be given in its short Windows form
     checkout, staging, output = Path(checkout).resolve(), Path(staging).resolve(), Path(output).resolve()
     defaults = _settings(checkout)
     runtime = staging / defaults["package"]["runtime_folder"]
@@ -127,7 +128,7 @@ def build_release(checkout: Path, staging: Path, output: Path) -> Path:
         (work / defaults["package"]["readme_file"]).write_text("\n".join(strings["read_me_lines"]) + "\n", encoding="utf-8")
         _write_parts(work, defaults["package"])
         _write_licence_inventory(work, defaults["package"]["folder_name"], defaults["package"])
-        _reject_build_paths(work, (checkout, staging))
+        _reject_build_paths(work, (checkout, staging, *given))
         archive_temp = Path(temporary) / defaults["package"]["artifact_name"]
         with zipfile.ZipFile(archive_temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(work.rglob("*")):

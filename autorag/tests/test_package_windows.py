@@ -53,7 +53,7 @@ class PackageWindowsTests(unittest.TestCase):
 
             archive = build_release(checkout, stage, output)
 
-            self.assertEqual(archive, output / "Auto-RAG.zip")
+            self.assertEqual(archive, output.resolve() / "Auto-RAG.zip")
             with zipfile.ZipFile(archive) as package:
                 names = set(package.namelist())
                 readme_lines = package.read("Auto-RAG/READ ME FIRST.txt").decode("utf-8").splitlines()
