@@ -14,6 +14,7 @@ from autorag import app_main
 from autorag.engine import answer_model as am
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
+from autorag.ui import links_view
 
 setUpModule = tr.setUpModule  # noqa: N816
 tearDownModule = tr.tearDownModule  # noqa: N816
@@ -79,6 +80,49 @@ class NoDeclaredKeys(unittest.TestCase):
             line = [line for line in lines if name in line]
             self.assertTrue(line, f"{name} is missing: {answer.text}")
             self.assertEqual(Decimal(line[0].split()[-1].replace(",", "")), Decimal(value), f"{name}: {answer.text}")
+
+
+def _same_names(path: Path) -> Path:
+    """No declared keys, the same key name on both sides: the search takes such a link by itself."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE Genre (GenreId INTEGER NOT NULL, Name TEXT NOT NULL)")
+        conn.execute("CREATE TABLE Track (TrackId INTEGER NOT NULL, Name TEXT NOT NULL, GenreId INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO Genre VALUES (?,?)", [(1 + i, f"{_NAMES[i % 12]} {_THINGS[i // 12]}") for i in range(24)])
+        conn.executemany("INSERT INTO Track VALUES (?,?,?)", [(1 + i, f"song {i}", 1 + (i * i + i) % 24) for i in range(300)])
+    return path
+
+
+class FoundLinkGetsItsYes(unittest.TestCase):
+    """A link the search found by itself is "used without confirmation", yet the app's own figures never go over it: the admin
+    must have a Yes button for it, or the refusal asks for something nobody can do."""
+
+    def test_refused_until_the_yes_on_the_page_then_right(self) -> None:
+        with mock.patch.object(trm, "_db", _same_names):
+            world = trm._World(self)  # noqa: SLF001
+        world.hidden = ()
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        admin = app_main.AdminKnowledge(world.store, trm.SRC, world.svc)
+        question = "What is the number of tracks per genre name?"
+        data = admin.links()
+        row = next(r for r in data["links"] if r["child_column"] == "GenreId" and r["parent_column"] == "GenreId")
+        self.assertEqual((row["state"], row["why"]), ("unconfirmed", "found"), row)
+        before = world.engine(auth).answer(question, "ann")
+        self.assertEqual(before.message_id, "MSG-GRD-05", f"{before.kind} {before.message_id} {before.message} {before.text}")
+        html = links_view.links_section(data, lambda key, **values: key, "")
+        item = html.split(f'data-reference="{row["reference"]}"', 1)[1].split("</li>", 1)[0]
+        self.assertIn('value="accept"', item)
+        self.assertNotIn("<details", html.split(f'data-reference="{row["reference"]}"', 1)[0])  # not folded away
+        self.assertEqual(admin.choose_link(row["reference"], am.ACCEPT, str(data["generation"])), "saved")
+        answer = world.engine(auth).answer(question, "ann")
+        self.assertNotEqual(answer.kind, "refusal", f"{answer.message_id} {answer.message}")
+        with sqlite3.connect(world.db) as conn:
+            own = conn.execute("SELECT g.Name, COUNT(*) FROM Track t JOIN Genre g ON g.GenreId = t.GenreId GROUP BY 1").fetchall()
+        lines = answer.text.splitlines()
+        for name, value in own:
+            line = next(line for line in lines if name in line)
+            self.assertEqual(Decimal(line.split()[-1].replace(",", "")), Decimal(value), f"{name}: {answer.text}")
 
 
 if __name__ == "__main__":

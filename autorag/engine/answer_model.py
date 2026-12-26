@@ -517,7 +517,8 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             ))
             yes = decision is not None and decision.choice == ACCEPT
             why = W_CONFIRMED if yes else W_FOUND if _found(content) else W_DECLARED
-            states.append(LinkState(item.item_id, *ends, L_CONFIRMED if yes else L_UNCONFIRMED, why, share))
+            # a found link is in use for the company's figures only: the page asks for its yes (answer_engine._model_for)
+            states.append(LinkState(item.item_id, *ends, L_CONFIRMED if yes else L_UNCONFIRMED, why, share, can_accept=found))
             joined.update({(child, c) for c in child_cols} | {(parent, c) for c in parent_cols})
             continue
         else:
