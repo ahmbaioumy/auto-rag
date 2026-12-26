@@ -194,7 +194,7 @@ def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, st
     before = page.locator("#answer article").count()
     page.fill("#question", question)
     with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=timeout_ms):
-        page.click("form[action='/ask'] button[type=submit]")
+        page.click("form:has(#question) button[type=submit]")
     try:
         page.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=before, timeout=30000)
     except Exception:  # noqa: BLE001 - an error card has no article
@@ -204,6 +204,8 @@ def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, st
     card = article.locator(".turn-answer")
     classes = (card.get_attribute("class") or "").split()
     kind = next((k for k in ("result", "refusal", "ask-back") if k in classes), "refusal")
+    if question not in (article.locator(".turn-question").text_content() or "") and "protected" not in (article.text_content() or ""):
+        raise RuntimeError("the newest card does not belong to the typed question")
     said = article.locator(".answer-text, .answer-table")
     answer = "\n".join(said.all_inner_texts()) if said.count() else card.inner_text()
     return kind, answer, article.text_content() or ""
@@ -558,6 +560,11 @@ def run_database(database: str, out: Path) -> int:
                     counts[verdict] += 1
                     if note:
                         notes.append(note)
+                        said = reader.locator("#answer article").last
+                        words = " ".join((said.text_content() or "").split()) if said.count() else ""
+                        with (out / "sentences.tsv").open("a", encoding="utf-8") as listed:
+                            listed.write(f"{item['id']}\t{verdict}\t{item['text']}\t{note}\t{words[:600]}\n")
+                        snap(reader, f"{picture}-{item['id']}")
                     shot = "refused" if expected is None else "number"
                     if each_alone and shot not in pictured:
                         pictured.add(shot)

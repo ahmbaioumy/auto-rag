@@ -276,7 +276,7 @@ excel:
   no_rights_question: "Total revenue?"
   update:
     table: Sales
-    question: "How many sales rows are there?"
+    question: "How many sales?"
     sql_check: "SELECT COUNT(*) FROM Sales"
   sentences:
     # 12 short (10 answerable, 2 refused)
