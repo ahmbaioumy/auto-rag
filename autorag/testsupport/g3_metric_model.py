@@ -44,21 +44,22 @@ def build_model() -> mg.Model:
         mg.Table("orders", ("order_id",), time_column="placed_at", time_unit="day", label="order"),
         mg.Table("order_lines", ("line_id",), label="order line"),
         mg.Table("accounts", ("account_id",), label="account"),
-        mg.Table("account_balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day", label="account and day"),
+        mg.Table("account_balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day",
+                 label="account and day", entity_columns=("account_id",)),
         mg.Table("store_month_targets", ("store_id", "month_key"), time_column="month_key", time_unit="month", label="store and month"),
         mg.Table("daily_sales", ("store_id", "sale_date"), time_column="sale_date", time_unit="day", label="store and day"),
         mg.Table("daily_fulfilment", ("fulfil_id",), time_column="fulfil_date", time_unit="day", label="fulfilment row"),
         mg.Table("core_metric_sales", ("core_id",), label="generated row"),
     )
     links = (
-        mg.Link("orders", "store_id", "stores", "store_id"),
-        mg.Link("order_lines", "order_id", "orders", "order_id"),
-        mg.Link("order_lines", "product_id", "products", "product_id"),
-        mg.Link("accounts", "store_id", "stores", "store_id"),
-        mg.Link("account_balances", "account_id", "accounts", "account_id"),
-        mg.Link("store_month_targets", "store_id", "stores", "store_id"),
-        mg.Link("daily_sales", "store_id", "stores", "store_id"),
-        mg.Link("daily_fulfilment", "store_id", "stores", "store_id"),
+        mg.Link("orders", "store_id", "stores", "store_id", accepted=True),
+        mg.Link("order_lines", "order_id", "orders", "order_id", accepted=True),
+        mg.Link("order_lines", "product_id", "products", "product_id", accepted=True),
+        mg.Link("accounts", "store_id", "stores", "store_id", accepted=True),
+        mg.Link("account_balances", "account_id", "accounts", "account_id", accepted=True),
+        mg.Link("store_month_targets", "store_id", "stores", "store_id", accepted=True),
+        mg.Link("daily_sales", "store_id", "stores", "store_id", accepted=True),
+        mg.Link("daily_fulfilment", "store_id", "stores", "store_id", accepted=True),
     )
     return mg.Model(tables=tables, measures=measures, dimensions=dimensions, links=links, time_units=TIME_UNITS)
 
