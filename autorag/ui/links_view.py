@@ -29,8 +29,8 @@ def _end(table: str, column: str, say: Callable[..., str]) -> str:
 
 def line(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]) -> str:
     child, parent = words(row["child"]), words(row["parent"])
-    words = escape(_sentence(t("UI-LINKS-BELONG", child=child, parent=parent)))
-    return "<strong>{}</strong>: {} &rarr; {}".format(words, _end(row["child"], row["child_column"], say),
+    said = escape(_sentence(t("UI-LINKS-BELONG", child=child, parent=parent)))
+    return "<strong>{}</strong>: {} &rarr; {}".format(said, _end(row["child"], row["child_column"], say),
                                                      _end(row["parent"], row["parent_column"], say))
 
 
