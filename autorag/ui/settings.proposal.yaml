@@ -160,7 +160,7 @@ answer:
     name: "Order in which the model writes the reading"
     default: "figure"
     recommended: "figure"
-    range: ["figure", "parts"]
+    range: ["figure", "all", "parts"]
     topic: "Answers"
     help: "parts: the model first says what every phrase of the question does."
     advanced: true
@@ -205,6 +205,13 @@ answer:
     default: 0
     recommended: 0
     range: [0, 50]
+    topic: "Answers"
+    advanced: true
+  read_in_plan:
+    name: "Use the reading improvements also for the plan of the word way"
+    default: "off"
+    recommended: "off"
+    range: ["on", "off"]
     topic: "Answers"
     advanced: true
   one_reader:

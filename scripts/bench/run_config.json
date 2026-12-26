@@ -1,5 +1,5 @@
 {
- "product_commit": "e049f2da5536dc55c5e86e4359f752fcb0ee893c",
+ "product_commit": "5854e0dc7a314abde2da184b3d79a8a6023a2341",
  "model": "4b",
  "way": "2",
  "subset": "all",
@@ -13,18 +13,16 @@
  "shards": 4,
  "diagnose": true,
  "variants": {
-  "v23": {
-   "read_hints": "on",
-   "read_instructions": "fixed",
-   "whole_sentence_list_tokens": 6500
-  },
   "v23L": {
    "read_hints": "on",
    "read_instructions": "fixed",
    "whole_sentence_list_tokens": 6500,
    "read_value_lists": 12
   },
-  "v3L": {
+  "all": {
+   "read_order": "all",
+   "whole_sentence_direct_tokens": 512,
+   "read_hints": "on",
    "read_instructions": "fixed",
    "whole_sentence_list_tokens": 6500,
    "read_value_lists": 12
@@ -32,6 +30,31 @@
   "v123L": {
    "read_order": "parts",
    "whole_sentence_direct_tokens": 512,
+   "read_hints": "on",
+   "read_instructions": "fixed",
+   "whole_sentence_list_tokens": 6500,
+   "read_value_lists": 12
+  },
+  "w1": {
+   "read_whole_sentence": "off",
+   "question_plan_ai_seconds": 600
+  },
+  "w1x": {
+   "read_whole_sentence": "off",
+   "question_plan_ai_seconds": 600,
+   "read_in_plan": "on",
+   "question_plan_list_tokens": 6500,
+   "read_hints": "on",
+   "read_instructions": "fixed",
+   "whole_sentence_list_tokens": 6500,
+   "read_value_lists": 12
+  },
+  "w1all": {
+   "read_whole_sentence": "off",
+   "question_plan_ai_seconds": 600,
+   "read_in_plan": "on",
+   "question_plan_list_tokens": 6500,
+   "read_order": "all",
    "read_hints": "on",
    "read_instructions": "fixed",
    "whole_sentence_list_tokens": 6500,

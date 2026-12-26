@@ -223,7 +223,7 @@ class Recorder:
         shown = item["shown"]
         if item["kind"] != "rewrite":
             against: list[str] = []
-            if "parts" in raw:  # as the product does: what the parts call not understood, and what they demand
+            if item["kind"] == "direct" or "parts" in raw:  # as the product does: what the parts call not understood, and what they demand
                 from autorag.engine import read_form
 
                 against, raw = read_form.parts_against(raw), read_form.merged(raw)

@@ -864,7 +864,7 @@ answer:
   whole_sentence_rewrite_tokens: 128
   # Topic: answers. Plain name: "Maximum direct reading output (tokens)". Default 256, recommended 256, range 64-512 tokens.
   whole_sentence_direct_tokens: 256
-  # Topic: answers. Plain name: "Order in which the model writes the reading". Default figure, recommended parts, range figure | parts.
+  # Topic: answers. Plain name: "Order in which the model writes the reading". Default figure, recommended parts, range figure | all | parts.
   read_order: "figure"
   # Topic: answers. Plain name: "Tell the model what was found in the data and the question". Default off, range on | off.
   read_hints: "off"
@@ -876,6 +876,8 @@ answer:
   # Topic: answers. Plain name: "Show the model the values of columns that hold few values". Most different values of such a
   # column; 0 = off. Default 0, recommended 12, range 0-50.
   read_value_lists: 0
+  # Topic: answers. Plain name: "Use the reading improvements also for the plan of the word way". Default off, range on | off.
+  read_in_plan: "off"
   # Topic: answers. Plain name: "Longest short thought (tokens)". Default 220, range 50-400.
   read_think_tokens: 220
   # Topic: answers. Plain name: "Longest short thought (characters)". Default 600, range 100-1500.

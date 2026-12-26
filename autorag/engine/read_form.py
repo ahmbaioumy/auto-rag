@@ -168,23 +168,26 @@ def only_listed(schema: Mapping[str, Any], lists: Mapping[str, Sequence[str]]) -
     return out
 
 
-def in_parts(schema: Mapping[str, Any], length: int) -> dict[str, Any]:
-    """The form starts with the sentence taken apart, then the fields in a fixed order, all of them written."""
+def in_parts(schema: Mapping[str, Any], length: int, parts: bool = True) -> dict[str, Any]:
+    """The fields in a fixed order, all of them written; with `parts` the form starts with the sentence taken apart."""
     out = copy.deepcopy(dict(schema))
     part = {"type": "object", "properties": {"phrase": {"type": "string", "maxLength": length},
                                              "job": {"type": "string", "enum": list(PARTS)}},
             "required": ["phrase", "job"], "additionalProperties": False}
     for branch in out["anyOf"]:
-        fields = {"parts": {"type": "array", "maxItems": 14, "items": part}, **branch["properties"]}
+        fields = {**({"parts": {"type": "array", "maxItems": 14, "items": part}} if parts else {}), **branch["properties"]}
         ordered = [*(k for k in _ORDER if k in fields), *(k for k in fields if k not in _ORDER)]
         branch["properties"] = {k: fields[k] for k in ordered}
         branch["required"] = ordered
-    out["required"] = ["parts", *out.get("required", ())]
+    if parts:
+        out["required"] = ["parts", *out.get("required", ())]
     return out
 
 
 def merged(form: Mapping[str, Any]) -> dict[str, Any]:
     """What the parts call not understood counts like the words the form lists as not understood."""
+    if form.get("filters"):  # the same filter written twice is one filter
+        form = {**form, "filters": [f for i, f in enumerate(form["filters"]) if f not in form["filters"][:i]]}
     unknown = [p.get("phrase", "") for p in form.get("parts", ()) or () if p.get("job") == _UNKNOWN]
     if not unknown:
         return dict(form)

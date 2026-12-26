@@ -447,9 +447,12 @@ def read_only(bench: Bench, runner: Any, adapter: Any, db_path: Path, rows: list
                 if spelling:
                     question = read_words.replaced(question, spelling)
                     values = way._values(catalogue, entries, question, bench.user)  # noqa: SLF001
-            got = way._model_plan(question, bench.user, entries, words, runner, False, values,  # noqa: SLF001
-                                  deadline=time.monotonic() + 600, seconds_cap=600,
-                                  tokens_cap=int(way._set("whole_sentence_direct_tokens")))  # noqa: SLF001
+            if str(way._set("read_whole_sentence")) == "on":  # noqa: SLF001
+                got = way._model_plan(question, bench.user, entries, words, runner, False, values,  # noqa: SLF001
+                                      deadline=time.monotonic() + 600, seconds_cap=600,
+                                      tokens_cap=int(way._set("whole_sentence_direct_tokens")))  # noqa: SLF001
+            else:  # the plan of the word way
+                got = way._model_plan(question, bench.user, entries, words, runner, False, values)  # noqa: SLF001
             record["seconds"] = round(time.monotonic() - began, 1)
             copied = re.findall(r'"column":"([^"]+)"', plan_list.examples(got.shown))
             record["example_column"] = copied[0] if copied else ""
@@ -473,7 +476,7 @@ def read_figures(shards: list[dict[str, Any]]) -> str:
         c: collections.Counter[str] = collections.Counter()
         seconds = sorted(r.get("seconds", 0) for r in records)
         for r in records:
-            direct = next((g for g in r.get("readings_ai", []) if g.get("kind") == "direct"), None)
+            direct = next((g for g in r.get("readings_ai", []) if g.get("kind") in ("direct", "plan")), None)
             if direct is None:
                 c["no_reading"] += 1
                 continue
