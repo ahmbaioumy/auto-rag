@@ -304,6 +304,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
     dated = {t.name: t.time_column or "" for t in build.model.tables}
     links = {(k.child_table, k.child_column): k for k in build.model.links if k.accepted and not k.private}
     keys = {(plan, c) for plan, t in tables.items() for c in (*t.primary_key, *(x for u in t.unique_keys for x in u))}
+    alone = {(plan, k[0]) for plan, t in tables.items() for k in (t.primary_key, *t.unique_keys) if len(k) == 1}
 
     def clean(text: str) -> str:
         return km.redact_hidden(text, hidden) if hidden and text else text
@@ -431,7 +432,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             state = REJECTED if s.state == am.L_REJECTED else DOUBTFUL
         if s.state == am.L_REJECTED or s.why == am.W_CONFIRMED:
             origin = ADMIN
-        count = "one-to-one" if (s.child, s.child_column) in keys else "many-to-one"
+        count = "one-to-one" if (s.child, s.child_column) in alone else "many-to-one"
         why = say("LAYER-EV-SHARE", percent=int(s.share * 100)) if s.share is not None else say("LAYER-EV-LINK", parent=s.parent)
         name = f"{s.child} > {s.parent}"
         more.append(gm.Entry(f"link:{child}>{parent}", gm.LINK, s.child, s.child_column, name,

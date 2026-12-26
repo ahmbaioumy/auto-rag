@@ -159,7 +159,7 @@ class _View:
         if table_entry is not None:
             change = '<a href="/admin/understood?open={}#{}">{}</a>'.format(
                 quote(entry.id), _anchor(table_entry.id), self.say("UI-UNDERSTOOD-CHANGE"))
-        return ('<article class="card u-doubt" data-doubt="{}"><p class="u-cause">{}</p><p><strong>{}</strong></p>'
+        return ('<article class="card u-doubt" data-doubt="{}"><p><span class="u-cause">{}:</span> <strong>{}</strong></p>'
                 '<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(
                     escape(doubt["key"]), self.say("UI-UNDERSTOOD-CAUSE-" + cause), self.say(ask, **values),
                     self.say("UI-UNDERSTOOD-WHY", why=entry.evidence), self.say(after, **values), buttons, change)
@@ -170,7 +170,7 @@ class _View:
         mine = [e for e in self.entries.values() if e.table == table.table]
         columns = [e for e in mine if e.kind in (gm.COLUMN, gm.PRODUCT)]
         links = [e for e in mine if e.kind == gm.LINK]
-        out = ['<article class="card" id="{}"><h3>{}{}</h3>'.format(
+        out = ['<article class="card" id="{}"><h3><span class="u-name">{}</span>{}</h3>'.format(
             _anchor(table.id), self.table_name(table.table), self.tag(table.origin, table.state))]
         out.append("<p>{}{}</p>".format(
             self.say("UI-UNDERSTOOD-ROW", row=table.row),

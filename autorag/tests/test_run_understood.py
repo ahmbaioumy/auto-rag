@@ -96,15 +96,15 @@ class AnswerTest(_Case):
 
 class ChangeTest(_Case):
     def test_meaning_row_and_names_are_yours_and_a_removed_name_stays_away(self) -> None:
-        self.assertEqual(self.change("trips", meaning="Every run of a truck.", row="one run", names="trips, runs"), "saved")
+        self.assertEqual(self.change("trips", meaning="Every run of a truck.", row="one run", names="runs"), "saved")
         table = self.entry("trips")
         self.assertEqual((table.meaning, table.meaning_from, table.row, table.row_from, table.state),
                          ("Every run of a truck.", kl.ADMIN, "one run", kl.ADMIN, kl.CONFIRMED))
         words = {w: s for w, _, s in table.names}
         self.assertEqual(words["runs"], kl.CONFIRMED)
-        self.assertEqual(words["trip"], kl.REJECTED)
+        self.assertEqual(words["trips"], kl.REJECTED)
         self.world.build()
-        self.assertEqual({w: s for w, _, s in self.entry("trips").names}["trip"], kl.REJECTED)
+        self.assertEqual({w: s for w, _, s in self.entry("trips").names}["trips"], kl.REJECTED)
         self.assertIn("one run", self.page())
 
     def test_saving_a_form_unchanged_stores_nothing(self) -> None:
