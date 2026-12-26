@@ -399,7 +399,7 @@ class AnswerLoop:
         keyed = json.dumps([KIND, question, session_today.isoformat(), engine._gate.masking(), hidden_key,  # noqa: SLF001
                             cat.model_fingerprint], ensure_ascii=False, sort_keys=True)
         handoff = engine._prepare(keyed, principal_id, (cat.source_id,) if cat.source_id else (), (), KIND)  # noqa: SLF001
-        if engine._catalogue_for is not None and handoff.pin.generation != generation:  # noqa: SLF001
+        if engine._catalogue_for is not None and not engine._store.only_words_since(generation, handoff.pin.generation):  # noqa: SLF001
             raise ae._Stop(ae.Answer(KIND, message_id=pg.MSG_CHANGED))  # noqa: SLF001 - never answer from another generation
         if not handoff.authorization.allowed:
             raise ae._Stop(self._access_denied())  # noqa: SLF001 - identity set by the server, refused before any read

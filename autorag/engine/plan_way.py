@@ -945,7 +945,8 @@ class PlanWay:
                     value = f"{value} ({word}: {known[identifier]['name']})"
                 for word, right in spelling.items():
                     sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=right)
-                if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden):
+                if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden) \
+                        or e._click_refuses(value, principal_id):  # noqa: SLF001 - never a button that answers "protected"
                     break
                 used = [p + (f"/{column}" if column else "") for table, column in columns
                         for p in mb.table_paths((table,), catalogue.source_id)]
@@ -1220,6 +1221,8 @@ class PlanWay:
         if refusal is not None:
             return said(refusal.message_id, refusal.message)
         value, none = qp.plan_words(form, entries), get_message("PLAN-SAY-NONE")
+        if e._click_refuses(value, principal_id):  # noqa: SLF001 - no such button: read as an ordinary sentence
+            return None
         self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,
                                                                  thought=True, follow=True)
         return said(ASK, get_message("PLAN-SAY-ONE", sentence=got.said), route=ar.METRIC,
