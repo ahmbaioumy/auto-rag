@@ -22,6 +22,9 @@ paths:
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
+  loop_system_prompt:
+    default: "autorag/config/prompts/loop_system.md"
+    description: "System prompt of the model-led answer loop (tools, periods, reference rules; LOOP-SPEC)."
 
 sql_connector:
   default_sqlserver_port: 1433
@@ -42,20 +45,326 @@ egress:
   forwarder_listen_pending_limit: 8
   forwarder_accept_poll_sec: 0.2
   forwarder_join_timeout_sec: 1.0
+  forwarder_session_poll_sec: 0.05
+  # Most sessions one loopback forwarder relays at once (one thread each); a further client is closed at once and
+  # counted. The SQL connector opens one forwarder per connection and uses one session in it, so 8 leaves wide room.
+  forwarder_max_sessions: 8
   child_kill_wait_sec: 2.0
   watchdog_min_poll_sec: 0.01
   max_poll_gap_alert_ms: 500
   min_cidr_prefixlen: 24
   self_test_detect_exit_code: 99
+  # Connect and accept of the guard's own socketpair (Windows self-pipe); an expired one halts the guard.
+  pair_timeout_sec: 2.0
+  # Longest the watchdog (or a socketpair) waits for the lock of the own-connection records.
+  scan_lock_timeout_sec: 10.0
+  # No finished watchdog scan for this long: the guard is not healthy.
+  scan_max_age_sec: 10.0
+  # A loopback client of the web listener may wait this long for the server's accept (a busy event loop).
+  pending_accept_max_sec: 5.0
 
 model_adapter:
   startup_error_tail_chars: 400
 
+answer_loop:
+  pending_clarification_ttl_sec: 300
+  inline_catalogue_limit: 40
+  malformed_output_retries: 1
+  find_plan_limit: 8
+  clarification_choices_max: 4
+  source_quote_max_chars: 300
+  remarks_max: 2
+  course_min_days: 3
+  gap_names_max: 10
+# Topic: Application AI model. The model server is optional; the app remains usable without it.
+app_model:
+  model_folder:
+    default: "models"
+    recommended: "models"
+    range: "one local folder name under the application data folder"
+    topic: "model"
+  api_key_slot:
+    default: "company_model_api_key"
+    recommended: "company_model_api_key"
+    range: "password vault slot name"
+    topic: "model"
+  memory_reserve_bytes:
+    default: 2147483648
+    recommended: 2147483648
+    range: [0, 68719476736]
+    topic: "model"
+  min_model_bytes:
+    name: "Smallest size of a model file"
+    default: 10485760
+    recommended: 10485760
+    range: [1, 1073741824]
+    topic: "model"
+    help: "A file smaller than this is shown as broken and is not started."
+  page_refresh_seconds:
+    name: "How often the model page refreshes while the model starts"
+    default: 3
+    recommended: 3
+    range: [1, 300]
+    topic: "model"
+  tight_memory_ratio:
+    default: 0.85
+    recommended: 0.85
+    range: [0.5, 0.99]
+    topic: "model"
+  restart_limit:
+    default: 2
+    recommended: 2
+    range: [0, 10]
+    topic: "model"
+  port_attempts:
+    default: 5
+    recommended: 5
+    range: [1, 20]
+    topic: "model"
+  log_limit_bytes:
+    default: 1048576
+    recommended: 1048576
+    range: [4096, 16777216]
+    topic: "model"
+  port_in_use_markers:
+    default: ["address already in use", "couldn't bind", "failed to bind"]
+    recommended: ["address already in use", "couldn't bind", "failed to bind"]
+    range: "words the model server writes when its port is taken"
+    topic: "model"
+  runtime_categories:
+    default: ["llm_binary", "llm_runtime_tree"]
+    recommended: ["llm_binary", "llm_runtime_tree"]
+    range: "parts of the pinned file list that belong to the model server"
+    topic: "model"
+  log_file_name:
+    default: "model-server.log"
+    recommended: "model-server.log"
+    range: "a filename without directory parts"
+    topic: "model"
+  llama_executable_relpath:
+    default: "llama_cpp/llama-server.exe"
+    recommended: "llama_cpp/llama-server.exe"
+    range: "the pinned llama-server executable in the staged runtime"
+    topic: "model"
+  cpu_threads:
+    default: 4
+    recommended: 4
+    range: [1, 64]
+    topic: "model"
+  health_timeout_sec:
+    default: 90
+    recommended: 90
+    range: [10, 600]
+    topic: "model"
+  health_poll_sec:
+    default: 0.5
+    recommended: 0.5
+    range: [0.1, 10]
+    topic: "model"
+  shutdown_timeout_sec:
+    default: 10
+    recommended: 10
+    range: [1, 60]
+    topic: "model"
+  kill_wait_sec:
+    default: 5
+    recommended: 5
+    range: [1, 30]
+    topic: "model"
+  monitor_poll_seconds:
+    default: 2
+    recommended: 2
+    range: [0.5, 30]
+    topic: "model"
+  log_chunk_bytes:
+    default: 8192
+    recommended: 8192
+    range: [1024, 65536]
+    topic: "model"
+  cors_origins:
+    default: "localhost"
+    recommended: "localhost"
+    range: "loopback app origin"
+    topic: "model"
+  completion_path:
+    default: "/v1/chat/completions"
+    recommended: "/v1/chat/completions"
+    range: "OpenAI-compatible chat completions endpoint"
+    topic: "model"
+  api_version_path:
+    default: "/v1"
+    recommended: "/v1"
+    range: "OpenAI-compatible API version path"
+    topic: "model"
+  completion_path_after_version:
+    default: "/chat/completions"
+    recommended: "/chat/completions"
+    range: "OpenAI-compatible chat completions endpoint below the API version"
+    topic: "model"
+  job_create_error:
+    default: "CreateJobObjectW failed"
+    recommended: "CreateJobObjectW failed"
+    range: "plain operating system error"
+    topic: "model"
+  job_configure_error:
+    default: "SetInformationJobObject failed"
+    recommended: "SetInformationJobObject failed"
+    range: "plain operating system error"
+    topic: "model"
+  job_assign_error:
+    default: "AssignProcessToJobObject failed"
+    recommended: "AssignProcessToJobObject failed"
+    range: "plain operating system error"
+    topic: "model"
+
 audit:
   sentinel_no_port: 0
 
+# Words a database driver puts in its error text, by kind: the source test shows a plain message, never the driver's text.
+connection_errors:
+  login_markers:
+    default: ["login failed", "18456", "cannot open database", "authentication"]
+    topic: source_admin
+  certificate_markers:
+    default: ["certificate", "unknown ca", "hostname mismatch", "tls", "ssl"]
+    topic: source_admin
+
+# Topic: Daily update. Names and ranges: autorag/ui/settings.proposal.yaml
+update:
+  history_limit:
+    default: 50
+    recommended: 50
+    range: [1, 500]
+    topic: daily_update
+  poll_wait_seconds:
+    default: 30
+    recommended: 30
+    range: [1, 300]
+    topic: daily_update
+  stop_join_seconds:
+    default: 1
+    recommended: 1
+    range: [0, 10]
+    topic: daily_update
+  retry_max_tries_per_day:
+    default: 4
+    recommended: 4
+    range: [1, 10]
+    topic: daily_update
+  retry_base_wait_minutes:
+    default: 5
+    recommended: 5
+    range: [1, 120]
+    topic: daily_update
+
+sources_admin:
+  connection_limit:
+    default: 1
+    recommended: 1
+    range: [1, 1]
+    topic: source_admin
+  progress_poll:
+    default: 3
+    recommended: 3
+    range: [1, 30]
+    topic: source_admin
+
+# ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
+# (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
+g9_security:
+  signing_key_bytes: 32
+  password_salt_bytes: 32
+  bootstrap_token_bytes: 32
+  account_id_bytes: 16
+  # Random id per session token (WO-APP4 3): same user, same second = still two different tokens.
+  session_token_id_bytes: 16
+  # Version of the auth_acl.sqlite + revocation ledger layout. No migration code: another version is refused (MSG-SEC-11).
+  store_version: 2
+  # Waiting limits for the database lock and for a COMMIT that cannot finish yet (seconds); then the action fails cleanly.
+  db_busy_timeout_sec: 5.0
+  commit_wait_limit_sec: 10.0
+  commit_retry_pause_sec: 0.25
+  ledger_seal_nonce_bytes: 12
+  hash_scheme: pbkdf2_sha256
+  hash_digest: sha256
+  hash_separator: "$"
+  token_separator: "."
+  # Floor value-pattern ids (sensitive_floor.value_patterns) masked in every audit/log string and long-digit number.
+  audit_pii_pattern_ids: [email, phone_plus, phone_plain, digit_run]
+  # EngineDigest provenance markers are applied only at internal hash computation sites in the Python engine.
+  # Windows API protocol constants (token / ACL / security-descriptor calls), engine-internal.
+  win32:
+    owner_security_information: 1
+    token_query: 8
+    token_user_class: 1
+    se_file_object: 1
+    dacl_information: 4
+    protected_dacl_information: 2147483648
+    acl_revision: 2
+    file_all_access: 2032127
+    acl_size_information_class: 2
+    sd_dacl_protected_flag: 4096
+    acl_header_bytes: 8
+    ace_header_bytes: 8
+    dword_bytes: 4
+    ace_sid_offset: 8
+    ace_mask_offset: 4
+    access_allowed_ace_type: 0
+  # llama-server child: offline option of the pinned build (see `llama-server --help`), flags that download weights
+  # and variable prefixes that can redirect it to a download source. Anything listed here is removed before launch.
+  llama_offline_flag: "--offline"
+  llama_cors_flag: "--cors-origins"
+  llama_forbidden_flags: [-mu, --model-url, -dr, --docker-repo, -hf, -hfr, --hf-repo, -hff, --hf-file, -hft, --hf-token, -hfd, -hfrd, --spec-draft-hf, --hf-repo-draft, -mmu, --mmproj-url]
+  llama_forbidden_flag_suffixes: ["-default"]
+  llama_forbidden_env_prefixes: [LLAMA_ARG_, HF_, HUGGINGFACE_]
+  ledger_genesis: "0000000000000000000000000000000000000000000000000000000000000000"
+  # Rows 1-4: separate ledger keys per id, recovery code KDF/backoff floors, and data identity (OWN-10).
+  ledger_key_bytes: 32
+  ledger_key_id_bytes: 16
+  data_identity_bytes: 32
+  keyring_service: autorag
+  ledger_key_prefix: "ledger_key:"
+  ledger_active_key_id_slot: ledger_key_id
+  session_key_slot: session_signing_key
+  session_key_pending_slot: session_key_pending
+  data_key_prefix: "data_key:"
+  recovery_code_bytes: 32
+  recovery_code_file: recovery_code.json
+  recovery_code_lock_file: recovery_code.lock
+  recovery_code_version: 1
+  recovery_kdf: scrypt
+  recovery_kdf_fallback: pbkdf2_hmac
+  recovery_salt_bytes: 32
+  recovery_scrypt_n: 16384
+  recovery_scrypt_r: 8
+  recovery_scrypt_p: 1
+  recovery_scrypt_dklen: 32
+  recovery_scrypt_min_n: 16384
+  recovery_scrypt_min_r: 8
+  recovery_scrypt_min_p: 1
+  recovery_scrypt_min_dklen: 32
+  recovery_pbkdf2_iterations: 210000
+  recovery_pbkdf2_min_iterations: 210000
+  recovery_backoff_base_sec: 1.0
+  recovery_backoff_max_sec: 300.0
+  recovery_lock_timeout_sec: 10.0
+  recovery_lock_poll_sec: 0.05
+  start_again_loss_statement: "Starting again permanently deletes all existing local accounts, roles, active sessions, revocation ledger history, and makes all previously protected data rows permanently unreadable under the new admin identity."
+
 pack_validator:
   formula_error_snippet_len: 25
+
+# Technical values of the answer path (not kit settings; no admin screen).
+language_file:
+  # The English number words are read by position, so the lists must be complete: zero .. nineteen and twenty .. ninety.
+  unit_word_count: 20
+  tens_word_count: 8
+
+restricted_names:
+  # A restricted name of at least this many letters/digits is found anywhere in a text (also inside another word); a shorter one is
+  # found between word borders (space, "_" or any other separator), with an optional "s" or a number after it ("Al", "_Al_", "Als",
+  # "Al2" but not "Alpha"). Both after Unicode folding (fullwidth, invisible characters): knowledge_model.find_restricted.
+  substring_min_length: 4
 
 sql_guard:
   allowed_functions:
@@ -72,6 +381,7 @@ sql_guard:
     - dateadd
     - datediff
     - datepart
+    - datalength
     - datetime
     - day
     - extract
@@ -104,6 +414,7 @@ sql_guard:
     - sum
     - trim
     - try_cast
+    - try_convert
     - typeof
     - upper
     - year
@@ -161,15 +472,26 @@ discovery_catalog:
     number: [int, integer, bigint, smallint, tinyint, decimal, numeric, float, real, money, smallmoney, double]
     date: [date, datetime, datetime2, smalldatetime, datetimeoffset, time, timestamp]
     text: [char, varchar, nchar, nvarchar, text, ntext, string, clob]
+  # Infer only when the catalog type has no useful meaning; mixed samples become text and are surfaced for review.
+  type_inference_uninformative: ["", any, blob, object, sql_variant, unknown, variant]
+  type_inference_min_values: 20
+  type_inference_min_share: 0.95
   # Types a database cannot COUNT(DISTINCT), MIN, MAX or join on: such a column gets row counts only (S8-M3).
   # Per database kind: SQLite compares every type (its TEXT is an ordinary string), so its list is empty.
   non_comparable_types:
     tsql: [xml, text, ntext, image, geography, geometry, hierarchyid, sql_variant]
     sqlite: []
+  # Binary storage types only; SQL Server timestamp is rowversion, while SQLite timestamp is a date/time type.
+  binary_types:
+    tsql: [binary, varbinary, image, rowversion, timestamp]
+    sqlite: [blob, tinyblob, mediumblob, longblob, bytea]
   audit_rule_id: CORE-DISC-01
   mask_known_value_min_length: 4
   mask_config_key: privacy.mask_customer_data
   snapshot_filename: structure_snapshot.json
+
+policy_gate:
+  masked_tags: [contact_data]
 
 sensitive_floor:
   # Built-in floor (locked): admin keys can only ADD to these.
@@ -209,6 +531,11 @@ sensitive_floor:
   # A token with an underscore is a phrase: its words must follow each other (contact_no matches Contact_No and ContactNo).
   # "tel" is whole-word only, so words such as hotel, title and telescope stay visible.
   whole_name_tokens: [pin, otp, cvv, tel, contact_no, contactno, contact_number, contactnumber, contact_num, contactnum]
+  # Release classes (WO mask-at-release): "secret" columns are never released, whatever privacy.mask_customer_data says.
+  # Everything else the floor flags is "contact_data" (masked while privacy.mask_customer_data is on).
+  secret_name_tokens: [password, passwd, pwd, hash, salt, secret, token, ssn, card_number]
+  secret_whole_tokens: [pin, otp, cvv]
+  secret_value_ids: [bcrypt, argon, hex_hash, base64_blob]
   value_match_min_share: 0.5
   value_patterns:
     email: '[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'
@@ -216,11 +543,24 @@ sensitive_floor:
     argon: '\$argon2[a-z]*\$[A-Za-z0-9$=,+/.\-]{10,}'
     hex_hash: '(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])'
     base64_blob: '(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{40,}={0,2}'
+    # Fix 2r: phone_plain spaces are any white space EXCEPT the tab ([^\S\t]): a tab separates table cells, so amounts
+    # in neighbouring cells never form a phone number. phone_plus keeps \s (tabs too): a "+" number such as
+    # "+971<TAB>50<TAB>1234567" in prose or one SQL value stays hidden; table cells are masked one by one, so it
+    # cannot eat a cell separator there. Line breaks stay allowed in both (a number wrapped in prose stays hidden).
     phone_plus: '\+\d[\d\s().\-]{6,}\d'
-    phone_plain: '(?<!\d)\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}(?!\d)'
+    phone_plain: '(?<!\d)\(?\d{3}\)?(?:[.\-]|[^\S\t])?\d{3}(?:[.\-]|[^\S\t])?\d{4}(?!\d)'
     digit_run: '(?<!\d)\d{9,15}(?!\d)'
   card_pattern: '(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'
   opaque_id_pattern: '(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_\-]{4,64}'
+
+column_tags:
+  # Engine-internal (not admin-editable): the one result per column a published SQL structure stores (PM ruling 4, G4
+  # policy_gate tags). A scan reason listed here gives that tag; any other sensitivity reason, a hidden, unreadable or
+  # empty column gives `unchecked`. A column name match ("name") cannot tell a password from an e-mail, so it is `secret`.
+  contact_data: [email, phone_plus, phone_plain, digit_run]
+  secret: [name, bcrypt, argon, hex_hash, base64_blob, card, opaque_id, admin_value]
+  # Scan blind spots that make the whole structure incomplete: every column is then `unchecked`.
+  incomplete_blind_spots: [limit_reached, scan_possibly_incomplete, catalog_query_denied, selected_table_missing]
 
 join_evidence:
   # Engine-internal (not admin-editable): constants of the relationship checks (WO-G2-DISC S3).
@@ -228,6 +568,58 @@ join_evidence:
   id_length: 10
   # Pairs of one child table answered by one statement (one table scan per statement).
   pairs_per_statement: 20
+  max_seconds_per_pair:
+    label: Time limit for checking one possible table link (seconds)
+    help: A link whose check takes longer is reported as not checked. The SQL query timeout and the total discovery time still apply.
+    default: 30
+  max_orphan_share:
+    label: Rows without a partner allowed in an automatic link (share, 0 = none)
+    help: 0.001 allows one row in a thousand. Such rows stay in totals and are an own group in breakdowns; filtering over the link is refused.
+    default: 0
+  max_question_groups:
+    label: Question groups shown first
+    help: Every group remains in question_groups; this sets the visible review queue size.
+    default: 10
+  min_parent_rows_for_measured_key:
+    label: Minimum parent rows for measured keys
+    help: A measured unique parent key needs this many whole-table rows before it can support an automatic link.
+    default: 20
+  dense_key_min_share:
+    label: Numbers count as a running number from this share of used values
+    help: If a key uses more than this share of the numbers between its smallest and largest value, another column with numbers in the same range can fit it by chance. Such an unnamed, unconfirmed second way no longer blocks a way that has a name, view or declared proof.
+    default: 0.9
+    recommended: 0.9
+    range: "0 to 1 (1 = never)"
+    topic: Knowledge layer
+  ask_unnamed_min_share:
+    label: Ask about columns with unrelated names from this share of values found
+    help: Two columns whose names say nothing are still asked about (never used by themselves) when at least this share of the values is found in the key and chance cannot explain it.
+    default: 0.8
+    recommended: 0.8
+    range: "0 to 1 (1 = only when every value is found)"
+    topic: Knowledge layer
+  use_found_connections:
+    label: Use found connections
+    help: automatically = a connection found by the app is used at once and named in the answer. after_confirmation = it is used only after you confirm it. Connections declared in the database are always used.
+    default: automatically
+    recommended: automatically
+    range: "automatically or after_confirmation"
+    topic: Knowledge layer
+  further_questions_first:
+    label: Further possible connections shown first
+    help: Columns listed at first under "Show more" (connections that are not used and were not asked); all others stay in the list.
+    default: 10
+    recommended: 10
+    range: "1 or more"
+    topic: Knowledge layer
+  # Order of offered connections only (never decides use, blocking or a number): weight of each signal, 0 = off.
+  further_rank_weights:
+    label: Weights for the order of offered connections
+    help: Signals used to sort the questions, most likely first. They change only the order, never what is used.
+    default: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}
+    recommended: {coverage: 1.0, length: 0.5, outside: 1.0, size: 0.5, name: 2.0, main_key: 0.5, cycle: 1.0}
+    range: "0 or more per signal"
+    topic: Knowledge layer
   # Exact integer arithmetic for the chance-overlap p-value up to this population size; log-space series above it.
   exact_p_max_population: 5000
   # SEMANTIC_CONTRACT.md:176 fixed mathematical bounds of the estimator (not operational settings):
@@ -238,6 +630,97 @@ join_evidence:
   type_families:
     integer: [int, integer, bigint, smallint, tinyint]
     text: [char, nchar, varchar, nvarchar, text, ntext]
+
+answer:
+  max_empty_value_share: 0.05
+  # Topic: answers. Plain name: "Steps to search a day with data for every part". Default 10, recommended 10, range 1-100.
+  # A formula over several fields uses the newest day on which all of them have a value; after this many steps without such a
+  # day the answer says it could not be checked (n10 point D).
+  common_day_search_steps: 10
+  # Topic: answers. Plain name: "Days to look back for missing items of a balance". Default 31, recommended 31, range 1-366.
+  # A balance answer compares the items of its day with every item that had a row in this many days before (n10 point F).
+  # An item without any row in these days counts as ended (closed) and is not counted as missing.
+  stock_lookback_days: 31
+  # Topic: answers. Plain name: "Share of balance items without an entry that stops the answer". Default 0.2, recommended 0.2,
+  # range 0-1. Items without an entry on the day shown are always named with a count; only above this share no number is
+  # given, because a half-loaded day looks like a collapse of the balance (separate from max_empty_value_share; n11 K4, n12 F4).
+  stock_missing_refuse_share: 0.2
+  suggested_measure_limit: 5
+  # Topic: answers. Plain name: "Names listed in a note". Default 5, recommended 5, range 1-20.
+  # A note that lists names (for example groups with entries for only part of the period) names this many, then "and N more".
+  note_name_limit: 5
+  # OWN-28, asking back ("Do you mean ...?"). Topic: Answers.
+  # Plain name: "Choices offered in a question back". Default 3, recommended 3, range 1-5. More equally close readings than this:
+  # the list of what can be asked instead (never some of them picked).
+  ask_back_max_choices: 3
+  # Plain name: "Questions back in a row". Default 2, recommended 2, range 1-5. After that: the list of what can be asked.
+  ask_back_max_in_row: 2
+  # Plain name: "How close a mistyped word must be to a name". Default 0.75, recommended 0.75, range 0.6-1.
+  ask_back_similarity: 0.75
+  # Plain name: "Shortest word that is read as a typing mistake". Default 3, recommended 3, range 2-6. Advanced (folded).
+  # A shorter word is never corrected.
+  ask_back_typo_min_letters_to_correct: 3
+  # Plain name: "Obvious typing mistakes". Values: answer_and_say (default, recommended) | always_ask.
+  ask_back_obvious_typo: answer_and_say
+  # Plain name: "Letters a mistyped word needs to be answered at once". Default 4, recommended 4, range 3-10.
+  ask_back_typo_min_letters: 4
+  # Plain name: "Letters a one-word name's mistyped word needs to be answered at once". Default 5, recommended 5, range 4-12.
+  ask_back_typo_min_letters_single_word: 5
+  # Topic: answers. Plain name: "Words never read as a typing mistake". Default and recommended: this list. Range: any words.
+  # A word of this list is never changed into a similar name without asking. Editable list.
+  ask_back_never_correct_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean",
+    "median", "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast",
+    "predict", "trend", "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more",
+    "less", "over", "under", "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+  # Topic: answers. Plain name: "Words for the data as a whole". Default and recommended: database, data, system. Range: nouns
+  # that mean the whole connected database. After one of the openings below (with or without the connection name) they change
+  # no number. Editable list.
+  whole_store_words: ["database", "data", "system"]
+  # Topic: answers. Plain name: "Openings before the words for the data as a whole". Default and recommended: in the, of the,
+  # from the. Range: short openings. Editable list.
+  whole_store_openings: ["in the", "of the", "from the"]
+  # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
+  # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
+  ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
+  # Plain name: "Words of a general question that carry nothing". Editable list. Every other word of a general question is in
+  # the offered question or named as left out.
+  ask_back_vague_carrier_words: ["going", "doing", "go", "goes", "went", "look", "looks", "looking", "did", "are", "is", "things",
+    "business", "we", "it", "about"]
+  # Topic: answers. Plain name: "Words for a part of a month". Editable list. "<word> of <month>" is not read yet and says so.
+  period_part_words: ["first", "second", "third", "fourth", "fifth", "last", "next", "previous", "beginning", "start", "end",
+    "middle", "half"]
+  # Topic: answers. Plain name: "More words that leave something out (AI)". Editable list, added to answer.exclusion_words for
+  # the plan of the AI: a question with one of them outside a figure or member name gets no AI number. Default and recommended:
+  # this list; 0 to 40 entries. More words only mean more refusals.
+  exclusion_phrases: ["but not", "other than", "apart from", "not in", "all but", "non",
+    "exclude", "excludes", "excluded", "outside", "besides", "rather than", "instead of", "leaving out", "ignoring", "minus"]
+  ask_back_vague_phrases: ["how is business", "how is the business", "how are we doing", "how are we", "how are things",
+    "how is it going", "how did we do", "overview", "summary", "performance", "what is going on"]
+
+answer_model:
+  # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
+  # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
+  route_step_limit: 200
+  # Time units of the model, finest first; a table's single date column is stored in the finest one.
+  time_units: [day, month]
+  # Declared column types (lower case, size removed) that count as a date column.
+  # run-measures G8: timestamp (SQLite, PostgreSQL) and datetimeoffset (SQL Server; the date as written in the value) too.
+  time_types: [date, datetime, datetime2, smalldatetime, timestamp, datetimeoffset]
+  # Type names that are a row version on SQL Server (never a date, number or measure there; SQLite's timestamp stays a date).
+  row_version_types: [timestamp, rowversion]
+  # Declared column types that may become a dimension (text only: a number or date member would be read as a filter value).
+  dimension_types: [char, nchar, varchar, nvarchar, text]
+  # Ranked column proposals per unbound pack field in the admin queue.
+  max_binding_proposals: 3
+  # Binding proof (M1b, rule 7c; share threshold = auto_build.rule_match_share, terms = auto_build.max_rule_terms):
+  # columns tried per pack field, ranked by name;
+  binding_candidates_per_field: 6
+  # assignments of columns to one rule's fields that may be measured; more = a question for the admin, never a partial result;
+  binding_max_assignments: 1000
+  # Candidate assignments sharing one aggregate query; keeps scans bounded by batches.
+  binding_measure_batch_size: 16
+  # rows that hold with a non-zero total needed before a rule proves anything.
+  binding_min_informative_rows: 20
 
 discovery_report:
   # Engine-internal (not admin-editable): file naming, page structure and style of the owner report (WO-G2-DISC S4).
@@ -250,6 +733,8 @@ discovery_report:
   default_base_env: LOCALAPPDATA
   default_subfolder: [AutoRAG, discovery]
   default_audit_file: [AutoRAG, discovery_audit.sqlite]
+  # Texts the app adds itself (the kit's text file is not changed).
+  app_strings_file: autorag/ui/strings.proposal.yaml
   keyring_service: autorag-sql
   sections: [summary, tables, relationships, questions, blind_spots, glossary]
   label_order: [verified-proof, inferred, corroboration_needed, ambiguous, rejected]
@@ -327,3 +812,496 @@ discovery_report:
     .rel-rejected .tag, .q-rejected .tag { background: #e3e3e3; }
     .hidden { color: #8a4b00; font-style: italic; }
     ul { margin: 4px 0 4px 20px; padding: 0; }
+
+refresh_capture:
+  seconds_per_hour: 3600.0
+  ascii_max_codepoint: 127
+  cron_field_count: 5
+  hidden_salt_bytes: 16
+  hidden_salt_bytes_min: 16
+  mark_secret_service: autorag
+  mark_secret_bytes: 32
+  mark_secret_service_env: AUTORAG_TEST_KEYRING_SERVICE
+  mark_secret_service_env_pattern: '^autorag-test-marks-[0-9a-f]{12}$'
+
+item_gate:
+  hash_hex_length: 64
+  dialects: [tsql, sqlite]
+  hash_source_labels: [scan, computed]
+  version_pattern: '^[0-9]+\.[0-9][0-9A-Za-z.+-]*$'
+  # Key words of the hidden-field walk. A word as a KEY is no value; what stands UNDER it usually is (it is collected, also under
+  # text / row / where / meaning / schema ...), except for the two lists below and the field-name rule. Only what our own builders
+  # write (file:line in autorag/engine/):
+  #   structure_words: key text of these is no value.
+  #     name column field measure dimension   knowledge_refresh.py:123,:133 (entry name keys); sensitive.py _NAME_KEYS
+  #     fields columns dimensions             knowledge_refresh.py:126
+  #     schema                                knowledge_refresh.py:137, :841
+  #     row                                   knowledge_refresh.py:144
+  #     text                                  knowledge_refresh.py:1311, :1748
+  #     unit grain meaning                    knowledge_import.py:239 (unit also :264)
+  #     where measure_ref                     knowledge_import.py:264, :448, :189
+  #     variant direction                     knowledge_import.py:266, :269
+  structure_words: [name, column, field, measure, dimension, fields, columns, dimensions, schema, row, text, unit, grain, meaning, where, measure_ref, variant, direction]
+  # short_fixed_words: their CONTENT is not collected either (short fixed words; "day" must not block every answer); removed with the entry.
+  short_fixed_words: [unit, grain, variant, direction]
+  # schema_technical_keys: a single scalar under them is skipped ONLY inside a hidden field's entry of the top-level schema block (top PM ruling fix16b; no builder
+  # writes them today).
+  schema_technical_keys: [type, nullable, length, precision, scale]
+  # definition_source_kinds: item source.kind values that come from a pack or a company definition (never from data rows).
+  # Only these keep and clean free text (`text` only, plus single-scalar short_fixed_words) on an item about a hidden field (Rule 2a, top PM 2026-12-22, Dr.RAG audit 29; fix19c).
+  # Everything else (above all sql) collects and removes text and every scalar except short_fixed_words, and marks the item
+  # unusable with MSG-PRV-01 (Rule 2b).
+  #   pack        autorag/engine/knowledge_import.py:42, :228; autorag/engine/knowledge_report.py:30
+  #   admin_edit  autorag/engine/knowledge_report.py:30
+  definition_source_kinds: [pack, admin_edit]
+
+proof_runtime:
+  child_ready_wait_sec: 300
+  child_exit_wait_sec: 120
+  thread_signal_wait_sec: 60
+  poll_interval_sec: 0.05
+# WO-G6-DOCS S1-A: document ingestion + keyword index (OWN-10: no operational literals in engine code).
+doc_ingest:
+  text_extensions: [".txt", ".md", ".markdown"]
+  office_extensions: [".docx", ".pdf", ".xlsx"]
+  image_extensions: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"]
+  xml_extensions: [".xml", ".rels"]
+  forbidden_xml_markers: ["<!DOCTYPE", "<!ENTITY", 'TargetMode="External"', "TargetMode='External'"]
+  xlsx_visible_state: "visible"
+  xlsx_cell_separator: "\t"
+  xlsx_uncached_formula_token: "[uncached_formula]"
+  table_empty_cell_token: "—"
+  table_cell_break_pattern: "[\\t\\r\\n\\x0b\\x0c\\u0085\\u2028\\u2029]+"
+  table_cell_break_replacement: " "
+  # Fix 2p: a table that does not fit into one parent is split into blocks of whole rows; every block starts with
+  # the table's first used row (repeated from the second block on, after this note).
+  table_repeat_note: "[First row of this table, repeated:]"
+  table_row_too_long_note: "[This table row is too long and is shown in parts.]"
+  # Fix 2p: a DOCX table inside a table cell stays inside that cell, on one line.
+  nested_table_cell_separator: " / "
+  nested_table_row_separator: " ; "
+  pdf_page_label_prefix: "Page "
+  pdf_unreadable_marker: "[This page has no readable text. It may be an image or a scan and was not read.]"
+  markdown_extensions: [".md", ".markdown"]
+  markdown_fence_pattern: "^ {0,3}(`{3,}|~{3,})"
+  markdown_setext_pattern: "^ {0,3}(=+|-+)[ \\t]*$"
+  # Fix 2p Markdown rules (single-quoted: backslashes are literal). In doubt: NO heading.
+  markdown_atx_pattern: '^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$'
+  markdown_fence_close_pattern: '^ {0,3}(`{3,}|~{3,})[ \t]*$'
+  markdown_non_paragraph_pattern: '^(?: {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)| {0,3}>| {0,3}<|.*\||(?: {0,3})(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$| {0,3}#{1,6}(?:[ \t]|$))'
+  markdown_indented_code_pattern: '^(?: {4}|\t)'
+  markdown_html_start_pattern: '^ {0,3}<'
+  markdown_front_matter_open_pattern: '^---[ \t]*$'
+  markdown_front_matter_close_pattern: '^(?:---|\.\.\.)[ \t]*$'
+  markdown_table_row_pattern: '^ {0,3}\|'
+  # Fix 2r masking of table rows: every row is masked on its own. A number split over cells of ONE row is hidden
+  # (all its cells) only when the match starts in a cell that starts with this mark, or a touched cell's column
+  # header is a sensitive column name. To find such matches, cell separators are replaced by this ONE character.
+  table_split_number_mark: "+"
+  table_match_cell_join: " "
+  # Change-column exemption applies only within independent DOCX and Markdown table objects/regions; XLSX sheets can
+  # contain unbounded adjacent tables and numeric values do not preserve a display-format leading "+".
+  change_column_exempt_formats: ["docx", "md"]
+  table_change_run_min_filled_cells: 2
+  table_negative_signs: "-\u2212"
+  # Fix 2t: the last line above a table is NOT moved into the table block when the text before it ends with a digit
+  # or one of the end characters AND the line starts with a digit or one of the start characters (a wrapped number).
+  number_wrap_end_chars: "().-+"
+  number_wrap_start_chars: "().-"
+  bytes_per_mb: 1048576
+  heading_pattern: "^(#{1,6})[ \\t]+(.+?)[ \\t]*#*[ \\t]*$"
+  word_pattern: "\\S+"
+  structure_separator: " > "
+  admin_role_name: "admin"
+  chunk_id_separator: ":"
+  parent_id_separator: ":s:"
+  piece_id_separator: "#p"
+  special_token_reserve: 2
+  max_heading_prefix_tokens: 16
+  index_mode_tokens: "tokens"
+  index_mode_words: "words"
+  missing_gate_reason: "missing_item_gate"
+  path_separator: "/"
+  parent_path_part: ".."
+  current_path_part: "."
+  absolute_folder_pattern: "^(?:/|[A-Za-z][A-Za-z0-9+.-]*:)"
+doc_retrieval:
+  fts_table: doc_chunks_fts
+  chunk_table: doc_chunks
+  parent_table: doc_parents
+  vector_table: doc_vectors
+  vector_fts_table: doc_vectors_fts
+  meta_table: doc_index_meta
+  pending_table: doc_pending
+  sources_table: doc_sources
+  change_log_table: doc_change_log
+  meta_mode_key: "mode"
+  meta_model_hash_key: "model_hash"
+  meta_notice_key: "notice"
+  meta_chunk_fingerprint_key: "chunk_fingerprint"
+  meta_adapter_version_key: "adapter_version"
+  adapter_pad_fix_version: "onnx-tok-pad-v2"
+  missing_gate_reason: "missing_item_gate"
+  mode_change_catchup: "catchup"
+  mode_change_reread: "full_reread"
+  query_word_pattern: "\\w+"
+  tokenizer: "unicode61 remove_diacritics 2"
+  hidden_gap_marker: "\n[...]\n"
+  table_layout_version: "table-hit-context-v2"
+  table_layout_meta_key: "table_layout_version"
+  table_regions_column: "table_regions"
+  table_regions_definition: "TEXT NOT NULL DEFAULT '[]'"
+  embedding_manifest_name: "manifest.json"
+  unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
+path_allow:
+  drive_fixed_type: 3
+  reparse_point_attr: 1024
+  url_scheme_pattern: "^[A-Za-z][A-Za-z0-9+.-]{1,}:"
+  drive_abs_pattern: "^[A-Za-z]:[\\\\/]"
+  drive_rel_pattern: "^[A-Za-z]:(?![\\\\/])"
+  unc_prefix_pattern: "^(?:\\\\\\\\|//|/\\\\|\\\\/)"
+  device_nt_pattern: "^(?:\\\\\\\\[.?]\\\\|//[.?]/|\\\\\\?\\?\\\\|/\\?\\?/|\\\\[Dd]evice\\\\|/[Dd]evice/)"
+  parent_path_part: ".."
+  windows_drive_prefix_len: 2
+  forbidden_chars: ["\u0000"]
+  path_separator_fwd: "/"
+  path_separator_back: "\\"
+  ads_separator: ":"
+  reasons:
+    not_string: "not_string"
+    empty_path: "empty_path"
+    forbidden_char: "forbidden_char"
+    device_or_nt_namespace: "device_or_nt_namespace"
+    url_scheme: "url_scheme"
+    unc_path: "unc_path"
+    mixed_separators: "mixed_separators"
+    drive_relative: "drive_relative"
+    alternate_data_stream: "alternate_data_stream"
+    reparse_point: "reparse_point"
+    non_local_drive: "non_local_drive"
+    escapes_base: "escapes_base"
+config_guards:
+  local_only_path_keys:
+    - "sources.documents_watch_folder"
+    - "documents.authoritative_folder"
+    - "documents.folder_scopes[].folder"
+    - "auto_build.report_sql_folder"
+    - "knowledge.domain_packs_folder"
+    - "knowledge.store_folder"
+    - "model.model_file"
+    - "model.prompts_folder"
+    - "retrieval.rerank_model_path"
+    - "temp_files.folder"
+    - "logging.folder"
+    - "discovery.output_dir"
+    - "retrieval.embedding_model_path"
+  lan_allowed_path_keys:
+    - "backup.folder"
+  retired_path_migrations:
+    "knowledge.embedding_model_path": "retrieval.embedding_model_path"
+  retired_path_former_defaults:
+    "knowledge.embedding_model_path": "models/bge-m3"
+embedding_verify:
+  manifest_name: "manifest.json"
+  tokenizer_filename: "tokenizer.json"
+  truncation_key: "truncation"
+  max_length_key: "max_length"
+  padding_key: "padding"
+  pad_id_key: "pad_id"
+  pad_token_key: "pad_token"
+  allowed_formats: ["onnx"]
+  hash_algorithm: "sha256"
+  model_hash_separator: "\n"
+  hash_chunk_bytes: 1048576
+  min_dimension: 1
+  cpu_provider: "CPUExecutionProvider"
+  max_seq_length: 128
+  norm_epsilon: 1.0e-12
+  sequence_tensor_ndim: 3
+  telemetry_order_error: "disable_telemetry_events_not_before_first_session"
+  forbidden_network_modules:
+    - "fastembed"
+    - "huggingface_hub"
+    - "hf_xet"
+    - "httpx"
+    - "httpcore"
+    - "requests"
+    - "urllib3"
+    - "aiohttp"
+    - "anyio"
+appcontainer_worker:
+  profile_prefix: "AutoRAG.G6.Worker."
+  display_name: "AutoRAG G6 Isolated Worker"
+  description: "Zero-capability AppContainer worker for offline document processing and embeddings."
+  log_launch_failed: "worker_launch_failed winerror=%s detail=%s"
+  active_process_limit: 1
+  wait_poll_sec: 0.05
+  teardown_wait_sec: 5.0
+  pipe_buffer_bytes: 65536
+  dir_grant_rx: "(OI)(CI)(RX)"
+  file_grant_rx: "(RX)"
+  dir_grant_r: "(OI)(CI)(R)"
+  file_grant_r: "(R)"
+  dir_grant_m: "(OI)(CI)(M)"
+  file_grant_m: "(M)"
+  icacls_exe: "icacls"
+  win32_hresult_already_exists: -2147024713
+  win32_proc_thread_attr_handle_list: 131074
+  win32_proc_thread_attr_security_capabilities: 131081
+  win32_ext_startupinfo_present: 524288
+  win32_create_suspended: 4
+  win32_create_no_window: 134217728
+  win32_create_unicode_env: 1024
+  win32_job_limit_kill_on_close: 8192
+  win32_job_limit_active_process: 8
+  win32_job_ext_limit_info_class: 9
+  win32_startf_usestdhandles: 256
+  win32_handle_flag_inherit: 1
+  win32_wait_timeout: 258
+  win32_still_active: 259
+  win32_generic_timeout_ms: 1000
+  win32_attribute_count: 2
+  win32_terminate_exit_code: 1
+  win32_read_chunk_bytes: 4096
+  win32_pipe_read_sleep_ms: 10
+  win32_icacls_timeout_sec: 60.0
+  win32_resume_failed: 4294967295
+  child_env_allowlist:
+    - "SYSTEMROOT"
+    - "WINDIR"
+    - "SYSTEMDRIVE"
+    - "LOCALAPPDATA"
+    - "TEMP"
+    - "TMP"
+    - "OS"
+    - "PROCESSOR_ARCHITECTURE"
+    - "NUMBER_OF_PROCESSORS"
+  errors:
+    sid_to_string: "ConvertSidToStringSidW failed"
+    derive_sid: "DeriveAppContainerSidFromAppContainerName failed"
+    create_profile: "CreateAppContainerProfile failed"
+    icacls_grant: "icacls grant failed"
+    create_pipe: "CreatePipe failed"
+    set_handle_info: "SetHandleInformation failed"
+    create_job: "CreateJobObjectW failed"
+    set_job_info: "SetInformationJobObject failed"
+    assign_job: "AssignProcessToJobObject failed"
+    write_file: "WriteFile failed"
+    stdin_closed: "worker_stdin_closed"
+    stdout_closed: "worker_stdout_closed"
+    read_timeout: "worker_read_timeout"
+    unsupported_os: "unsupported_os"
+    init_attr_list: "InitializeProcThreadAttributeList failed"
+    update_attr_sec_caps: "UpdateProcThreadAttribute(SECURITY_CAPABILITIES) failed"
+    update_attr_handles: "UpdateProcThreadAttribute(HANDLE_LIST) failed"
+    create_process: "CreateProcessW failed"
+    resume_thread: "ResumeThread failed"
+
+# ---- WO-APP3 H: app start (engine-internal file names, not admin settings). The base is %<default_base_env>%\<app_folder>;
+# a relative knowledge.store_folder or logging.folder is placed under it (config.schema.yaml: "the exact base is set by the engine").
+app_main:
+  app_folder: AutoRAG
+  # the admin's settings file in the app folder (start option --settings <path> overrides); created from the defaults on the first start
+  settings_file: settings.yaml
+  # stored answers the chat page can show again (per app process); the oldest is dropped first and then shows as no longer available
+  release_records_max: 5000
+  audit_file: audit.sqlite
+  egress_block_file: last_egress_block.json
+  auth_file: auth_acl.sqlite
+  first_admin_token_file: first_admin.token
+  build_shutdown_wait_seconds:
+    default: 10
+    recommended: 10
+    range: [0, 60]
+    topic: source_admin
+
+# run-measures (CARD 2): the Build makes measures itself from the discovered model. Topic: Measures.
+# Names and ranges: autorag/ui/settings.proposal.yaml. Word lists match whole words of a column name (snake and camel split).
+generated_measures:
+  enabled:
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: measures
+  rate_words:
+    default: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    recommended: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    range: "words"
+    topic: measures
+  stock_words:
+    default: [balance, stock, level, inventory, onhand, headcount]
+    recommended: [balance, stock, level, inventory, onhand, headcount]
+    range: "words"
+    topic: measures
+  amount_words:
+    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
+    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
+    range: "words"
+    topic: measures
+  no_measure_words:
+    default: [id, key, code, "no", nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    recommended: [id, key, code, "no", nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal, postcode]
+    range: "words"
+    topic: measures
+  doubtful_words:
+    default: [unit, per, each, standard, list, limit, target, plan, planned, budget, forecast, min, minimum, max, maximum, cumulative, running, ytd, mtd, qtd, quota, cap, threshold]
+    recommended: [unit, per, each, standard, list, limit, target, plan, planned, budget, forecast, min, minimum, max, maximum, cumulative, running, ytd, mtd, qtd, quota, cap, threshold]
+    range: "words"
+    topic: measures
+  average_words:
+    default: [avg, average, mean]
+    recommended: [avg, average, mean]
+    range: "words"
+    topic: measures
+  money_words:
+    default: [amount, cost, revenue, sales, value, price, total, fee, tax, discount, payment, charge, balance, income]
+    recommended: [amount, cost, revenue, sales, value, price, total, fee, tax, discount, payment, charge, balance, income]
+    range: "words"
+    topic: measures
+  currency_words:
+    default: [currency, curr, ccy, cur]
+    recommended: [currency, curr, ccy, cur]
+    range: "words"
+    topic: measures
+  personal_words:
+    default: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
+    recommended: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
+    range: "words"
+    topic: measures
+  identity_words:
+    default: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    recommended: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    range: words
+    topic: measures
+  person_tables:
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    range: words
+    topic: measures
+  person_columns:
+    default: [name, notes, note, photo, photopath, extension, nickname]
+    recommended: [name, notes, note, photo, photopath, extension, nickname]
+    range: words
+    topic: measures
+  key_words:
+    default: [id, key]
+    recommended: [id, key]
+    range: words
+    topic: measures
+  thing_words:
+    default: [company, product, city, country, album, category]
+    recommended: [company, product, city, country, album, category]
+    range: words
+    topic: measures
+  score_words:
+    default: [score, rating, rank, grade]
+    recommended: [score, rating, rank, grade]
+    range: words
+    topic: measures
+  quantity_words:
+    default: [qty, quantity, units]
+    recommended: [qty, quantity, units]
+    range: words
+    topic: measures
+  price_words:
+    default: [price]
+    recommended: [price]
+    range: words
+    topic: measures
+  discount_words:
+    default: [discount]
+    recommended: [discount]
+    range: words
+    topic: measures
+  bookkeeping_date_words:
+    default: [update, updated, modified, created, create, inserted, changed]
+    recommended: [update, updated, modified, created, create, inserted, changed]
+    range: words
+    topic: measures
+  yesno_types:
+    default: [bit, bool, boolean]
+    recommended: [bit, bool, boolean]
+    range: words
+    topic: measures
+  integer_types_without_fraction:
+    default: [int, integer, bigint, smallint, tinyint]
+    recommended: [int, integer, bigint, smallint, tinyint]
+    range: words
+    topic: measures
+  address_value_pattern:
+    default: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    recommended: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    range: text
+    topic: measures
+  address_value_share:
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: measures
+  max_time_parts:
+    default: 120
+    recommended: 120
+    range: [1, 1200]
+    topic: measures
+  table_prefixes:
+    default: [dim, fact, tbl, t, vw, v, stg]
+    recommended: [dim, fact, tbl, t, vw, v, stg]
+    range: "words"
+    topic: measures
+  plural_endings:
+    default: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    range: "words"
+    topic: measures
+  address_words:
+    default: [city, country, postal, postcode, zip, address, street]
+    recommended: [city, country, postal, postcode, zip, address, street]
+    range: "words"
+    topic: measures
+  region_words:
+    default: [state]
+    recommended: [state]
+    range: "words"
+    topic: measures
+  status_words:
+    default: [status, state, stage]
+    recommended: [status, state, stage]
+    range: "words"
+    topic: measures
+  confirm_groups:
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: measures
+  search_from:
+    default: 30
+    recommended: 30
+    range: [1, 100000]
+    topic: measures
+  pack_min_fit:
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: measures
+  audit_rule_id:
+    default: CORE-MEA-01
+    recommended: CORE-MEA-01
+    range: "rule id"
+    topic: measures
+
+value_store:
+  # run-speed. The values of the text columns are read once at Build and at each update; a question searches that copy.
+  # Topic: answers. Plain name: "Most different values of one column kept for word search". Default 50000, recommended 50000,
+  # range 100-1000000. A column with more is not kept; its words are looked up in the source when asked.
+  max_values_per_column: 50000
+  # Topic: answers. Plain name: "Most values kept for word search, all columns together". Default 500000, recommended 500000,
+  # range 1000-5000000. Columns past this are looked up in the source when asked.
+  max_values_total: 500000
+  # Topic: answers. Plain name: "Longest name looked up in the source, in words". Default 6, recommended 6, range 1-12.
+  lookup_max_words: 6
+  # Topic: answers. Plain name: "Most word groups of one question looked up in the source". Default 40, recommended 40,
+  # range 1-200. Longer groups are looked up first.
+  lookup_max_phrases: 40
+  # Topic: answers. Plain name: "Most columns searched in the source for a new word". Default 100, recommended 100,
+  # range 0-500. 0 = only the kept copy is searched.
+  lookup_max_columns: 100
