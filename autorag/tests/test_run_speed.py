@@ -136,7 +136,7 @@ class PreparedStore(unittest.TestCase):
         found = af.list_members(engine._connector, model, gate=engine._gate, principal_id="ann", source_id=SRC,
                                 stored=stored, value_columns=(("customers", "city"),), question="Sacramento",
                                 service=world.svc)  # noqa: SLF001
-        self.assertIn(("city", "Sacramento"), found)
+        self.assertIn(("customers.city", "Sacramento"), found)
 
     def test_value_lookup_checks_unlisted_columns_live_when_the_store_is_unavailable(self) -> None:
         world, auth = _ready(self)
@@ -146,7 +146,7 @@ class PreparedStore(unittest.TestCase):
         found = af.list_members(engine._connector, model, gate=engine._gate, principal_id="ann", source_id=SRC,
                                 stored=None, value_columns=(("customers", "city"),), question="Sacramento",
                                 service=world.svc)  # noqa: SLF001
-        self.assertIn(("city", "Sacramento"), found)
+        self.assertIn(("customers.city", "Sacramento"), found)
 
     def test_value_lookup_outside_the_layer_still_checks_column_rights(self) -> None:
         world, auth = _ready(self)
