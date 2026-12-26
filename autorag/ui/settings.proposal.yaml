@@ -1,0 +1,617 @@
+web:
+  max_request_body_bytes: 1024
+  max_question_chars: 200
+  # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
+  max_admin_body_bytes: 131072
+  csv_max_bytes: 65536
+  csv_max_rows: 500
+refresh:
+  schedule_kind:
+    name: "Update schedule"
+    default: "daily"
+    recommended: "daily"
+    range: "daily at a time, or every few hours between two times"
+    topic: "Daily update"
+  every_hours:
+    name: "Hours between updates"
+    default: 4
+    recommended: 4
+    range: "1 to 24"
+    topic: "Daily update"
+  window_from:
+    name: "First update of the day"
+    default: "08:00"
+    recommended: "08:00"
+    range: "00:00 through 23:59 (local time)"
+    topic: "Daily update"
+  window_to:
+    name: "No update starts after"
+    default: "18:00"
+    recommended: "18:00"
+    range: "00:00 through 23:59 (local time); before the first time means the next morning"
+    topic: "Daily update"
+  weekdays:
+    name: "Update days"
+    default: "every day"
+    recommended: "every day"
+    range: "one or more of the seven days"
+    topic: "Daily update"
+  daily_time:
+    name: "Daily update time"
+    default: "02:00"
+    recommended: "02:00"
+    range: "00:00 through 23:59 (local time)"
+    topic: "Daily update"
+update:
+  history_limit:
+    name: "Update run history kept"
+    default: 50
+    recommended: 50
+    range: [1, 500]
+    topic: "Daily update"
+  poll_wait_seconds:
+    name: "Update schedule check interval"
+    default: 30
+    recommended: 30
+    range: [1, 300]
+    topic: "Daily update"
+  stop_join_seconds:
+    name: "Update shutdown wait"
+    default: 1
+    recommended: 1
+    range: [0, 10]
+    topic: "Daily update"
+  retry_max_tries_per_day:
+    name: "Update attempts per planned run"
+    default: 4
+    recommended: 4
+    range: [1, 10]
+    topic: "Daily update"
+  question_tries_during_update:
+    name: "Times a question starts again while an update is being published"
+    default: 3
+    recommended: 3
+    range: [1, 10]
+    topic: "Daily update"
+  retry_base_wait_minutes:
+    name: "First retry wait"
+    default: 5
+    recommended: 5
+    range: [1, 120]
+    topic: "Daily update"
+sources_admin:
+  connection_limit:
+    type: int
+    default: 1
+    recommended: 1
+    range: [1, 1]
+    topic: source_admin
+    screen: Sources
+    help: UI-SOURCE-ONE-DATABASE
+  progress_poll:
+    type: int
+    default: 3
+    recommended: 3
+    range: [1, 30]
+    topic: source_admin
+    screen: Sources > Build progress
+    help: UI-SOURCE-PROGRESS-POLL-HELP
+app_main:
+  build_shutdown_wait_seconds:
+    type: int
+    default: 10
+    recommended: 10
+    range: [0, 60]
+    topic: source_admin
+    screen: Shutdown
+    help: UI-SOURCE-SHUTDOWN-WAIT-HELP
+
+answer:
+  suggested_measure_limit:
+    default: 5
+    recommended: 5
+    range: [0, 5]
+    topic: "answering"
+  note_name_limit:
+    default: 5
+    recommended: 5
+    range: [1, 20]
+    topic: "answering"
+  ask_back_max_choices:
+    name: "Choices offered in a question back"
+    default: 3
+    recommended: 3
+    range: [1, 5]
+    topic: "Answers"
+  ask_back_max_in_row:
+    name: "Questions back in a row"
+    default: 2
+    recommended: 2
+    range: [1, 5]
+    topic: "Answers"
+  ask_back_similarity:
+    name: "How close a mistyped word must be to a name"
+    default: 0.75
+    recommended: 0.75
+    range: [0.6, 1.0]
+    topic: "Answers"
+  ask_back_typo_min_letters_to_correct:
+    name: "Shortest word that is read as a typing mistake"
+    default: 3
+    recommended: 3
+    range: [2, 6]
+    topic: "Answers"
+    advanced: true
+  ask_back_obvious_typo:
+    name: "Obvious typing mistakes"
+    default: "answer_and_say"
+    recommended: "answer_and_say"
+    range: ["answer_and_say", "always_ask"]
+    topic: "Answers"
+  ask_back_typo_min_letters:
+    name: "Letters a mistyped word needs to be answered at once"
+    default: 4
+    recommended: 4
+    range: [3, 10]
+    topic: "Answers"
+  ask_back_typo_min_letters_single_word:
+    name: "Letters needed when the name is one word"
+    default: 5
+    recommended: 5
+    range: [4, 12]
+    topic: "Answers"
+
+# run-measures: the measures the Build makes itself (engine section generated_measures in g1_config.yaml)
+generated_measures:
+  enabled:
+    name: "The app makes simple measures itself"
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: "Measures"
+  confirm_groups:
+    name: "Every group and filter column waits until you confirm it"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "Measures"
+  search_from:
+    name: "Columns on the page from which a search box is shown"
+    default: 30
+    recommended: 30
+    range: [1, 100000]
+    topic: "Measures"
+  pack_min_fit:
+    name: "Share of an industry pack's fields the database must name, else the pack is not used"
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: "Measures"
+  rate_words:
+    name: "Words of rates and prices (never added up)"
+    default: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    recommended: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]
+    range: words
+    topic: "Measures"
+  stock_words:
+    name: "Words of balances and stock (last value)"
+    default: [balance, stock, level, inventory, onhand, headcount]
+    recommended: [balance, stock, level, inventory, onhand, headcount]
+    range: words
+    topic: "Measures"
+  amount_words:
+    name: "Words of amounts (added up after you confirm)"
+    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls,
+  minutes, hours, seconds, freight]
+    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls,
+  minutes, hours, seconds, freight]
+    range: words
+    topic: "Measures"
+  no_measure_words:
+    name: "Words of ids, codes, years and phone numbers (no measure)"
+    default: [id, key, code, "no", nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal,
+  postcode]
+    recommended: [id, key, code, "no", nr, num, number, year, yr, phone, tel, mobile, fax, zip, postal,
+  postcode]
+    range: words
+    topic: "Measures"
+  doubtful_words:
+    name: "Words of per-unit values, limits, targets and running totals (you choose)"
+    default: [unit, per, each, standard, list, limit, target, plan, planned, budget, forecast, min, minimum, max, maximum, cumulative, running, ytd, mtd, qtd, quota, cap, threshold]
+    recommended: [unit, per, each, standard, list, limit, target, plan, planned, budget, forecast, min, minimum, max, maximum, cumulative, running, ytd, mtd, qtd, quota, cap, threshold]
+    range: words
+    topic: "Measures"
+  average_words:
+    name: "Words of stored averages (never added up or averaged again)"
+    default: [avg, average, mean]
+    recommended: [avg, average, mean]
+    range: words
+    topic: "Measures"
+  money_words:
+    name: "Words of amounts of money (in doubt next to a currency column)"
+    default: [amount, cost, revenue, sales, value, price, total, fee, tax, discount, payment, charge, balance, income]
+    recommended: [amount, cost, revenue, sales, value, price, total, fee, tax, discount, payment, charge, balance, income]
+    range: words
+    topic: "Measures"
+  currency_words:
+    name: "Words of a currency column"
+    default: [currency, curr, ccy, cur]
+    recommended: [currency, curr, ccy, cur]
+    range: words
+    topic: "Measures"
+  personal_words:
+    name: "Words of values about one person (you choose)"
+    default: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
+    recommended: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
+    range: words
+    topic: "Measures"
+  identity_words:
+    name: "Parts of column names that name a person or where they live"
+    default: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    recommended: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    range: words
+    topic: "Measures"
+  person_tables:
+    name: "Table names that hold persons"
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
+    range: words
+    topic: "Measures"
+  person_columns:
+    name: "Column names that may hold a person's name or note in a table of persons"
+    default: [name, notes, note, photo, photopath, extension, nickname]
+    recommended: [name, notes, note, photo, photopath, extension, nickname]
+    range: words
+    topic: "Measures"
+  key_words:
+    name: "Last words of a column that is only a key (never personal by its name)"
+    default: [id, key]
+    recommended: [id, key]
+    range: words
+    topic: "Measures"
+  thing_words:
+    name: "Words that show a name belongs to a thing, not to a person"
+    default: [company, product, city, country, album, category]
+    recommended: [company, product, city, country, album, category]
+    range: words
+    topic: "Measures"
+  person_name_words:
+    name: "Words of a column that holds a person's name (one card per table asks to show them)"
+    default: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    range: words
+    topic: "Measures"
+  lookup_words:
+    name: "Words of small lists of places and branches (their few values stay usable)"
+    default: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    recommended: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    range: words
+    topic: "Measures"
+  name_words:
+    name: "Words of a column that names a thing (without one, its number names it)"
+    default: [name, title]
+    recommended: [name, title]
+    range: words
+    topic: "Measures"
+  unit_words:
+    name: "Words of a column that names a unit (then quantities are not added up unasked)"
+    default: [unit, uom]
+    recommended: [unit, uom]
+    range: words
+    topic: "Measures"
+  score_words:
+    name: "Words of scores and ranks (never added up)"
+    default: [score, rating, rank, grade]
+    recommended: [score, rating, rank, grade]
+    range: words
+    topic: "Measures"
+  quantity_words:
+    name: "Words of a quantity (a price may be multiplied with it)"
+    default: [qty, quantity, units]
+    recommended: [qty, quantity, units]
+    range: words
+    topic: "Measures"
+  price_words:
+    name: "Words of a price per unit"
+    default: [price]
+    recommended: [price]
+    range: words
+    topic: "Measures"
+  discount_words:
+    name: "Words of a discount"
+    default: [discount]
+    recommended: [discount]
+    range: words
+    topic: "Measures"
+  bookkeeping_date_words:
+    name: "Words of a date about the record itself (not the event)"
+    default: [update, updated, modified, created, create, inserted, changed]
+    recommended: [update, updated, modified, created, create, inserted, changed]
+    range: words
+    topic: "Measures"
+  yesno_types:
+    name: "Database types of yes/no values"
+    default: [bit, bool, boolean]
+    recommended: [bit, bool, boolean]
+    range: words
+    topic: "Measures"
+  integer_types_without_fraction:
+    name: "Database types that cannot hold a part of 1 (a discount of such a type is not taken off)"
+    default: [int, integer, bigint, smallint, tinyint]
+    recommended: [int, integer, bigint, smallint, tinyint]
+    range: words
+    topic: "Measures"
+  address_value_pattern:
+    name: "Pattern of a value that is a street address (such a column waits for you)"
+    default: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    recommended: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    range: text
+    topic: "Measures"
+  person_mail_pattern:
+    name: "Values that look like a mail address"
+    default: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    recommended: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    range: text
+    topic: "Privacy"
+  person_web_pattern:
+    name: "Values that look like a web or picture address"
+    default: '^(https?://|www\.)\S+|\.(jpe?g|png|gif|bmp|webp)$'
+    recommended: '^(https?://|www\.)\S+|\.(jpe?g|png|gif|bmp|webp)$'
+    range: text
+    topic: "Privacy"
+  person_phone_pattern:
+    name: "Values that look like a phone number"
+    default: '^(?=(?:\D*\d){7})(\+|\(|0)[\d\s()./-]+$'
+    recommended: '^(?=(?:\D*\d){7})(\+|\(|0)[\d\s()./-]+$'
+    range: text
+    topic: "Privacy"
+  person_value_share:
+    name: "Share of values that must look like one kind"
+    default: 0.8
+    recommended: 0.8
+    range: [0.0, 1.0]
+    topic: "Privacy"
+  person_list_max_values:
+    name: "Most values a small shared list may hold"
+    default: 30
+    recommended: 30
+    range: [1, 1000]
+    topic: "Privacy"
+  person_list_repeat:
+    name: "Times each value of a small shared list is used"
+    default: 3
+    recommended: 3
+    range: [2, 100]
+    topic: "Privacy"
+  person_distinct_share:
+    name: "Share of different values that counts as nearly all different"
+    default: 0.8
+    recommended: 0.8
+    range: [0.0, 1.0]
+    topic: "Privacy"
+  person_min_values:
+    name: "Fewest rows to judge names by their look"
+    default: 8
+    recommended: 8
+    range: [2, 1000]
+    topic: "Privacy"
+  person_text_length:
+    name: "Average length from which a text is free text"
+    default: 60
+    recommended: 60
+    range: [10, 1000]
+    topic: "Privacy"
+  person_shared_word_share:
+    name: "Share of values with one common word that names a kind of thing"
+    default: 0.3
+    recommended: 0.3
+    range: [0.0, 1.0]
+    topic: "Privacy"
+  person_birth_first_year:
+    name: "Oldest year of a birthday"
+    default: 1900
+    recommended: 1900
+    range: [1800, 2100]
+    topic: "Privacy"
+  person_birth_youngest_age:
+    name: "Youngest age a birthday column may hold"
+    default: 10
+    recommended: 10
+    range: [0, 100]
+    topic: "Privacy"
+  person_birth_span_years:
+    name: "Years a birthday column is spread over at least"
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: "Privacy"
+  address_value_share:
+    name: "Share of sample values that must look like a street address"
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: "Measures"
+  max_time_parts:
+    name: "Most years or months one answer may be split into"
+    default: 120
+    recommended: 120
+    range: [1, 1200]
+    topic: "Measures"
+  table_prefixes:
+    name: "Usual beginnings of table names (left out in other words)"
+    default: [dim, fact, tbl, t, vw, v, stg]
+    recommended: [dim, fact, tbl, t, vw, v, stg]
+    range: words
+    topic: "Measures"
+  plural_endings:
+    name: "Endings of plural and singular, as plural:singular"
+    default: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    range: words
+    topic: "Measures"
+  address_words:
+    name: 'Words of an address column (then "state" is a region, not a status)'
+    default: [city, country, postal, postcode, zip, address, street]
+    recommended: [city, country, postal, postcode, zip, address, street]
+    range: words
+    topic: "Measures"
+  region_words:
+    name: 'Status words that are also a region in an address'
+    default: [state]
+    recommended: [state]
+    range: words
+    topic: "Measures"
+  status_words:
+    name: "Words of a status column"
+    default: [status, state, stage]
+    recommended: [status, state, stage]
+    range: words
+    topic: "Measures"
+  audit_rule_id:
+    name: "Audit rule of measure decisions"
+    default: CORE-MEA-01
+    recommended: CORE-MEA-01
+    range: rule id
+    topic: "Measures"
+# ai-wire (PM order, 25 Dec 2026): the connection of the AI loop. Read fresh at every question (autorag/engine/ai_path.py).
+# The admin's choice of an `ai.*` entry is kept in the options file next to the settings file (same file as branch app-settings).
+ai:
+  answers_questions:
+    name: "AI answers questions"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI model"
+    help: "Off until the release tests are passed. On: the AI leads when a tested model is ready; without one the app answers as before and says why."
+  thinking:
+    name: "Thinking before answering"
+    default: "automatic"
+    recommended: "automatic"
+    range: ["automatic", "fast", "deep"]
+    topic: "AI model"
+  effort_fast:
+    name: "Thinking effort at level Fast"
+    default: "low"
+    recommended: "low"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
+  effort_automatic:
+    name: "Thinking effort at level Automatic"
+    default: "model_default"
+    recommended: "model_default"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
+  effort_deep:
+    name: "Thinking effort at level Deep"
+    default: "high"
+    recommended: "high"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
+  highest_level:
+    name: "Highest thinking level users may choose"
+    default: "deep"
+    recommended: "deep"
+    range: ["fast", "automatic", "deep"]
+    topic: "AI model"
+  users_may_change:
+    name: "Users may choose thinking and answer length"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI model"
+  show_thoughts:
+    name: "Show the AI's thoughts (folded, marked not checked)"
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: "AI model"
+  waiting_limit:
+    name: "Questions that may wait for the AI"
+    default: 3
+    recommended: 3
+    range: [0, 20]
+    topic: "AI model"
+    help: "One question at a time per model; more waiting questions are answered without AI."
+  wait_seconds:
+    name: "Longest wait for the AI"
+    default: 30
+    recommended: 30
+    range: [1, 600]
+    topic: "AI model"
+  disconnect_check_seconds:
+    name: "How often the app checks that the page is still open"
+    default: 1
+    recommended: 1
+    range: [0.2, 10]
+    topic: "AI model"
+    advanced: true
+  options_file_suffix:
+    name: "Name ending of the file with the admin's AI choices"
+    default: ".options.yaml"
+    recommended: ".options.yaml"
+    range: "fixed: the file the settings page writes"
+    topic: "AI model"
+    advanced: true
+# ai-wire W5: the AI loop's settings (moved from autorag/engine/loop_settings.proposal.yaml, which is no longer read).
+# Values: autorag/config/g1_config.yaml section answer_loop; this entry gives name, default, recommended, range and topic.
+answer_loop:
+  pending_clarification_ttl_sec:
+    name: "How long a question back of the AI waits for a choice (seconds)"
+    default: 300
+    recommended: 300
+    range: [30, 1800]
+    topic: "AI model"
+  inline_catalogue_limit:
+    name: "Names the AI sees at once before it must search"
+    default: 40
+    recommended: 40
+    range: [0, 200]
+    topic: "AI model"
+  malformed_output_retries:
+    name: "Repairs of an unreadable AI step"
+    default: 1
+    recommended: 1
+    range: [0, 2]
+    topic: "AI model"
+  find_plan_limit:
+    name: "Results of one AI search"
+    default: 8
+    recommended: 8
+    range: [1, 40]
+    topic: "AI model"
+  clarification_choices_max:
+    name: "Choices in a question back of the AI"
+    default: 4
+    recommended: 4
+    range: [2, 4]
+    topic: "AI model"
+  source_quote_max_chars:
+    name: "Longest document quote in an AI answer (characters)"
+    default: 300
+    recommended: 300
+    range: [40, 2000]
+    topic: "AI model"
+  gap_names_max:
+    name: "Names listed when some data is missing"
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: "AI model"
+  course_min_days:
+    name: "Fewest days shown as a course over time"
+    default: 3
+    recommended: 3
+    range: [3, 31]
+    topic: "AI model"
+  remarks_max:
+    name: "Remarks the AI may add to an answer"
+    default: 2
+    recommended: 2
+    range: [0, 5]
+    topic: "AI model"
