@@ -73,7 +73,7 @@ Open “Users and rights”.
 - To add a role, fill in the name and select “Create a role”.
 - To add a person, select “Create a user”. Give a role and a temporary password. The person changes it at the first sign-in.
 - To add many people, use “Add users from a CSV list”.
-- Under “What each role may see (tick a table)”, tick what each role may see. Then select “Save”.
+- Under “What each role may see (open a role and tick its tables)”, tick what each role may see. Then select “Save”.
 
 Do this for your own role too. Nobody sees a table without a tick.
 
