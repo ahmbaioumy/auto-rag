@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Collection
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -36,8 +36,16 @@ _IDENT_STRIP = '[]"`'
 # --------------------------------------------------------------------------------------------------
 # Snapshot models
 # --------------------------------------------------------------------------------------------------
+def _not_text(value: Any) -> bool:
+    """A picture or file: binary content, or text holding a NUL character. Never sampled and never stored."""
+    return isinstance(value, (bytes, bytearray, memoryview)) or (isinstance(value, str) and "\x00" in value)
+
+
 def _finite(value: Any) -> Any:
-    """A non-finite float cannot survive JSON, so it is stored as its text (inf, -inf, nan) before anything is hashed."""
+    """A non-finite float cannot survive JSON, so it is stored as its text (inf, -inf, nan) before anything is hashed.
+    Binary content that got this far is dropped: it cannot be hashed either and is never stored."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return None
     return str(value) if isinstance(value, float) and not math.isfinite(value) else value
 
 
@@ -70,11 +78,18 @@ class ColumnInfo(_SnapModel):
     key_few_values: bool = False
     # S8-M3: a type the database cannot compare or sort (xml, text, image, geography...): counted, never DISTINCT/MIN/MAX/joined.
     not_comparable: bool = False
+    # most sample values look like a street address: the column waits for the admin like a personal one
+    address_values: bool = Field(default=False, exclude_if=lambda value: not value)
     fill_rate: float | None = None
     distinct_count: int | None = None
+    max_length: int | None = Field(default=None, exclude_if=lambda value: value is None)
     min_value: Any = None
     max_value: Any = None
     comment: str | None = None
+    declared_type_name: str | None = None
+    type_inferred: bool = False
+    type_inference_mixed: bool = False
+    type_inference_shares: dict[str, float] = Field(default_factory=dict)
 
     @field_validator("min_value", "max_value", mode="before")
     @classmethod
@@ -124,6 +139,7 @@ class ForeignKeyInfo(_SnapModel):
 
 
 SNAPSHOT_SCHEMA_VERSION = 2
+SELECTED_TABLE_MISSING = "selected_table_missing"
 _HASH_FIELDS = {"content_sha256", "hash_source"}
 
 
@@ -147,11 +163,20 @@ class SnapshotHashMismatchError(ValueError):
 def snapshot_content_sha256(snap: Snapshot) -> str:
     """SHA-256 of the canonical snapshot JSON (sorted keys, compact separators, UTF-8) without the hash fields."""
     doc = snap.model_dump(mode="json", exclude=_HASH_FIELDS)
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    try:
+        payload = canonical.encode("utf-8")
+    except UnicodeEncodeError:
+        # Keep the historical byte representation for ordinary snapshots; JSON escaping makes lone surrogates valid.
+        payload = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
-    """Read a stored snapshot. No `schema_version` = version 1 (hash computed here); a stored hash that does not match is refused."""
+    """Read a stored snapshot. No `schema_version` = version 1 (hash computed here); a stored hash that does not match is refused.
+
+    The stored hash covers the file as stored (`_SnapModel` allows no unknown field), so a snapshot written before the model
+    gained a field with a default is still read; the returned object carries the hash of its present form."""
     if isinstance(source, Snapshot):
         doc: dict[str, Any] = source.model_dump(mode="json")
     elif isinstance(source, dict):
@@ -165,9 +190,14 @@ def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
     snap = Snapshot.model_validate(doc)
     computed = snapshot_content_sha256(snap)
     if stored and stored != computed:
-        raise SnapshotHashMismatchError(stored, computed)
+        body = {k: v for k, v in doc.items() if k not in _HASH_FIELDS}
+        as_stored = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if stored != hashlib.sha256(as_stored).hexdigest():
+            raise SnapshotHashMismatchError(stored, computed)
+    if stored != computed:
+        snap.content_sha256 = computed
     if not stored:
-        snap.content_sha256, snap.hash_source = computed, "computed"
+        snap.hash_source = "computed"
     return snap
 
 
@@ -214,6 +244,9 @@ class _Budget:
         self.used += 1
 
 
+_TEXT_DAY = "text_day"  # a declared text column counted for the values that are a day
+
+
 def _norm_ident(name: str) -> str:
     return str(name).strip().strip(_IDENT_STRIP).lower()
 
@@ -235,10 +268,11 @@ def sqlserver_catalog_statements(
     n, c = int(page_rows), int(cursor)
     return {
         "objects": (
-            f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ "
+            f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ, COUNT(c.column_id) AS columns "
             "FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id "
+            "LEFT JOIN sys.columns c ON c.object_id = o.object_id "
             f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}', '{proc}') AND o.object_id > {c} "
-            "ORDER BY o.object_id"
+            "GROUP BY o.object_id, s.name, o.name, o.type ORDER BY o.object_id"
         ),
         "definitions": (
             f"SELECT TOP {n} m.object_id AS oid, m.definition AS def "
@@ -294,8 +328,13 @@ class _Scanner:
         config: EngineConfig,
         audit_store: AuditStore | None,
         catalog_page_rows: int | None,
+        selected_tables: Sequence[str] | None = None,
+        write_output: bool = True,
     ) -> None:
         self.catalog, self.factory, self.svc, self.cfg, self.audit = catalog, factory, svc, config, audit_store
+        # Selection acts before profiling: a table outside it is never assembled, so it is never profiled or sampled.
+        self.selected = [str(t).strip() for t in (selected_tables or []) if str(t).strip()]
+        self.write_output = write_output
         self.dialect = "sqlite" if catalog.dialect == "sqlite" else "tsql"
         self.policy: SensitivePolicy = build_policy(config, svc)
         self.budget = _Budget(int(config.get("auto_build.max_discovery_queries")))
@@ -336,6 +375,21 @@ class _Scanner:
         self.spots.append(
             BlindSpot(reason_id=reason, message=msg, schema_name=schema, table=table, column=column, count=count, error_type=error_type)
         )
+
+    @staticmethod
+    def _sel_match(sel: str, schema: str, name: str) -> bool:
+        """A "schema.name" entry matches exactly; a bare name matches that table name in any schema."""
+        return _norm_ident(sel) in (_norm_ident(f"{schema}.{name}"), _norm_ident(name))
+
+    def is_selected(self, schema: str, name: str) -> bool:
+        return not self.selected or any(self._sel_match(s, schema, name) for s in self.selected)
+
+    def spot_missing_selection(self, tables: list[TableInfo]) -> None:
+        """A selected table that is not a table with visible columns for this login is a blind spot (refresh: incomplete)."""
+        for sel in self.selected:
+            if not any(self._sel_match(sel, t.schema_name, t.name) and t.columns for t in tables):
+                # Engine reason code; the admin wording is a kit gap (G5-STEP2-MESSAGES.md).
+                self.spots.append(BlindSpot(reason_id=SELECTED_TABLE_MISSING, message=SELECTED_TABLE_MISSING, table=sel))
 
     def is_hidden(self, schema: str, name: str) -> bool:
         return _norm_ident(name) in self.hidden_leaves or _norm_ident(f"{schema}.{name}") in self.hidden
@@ -581,15 +635,28 @@ class _Scanner:
         by_name = {c.name: self.policy.name_match(c.name) for c in t.columns}
         declared = self._declared_key_columns(t, raw)
         readable = list(t.columns)
+        text_types = {str(v).casefold() for v in self.svc.engine_setting("answer_model", "dimension_types")}
         for c in readable:
-            c.not_comparable = not self._comparable(c.type_name)
+            c.not_comparable = not self._comparable(c.type_name) or self._binary_type(c.type_name)
         aggregate: dict[str, Any] | None = None
         while readable:
+            infer = [(i, c) for i, c in enumerate(readable)
+                     if self._needs_type_inference(c.type_name) and not self._binary_type(c.type_name)]
             parts = "".join(
                 f", COUNT({self._q(c.name)}) AS c{i}"
                 + ("" if by_name[c.name] or c.not_comparable else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
                 for i, c in enumerate(readable)
             )
+            counted: list[tuple[str, str]] = []  # (kind_column, test): how many rows pass it
+            if self.dialect == "sqlite":  # any column can hold any value here, so the values themselves are counted too
+                counted = [(f"blob_{i}", f"typeof({self._q(c.name)}) = 'blob'") for i, c in enumerate(readable)]
+            counted += [(f"{family}_{i}", self._type_predicate(c.name, family))
+                        for i, c in infer for family in ("integer", "number", "date", "text")]
+            textual = [(i, c) for i, c in enumerate(readable)  # never a column hidden by its name
+                       if not by_name[c.name] and not c.not_comparable and str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
+            counted += [(f"date_{i}", self._type_predicate(c.name, _TEXT_DAY)) for i, c in textual]
+            for alias, test in counted:
+                parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
             try:
                 aggregate = self._run(conn, f"SELECT COUNT(*) AS n{parts} FROM {source}")[0]
@@ -614,18 +681,40 @@ class _Scanner:
                 readable = [c for c in readable if c.name not in bad]
         if aggregate is None:
             return
+        binary_columns = [c for c in readable if self._binary_type(c.type_name)]
+        if binary_columns:
+            length = "length" if self.dialect == "sqlite" else "DATALENGTH"
+            sql = "SELECT " + ", ".join(
+                f"MAX({length}({self._q(c.name)})) AS l{i}" for i, c in enumerate(binary_columns)
+            ) + f" FROM {ref}"
+            try:
+                length_row = self._run(conn, sql)[0]
+            except (_BudgetExhausted, EgressBlockedError):
+                raise
+            except Exception:
+                length_row = {}
+                self.spot("profile_failed", schema=t.schema_name, table=t.name)
+            for i, c in enumerate(binary_columns):
+                c.max_length = int(length_row[f"l{i}"]) if length_row.get(f"l{i}") is not None else None
         total = int(aggregate["n"])
+        if total < cap:  # every value was looked at: a text column whose every value is a day is a date column
+            self._read_as_dates(textual, aggregate)
         if total >= cap and (t.row_count is None or t.row_count > cap):
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
         elif t.row_count is None:
             t.row_count = total
-        min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        min_rows = {c.name: self._min_rows(t, total, c.name, declared) for c in readable}
+        for i, c in infer:
+            self._apply_value_type(c, aggregate, i)
         value_rows = int(self.cat("value_check_rows"))
         candidates: list[tuple[int, ColumnInfo]] = []
         for i, c in enumerate(readable):
             filled = int(aggregate[f"c{i}"])
             c.fill_rate = (filled / total) if total else 0.0
-            if 0 < filled < min_rows:
+            if self._binary_type(c.type_name) or int(aggregate.get(f"type_blob_{i}") or 0):
+                c.sensitive, c.sensitive_reason, c.checked = True, "binary_value", True
+                self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+            elif 0 < filled < min_rows[c.name]:
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                 c.key_few_values = (not by_name[c.name]) and c.name in declared
             elif by_name[c.name]:
@@ -636,6 +725,63 @@ class _Scanner:
                 c.distinct_count, c.checked = self._distinct(aggregate, i), True
         if candidates:
             self._value_checks(conn, t, raw, ref, candidates, aggregate, value_rows, values)
+
+    def _read_as_dates(self, textual: Sequence[tuple[int, ColumnInfo]], aggregate: Mapping[str, Any]) -> None:
+        for i, column in textual:
+            filled = int(aggregate.get(f"c{i}") or 0)
+            if filled >= int(self.cat("type_inference_min_values")) and filled == int(aggregate.get(f"type_date_{i}") or 0):
+                column.declared_type_name, column.type_name, column.type_inferred = column.type_name, "date", True
+
+    def _needs_type_inference(self, declared: str) -> bool:
+        normalized = str(declared or "").split("(", 1)[0].strip().casefold()
+        return normalized in {str(t).strip().casefold() for t in self.cat("type_inference_uninformative")}
+
+    def _type_predicate(self, column: str, family: str) -> str:
+        name = self._q(column)
+        if family == _TEXT_DAY and self.dialect != "sqlite":  # no "IS NULL": that marks the one value-check query of a table
+            converted = f"TRY_CONVERT(nvarchar(max), {name})"
+            return (f"TRY_CONVERT(date, {name}, 23) >= '0001-01-01' AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
+                    f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
+        family = "date" if family == _TEXT_DAY else family
+        if self.dialect == "sqlite":
+            if family == "integer":
+                return f"typeof({name}) = 'integer'"
+            if family == "number":
+                return f"typeof({name}) IN ('integer', 'real')"
+            if family == "date":
+                return (f"typeof({name}) = 'text' AND ({name} LIKE '____-__-__' OR {name} LIKE '____-__-__ %' "
+                        f"OR {name} LIKE '____-__-__T%') AND date({name}) IS NOT NULL")
+            return f"typeof({name}) = 'text'"
+        canonical_number = (f"TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '0[0-9]%' "
+                            f"AND TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '-0[0-9]%' "
+                            f"AND TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '+0[0-9]%' ")
+        if family == "integer":
+            return f"TRY_CONVERT(bigint, {name}) IS NOT NULL AND {canonical_number}"
+        if family == "number":
+            return f"TRY_CONVERT(float, {name}) IS NOT NULL AND {canonical_number}"
+        if family == "date":
+            converted = f"TRY_CONVERT(nvarchar(max), {name})"
+            return (f"TRY_CONVERT(date, {name}, 23) IS NOT NULL AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
+                    f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
+        return f"TRY_CONVERT(nvarchar(max), {name}) IS NOT NULL"
+
+    def _apply_value_type(self, column: ColumnInfo, aggregate: Mapping[str, Any], index: int) -> None:
+        non_null = int(aggregate.get(f"c{index}") or 0)
+        if non_null < int(self.cat("type_inference_min_values")):
+            return
+        shares = {family: int(aggregate.get(f"type_{family}_{index}") or 0) / non_null
+                  for family in ("integer", "number", "date", "text")}
+        column.type_inference_shares = shares
+        threshold = float(self.cat("type_inference_min_share"))
+        inferred = next((family for family in ("integer", "number", "date", "text") if shares[family] >= threshold), None)
+        candidate_count = int(aggregate.get(f"type_{inferred}_{index}") or 0) if inferred else 0
+        mixed = inferred is None or candidate_count != non_null
+        effective = "text" if mixed else {"integer": "integer", "number": "numeric", "date": "date", "text": "text"}[inferred]
+        if column.type_name:
+            column.declared_type_name = column.type_name
+        column.type_name = effective
+        column.type_inferred = True
+        column.type_inference_mixed = mixed
 
     def _value_checks(
         self,
@@ -664,14 +810,14 @@ class _Scanner:
         except Exception as exc:
             failed = type(exc).__name__
         if failed is not None:
-            for _, c in candidates:
-                c.sensitive, c.sensitive_reason = True, "value_check_failed"
-            self.spot("value_check_failed", schema=t.schema_name, table=t.name, error_type=failed)
-            return
-        min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+            rows = []  # one column that cannot be read must not hide the others: each is read on its own below
+        declared = self._declared_key_columns(t, raw)
         for pos, (i, c) in enumerate(candidates):
             sample = [r[c.name] for r in rows if r.get(c.name) is not None]
             filled = int(aggregate[f"c{i}"])
+            if any(_not_text(value) for value in sample):
+                self._unusable(t, c)
+                continue
             if len(sample) < min(filled, value_rows):
                 try:
                     sample = self._follow_up(conn, ref, c, value_rows, tests[pos])
@@ -682,10 +828,16 @@ class _Scanner:
                 except EgressBlockedError:
                     raise
                 except Exception as exc:
-                    c.sensitive, c.sensitive_reason = True, "value_check_failed"
-                    self.spot("value_check_failed", schema=t.schema_name, table=t.name, error_type=type(exc).__name__)
+                    if self._not_decodable(exc):
+                        self._unusable(t, c)
+                    else:
+                        c.sensitive, c.sensitive_reason = True, "value_check_failed"
+                        self.spot("value_check_failed", schema=t.schema_name, table=t.name, column=c.name, error_type=type(exc).__name__)
                     continue
-                if len(sample) < min_rows:
+                if any(_not_text(value) for value in sample):
+                    self._unusable(t, c)
+                    continue
+                if len(sample) < self._min_rows(t, int(aggregate["n"]), c.name, declared):
                     c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                     c.key_few_values = c.name in self._declared_key_columns(t, raw)  # candidates are never name-matched
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
@@ -698,6 +850,15 @@ class _Scanner:
             else:
                 c.distinct_count = self._distinct(aggregate, i)
 
+    def _unusable(self, t: TableInfo, c: ColumnInfo) -> None:
+        """This one column holds a picture, a file or unreadable text: hidden from every later step, the others stay."""
+        c.sensitive, c.sensitive_reason, c.checked, c.distinct_count = True, "binary_value", True, None
+        c.min_value = c.max_value = None
+        self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+
+    def _not_decodable(self, exc: Exception) -> bool:
+        return self.dialect == "sqlite" and "decode" in str(exc).lower()
+
     @staticmethod
     def _distinct(aggregate: dict[str, Any], i: int) -> int | None:
         """Distinct count of column i; None when it was not asked for (a type the database cannot compare)."""
@@ -707,6 +868,10 @@ class _Scanner:
     def _comparable(self, type_name: str) -> bool:
         base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
         return base not in {str(x).lower() for x in self.cat("non_comparable_types").get(self.dialect, [])}
+
+    def _binary_type(self, type_name: str) -> bool:
+        base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
+        return base in {str(value).lower() for value in self.cat("binary_types").get(self.dialect, [])}
 
     @staticmethod
     def _declared_key_columns(t: TableInfo, raw: _RawCatalog) -> set[str]:
@@ -806,15 +971,31 @@ class _Scanner:
         ]
         if not eligible:
             return
-        parts = ", ".join(f"MIN({self._q(c.name)}) AS lo{i}, MAX({self._q(c.name)}) AS hi{i}" for i, c in eligible)
+        def read(wanted: list[tuple[int, ColumnInfo]]) -> dict[str, Any]:
+            parts = ", ".join(f"MIN({self._q(c.name)}) AS lo{i}, MAX({self._q(c.name)}) AS hi{i}" for i, c in wanted)
+            return self._run(conn, f"SELECT {parts} FROM {ref}")[0]
+
         try:
-            row = self._run(conn, f"SELECT {parts} FROM {ref}")[0]
+            row = read(eligible)
         except (_BudgetExhausted, EgressBlockedError):
             raise
         except Exception:
-            self.spot("profile_failed", schema=t.schema_name, table=t.name)
-            return
+            row = {}
+            for i, c in list(eligible):
+                try:
+                    row.update(read([(i, c)]))
+                except (_BudgetExhausted, EgressBlockedError):
+                    raise
+                except Exception as exc:
+                    eligible.remove((i, c))
+                    if self._not_decodable(exc):
+                        self._unusable(t, c)
+                    else:
+                        self.spot("profile_failed", schema=t.schema_name, table=t.name, column=c.name)
         for i, c in eligible:
+            if _not_text(row.get(f"lo{i}")) or _not_text(row.get(f"hi{i}")):
+                self._unusable(t, c)
+                continue
             # S8-M1: the privacy check only saw a sample, so the lowest/highest value of the whole table is checked again here,
             # once at the source. The snapshot (JSON) and the HTML report both read this masked value.
             c.min_value, c.max_value = self._mask_sample(row.get(f"lo{i}")), self._mask_sample(row.get(f"hi{i}"))
@@ -836,29 +1017,63 @@ class _Scanner:
             return
         ref = self._ref(t.schema_name, t.name)
         order = ", ".join(self._q(c) for c in t.primary_key)
-        cols = ", ".join(self._q(c.name) for c in shown)
-        failed: str | None = None
-        rows: list[dict[str, Any]] = []
+        top = int(self.cfg.get("auto_build.sample_rows_shown"))
+
+        def read(wanted: list[ColumnInfo]) -> list[dict[str, Any]]:
+            cols = ", ".join(self._q(c.name) for c in wanted)
+            return self._run(conn, self._top(top, f"FROM {ref} ORDER BY {order}", cols))
+
         try:
-            rows = self._run(conn, self._top(int(self.cfg.get("auto_build.sample_rows_shown")), f"FROM {ref} ORDER BY {order}", cols))
+            rows = read(shown)
         except (_BudgetExhausted, EgressBlockedError):
             raise
         except Exception as exc:
             failed = type(exc).__name__
-        if failed is not None:
-            self.spot("sample_failed", schema=t.schema_name, table=t.name, error_type=failed)
-            return
+            good: list[ColumnInfo] = []
+            for c in shown:
+                try:
+                    read([c])
+                    good.append(c)
+                except (_BudgetExhausted, EgressBlockedError):
+                    raise
+                except Exception as one:
+                    if self._not_decodable(one):
+                        self._unusable(t, c)
+            rows = []
+            if good and len(good) < len(shown):
+                shown = good
+                try:
+                    rows = read(shown)
+                    failed = ""
+                except (_BudgetExhausted, EgressBlockedError):
+                    raise
+                except Exception as again:
+                    failed = type(again).__name__
+            if failed:
+                self.spot("sample_failed", schema=t.schema_name, table=t.name, error_type=failed)
+                return
+        for c in [c for c in shown if any(_not_text(r.get(c.name)) for r in rows)]:
+            self._unusable(t, c)
+            shown = [other for other in shown if other is not c]
         for r in rows:
-            t.samples.append(
-                {
-                    c.name: (
-                        self.policy.mask_value(_finite(r.get(c.name)), whole=True)
-                        if self.mask_on and (t.schema_name, t.name, c.name) in exempt
-                        else self._mask_sample(r.get(c.name))
-                    )
-                    for c in shown
-                }
-            )
+            t.samples.append({
+                c.name: (
+                    self.policy.mask_value(_finite(r.get(c.name)), whole=True)
+                    if self.mask_on and (t.schema_name, t.name, c.name) in exempt
+                    else self._mask_sample(r.get(c.name))
+                )
+                for c in shown
+            })
+        self._address_values(shown, rows)
+
+    def _address_values(self, shown: list[ColumnInfo], rows: list[dict[str, Any]]) -> None:
+        """Value pattern of a street address on the sample rows (only the yes/no is kept, never a value)."""
+        pattern = re.compile(str(self.svc.engine_setting("generated_measures", "address_value_pattern")), re.IGNORECASE)
+        share = float(self.svc.engine_setting("generated_measures", "address_value_share"))
+        for c in shown:
+            values = [v for v in (r.get(c.name) for r in rows) if isinstance(v, str) and v.strip()]
+            if values and sum(bool(pattern.search(v)) for v in values) >= share * len(values):
+                c.address_values = True
 
     # ---- run ----------------------------------------------------------------------------------
     def run(self) -> Snapshot:
@@ -880,6 +1095,7 @@ class _Scanner:
         if not raw.comments_supported:
             self.spot("comments_not_supported")
         tables = self._assemble(raw)
+        self.spot_missing_selection(tables)
         values: dict[tuple[str, str, str], list[Any]] = {}
         exempt: set[tuple[str, str, str]] = set()
         if not stopped and tables:
@@ -892,6 +1108,12 @@ class _Scanner:
         self.hide_unchecked(tables)
         self._flags(tables, raw)
         self.snap.tables, self.snap.queries_used = tables, self.budget.used
+        once: set[tuple[str, str | None, str | None, str | None]] = set()
+        self.spots = [
+            spot for spot in self.spots
+            if spot.reason_id != "binary_value_not_usable"
+            or not ((key := (spot.reason_id, spot.schema_name, spot.table, spot.column)) in once or once.add(key))
+        ]
         self.snap.blind_spots = self.spots
         self.snap.foreign_keys = [
             f for f in raw.fks if not self.is_hidden(f.schema_name, f.table) and not self.is_hidden(f.ref_schema, f.ref_table)
@@ -929,6 +1151,8 @@ class _Scanner:
         for o in raw.objects:
             if self.is_hidden(o.schema, o.name):
                 self.hidden_count += 1
+                continue
+            if not self.is_selected(o.schema, o.name):
                 continue
             key = (o.schema, o.name)
             cols = raw.columns.get(key, [])
@@ -1009,7 +1233,38 @@ class _Scanner:
             self.min_max(conn, t)
         for t in live:
             self.samples(conn, t, raw, exempt)
+        self.drop_personal_values(tables)
         return exempt
+
+    def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str]) -> int:
+        """How many filled values a column needs to be checked. A whole lookup table of places or branches (with a primary
+        key, not about persons) smaller than that: its few values are the groups; the name and value patterns still apply.
+        The same holds for a key that points at such a table (its words name it). Every other short column stays hidden."""
+        needed = int(self.cfg.get("auto_build.min_value_check_rows"))
+        if not (0 < total < needed and t.primary_key):
+            return needed
+        from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
+
+        settings = gm.Settings.read(self.svc)
+        words = gm.words_of(column)
+        if (column in declared and bool(words) and words[-1].casefold() in settings.key_words
+                and gm.names_one_of(column, settings.lookup_words, settings)):
+            return 1
+        about_a_lookup = any(gm.names_one_of(name, settings.lookup_words, settings) for name in (t.name, *(c.name for c in t.columns)))
+        return 1 if about_a_lookup and not gm.about_persons(t.name, settings) else needed
+
+    def drop_personal_values(self, tables: list[TableInfo]) -> None:
+        """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest
+        (`generated_measures.is_personal`, the one rule)."""
+        from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
+
+        settings = gm.Settings.read(self.svc)
+        for t in tables:
+            for c in t.columns:
+                if gm.is_personal(c.name, settings, t.name, c.address_values):
+                    c.min_value = c.max_value = None
+                    for row in t.samples:
+                        row.pop(c.name, None)
 
     def _flags(self, tables: list[TableInfo], raw: _RawCatalog) -> None:
         for t in tables:
@@ -1053,7 +1308,7 @@ class _Scanner:
 
     def _write(self) -> None:
         out = self.cfg.get("discovery.output_dir")
-        if not out:
+        if not out or not self.write_output:
             return
         target = Path(str(out))
         target.mkdir(parents=True, exist_ok=True)
@@ -1068,8 +1323,27 @@ def scan(
     config: EngineConfig | None = None,
     audit_store: AuditStore | None = None,
     catalog_page_rows: int | None = None,
+    selected_tables: Sequence[str] | None = None,
+    write_output: bool = True,
 ) -> Snapshot:
-    """Run the two-phase structure scan and return a snapshot that holds no sensitive value."""
+    """Run the two-phase structure scan and return a snapshot that holds no sensitive value.
+
+    `selected_tables` (None/empty = all) limits the tables BEFORE profiling; `write_output=False` writes no file
+    (the refresh path stores the snapshot only inside a published generation)."""
     svc = config_service or ConfigService()
     cfg = config or svc.load()
-    return _Scanner(catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows).run()
+    return _Scanner(
+        catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows, selected_tables, write_output
+    ).run()
+
+
+def without_values(snap: Snapshot) -> Snapshot:
+    """The snapshot as a generation stores it (PM ruling 2): structure, types, keys and counts; no samples, no min/max."""
+    doc = snap.model_dump(mode="json")
+    for table in doc["tables"]:
+        table["samples"] = []
+        for col in table["columns"]:
+            col["min_value"] = col["max_value"] = None
+    out = Snapshot.model_validate(doc)
+    out.content_sha256, out.hash_source = snapshot_content_sha256(out), "computed"
+    return out
