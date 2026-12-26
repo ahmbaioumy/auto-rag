@@ -17,9 +17,12 @@ import json
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
+from sqlglot import exp
+
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
+from autorag.engine.config import get_message
 
 YEAR, MONTH = "year", "month"
 NONE = "none"
@@ -31,6 +34,8 @@ _PLAN_MEASURE = "gm_plan"
 _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM: "SUM({})", gm.OP_AVG: "AVG({})",
             gm.OP_MIN: "MIN({})", gm.OP_MAX: "MAX({})", gm.OP_LAST: "SUM({})"}
 _ADDING = frozenset({gm.OP_SUM, gm.OP_AVG})
+_SECOND_STEPS = {gm.OP_AVG: exp.Avg, gm.OP_MIN: exp.Min, gm.OP_MAX: exp.Max}
+_PER_GROUP = "gm_per"
 _NEVER_SUM = frozenset({gm.R_PRICE, gm.R_SCORE, gm.R_ID})
 
 # reasons of a refused plan: ids of the strings file
@@ -59,6 +64,7 @@ class Plan:
     year: int = 0
     month: int = 0
     top: int = 0
+    per: str = ""  # two steps: first the sum for each row of this table, then the operation over those sums
 
     @property
     def time_split(self) -> str:
@@ -89,7 +95,11 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
         pairs.append((item["column"], item["value"]))
     if any(not isinstance(s, str) for s in split):
         raise Refused(BAD_FORM)
-    plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), number("top"))
+    per = raw.get("per", "")
+    if not isinstance(per, str) or (per not in ("", NONE) and operation not in _SECOND_STEPS):
+        raise Refused(BAD_FORM)
+    plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), number("top"),
+                "" if per == NONE else per)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
             or (plan.month and plan.time_split) or plan.year > _dt.date.max.year - 1
             or len({c for c, _ in plan.filters}) != len(plan.filters)):
@@ -131,15 +141,41 @@ class Prepared:
     columns: tuple[tuple[str, str], ...]  # (table, column) of everything named: the person needs rights on all of them
     time_column: str = ""
     range_only: bool = False
+    per: tuple[str, ...] = ()  # (table, column, declared type) the first step sums by
     automatic: bool = False  # usable at once, nobody has confirmed it yet
 
     @property
     def key(self) -> str:
-        return json.dumps([self.operation, self.plan.column, self.filters, self.groups], ensure_ascii=False)
+        return json.dumps([self.operation, self.plan.column, self.filters, self.groups, self.plan.per, self.plan.operation],
+                          ensure_ascii=False)
+
+    @property
+    def build_groups(self) -> tuple[str, ...]:
+        """The extra group of the first step of two ("" when there is one step only)."""
+        return (_PER_GROUP,) if self.per and not self.range_only else ()
+
+    def second_step(self, built: mb.Built) -> mb.Built:
+        """The first step (a sum for each row of the `per` table) wrapped in the second (average, smallest, largest)."""
+        inner = built.decision.plan.copy()
+        inner.set("order", None)
+        inner.set("limit", None)
+        *groups, _, value = built.decision.columns
+        checks = [check.column for check in built.decision.checks]
+        picked = [exp.column(name, quoted=True) for name in groups]
+        outer = exp.select(*picked, _SECOND_STEPS[self.plan.operation](this=exp.column(value, quoted=True)).as_(value, quoted=True),
+                           *(exp.Max(this=exp.column(name, quoted=True)).as_(name, quoted=True) for name in checks))
+        outer = outer.from_(inner.subquery("_PER_ROWS"))
+        if picked:
+            outer = outer.group_by(*(p.copy() for p in picked))
+        return replace(built, decision=replace(built.decision, plan=mg._quote_reserved(outer),  # noqa: SLF001
+                                               columns=(*groups, value)))
 
     def extend(self, catalogue: Any) -> Any:
         """The engine's catalogue with this one figure in it (for this answer only, never stored)."""
-        model = replace(catalogue.model, measures=(*catalogue.model.measures, *self.measures))
+        dimensions = catalogue.model.dimensions
+        if self.per:
+            dimensions = (*dimensions, mg.Dimension(_PER_GROUP, *self.per))
+        model = replace(catalogue.model, measures=(*catalogue.model.measures, *self.measures), dimensions=dimensions)
         return replace(catalogue, metrics=(*catalogue.metrics, self.spec), model=model)
 
 
@@ -190,15 +226,18 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     def no(reason_id: str) -> Refused:
         return Refused(OPERATION, operation=said, name=entry.name, reason=reason_id)
 
-    if plan.operation not in ready:
+    if plan.per:  # the first step adds up, so the column must be one that may be added up
+        if not ready.get(gm.OP_SUM):
+            raise no(NEVER_SUM if entry.role in _NEVER_SUM else CONFIRM)
+    elif plan.operation not in ready:
         adding = plan.operation in (gm.OP_SUM, gm.SHARE)  # an average may be refused for another reason
         raise no(NEVER_SUM if adding and entry.role in _NEVER_SUM else NOT_ALLOWED)
-    operation = plan.operation
+    operation = gm.OP_SUM if plan.per else plan.operation
     if operation == gm.SHARE:
         operation = gm.ROWS if entry.kind == gm.TABLE else gm.OP_SUM
         if operation not in ready:
             raise no(NOT_ALLOWED)
-    if not ready[operation]:
+    if not ready.get(operation):
         raise no(PERSONAL if entry.role == gm.R_PERSONAL else CONFIRM)
 
     dimensions = {(d.table, d.column): d.id for d in catalogue.model.dimensions}
@@ -231,7 +270,22 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         measures = (mg.Measure(_PLAN_MEASURE, entry.table, column, additivity=additivity, column_type=column_type, generated=True,
                                aggregate=mg.FOLDED if operation == gm.DIFFERENT and str(column_type).split("(")[0].strip().lower() in _TEXT_TYPES else None),)
         inner = _PLAN_MEASURE
-    spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", entry.name, definition=entry.meaning,
+    name, meaning, per = entry.name, entry.meaning, ()
+    if plan.per:
+        table = known.get(plan.per)
+        into = [k for k in catalogue.model.links if k.accepted and not k.private and k.parent_table == plan.per]
+        if table is None or table.kind != gm.TABLE or plan.per == entry.table or not into:
+            raise Refused(GROUP, name=plan.per)
+        direct = next((k for k in into if k.child_table == entry.table), None)
+        per = (entry.table, direct.child_column) if direct else (plan.per, into[0].parent_column)
+        name = get_message("CAT-PER-NAME", operation=plan.operation, thing=table.one, name=entry.name)
+        meaning = f"{name}. {entry.meaning}"
+        key = known.get(f"{per[0]}.{per[1]}")
+        if key is None:
+            raise Refused(GROUP, name=plan.per)
+        columns = tuple(dict.fromkeys((*columns, per)))
+        per = (*per, key.column_type)
+    spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
-    return Prepared(plan, operation, entry.name, spec, measures, groups, filters, columns, time_column,
+    return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
                     automatic=operation in entry.automatic)

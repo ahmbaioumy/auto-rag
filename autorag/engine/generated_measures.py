@@ -162,6 +162,7 @@ class Entry:
     operations: tuple[tuple[str, bool], ...]
     column_type: str = ""
     parts: tuple[tuple[str, str], ...] = ()  # (column, declared type)
+    one: str = ""  # a table: what one of its rows is called
     automatic: tuple[str, ...] = ()  # operations ready because the Build recognised the column, not yet confirmed by the admin
 
 
@@ -531,7 +532,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
         if row_column is not None:
             entries.append(Entry(plan, TABLE, plan, "", table_forms(table, settings)[0],
                                  _text(service, "CAT-MEANING-TABLE", table=one), R_TABLE, ((ROWS, True), (SHARE, True)),
-                                 parts=((row_column, usable[(plan, row_column)].type_name),)))
+                                 parts=((row_column, usable[(plan, row_column)].type_name),), one=one))
         for c in info.columns:
             place = (plan, c.name)
             found = usable.get(place)

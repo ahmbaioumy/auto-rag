@@ -2470,7 +2470,8 @@ class AnswerEngine:
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
             built = mb.build(
                 spec, _model_for(spec, cat.model), declared=cat.parameters, overrides=route.parameters, period=period, filters=filters,
-                group_by=call.group_by, group_members=tuple(group_members),
+                group_by=(*call.group_by, *(call.plan.build_groups if call.plan is not None else ())),
+                group_members=tuple(group_members),
                 source_id=source, row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"),
             )
             if not built.decision.allowed:
@@ -2487,6 +2488,8 @@ class AnswerEngine:
                         if other.built_by_app else message
                 raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=message,
                                    admin_record=record))
+            if call.plan is not None and call.plan.build_groups:
+                built = call.plan.second_step(built)
             builds.append((spec, built))
         return builds
 

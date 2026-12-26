@@ -140,6 +140,9 @@ def _haulage(path: Path) -> Path:
         conn.execute("CREATE TABLE tolls (id INTEGER PRIMARY KEY, currency TEXT NOT NULL, amount REAL NOT NULL)")
         conn.executemany("INSERT INTO tolls VALUES (?, ?, ?)",
                          [(i, ("EUR", "USD")[i % 2], i % 13 + 1.0) for i in range(1, 61)])
+        conn.execute("CREATE TABLE legs (id INTEGER PRIMARY KEY, trip_id INTEGER NOT NULL REFERENCES trips(id), "
+                     "freight REAL NOT NULL)")
+        conn.executemany("INSERT INTO legs VALUES (?, ?, ?)", [(i, (i * 7) % 90 + 1, (i % 17) + 0.5) for i in range(1, 401)])
     return path
 
 
@@ -188,6 +191,14 @@ class PlainCalculationsTest(unittest.TestCase):
         self._save("trips.freight", gm.SUM)
         confirmed = self._one(_plan("sum", "trips.freight"), "SELECT SUM(freight) FROM trips")
         self.assertNotIn("CAT-NOTE-AUTO", [n.message_id for n in confirmed.answer_notes])
+
+    def test_two_steps_first_the_sum_per_trip_then_the_second_step(self) -> None:
+        for operation, function in (("average", "AVG"), ("largest", "MAX"), ("smallest", "MIN")):
+            with self.subTest(operation=operation):
+                answer = self._one(_plan(operation, "legs.freight", per="trips"),
+                                   f"SELECT {function}(t) FROM (SELECT SUM(freight) t FROM legs GROUP BY trip_id)")
+                self.assertIn("of the trip totals", answer.message or answer.text)
+        self.assertEqual(self._calculate(_plan("sum", "legs.freight", per="trips")).rows, ())
 
     def test_never_a_price_a_rating_or_a_second_currency_and_the_admin_can_switch_off(self) -> None:
         for column in ("trips.unit_price", "trips.rating", "tolls.amount"):
