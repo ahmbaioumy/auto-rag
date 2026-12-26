@@ -30,6 +30,7 @@ from autorag.engine.ai_path import AiStopped
 from autorag.engine.ai_path import setting as ai_setting
 from autorag.engine.ai_reasons import THOUGHTS_NOT_CHECKED
 from autorag.engine.answer_loop import LEVELS as THINKING_LEVELS
+from autorag.engine.answer_verifier import grouped_thousands
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
 from autorag.engine.egress_guard import EgressBlockedError
@@ -284,14 +285,6 @@ def _local_time(config: Any, value: str) -> str:
         return value
     local = moment.astimezone() if moment.tzinfo else moment
     return _text(config, "UI-DATE-TIME", date=_readable_days(config, local.date().isoformat()), time=local.strftime(_text(config, "UI-TIME")))
-
-
-def _grouped(number: str) -> str:
-    """52786 -> 52,786 (whole part only; the decimals stay as they are)."""
-    whole, dot, rest = number.partition(".")
-    if "," in whole:
-        return number
-    return re.sub(r"(?<=\d)(?=(\d{3})+(?!\d))", ",", whole) + dot + rest
 
 
 def _choice(item: Any) -> dict[str, str]:
@@ -1022,7 +1015,7 @@ def _text_html(text: str, amounts: Any = (), measure: str = "") -> str:
     breakdown = bool(measure) and len(found) > 1 and all(found) and measure not in {m[1] for m in found}
 
     def shown(match: Any) -> str:  # only an amount, or a figure's breakdown, gets thousands separators
-        return _grouped(match[2]) if breakdown or match[1] in amounts else match[2]
+        return grouped_thousands(match[2]) if breakdown or match[1] in amounts else match[2]
 
     if not all(found):
         return '<p class="answer-text">{}</p>'.format(_escape(text))

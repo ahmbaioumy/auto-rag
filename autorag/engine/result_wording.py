@@ -46,6 +46,7 @@ class ResultInput:
     row_limited: bool = False  # the rights limit the rows: no share, no "overall"
     cut: bool = False  # not every group is shown: no rank, no share
     partial: bool = False  # a period is not complete: no rise or fall
+    dated: bool = False  # the grouping column is a date by the catalogue (never judged by how a label looks)
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ class _Row:
     summable: bool
     day: tuple[int, int, int] | None
     grain: int
+    grouped: bool = False  # the card shows it with thousands separators
 
 
 def _date_key(label: str) -> tuple[tuple[int, int, int] | None, int]:
@@ -117,7 +119,8 @@ def _rows(item: ResultInput) -> tuple[_Row, ...]:
         raw = row.get("raw_value")
         out.append(_Row(label, shown, _decimal(shown), Decimal(str(_decimal(shown) if raw is None else raw)),
                         unit in av._PERCENT_UNITS, str(row.get("metric", "")), unit, bool(row.get("additive")),
-                        bool(row.get("summable", row.get("additive"))), day, grain))
+                        bool(row.get("summable", row.get("additive"))), day if item.dated else None, grain if item.dated else 0,
+                        bool(row.get("grouped"))))
     return tuple(out)
 
 
@@ -423,6 +426,7 @@ _COUNT_OF = "number of "
 class Fact:
     kind: str
     text: str  # a finished true clause, without its full stop
+    subject: str = ""  # the row the sentence starts with, so a second sentence about it may say "it"
 
 
 def _words(key: str) -> tuple[str, ...]:
@@ -431,6 +435,11 @@ def _words(key: str) -> tuple[str, ...]:
 
 def _say(key: str, **values: object) -> str:
     return loop_string_values.load()[_SAY + key].format(**values)
+
+
+def _as_card(value: str, row: _Row) -> str:
+    """The figure as the answer card writes it."""
+    return av.grouped_thousands(value) if row.grouped else value
 
 
 def _lower_first(name: str) -> str:
@@ -485,17 +494,24 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
         return _shown_amount(value, rows[0].unit, settings).replace("%", "")
 
     def counted(value: Decimal) -> str:
-        written = amount(value)
+        written = _as_card(amount(value), rows[0])
         return written if value == 1 else written + after  # never a guessed singular ("1 films in categorie")
 
     def points(value: Decimal) -> str:
         return amount(value) + " points" if percent else counted(value)
 
+    def nothing(value: Decimal) -> bool:  # written with the shown places it is 0: no difference to speak of
+        return _decimal(amount(abs(value))) == 0
+
+    def apart(i: int, j: int) -> bool:
+        return rows[i].number != rows[j].number and not nothing(rows[j].raw - rows[i].raw)
+
     if not item.cut:
         for kind, edge in (("highest", rows[ranked[0]].raw), ("lowest", rows[ranked[-1]].raw)):
-            at = [i for i in ranked if rows[i].raw == edge]
+            top_shown = rows[ranked[0 if kind == "highest" else -1]].number
+            at = [i for i in ranked if rows[i].number == top_shown]
             word = "highest" if kind == "highest" else "lowest"
-            values = {"value": rows[at[0]].shown, "measure": measure, "unit": unit}
+            values = {"value": _as_card(rows[at[0]].shown, rows[at[0]]), "measure": measure, "unit": unit}
             if len(at) == 1:
                 if not _proven(f"{rows[at[0]].label} has the {word} value, {rows[at[0]].shown}.", item):
                     continue
@@ -508,7 +524,7 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
                 found[kind] = _say("TIED-" + kind.upper(), labels=names, **values)
     if timed:
         def change(kind: str, key: str, i: int, j: int) -> None:
-            if rows[i].raw == rows[j].raw:
+            if not apart(i, j):
                 return
             way = "UP" if rows[j].raw > rows[i].raw else "DOWN"
             gap = amount(abs(rows[j].raw - rows[i].raw))
@@ -520,12 +536,13 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
 
         change("overall", "CHANGE", order[0], order[-1])
         change("latest", "CHANGE", order[-2], order[-1])
-        steps = sorted(zip(order, order[1:]), key=lambda pair: abs(rows[pair[1]].raw - rows[pair[0]].raw), reverse=True)
-        change("step", "STEP", *steps[0])
+        steps = sorted((pair for pair in zip(order, order[1:]) if apart(*pair)), key=lambda pair: abs(rows[pair[1]].raw - rows[pair[0]].raw), reverse=True)
+        if steps:
+            change("step", "STEP", *steps[0])
         top = order.index(ranked[0])
-        if 0 < top < len(order) - 1 and rows[order[top - 1]].raw < rows[ranked[0]].raw > rows[order[top + 1]].raw:
+        if 0 < top < len(order) - 1 and rows[order[top - 1]].number < rows[ranked[0]].number > rows[order[top + 1]].number:
             found["turn"] = _say("TURN", measure=measure, label=rows[ranked[0]].label)
-    elif not item.cut and rows[ranked[0]].raw != rows[ranked[1]].raw:
+    elif not item.cut and apart(ranked[1], ranked[0]):
         a, b = ranked[0], ranked[1]
         gap = amount(rows[a].raw - rows[b].raw)
         if _proven(f"{rows[a].label} is higher than {rows[b].label} by {gap}{' points' if percent else ''}.", item):
@@ -533,10 +550,10 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
     summable = not percent and all(r.additive for r in rows) and not item.cut and not item.row_limited
     total = sum((r.raw for r in rows), Decimal())
     if summable and total > 0 and all(r.raw >= 0 for r in rows):
-        found["total"] = _say("TOTAL-FILTERED" if item.filters else "TOTAL", total=amount(total) + after, groups=groups)
+        found["total"] = _say("TOTAL-FILTERED" if item.filters else "TOTAL", total=_as_card(amount(total), rows[0]) + after, groups=groups)
         if not _timed(rows):
             share = _share(rows, ranked[0])
-            if share is not None and rows[ranked[0]].raw != rows[ranked[1]].raw:
+            if share is not None and rows[ranked[0]].number != rows[ranked[1]].number:
                 written = _shown_amount(share, "percent", settings)
                 if _proven(f"{rows[ranked[0]].label} accounts for {written} of the total.", item):
                     found["share"] = _say("SHARE", label=rows[ranked[0]].label, share=written)
@@ -548,11 +565,11 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
             if 2 <= count < len(rows) / 2:
                 found["half"] = _say("HALF" if running * 2 > total else "HALF-EXACT", count=count, all=len(rows), groups=groups)
     low, high = rows[ranked[-1]], rows[ranked[0]]
-    if not item.cut and len(rows) >= 3 and low.raw > 0:
+    if not item.cut and len(rows) >= 3 and low.raw > 0 and low.number != high.number:
         ratio = high.raw / low.raw
         key = "EVEN" if ratio <= Decimal(str(even_ratio)) else "WIDE" if ratio >= Decimal(str(wide_ratio)) else ""
         if key:
-            found["spread"] = _say(key, low=low.shown, high=high.shown)
+            found["spread"] = _say(key, low=_as_card(low.shown, low), high=_as_card(high.shown, high))
     asked = set(re.findall(r"[a-z]+", question.casefold()))
     first = ["overall", "highest"] if timed else ["highest"]
     for key, kinds in (("LOWEST", ["lowest"]), ("HIGHEST", ["highest"]), ("TOTAL", ["total"]), ("SHARE", ["share"])):
@@ -568,7 +585,8 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
         found.pop("half", None)
         found.pop("total", None)  # "all countries together" would take in the rows that have no country
         found = {kind: text for kind, text in found.items() if not any(name in text for name in unnamed)}
-    return tuple(Fact(kind, found[kind]) for kind in kinds if kind in found)[:limit]
+    return tuple(Fact(kind, found[kind], next((r.label for r in rows if found[kind].startswith(r.label + " ")), ""))
+                 for kind in kinds if kind in found)[:limit]
 
 
 def code_sentence(item: ResultInput) -> str:
@@ -579,13 +597,13 @@ def code_sentence(item: ResultInput) -> str:
     named = ", ".join(item.filters)
     out = []
     for row in rows:
-        name = _lower_first(row.label)
+        name, value = _lower_first(row.label), _as_card(row.shown, row)
         unit = _things(row, name)
         if unit:
-            sentence = _say("ONE-COUNT", value=row.shown, unit=unit)
+            sentence = _say("ONE-COUNT", value=value, unit=unit)
         if not unit or row.raw == 1:  # "The number of customers is 1"
             many = not unit and name.endswith("s") and not name.endswith("ss")  # "invoice sales are", "total fee is"
-            sentence = _say("ONE-MANY" if many else "ONE", measure=_COUNT_OF + unit if unit else name, value=row.shown)
+            sentence = _say("ONE-MANY" if many else "ONE", measure=_COUNT_OF + unit if unit else name, value=value)
         out.append(sentence + (_say("FOR", filters=named) if named else "") + ".")
     return " ".join(out)
 
@@ -623,9 +641,15 @@ def compose(lead: str, more: Sequence[tuple[str, str]], facts: Sequence[Fact], l
             template += f", {words} {{{ident}}}"
         else:
             template += ". " + (words + " " if words else "") + "{" + ident + "}"
-    parts = []
+    parts, spoken = [], ""
     for sentence in re.split(r"(?<=\.) ", template + "."):
-        filled = _PLACEHOLDER.sub(lambda m: facts[int(m.group(1)) - 1].text, sentence)
+        def said(match: Any) -> str:
+            nonlocal spoken
+            fact = facts[int(match.group(1)) - 1]
+            again, spoken = bool(fact.subject) and fact.subject == spoken, fact.subject
+            return _say("IT") + fact.text[len(fact.subject):] if again else fact.text
+
+        filled = _PLACEHOLDER.sub(said, sentence)
         parts.append(filled[:1].upper() + filled[1:])
     return " ".join(parts)
 
@@ -646,7 +670,7 @@ def schema_of(facts: Sequence[Fact], leads: Sequence[str], joins: Sequence[str])
 
 
 def word_result(adapter: Any, item: ResultInput, settings: WordingSettings, question: str = "", *,
-                deadline: float | None = None) -> WordingResult | None:
+                deadline: float | None = None, still_on: Any = None) -> WordingResult | None:
     """Ask the local model which facts to show and how to join them; fail closed to the plain answer."""
     if not settings.enabled or len(item.rows) < 2:
         return None
@@ -661,6 +685,8 @@ def word_result(adapter: Any, item: ResultInput, settings: WordingSettings, ques
         joins = _openers(item, settings.connecting_words or "")
         prompt, system = prompt_of(item, facts, question)
         effective_deadline = deadline if deadline is not None else time.monotonic() + settings.timeout_ms / 1000
+        if still_on is not None and not still_on():  # switched off since the answer was given: no model call
+            return None
         reply = adapter.complete_json(
             prompt, {"o", "m"}, system_prompt=system, schema_name="result_wording", deadline=effective_deadline,
             retry_limit=settings.retry_limit, schema=schema_of(facts, leads, joins),

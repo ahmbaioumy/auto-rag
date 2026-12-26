@@ -47,6 +47,7 @@ from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.app_update import create_update_service
 from autorag.engine.app_model import AppModelService
 from autorag.engine import ai_reasons
+from autorag.engine import ai_path
 from autorag.engine import result_wording as rw
 from autorag.engine.ai_path import AiRunner
 from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
@@ -352,7 +353,8 @@ class Answers:
         if waiting is None or runner is None:
             return ""
         item, settings, question = waiting
-        result = runner.word(principal_id, lambda adapter: rw.word_result(adapter, item, settings, question))
+        result = runner.word(principal_id, lambda adapter: rw.word_result(
+            adapter, item, settings, question, still_on=lambda: ai_path.admin_choice(self._svc, "words_results") is True))
         if result is None:
             return ""
         try:

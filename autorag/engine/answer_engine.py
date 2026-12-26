@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass, field, replace
 from numbers import Number
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 import sqlglot
@@ -563,6 +564,31 @@ def _model_for(spec: mb.MetricSpec, model: mg.Model) -> mg.Model:
     return replace(model, links=tuple(replace(link, accepted=False) if link.found else link for link in model.links))
 
 
+_CARD_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
+
+
+def _addable(formula: str, dialect: str, additivity: Sequence[str], overlap: bool = False) -> bool:
+    """May the groups' figures be added to one total: a sum or a count of rows, the planner's own additivity rule says the
+    measures are additive (a stock over time is not), and no thing is counted in two groups."""
+    tree = sqlglot.parse_one(formula, dialect=dialect)
+    if overlap or not (isinstance(tree, exp.Sum) or (isinstance(tree, exp.Count) and not tree.find(exp.Distinct))):
+        return False
+    world = SimpleNamespace(measures={n: SimpleNamespace(additivity=kind) for n, kind in enumerate(additivity)})
+    return mg._metric_additivity(SimpleNamespace(additivity=""), world, range(len(additivity))) == "additive"  # noqa: SLF001
+
+
+def _unfinished(kinds: Any) -> bool:
+    """Some period of the result is not complete: no rise or fall is said."""
+    return any(kind.startswith("partial") or kind in ("period_not_over", "completeness_unconfirmed") for kind in kinds)
+
+
+def _by_date(groups: Sequence[str], dimensions: Sequence[Any], tables: Sequence[Any]) -> bool:
+    """One grouping, and its column is a date by the catalogue."""
+    times = {(t.name, t.time_column) for t in tables if t.time_column}
+    return len(groups) == 1 and any(d.id == groups[0] and ((d.table, d.column) in times or "date" in (d.column_type or "").lower())
+                                    for d in dimensions)
+
+
 class AnswerEngine:
     def __init__(self, *, gate: pg.PolicyGate, cache: pg.AnswerCache, entrypoint: rc.AnswerEntrypoint, store: KnowledgeStore,
                  connector: ReadOnlySqlConnector, egress: EgressGuard, audit: AuditStore, config: EngineConfig,
@@ -703,6 +729,7 @@ class AnswerEngine:
         `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
+        self._tls.made = self._tls.asked = None
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
         self._tls.planner = planner
@@ -711,7 +738,7 @@ class AnswerEngine:
         if confirmed is None:
             confirmed = self._plan_way.follow(question, principal_id, conversation_id, last)
         if confirmed is not None:
-            return confirmed
+            return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
         vs.GROUPED.set(())
         self._tls.typed = question
@@ -793,6 +820,9 @@ class AnswerEngine:
             return out
         if any(claim.raw_value is None or claim.raw_value == 0 for claim in call.claims):
             return out
+        return self._worded_by(out, lambda: self._wording_input(out, call), ai, question)
+
+    def _worded_by(self, out: Answer, make: Any, ai: Any, question: str) -> Answer:
         try:
             from autorag.engine import ai_path
 
@@ -801,7 +831,9 @@ class AnswerEngine:
 
             if not chosen(""):
                 return out
-            item = self._wording_input(out, call)
+            item = make()
+            if item is None:
+                return out
             if len(item.rows) < 2 or not item.groups:
                 sentence = rw.code_sentence(item)
                 return replace(out, worded_text=sentence) if sentence else out
@@ -823,7 +855,8 @@ class AnswerEngine:
         claims = tuple(call.claims)
         rows = tuple({"label": claim.label or claim.metric_id, "value": av._shown(claim, verifier_settings),  # noqa: SLF001
                       "raw_value": claim.raw_value, "unit": claim.unit, "metric": claim.metric_id,
-                      "additive": claim.metric_id in call.additive, "summable": claim.metric_id in call.summable}
+                      "additive": claim.metric_id in call.additive, "summable": claim.metric_id in call.summable,
+                      "grouped": self._card_groups(out, claim.label or claim.metric_id)}
                      for claim in claims)
         periods = []
         for span in {claim.period for claim in claims if claim.period is not None}:
@@ -840,9 +873,47 @@ class AnswerEngine:
             verifier_settings=verifier_settings, periods=tuple(periods),
             measures=tuple(dict.fromkeys(entry.measure for entry in out.source_lines)),
             filters=tuple(str(value) for _, value in (out.filters or ())), groups=tuple(call.group_by),
-            row_limited=out.row_limited, cut="group_rows_limited" in kinds or bool(call.masked),
-            partial=any(kind.startswith("partial") or kind in ("period_not_over", "completeness_unconfirmed")
-                        for kind in kinds))
+            row_limited=out.row_limited, cut="group_rows_limited" in kinds or bool(call.masked), partial=_unfinished(kinds),
+            dated=len(call.group_by) == 1 and _by_date(tuple(call.group_by), self._catalogue.model.dimensions,
+                                                       self._catalogue.model.tables))
+
+    @staticmethod
+    def _card_groups(out: Answer, label: str) -> bool:
+        """Does the answer card write this line's figure with thousands separators (ui: an amount, or a breakdown of one figure)."""
+        names = {line.measure for line in out.source_lines}
+        labels = [m[1] for m in (_CARD_LINE.fullmatch(line) for line in out.text.split("\n")) if m]
+        return label in out.amount_labels or (len(names) == 1 and len(labels) > 1 and not names & set(labels))
+
+    def _word_calculated(self, out: Answer, ai: Any, question: str) -> Answer:
+        """The words for a calculation of the catalogue (a pressed reading or its follow-up)."""
+        made = getattr(self._tls, "made", None)
+        if ai is None or made is None or out.message_id or not out.text:
+            return out
+        return self._worded_by(out, lambda: self._calculated_input(out, *made), ai, question)
+
+    def _calculated_input(self, out: Answer, prepared: cg.Prepared, rows: Sequence[tuple[tuple[str, ...], Any]],
+                          cut: bool) -> rw.ResultInput | None:
+        """The figures as the card shows them, line by line; the values behind them decide what is true."""
+        lines = [_CARD_LINE.fullmatch(line) for line in out.text.split("\n")]
+        plan = prepared.plan
+        if (plan.operation == gm.SHARE or prepared.edge or prepared.text or len(lines) != len(rows) or not all(lines)
+                or any(not _is_number(value) or value == 0 for _, value in rows)):
+            return None
+        addable = _addable(prepared.spec.formula, self._connector.dialect, [m.additivity for m in prepared.measures],
+                           overlap=prepared.overlap)
+        data = tuple({"label": line[1], "value": line[2], "raw_value": float(value), "unit": "", "metric": prepared.name,
+                      "additive": addable, "summable": addable, "grouped": self._card_groups(out, line[1])}
+                     for line, (_, value) in zip(lines, rows))
+        entries = {e.id: e for e in self.catalogue_now().entries}
+        groups = tuple(entries[name].name if name in entries else name for name in plan.split)
+        dated = len(plan.split) == 1 and (bool(plan.time_split) or getattr(entries.get(plan.split[0]), "role", "") == gm.R_DATE)
+        line = out.source_lines[0] if out.source_lines else None
+        return rw.ResultInput(
+            rows=data, period=line.period if line else "", source=line.source if line else "",
+            verifier_settings=av.VerifierSettings.from_config(self._config),
+            periods=(str(plan.year),) if plan.year else (), measures=(prepared.name,),
+            filters=tuple(value for _, value in plan.filters), groups=groups, row_limited=out.row_limited,
+            cut=cut or bool(plan.top), partial=_unfinished({note.kind for note in out.answer_notes}), dated=dated)
 
     # ---- a calculation from the catalogue (run-catalog) ----------------------------------------------------------------------
 
@@ -859,6 +930,7 @@ class AnswerEngine:
             catalogue = self.catalogue_now()
             self._plan_rights(catalogue, asked, principal_id)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
+            self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False
             if asked.operation == gm.SHARE or asked.time_split:  # several calculations, one result
                 access = self._ask_back._access(principal_id)  # noqa: SLF001
                 self._tls.part_resources = []
@@ -940,6 +1012,9 @@ class AnswerEngine:
         if out.message_id:
             return Calculation(out)
         read_at = out.source_lines[0].read_at if out.source_lines else self._wall().replace(microsecond=0).isoformat()
+        asked = getattr(self._tls, "asked_for", None)
+        if asked is not None:
+            self._tls.made = (asked, tuple(rows), self._tls.cut or out.row_limited)
         return Calculation(out, tuple(rows), read_at)
 
     def _calculate_one(self, prepared: cg.Prepared, principal_id: str,
@@ -963,6 +1038,8 @@ class AnswerEngine:
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             self._record(principal_id, out, call)
             getattr(self._tls, "part_resources", []).extend(out.resources)
+            if call.masked or any(note.kind == "group_rows_limited" for note in out.answer_notes):
+                self._tls.cut = True  # a part of a split that is not shown whole: no total over the parts
             return out, call
         finally:
             self._tls.catalogue = None
@@ -2812,10 +2889,11 @@ class AnswerEngine:
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
             label = spec.name or spec.metric_id
-            tree = sqlglot.parse_one(spec.formula, dialect=self._connector.dialect)
-            if isinstance(tree, exp.Sum) or (isinstance(tree, exp.Count) and not tree.find(exp.Distinct)):
+            known = {m.id: m.additivity for m in (*self._catalogue.model.measures, *(call.plan.measures if call.plan else ()))}
+            used = [c.name for c in sqlglot.parse_one(spec.formula, dialect=self._connector.dialect).find_all(exp.Column)]
+            if _addable(spec.formula, self._connector.dialect, [known[n] for n in used if n in known],
+                        overlap=bool(call.plan is not None and call.plan.overlap)):
                 call.additive.add(spec.metric_id)
-            if isinstance(tree, (exp.Sum, exp.Count)):
                 call.summable.add(spec.metric_id)
             if spec.definition:  # run-measures G2: the definition in words at the number
                 call.group_notes.append(AnswerNote("definition", (("measure", label), ("text", spec.definition)), "MEA-DEF-NOTE"))

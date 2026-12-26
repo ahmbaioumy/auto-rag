@@ -249,7 +249,7 @@ class ResultWordingTests(unittest.TestCase):
     def test_only_the_configured_words_join_the_facts(self) -> None:
         facts = facts_of(self.item)
         self.assertEqual(compose("In short,", [("Also,", "F2"), ("and", "F3")], facts, _LEADS, _JOINS),
-                         "In short, North has the most orders: 30. Also, " + facts[1].text + ", and " + facts[2].text + ".")
+                         "In short, North has the most orders: 30. Also, it holds 60.00% of the total, and it is 15 orders ahead of South.")
         for lead, more in (("Because of that,", []), ("", [("because", "F2")]), ("", [("Also,", "F99")]),
                            ("", [("Also,", "F2 and 7")]), ("", [("Also,", "F2")] * 3)):
             with self.subTest(lead=lead, more=more):
@@ -303,6 +303,7 @@ class ResultWordingTests(unittest.TestCase):
 
         engine = object.__new__(ae.AnswerEngine)
         engine._service = SimpleNamespace(engine_setting=lambda section, key: True if key == "words_results" else None)
+        engine._tls = SimpleNamespace(catalogue=SimpleNamespace(model=SimpleNamespace(dimensions=(), tables=())))
         engine._config = SimpleNamespace(get=lambda key: {"verifier.timeout_ms": 1200, "verifier.decimal_abs_tol": 0,
                                                          "verifier.percent_abs_tol": 0, "verifier.display_decimals": 2,
                                                          "verifier.display_percent_decimals": 2}[key])

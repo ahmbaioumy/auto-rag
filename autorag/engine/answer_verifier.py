@@ -184,6 +184,14 @@ def _shown(claim: ClaimRecord, settings: VerifierSettings) -> str:
     return str(exact.quantize(Decimal(1).scaleb(-settings.display_decimals), rounding=ROUND_HALF_UP))
 
 
+def grouped_thousands(number: str) -> str:
+    """52786 -> 52,786 (whole part only; the decimals stay as they are): how the answer card writes an amount."""
+    whole, dot, rest = number.partition(".")
+    if "," in whole:
+        return number
+    return re.sub(r"(?<=\d)(?=(\d{3})+(?!\d))", ",", whole) + dot + rest
+
+
 def _unit_word(unit: str) -> str:
     """The unit written after a value: a time unit or a counted thing from the language file; a percentage carries its sign and a
     score or a ratio carries none."""
