@@ -752,10 +752,14 @@ answer:
     place_words: ["country", "city", "region"]
     # columns taken off a figure: offered only when the question says the word
     deduction_words: ["discount"]
+    # a table with such a column is about persons: its "title" names nobody
+    person_words: ["birth", "hire", "courtesy", "reports"]
+    # most group columns tried for one "by ..."
+    splits_tried: 5
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
     # words that carry no part of a calculation
-    harmless: ["are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
+    harmless: ["single", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
       "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:

@@ -131,6 +131,12 @@ class FaultsFromOutside(unittest.TestCase):
 
 
 class ReadingsThatGaveAnotherNumber(unittest.TestCase):
+    def test_the_highest_total_is_the_largest_value(self) -> None:
+        entries = [_entry("Invoice", "unknown", ["rows"], kind="table", date=""),
+                   _entry("Invoice.Total", "amount", ["sum", "average", "smallest", "largest"], date="")]
+        first = _plans("What was the highest invoice total?", entries)[0]
+        self.assertEqual((first["operation"], first["column"], first["split"], first["top"]), ("largest", "Invoice.Total", [], 0))
+
     def test_a_price_in_each_group_is_no_total_of_lines(self) -> None:
         entries = [_entry("track", "unknown", ["rows"], kind="table"), _entry("track.UnitPrice", "amount", ("avg", "max")),
                    _child("line.UnitPrice*Quantity", kind="product", parents=("track",))]

@@ -302,7 +302,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         top = next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
     # group columns the question names: the column's own words, or its table for the column that labels the table
     named: list[tuple[float, str]] = []
-    persons = {e["table"] for e in usable if {"first", "name"} <= set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))))}
+    persons = {e["table"] for e in entries if e["kind"] != gm.TABLE
+               and set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))) & set(words["person_words"])}
     for e in usable:
         if not e["group"]:
             continue
@@ -320,6 +321,10 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                 and column & set(words["place_words"]):
             named.append((1.0, e["id"]))  # "by country": also the country an order was shipped to
     named.sort(key=lambda item: -item[0])
+    # "the highest invoice total": the largest value, not the first of some groups
+    if ranking and not named and asked and not _said(text, words["split"]) and set(asked) - {gm.OP_SUM} in ({gm.OP_MAX}, {gm.OP_MIN}):
+        ranking = splitting = False
+        top = 0
 
     # a question the core would answer with another figure: no reading at all, and the reason
     table, used, other = _other_date(question, entries) if years or months or _said(text, words["time"]) else ("", "", "")

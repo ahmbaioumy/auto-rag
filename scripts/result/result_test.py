@@ -840,6 +840,8 @@ def _say(client: HttpPerson, chat_form: dict[str, Any], question: str) -> tuple[
     kinds = parse(page).answer_kinds
     buttons = [f for f in asks if any(b.get("name") == "question" for b in f["buttons"])]
     clicked = bool(kinds and "ask-back" in kinds[-1] and buttons)
+    for field in (f for form in buttons[:1] for f in form["fields"] if f["name"] == "conversation_id"):
+        chat_form["fields"] = [f for f in chat_form["fields"] if f["name"] != "conversation_id"] + [field]  # one chat
     if clicked:
         page = client.submit(page, buttons[0], button=buttons[0]["buttons"][0])
     answer, _, _, _ = _answer_fields(page)
