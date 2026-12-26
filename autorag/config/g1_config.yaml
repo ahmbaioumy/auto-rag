@@ -28,6 +28,18 @@ paths:
     recommended: "autorag/config/prompts/layer_words.md"
     range: "a text file; the model gets the structure of one table with it, never a row"
     topic: "answers"
+  layer_thing_prompt:
+    name: "Second instructions for learning everyday names (asks for the thing)"
+    default: "autorag/config/prompts/layer_thing.md"
+    recommended: "autorag/config/prompts/layer_thing.md"
+    range: "a text file; the model gets the structure of one table with it, never a row"
+    topic: "answers"
+  layer_choose_prompt:
+    name: "Instructions for choosing among learned names"
+    default: "autorag/config/prompts/layer_choose.md"
+    recommended: "autorag/config/prompts/layer_choose.md"
+    range: "a text file; the model gets one entry and its candidate names with it"
+    topic: "answers"
   question_plan_prompt:
     default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
@@ -1674,3 +1686,12 @@ layer_learn:
   filler_words: ["table", "list", "record", "records", "data", "database", "info", "information", "details", "detail", "log",
     "directory", "entry", "entries", "tracking", "link", "mapping", "find", "check", "view", "look", "up", "search"]
   role_choices: ["amount", "quantity", "price_or_rate", "score", "stock", "date", "group", "yes_no", "id"]
+  money_words: ["price", "cost", "fee", "tax", "revenue", "profit", "discount"]  # a learned name of another kind than the entry: dropped
+  thing_tokens_base: 500
+  thing_tokens_per_figure: 180
+  choose_tokens_base: 30
+  choose_tokens_per_word: 5
+  what_thing: "one row of it, and many"
+  what_figure: "a figure"
+  ask_thing: "Which of these words would a colleague use for exactly THIS? Answer with the numbers."
+  ask_figure: 'This entry is a figure. People ask for figures in talk such as "how much did we make / earn / take in / spend". Which of these words would a colleague use when asking for exactly THIS figure? Answer with the numbers.' 
