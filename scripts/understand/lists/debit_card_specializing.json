@@ -1,0 +1,148 @@
+{
+ "database": "debit_card_specializing",
+ "confirmed_by_recommended": 2,
+ "figures": [
+  {
+   "id": "gf_customers_rows",
+   "name": "number of customers",
+   "table": "customers",
+   "meaning": "Number of rows in customers. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_gasstations_rows",
+   "name": "number of gasstations",
+   "table": "gasstations",
+   "meaning": "Number of rows in gasstations. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_products_rows",
+   "name": "number of products",
+   "table": "products",
+   "meaning": "Number of rows in products. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_transactions_1k_rows",
+   "name": "number of transactions 1k",
+   "table": "transactions_1k",
+   "meaning": "Number of rows in transactions_1k. All rows count. Dates from Date.",
+   "date": "Date"
+  },
+  {
+   "id": "gf_transactions_1k_customerid_keys",
+   "name": "number of different customer ID in transactions 1k",
+   "table": "transactions_1k",
+   "meaning": "Number of different values of CustomerID in transactions_1k. Dates from Date.",
+   "date": "Date"
+  },
+  {
+   "id": "gf_transactions_1k_productid_keys",
+   "name": "number of different product ID in transactions 1k",
+   "table": "transactions_1k",
+   "meaning": "Number of different values of ProductID in transactions_1k. Dates from Date.",
+   "date": "Date"
+  },
+  {
+   "id": "gf_transactions_1k_date_min",
+   "name": "earliest date",
+   "table": "transactions_1k",
+   "meaning": "Smallest value of Date in transactions_1k.",
+   "date": "Date"
+  },
+  {
+   "id": "gf_transactions_1k_date_max",
+   "name": "maximum date",
+   "table": "transactions_1k",
+   "meaning": "Largest value of Date in transactions_1k.",
+   "date": "Date"
+  },
+  {
+   "id": "gf_transactions_1k_amount_min",
+   "name": "smallest amount",
+   "table": "transactions_1k",
+   "meaning": "Smallest value of Amount in transactions_1k.",
+   "date": "Date"
+  },
+  {
+   "id": "gf_transactions_1k_amount_max",
+   "name": "largest amount",
+   "table": "transactions_1k",
+   "meaning": "Largest value of Amount in transactions_1k.",
+   "date": "Date"
+  },
+  {
+   "id": "gf_transactions_1k_amount_sum",
+   "name": "total amount",
+   "table": "transactions_1k",
+   "meaning": "Sum of Amount over the rows of transactions_1k. Dates from Date.",
+   "date": "Date"
+  },
+  {
+   "id": "gf_yearmonth_rows",
+   "name": "number of yearmonth",
+   "table": "yearmonth",
+   "meaning": "Number of rows in yearmonth. All rows count.",
+   "date": ""
+  }
+ ],
+ "groups": [
+  {
+   "id": "customers_segment",
+   "name": "Segment",
+   "table": "customers",
+   "column": "Segment",
+   "meaning": "Segment of the customers"
+  },
+  {
+   "id": "currency",
+   "name": "Currency",
+   "table": "customers",
+   "column": "Currency",
+   "meaning": "Currency of the customers"
+  },
+  {
+   "id": "country",
+   "name": "Country",
+   "table": "gasstations",
+   "column": "Country",
+   "meaning": "Country of the gasstations"
+  },
+  {
+   "id": "gasstations_segment",
+   "name": "Segment",
+   "table": "gasstations",
+   "column": "Segment",
+   "meaning": "Segment of the gasstations"
+  },
+  {
+   "id": "description",
+   "name": "Description",
+   "table": "products",
+   "column": "Description",
+   "meaning": "Description of the products"
+  },
+  {
+   "id": "time",
+   "name": "Time",
+   "table": "transactions_1k",
+   "column": "Time",
+   "meaning": "Time of the transactions 1k"
+  }
+ ],
+ "periods": [
+  {
+   "id": "year",
+   "meaning": "calendar year of the figure's date"
+  },
+  {
+   "id": "month",
+   "meaning": "calendar month of the figure's date"
+  }
+ ],
+ "links": [
+  "transactions_1k.CustomerID -> customers",
+  "transactions_1k.ProductID -> products"
+ ]
+}

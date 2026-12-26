@@ -21,7 +21,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 import yaml
 
@@ -275,6 +275,39 @@ class AiRunner:
                     owned.discard(token)
                     if not owned:
                         self._tokens.pop(principal_id, None)
+                self._why_stopped.pop(id(token), None)
+                self._turn.notify_all()
+
+    def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
+                  seconds: float, max_tokens: int) -> dict[str, Any] | None:
+        """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
+        questions and stopped by the same buttons. None: no usable form in time (the plans written by code stand in)."""
+        adapter = self.ready_adapter() if self.enabled() else None
+        if adapter is None:
+            return None
+        token, ticket = CancelToken(), object()
+        with self._turn:
+            if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
+                return None
+            self._line.append(ticket)
+            self._tokens.setdefault(principal_id, set()).add(token)
+        try:
+            self._wait_turn(ticket, token)
+            form = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
+                                         schema_name="query_form", schema=schema, deadline=time.monotonic() + seconds,
+                                         cancel=token, call_timeout_sec=seconds, retry_limit=0, max_tokens=max_tokens,
+                                         template_args={"enable_thinking": think})
+            return None if token.is_cancelled() else form
+        except EgressBlockedError:
+            raise
+        except Exception:  # late, busy, a broken form, a model that died: no model reading
+            if token.is_cancelled():
+                self._stopped_why(token)  # leaving the page or signing out ends the question (AiStopped)
+            return None
+        finally:
+            with self._turn:
+                self._line.remove(ticket)
+                self._tokens.get(principal_id, set()).discard(token)
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
 
