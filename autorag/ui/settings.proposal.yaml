@@ -227,6 +227,18 @@ generated_measures:
     recommended: [name, notes, note, photo, photopath, extension, nickname]
     range: words
     topic: "Measures"
+  key_words:
+    name: "Last words of a column that is only a key (never personal by its name)"
+    default: [id, key]
+    recommended: [id, key]
+    range: words
+    topic: "Measures"
+  thing_words:
+    name: "Words that show a name belongs to a thing, not to a person"
+    default: [company, product, city, country, album, category]
+    recommended: [company, product, city, country, album, category]
+    range: words
+    topic: "Measures"
   score_words:
     name: "Words of scores and ranks (never added up)"
     default: [score, rating, rank, grade]

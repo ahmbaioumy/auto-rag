@@ -1017,6 +1017,16 @@ generated_measures:
     recommended: [name, notes, note, photo, photopath, extension, nickname]
     range: words
     topic: measures
+  key_words:
+    default: [id, key]
+    recommended: [id, key]
+    range: words
+    topic: measures
+  thing_words:
+    default: [company, product, city, country, album, category]
+    recommended: [company, product, city, country, album, category]
+    range: words
+    topic: measures
   score_words:
     default: [score, rating, rank, grade]
     recommended: [score, rating, rank, grade]
