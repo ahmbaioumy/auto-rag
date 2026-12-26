@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-core-33 (from j2b 614e002cc2d93b66f54b6a12e1cf101cc8b821ec)
+ALL
