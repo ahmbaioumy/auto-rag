@@ -324,10 +324,20 @@ class TestC3Group4PreSendAclAndAudit(unittest.TestCase):
 
             with closing(sqlite3.connect(audit_db)) as conn:
                 rows = conn.execute(
-                    "SELECT event_type, rule_id, remote_ip, remote_port, details_json FROM audit_events"
+                    "SELECT event_type, rule_id, remote_ip, remote_port, details_json FROM audit_events ORDER BY id"
                 ).fetchall()
-            self.assertEqual(len(rows), 1)
-            details = json.loads(rows[0][4])
+            # G9 round 3 row 8: exactly two rows - the call before sending, and the release record written only for an answer
+            # that is really released (status "ok"; no such row exists for a stopped or halted call, see test_g9_release_boundary).
+            self.assertEqual([r[0] for r in rows], ["company_api_call", "company_api_call_released"])
+            self.assertEqual([r[1] for r in rows], ["OWN-14", "OWN-14"])
+            sent, released = json.loads(rows[0][4]), json.loads(rows[1][4])
+            self.assertNotIn("status", sent)
+            self.assertEqual(released.pop("status"), "ok")
+            self.assertEqual(sent, released)  # same fields, same correlation id: nothing raw is added by the release row
+            self.assertEqual(
+                set(sent), {"destination_host", "model_id", "principal", "context_sha256", "context_bytes", "correlation_id"}
+            )
+            details = sent
             self.assertEqual(details["destination_host"], _EXPECTED_HOST)
             self.assertEqual(details["model_id"], "corp-llm-70b")
             self.assertEqual(details["principal"], "analyst-01")
