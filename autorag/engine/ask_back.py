@@ -384,6 +384,8 @@ class AskBack:
         ae, e = ae_ids(), self.engine
         call = ae._Call()  # noqa: SLF001
         try:
+            if e._click_refuses(question, principal_id):  # noqa: SLF001 - never a button that answers "protected"
+                return None
             route = e._route(question, ())  # noqa: SLF001
             if e._definition_request(question, route) or e._unassigned_second_measure(question, route) or not route.metrics:  # noqa: SLF001
                 return None
@@ -399,7 +401,7 @@ class AskBack:
         except ae._Stop:  # noqa: SLF001
             return None
         resources = tuple(dict.fromkeys(r for _, built in builds for r in built.resources))
-        if not builds or not e._gate.check(principal_id, resources).allowed:  # noqa: SLF001
+        if not builds or not e._gate.check(principal_id, resources, surface=pg.Surface.CARD).allowed:  # noqa: SLF001
             return None
         return route, period, filters, builds
 
