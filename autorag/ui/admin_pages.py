@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import value_store
 from autorag.engine.auth_session import AuthError
 from autorag.ui.csv_import import preview_users_csv
 from autorag.ui.server import _error_response, _escape, _post_is_same_origin, _request_form, _text, _ui_setting
@@ -201,6 +202,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                                error_id=failed.message_id or "MSG-REF-04")
                 body += '<p class="error-card"><a href="/admin/update">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
                        reason=reason, next_step=action))
+        if ctx.update is not None and value_store.waiting(ctx.update.store):
+            body += '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-VALUES-NOT-REMOVED"))
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result

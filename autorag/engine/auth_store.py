@@ -186,6 +186,7 @@ class AuthStore:
         self.svc = config_service or ConfigService()
         self.codec = codec
         self.audit_store = audit_store
+        self.deny_listener: Callable[[list[str]], None] | None = None  # told of every new DENY, after it stands
         self.ledger_path = Path(ledger_path) if ledger_path is not None else self.db_path.with_name("revocation_ledger.jsonl")
         self.ledger_header_path = self.ledger_path.with_name(f"{self.ledger_path.name}.header")
         self.ledger_vault = ledger_vault
@@ -1241,6 +1242,8 @@ class AuthStore:
             epoch = self._epoch(conn) + 1
             conn.execute("UPDATE meta SET value = ? WHERE key = ?", (epoch, _EPOCH_KEY))
         self._audit("grant_added", "", acl_epoch=epoch, role=role_name, effect=effect)
+        if deny_rule and self.deny_listener is not None:
+            self.deny_listener(resources)
         return epoch
 
     def revoke_resource(self, role_name: str, resource_ids: Iterable[str]) -> int:

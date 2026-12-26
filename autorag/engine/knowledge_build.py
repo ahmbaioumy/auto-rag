@@ -31,6 +31,7 @@ from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_store import KnowledgeStore, PublishResult
+from autorag.engine import value_store as vs
 from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
 SNAPSHOT_FILE = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - one stored name for the whole app
@@ -257,8 +258,12 @@ def republish(store: KnowledgeStore, generation: int | None, *, add_items: Seque
         items = reader.read_items()
     new = {i.item_id: i for i in add_items}
     kept = [i for i in items if i.item_id not in new]
-    return store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=dict(add_files or {}),
-                               expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
+    result = store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=dict(add_files or {}),
+                                 expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
+    hidden_now = am.kept_hidden_columns(confirmations_from_items([*kept, *new.values()]))
+    if hidden_now:  # "Keep hidden": the values leave every value file at once
+        vs.purge_quietly(store, [vs.column_path(vs.ANY_SOURCE, table, column) for table, column in sorted(hidden_now)])
+    return result
 
 
 def production_coordinator(store: KnowledgeStore, config_service: ConfigService, *, source: KnowledgeSource | None,

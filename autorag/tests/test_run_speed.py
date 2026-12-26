@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import sqlite3
 import statistics
+import threading
 import time
 import unittest
 from decimal import Decimal
@@ -92,7 +93,12 @@ class _World(rm._World):  # noqa: SLF001 - the same real parts, another database
         return [sql for sql in self.seen if "DISTINCT" in sql.upper() and "IN (:" not in sql.upper()]
 
     def stored(self) -> bytes:
-        return (self.store.gen_dir(self.store.active_generation()) / vs.VALUES_FILE).read_bytes()
+        held = (self.store.gen_dir(self.store.active_generation()) / vs.VALUES_FILE).read_bytes()
+        return (Path(self.store.root) / vs.FOLDER / f"{vs.decode(held)['ref']}.json").read_bytes()
+
+    def every_value_file(self) -> bytes:
+        """Every file that holds stored values, whatever generation it belongs to (nothing old may be left behind)."""
+        return b"".join(path.read_bytes() for path in sorted((Path(self.store.root) / vs.FOLDER).iterdir()))
 
 
 def _ready(case: unittest.TestCase) -> tuple[_World, Any]:
@@ -224,9 +230,7 @@ class NoHintFromANameTheUserMayNotKnow(unittest.TestCase):
         out = engine.answer(f"What is the total amount in orders for {name}?", user)
         took = time.perf_counter() - began
         said = " ".join(str(x) for x in (out.message_id, out.message, out.text, out.suggestions if hasattr(out, "suggestions") else ""))
-        # A hidden name is shown as "(hidden field)", any other word as typed (the app's rule before this order, not changed
-        # here): both are written "<name>" so that everything else is compared.
-        return out, said.replace(name, "<name>").replace("(hidden field)", "<name>"), tuple(world.seen), took
+        return out, said.replace(name, "<name>"), tuple(world.seen), took
 
     def _same(self, world: _World, engine: Any, user: str, secret: str) -> None:
         self._ask(world, engine, user, _INVENTED)  # the first question builds the catalogue
@@ -265,6 +269,162 @@ class NoHintFromANameTheUserMayNotKnow(unittest.TestCase):
         with sqlite3.connect(world.db) as conn:  # added after the Build, so only the live look-up can meet it
             conn.execute("UPDATE customers SET region = 'Quillfeather' WHERE id <= 3")
         self._same(world, world.engine(auth, extra_hidden=("Quillfeather",)), "ann", "Quillfeather")
+
+
+class AHiddenNameIsAnsweredLikeAnInventedOne(unittest.TestCase):
+    """The review's finding: the person's own word comes back as typed, hidden name or not. Nothing is normalised but the word."""
+
+    def test_same_text_same_queries(self) -> None:
+        world, auth = _ready(self)
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin", audit=world.audit, config_service=world.svc)
+        engine = world.engine(auth, extra_hidden=("Quillfeather",))
+        for hidden, invented in (("secret_note", "public_memo"), ("Quillfeather", "Marblestone"), ("note", "memo")):
+            seen = []
+            for name in (hidden, invented):
+                world.seen.clear()
+                out = engine.answer(f"What is the total amount in orders for {name}?", "ann", conversation_id=name)
+                seen.append((out.message_id, out.message.replace(name, "<name>"), out.text, len(world.seen),
+                             tuple(c.label.replace(name, "<name>") for c in out.choices)))
+                self.assertNotIn("(hidden field)", out.message)
+            self.assertEqual(seen[0], seen[1], hidden)
+
+
+class NewSpellingsAreCounted(unittest.TestCase):
+    """The review's finding: a value the store knows is completed with every spelling the source holds now."""
+
+    def _confirmed(self) -> tuple[_World, Any]:
+        world, auth = _ready(self)
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin", audit=world.audit, config_service=world.svc)
+        return world, auth
+
+    def _respell(self, world: _World) -> None:
+        with sqlite3.connect(world.db) as conn:
+            for ident, spelled in ((4, "WEST"), (8, "west "), (12, "West\t")):
+                conn.execute("UPDATE customers SET region = ? WHERE id = ?", (spelled, ident))
+
+    def _expected(self, world: _World) -> Decimal:
+        with sqlite3.connect(world.db) as conn:
+            rows = conn.execute("SELECT c.region, o.amount FROM orders o JOIN customers c ON c.id = o.customer_id").fetchall()
+        return Decimal(sum(amount for region, amount in rows if region.strip().casefold() == "west"))
+
+    def _west(self, world: _World, auth: Any) -> None:
+        for typed in ("West", "west"):
+            out = world.engine(auth).answer(f"What is the total amount in orders for region {typed}?", "ann")
+            self.assertEqual(rm._number(self, out), self._expected(world), typed)  # noqa: SLF001
+
+    def test_after_the_build(self) -> None:
+        world, auth = self._confirmed()
+        self._respell(world)
+        self._west(world, auth)
+
+    def test_after_an_update(self) -> None:
+        world, auth = self._confirmed()
+        self._respell(world)
+        world.build()
+        with sqlite3.connect(world.db) as conn:
+            conn.execute("UPDATE customers SET region = 'wEST' WHERE id = 16")
+        self._west(world, auth)
+
+    def test_with_a_row_rule(self) -> None:
+        # a rule on the orders: the region column is still served from the store (a rule on its own table is read live)
+        world, auth = self._confirmed()
+        self._respell(world)
+        world.row_rules = (pg.RowRule("analyst", f"{SRC}/orders", pg.Effect.ALLOW,
+                                      (pg.Condition("customer_id", tuple(range(1, 21))),)),)
+        out = world.engine(auth).answer("What is the total amount in orders for region West?", "ann")
+        with sqlite3.connect(world.db) as conn:
+            rows = conn.execute("SELECT c.region, o.amount FROM orders o JOIN customers c ON c.id = o.customer_id "
+                                "WHERE o.customer_id <= 20").fetchall()
+        self.assertEqual(rm._number(self, out),  # noqa: SLF001
+                         Decimal(sum(amount for region, amount in rows if region.strip().casefold() == "west")))
+
+    def test_a_breakdown_has_one_group_for_all_spellings(self) -> None:
+        world, auth = self._confirmed()
+        self._respell(world)
+        out = world.engine(auth).answer("What is the total amount in orders per region?", "ann")
+        self.assertIsNone(out.message_id, out)
+        self.assertIn(f"West: {int(self._expected(world))}", out.text)
+
+
+class AColumnThatMayNotBeStoredLeavesEveryFile(unittest.TestCase):
+    def _world(self) -> tuple[_World, Any]:
+        world, auth = _ready(self)
+        auth.deny_listener = lambda resources: vs.purge_quietly(world.store, [vs.resource_path(r) for r in resources])
+        world.build()  # two generations, each with its values
+        self.assertIn(b"West", world.every_value_file())
+        return world, auth
+
+    def _gone(self, world: _World) -> None:
+        self.assertNotIn(b"West", world.every_value_file())
+        self.assertFalse(vs.waiting(world.store))
+
+    def test_a_new_deny(self) -> None:
+        world, auth = self._world()
+        auth.grant_resource("viewer", [f"{SRC}/customers/region"], deny_rule=True)
+        self._gone(world)
+        self.assertIn("West", world.members(world.engine(auth), "ann"))  # still allowed: read live
+        world.store.rollback()
+        self._gone(world)
+
+    def test_keep_hidden(self) -> None:
+        world, _auth = self._world()
+        record = gm.decision("customers.region", gm.HIDDEN, by="admin", table="customers", column="region", column_type="TEXT")
+        kb.save_confirmations(world.store, [record])
+        self._gone(world)
+        world.build()
+        self._gone(world)
+
+    def test_recognised_as_personal_at_an_update(self) -> None:
+        world, _auth = self._world()
+        with sqlite3.connect(world.db) as conn:
+            conn.execute("UPDATE customers SET region = 'p' || id || '@example.org'")
+        world.build()
+        self._gone(world)
+
+    def test_a_removal_that_fails_stops_the_store_and_is_told(self) -> None:
+        world, auth = self._world()
+        with patch.object(vs, "encode", side_effect=OSError("disk")):
+            auth.grant_resource("viewer", [f"{SRC}/customers/region"], deny_rule=True)
+        self.assertTrue(vs.waiting(world.store))
+        engine = world.engine(auth)
+        self.assertIn("West", world.members(engine, "ann"))
+        self.assertTrue(world.full_reads(), "the stored values were used while a removal waits")
+        vs.purge(world.store)
+        self._gone(world)
+
+    def test_an_update_and_a_confirmation_at_the_same_time(self) -> None:
+        world, _auth = self._world()
+        record = gm.decision("customers.region", gm.HIDDEN, by="admin", table="customers", column="region", column_type="TEXT")
+        preparing, go_on = threading.Event(), threading.Event()
+        real = af.prepare_values
+
+        def slow(*args: Any, **kwargs: Any) -> Any:
+            preparing.set()
+            go_on.wait(30)
+            return real(*args, **kwargs)
+
+        failed: list[BaseException] = []
+
+        def confirm() -> None:
+            try:
+                kb.save_confirmations(world.store, [record])
+            except Exception as exc:  # noqa: BLE001 - refused because the data changed meanwhile is a right answer
+                failed.append(exc)
+
+        with patch.object(af, "prepare_values", slow):
+            update = threading.Thread(target=world.build)
+            update.start()
+            self.assertTrue(preparing.wait(60))
+            confirmation = threading.Thread(target=confirm)
+            confirmation.start()
+            go_on.set()
+            update.join(120)
+            confirmation.join(120)
+        self.assertFalse(update.is_alive() or confirmation.is_alive())
+        if failed:  # said "read again and repeat": repeated
+            kb.save_confirmations(world.store, [record])
+        self._gone(world)
+        self.assertTrue(vs.load(world.store, (world.store.gen_dir(world.store.active_generation()) / vs.VALUES_FILE).read_bytes()))
 
 
 class TheIndexFileItself(unittest.TestCase):
