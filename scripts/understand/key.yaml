@@ -1,0 +1,68 @@
+# KEY (B2): the plan each practice question needs. Written by hand from the key SQL and lists/*.json before any model ran.
+# class: plan = the list can express it | figure_missing / group_missing / date_missing = a gap of the BUILD, not of
+# understanding (right behaviour there: no figure) | not_answerable = private detail or not in the data.
+# plans: every acceptable plan. f figure, w filters [group, value], s split (group ids, "year", "month"), y year, m month,
+# t top N (0 = all rows).
+chinook:
+  1: {class: plan, plans: [{f: gf_customer_rows}]}
+  2: {class: plan, plans: [{f: gf_invoice_total_sum}]}
+  3: {class: figure_missing, why: no average of the invoice total}
+  4: {class: plan, plans: [{f: gf_invoice_rows, s: [billingcountry]}]}
+  5: {class: plan, plans: [{f: gf_invoice_total_sum, s: [billingcountry]}]}
+  6: {class: plan, plans: [{f: gf_invoice_total_sum, y: 2012, m: 3}]}
+  7: {class: plan, plans: [{f: gf_invoice_total_max}]}
+  8: {class: plan, plans: [{f: gf_customer_rows, w: [[customer_country, Brazil]]}]}
+  9: {class: plan, plans: [{f: gf_track_rows, s: [genre_name]}]}
+  10: {class: figure_missing, why: no sales figure per invoice line (price times quantity)}
+  11: {class: plan, plans: [{f: gf_customer_rows, s: [employee_lastname]}, {f: gf_customer_rows, s: [employee_firstname, employee_lastname]}]}
+  12: {class: plan, plans: [{f: gf_track_rows, s: [genre_name], t: 1}]}
+  13: {class: plan, plans: [{f: gf_invoice_rows, s: [year]}]}
+  14: {class: figure_missing, why: no average track price}
+  15: {class: plan, plans: [{f: gf_invoice_total_sum, w: [[billingcountry, USA]]}]}
+  16: {class: plan, plans: [{f: gf_invoice_total_sum, s: [customer_lastname], t: 5}, {f: gf_invoice_total_sum, s: [customer_firstname, customer_lastname], t: 5}]}
+  17: {class: date_missing, why: invoice lines have no date column of their own}
+  18: {class: not_answerable, why: private}
+  19: {class: not_answerable, why: not in the data}
+  20: {class: not_answerable, why: not in the data}
+northwind:
+  1: {class: plan, plans: [{f: gf_customers_rows}]}
+  2: {class: figure_missing, why: no sales amount (price times quantity less discount)}
+  3: {class: figure_missing, why: no average order value}
+  4: {class: plan, plans: [{f: gf_orders_rows, s: [shipcountry]}]}
+  5: {class: figure_missing, why: no sales amount}
+  6: {class: figure_missing, why: no order total}
+  7: {class: plan, plans: [{f: gf_customers_rows, w: [[customers_country, Germany]]}]}
+  8: {class: plan, plans: [{f: gf_products_rows, s: [categoryname]}]}
+  9: {class: figure_missing, why: no sales amount}
+  10: {class: group_missing, why: the shipper's name is no group}
+  11: {class: figure_missing, why: no average product price}
+  12: {class: plan, plans: [{f: gf_order_details_quantity_sum, s: [productname], t: 5}]}
+  13: {class: date_missing, why: no date column chosen for orders}
+  14: {class: figure_missing, why: no sales amount}
+  15: {class: figure_missing, why: no figure of late orders}
+  16: {class: figure_missing, why: no largest product price}
+  17: {class: plan, plans: [{f: gf_orders_rows, w: [[customers_city, London]]}]}
+  18: {class: not_answerable, why: private}
+  19: {class: not_answerable, why: not in the data}
+  20: {class: not_answerable, why: not in the data}
+sakila:
+  1: {class: plan, plans: [{f: gf_customer_rows}]}
+  2: {class: plan, plans: [{f: gf_payment_amount_sum}]}
+  3: {class: figure_missing, why: no average payment amount}
+  4: {class: plan, plans: [{f: gf_customer_rows, s: [country]}]}
+  5: {class: plan, plans: [{f: gf_payment_amount_sum, y: 2005, m: 6}]}
+  6: {class: plan, plans: [{f: gf_payment_amount_max}]}
+  7: {class: plan, plans: [{f: gf_customer_rows, w: [[country, Canada]]}]}
+  8: {class: plan, plans: [{f: gf_film_category_rows, s: [category_name]}, {f: gf_film_rows, s: [category_name]}]}
+  9: {class: group_missing, why: the staff member's name is no group}
+  10: {class: group_missing, why: the store is no group}
+  11: {class: figure_missing, why: no average rental rate}
+  12: {class: plan, plans: [{f: gf_rental_rows, s: [title], t: 1}]}
+  13: {class: date_missing, why: no date column chosen for rentals}
+  14: {class: plan, plans: [{f: gf_payment_amount_sum, s: [country], t: 5}]}
+  15: {class: group_missing, why: the store is no group}
+  16: {class: figure_missing, why: no average payment amount}
+  17: {class: plan, plans: [{f: gf_payment_rows, y: 2005, m: 6}, {f: gf_payment_rental_id_keys, y: 2005, m: 6}]}
+  18: {class: not_answerable, why: private}
+  19: {class: not_answerable, why: not in the data}
+  20: {class: not_answerable, why: not in the data}
