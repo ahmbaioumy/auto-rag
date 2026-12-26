@@ -693,6 +693,8 @@ class PlanWay:
         best = candidates(question, self._everything(catalogue), values, words)
         if best and best[0][0]["column"] not in {x["id"] for x in entries}:
             plans = []  # from here on it is answered like a name that does not exist
+        everything = self._everything(catalogue)
+        rule = plan_rules.no_substitute(question, everything, entries, words)  # no other figure takes a blocked one's place
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
         modelled = self._model_plan(question, principal_id, entries, words, planner, again) \
@@ -705,6 +707,8 @@ class PlanWay:
             plans = plan_rules.ordered(plans, read)
         for place, (first, explained) in enumerate(plans[: most * most]):
             # a count with two meanings is offered as both of them or not at all
+            if rule is not None and first["column"] in rule.figures and first["column"] not in rule.allowed:
+                continue
             readings = plan_rules.pieces(question, first, entries, words)
             if len(readings) > 1 and any(plan_rules.counts_already(f, readings[0]["of"], entries) for f, _ in shown.values()):
                 readings = [first]  # the thing is offered already, counted from its own table: no second pair beside it
@@ -761,7 +765,7 @@ class PlanWay:
         self._pending.pop(key, None)
         if not shown:
             return self._reason(question, principal_id, entries, words, why, core_said, values, after, modelled,
-                                catalogue=catalogue)
+                                catalogue=catalogue, rule=rule)
         if access != e._ask_back._access(principal_id) or (  # noqa: SLF001 - rights moved while the readings were made
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
@@ -778,7 +782,8 @@ class PlanWay:
 
     def _reason(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
                 why: Sequence[tuple[str, dict[str, str]]], core_said: Sequence[tuple[str, dict[str, str]]],
-                values: Sequence[tuple[str, str]], after: str, modelled: ModelRead = ModelRead(), *, catalogue: Any) -> Any:
+                values: Sequence[tuple[str, str]], after: str, modelled: ModelRead = ModelRead(), *, catalogue: Any,
+                rule: "plan_rules.NoSubstitute | None" = None) -> Any:
         """The refusal that says why, when no reading can be offered."""
         from autorag.engine.answer_engine import Answer, _Call
 
@@ -793,6 +798,13 @@ class PlanWay:
         elif plan_rules.undefined(question, entries, [v for _, v in values]):
             undefined = plan_rules.undefined(question, entries, [v for _, v in values])
             message_id, fields = "PLAN-SAY-NO-DEFINITION", {"words": ", ".join(undefined)}
+        elif rule is not None and not rule.allowed and rule.why == "waits":
+            message_id, fields = "PLAN-SAY-NOT-CONFIRMED", {"word": rule.word[:1].upper() + rule.word[1:]}
+        elif rule is not None and not rule.allowed and rule.why == "not_summable":
+            message_id, fields = "CAT-REFUSE-OPERATION", {"operation": rule.operation, "name": rule.target["name"],
+                                                          "reason": get_message(cg.NOT_ALLOWED)}
+        elif rule is not None and not rule.allowed and kind != "protected":  # no right: like a word nothing is called
+            message_id, fields = NOTHING_CALLED, {"words": rule.word}
         elif why:
             message_id, fields = why[0]
         elif core_said and after in set(self._set("question_plan_reason_after")):

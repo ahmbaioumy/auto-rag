@@ -656,6 +656,7 @@ PLAN-SAY-WHICH-YEAR: "Which year do you mean for {month}? Please ask again with 
 PLAN-SAY-WHICH-DATE: "This figure has more than one date: {dates}. Please name the one you mean."
 PLAN-LIST-HEADER: "LIST (id | name | meaning | what may be done | group | date)"
 PLAN-LIST-ROW: "one row is: {row}"
+PLAN-SAY-NOT-CONFIRMED: "{word} is not confirmed yet. Your admin can confirm it on 'This is what I understood'."
 PLAN-SAY-PROTECTED: "I cannot answer this: this is protected information."
 PLAN-SAY-NO-EXCLUDE: "I cannot leave something out of a figure yet. Ask for the figure itself, or split by that column."
 PLAN-SAY-NO-BOTTOM: "I can show the largest groups, not the smallest."
