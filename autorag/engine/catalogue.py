@@ -1,0 +1,390 @@
+"""run-catalog: ONE catalogue per database, from which any allowed calculation is put together.
+
+The entries come from the Build (`generated_measures.Entry`: tables, permitted columns, proposed products; the admin's decisions
+are the existing confirmations, no second store). A plan names operation + column or approved product + filters + split + time +
+top. This module only checks the plan against the catalogue and writes the formula; the number is calculated by the answer
+engine's guarded path (`AnswerEngine.calculate`: rights, row rules, links, no double counting, data checks, time of reading).
+Nothing here reads a database.
+
+Idea known from semantic layers (Cube, MetricFlow: entities, dimensions, measures with an aggregation); idea only, no code taken.
+"""
+
+from __future__ import annotations
+
+import calendar
+import datetime as _dt
+import json
+from dataclasses import dataclass, replace
+from typing import Any, Mapping, Sequence
+
+from sqlglot import exp
+
+from autorag.engine import generated_measures as gm
+from autorag.engine import metric_builder as mb
+from autorag.engine import metric_guards as mg
+from autorag.engine.config import get_message
+
+YEAR, MONTH = "year", "month"
+NONE = "none"
+_TIME_SPLITS = (YEAR, MONTH)
+_MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
+_TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nchar", "ntext"})  # types that hold words
+_PLAN_ID = "plan_figure"
+_PLAN_MEASURE = "gm_plan"
+_FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM: "SUM({})", gm.OP_AVG: "AVG({})",
+            gm.OP_MIN: "MIN({})", gm.OP_MAX: "MAX({})", gm.OP_LAST: "SUM({})"}
+_ADDING = frozenset({gm.OP_SUM, gm.OP_AVG})
+_SECOND_STEPS = {gm.OP_AVG: exp.Avg, gm.OP_MIN: exp.Min, gm.OP_MAX: exp.Max}
+_PER_GROUP = "gm_per"
+_NEVER_SUM = frozenset({gm.R_PRICE, gm.R_SCORE, gm.R_ID})
+
+# reasons of a refused plan: ids of the strings file
+BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REFUSE-OPERATION"
+NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
+                                             "CAT-REFUSE-PERSONAL")
+WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
+GROUP, VALUE, PERIOD = "CAT-REFUSE-GROUP", "CAT-REFUSE-VALUE", "CAT-REFUSE-PERIOD"
+SHARE, TOP, TOO_MANY, NO_DATE = "CAT-REFUSE-SHARE", "CAT-REFUSE-TOP", "CAT-REFUSE-TOO-MANY", "CAT-REFUSE-NO-DATE"
+
+
+class Refused(Exception):
+    """A plan the catalogue does not allow, with the true reason. `column`: the entry the reason is about, so the caller can check
+    the person's rights on it before naming it."""
+
+    def __init__(self, message_id: str, **fields: str) -> None:
+        super().__init__(message_id)
+        self.message_id, self.fields = message_id, fields
+
+
+@dataclass(frozen=True)
+class Plan:
+    operation: str
+    column: str
+    filters: tuple[tuple[str, str], ...] = ()
+    split: tuple[str, ...] = ()
+    year: int = 0
+    month: int = 0
+    top: int = 0
+    per: str = ""  # two steps: first the sum for each row of this table, then the operation over those sums
+
+    @property
+    def time_split(self) -> str:
+        return MONTH if MONTH in self.split else (YEAR if YEAR in self.split else "")
+
+    @property
+    def groups(self) -> tuple[str, ...]:
+        return tuple(s for s in self.split if s not in _TIME_SPLITS)
+
+
+def read_plan(raw: Mapping[str, Any]) -> Plan:
+    """The fixed form (run-catalog/PLAN-FORM.json), checked strictly: what a model wrote is data, never trusted."""
+    def number(key: str) -> int:
+        value = raw.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise Refused(BAD_FORM)
+        return value
+
+    operation, column = raw.get("operation"), raw.get("column")
+    filters, split = raw.get("filters", []), raw.get("split", [])
+    if (not isinstance(operation, str) or operation not in gm.OPERATIONS or not isinstance(column, str) or column == NONE
+            or not isinstance(filters, (list, tuple)) or not isinstance(split, (list, tuple))):
+        raise Refused(BAD_FORM)
+    pairs = []
+    for item in filters:
+        if not isinstance(item, Mapping) or not isinstance(item.get("column"), str) or not isinstance(item.get("value"), str):
+            raise Refused(BAD_FORM)
+        pairs.append((item["column"], item["value"]))
+    if any(not isinstance(s, str) for s in split):
+        raise Refused(BAD_FORM)
+    per = raw.get("per", "")
+    if not isinstance(per, str) or (per not in ("", NONE) and operation not in _SECOND_STEPS):
+        raise Refused(BAD_FORM)
+    plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), number("top"),
+                "" if per == NONE else per)
+    if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
+            or (plan.month and plan.time_split) or plan.year > _dt.date.max.year - 1
+            or len({c for c, _ in plan.filters}) != len(plan.filters)):
+        raise Refused(PERIOD if (plan.month or plan.year) else BAD_FORM)
+    if plan.operation == gm.SHARE and not (plan.filters or plan.split):
+        raise Refused(SHARE)
+    if plan.top and not plan.split:
+        raise Refused(TOP)
+    return plan
+
+
+def span(year: int, month: int) -> tuple[_dt.date, _dt.date] | None:
+    """The half-open period of a year or one month of it."""
+    if not year:
+        return None
+    if not month:
+        return _dt.date(year, 1, 1), _dt.date(year + 1, 1, 1)
+    return _dt.date(year, month, 1), _dt.date(year + (month == _MONTHS), month % _MONTHS + 1, 1)
+
+
+def parts(first: _dt.date, last: _dt.date, unit: str) -> list[tuple[str, tuple[_dt.date, _dt.date]]]:
+    """(label, half-open period) of every year or month from the first to the last day with data."""
+    if unit == YEAR:
+        return [(f"{year:04d}", span(year, 0)) for year in range(first.year, last.year + 1)]  # type: ignore[misc]
+    months = [divmod(index, _MONTHS) for index in range(first.year * _MONTHS + first.month - 1, last.year * _MONTHS + last.month)]
+    return [(f"{year:04d}-{month + 1:02d}", span(year, month + 1)) for year, month in months]  # type: ignore[misc]
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """A plan turned into what the guarded path reads: one figure, its measures, the group ids and the filters."""
+    plan: Plan
+    operation: str  # the calculation itself: for a share the count or the sum it is a share of
+    name: str
+    spec: mb.MetricSpec
+    measures: tuple[mg.Measure, ...]
+    groups: tuple[str, ...]  # dimension ids
+    filters: tuple[tuple[str, str], ...]  # (dimension id, value asked)
+    columns: tuple[tuple[str, str], ...]  # (table, column) of everything named: the person needs rights on all of them
+    time_column: str = ""
+    range_only: bool = False
+    per: tuple[str, ...] = ()  # (table, column, declared type) the first step sums by
+    numbered: tuple[tuple[int, str], ...] = ()  # (place among the groups, what one is called): groups named by number
+    extra: tuple[mg.Dimension, ...] = ()  # the key dimensions of those groups
+    text: bool = False  # different values of a text: the answer says when only capitals or blanks tell two apart
+    edge: str = ""  # smallest | largest of a date column
+    overlap: bool = False  # a thing may be in several groups: each counts it once
+    dated: mg.Table | None = None  # the table with the date of the row it belongs to
+    automatic: bool = False  # usable at once, nobody has confirmed it yet
+
+    @property
+    def key(self) -> str:
+        return json.dumps([self.operation, self.plan.column, self.filters, self.groups, self.plan.per, self.plan.operation],
+                          ensure_ascii=False)
+
+    @property
+    def build_groups(self) -> tuple[str, ...]:
+        """The extra group of the first step of two ("" when there is one step only)."""
+        return (_PER_GROUP,) if self.per and not self.range_only else ()
+
+    def folded(self) -> "Prepared":
+        """The same count with letter case and outer blanks ignored (only to name the second number)."""
+        return replace(self, text=False, automatic=False,
+                       measures=tuple(replace(m, aggregate=mg.FOLDED) for m in self.measures))
+
+    def second_step(self, built: mb.Built) -> mb.Built:
+        """The first step (a sum for each row of the `per` table) wrapped in the second (average, smallest, largest)."""
+        inner = built.decision.plan.copy()
+        inner.set("order", None)
+        inner.set("limit", None)
+        *groups, _, value = built.decision.columns
+        checks = [check.column for check in built.decision.checks]
+        picked = [exp.column(name, quoted=True) for name in groups]
+        outer = exp.select(*picked, _SECOND_STEPS[self.plan.operation](this=exp.column(value, quoted=True)).as_(value, quoted=True),
+                           *(exp.Max(this=exp.column(name, quoted=True)).as_(name, quoted=True) for name in checks))
+        outer = outer.from_(inner.subquery("_PER_ROWS"))
+        if picked:
+            outer = outer.group_by(*(p.copy() for p in picked))
+        return replace(built, decision=replace(built.decision, plan=mg._quote_reserved(outer),  # noqa: SLF001
+                                               columns=(*groups, value)))
+
+    def extend(self, catalogue: Any) -> Any:
+        """The engine's catalogue with this one figure in it (for this answer only, never stored)."""
+        dimensions = (*catalogue.model.dimensions, *self.extra)
+        if self.per:
+            dimensions = (*dimensions, mg.Dimension(_PER_GROUP, *self.per))
+        tables = tuple(self.dated if self.dated and t.name == self.dated.name else t for t in catalogue.model.tables)
+        model = replace(catalogue.model, tables=tables, measures=(*catalogue.model.measures, *self.measures), dimensions=dimensions)
+        return replace(catalogue, metrics=(*catalogue.metrics, self.spec), model=model)
+
+
+def _several_parents(catalogue: Any, table: str, groups: Sequence[str]) -> tuple[str, str, str] | None:
+    """A grouping that would multiply the rows of `table`, through a pure link table: (link table, its column that points at
+    `table`, its column that points at the group's table)."""
+    world = mg._World(catalogue.model)  # noqa: SLF001
+    goal = next((g for g in groups if g != table and world.route(table, g)[0] in ("down", "none", "unconfirmed")), None)
+    if goal is None:
+        return None
+    plain = {e.table for e in catalogue.entries if e.kind == gm.COLUMN and e.role not in (gm.R_ID, gm.R_DATE)}
+    found = []
+    for name in sorted({k.child_table for k in catalogue.model.links} - plain):
+        own = [k for k in catalogue.model.links if k.accepted and not k.private and k.child_table == name]
+        ours = [k for k in own if k.parent_table == table]
+        theirs = [k for k in own if k.parent_table == goal]
+        if len(ours) == 1 and len(theirs) == 1:
+            found.append((name, ours[0].child_column, theirs[0].child_column))
+    return found[0] if len(found) == 1 else None
+
+
+def _parent_date(catalogue: Any, table: mg.Table) -> mg.Table | None:
+    """`table` dated by the one row each of its rows belongs to: exactly one declared or confirmed link to a parent with a
+    date; none, or several different ones, give no date."""
+    tables = {t.name: t for t in catalogue.model.tables}
+    ways = [(k, tables[k.parent_table]) for k in catalogue.model.links
+            if k.accepted and not k.found and not k.private and not k.orphans and k.child_table == table.name
+            and k.parent_table != table.name and k.parent_table in tables and tables[k.parent_table].time_column
+            and not tables[k.parent_table].date_via]
+    if len(ways) != 1:
+        return None
+    link, parent = ways[0]
+    return replace(table, time_column=mg.ROW_DATE, time_unit=parent.time_unit,
+                   date_via=(link.child_column, parent.name, link.parent_column, parent.time_column))
+
+
+def entries_by_id(catalogue: Any) -> dict[str, gm.Entry]:
+    return {e.id: e for e in catalogue.entries}
+
+
+def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
+    """The catalogue as one person may see it. `allowed(table, column)`: that person's rights (column "" = the table)."""
+    groups = {(d.table, d.column) for d in catalogue.model.dimensions}
+    dates = {t.name: t.time_column or "" for t in catalogue.model.tables}
+    out = []
+    for e in catalogue.entries:
+        columns = [c for c, _ in e.parts] if e.kind == gm.PRODUCT else [e.column]
+        if not all(allowed(e.table, c) for c in columns):
+            continue
+        if e.role == gm.R_PERSONAL and not any(ready for _, ready in e.operations):
+            continue  # personal and waiting for the admin: not offered, not in the AI's list
+        out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
+                    "operations": [op for op, ready in e.operations if ready], "not_confirmed": list(e.automatic),
+                    "waiting": [op for op, ready in e.operations if not ready],
+                    "group": e.numbered if e.kind == gm.TABLE else (e.table, e.column) in groups,
+                    "date": dates.get(e.table, "")})
+    return out
+
+
+def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
+    """(table, column) of every catalogue entry the plan names ("" = the table itself). A name that is not listed is refused."""
+    known = entries_by_id(catalogue)
+    names = [plan.column, *(c for c, _ in plan.filters), *plan.groups]
+    out: list[tuple[str, str]] = []
+    for name in names:
+        entry = known.get(name)
+        if entry is None:
+            raise Refused(UNKNOWN, name=name)
+        out += [(entry.table, c) for c, _ in entry.parts] if entry.kind == gm.PRODUCT else [(entry.table, entry.column)]
+    return tuple(dict.fromkeys(out))
+
+
+def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepared:
+    """Refuses what the catalogue does not allow, with the true reason. `operation_words`: how the operation is named."""
+    known = entries_by_id(catalogue)
+    columns = named_columns(catalogue, plan)
+    entry = known[plan.column]
+    ready = dict(entry.operations)
+    said = operation_words or plan.operation
+
+    def no(reason_id: str) -> Refused:
+        return Refused(OPERATION, operation=said, name=entry.name, reason=reason_id)
+
+    if plan.per:  # the first step adds up, so the column must be one that may be added up
+        if not ready.get(gm.OP_SUM):
+            raise no(NEVER_SUM if entry.role in _NEVER_SUM else CONFIRM)
+    elif plan.operation not in ready:
+        adding = plan.operation in (gm.OP_SUM, gm.SHARE)  # an average may be refused for another reason
+        raise no(NEVER_SUM if adding and entry.role in _NEVER_SUM else NOT_ALLOWED)
+    operation = gm.OP_SUM if plan.per else plan.operation
+    if operation == gm.SHARE:
+        operation = gm.ROWS if entry.kind == gm.TABLE else gm.OP_SUM
+        if operation not in ready:
+            raise no(NOT_ALLOWED)
+    if not ready.get(operation):
+        raise no(PERSONAL if entry.role == gm.R_PERSONAL else CONFIRM)
+
+    dimensions = {(d.table, d.column): d.id for d in catalogue.model.dimensions}
+
+    keys: list[mg.Dimension] = []
+    numbered: list[tuple[int, str]] = []
+    needed: list[tuple[str, str]] = []
+
+    def numbered_group(place: int, other: gm.Entry) -> str:
+        """A thing without a name column: grouped by the number that points at it."""
+        into = [k for k in catalogue.model.links if k.accepted and not k.private and k.parent_table == other.table]
+        # the key of the thing's own table: the planner finds the way there, or refuses when two ways could be meant
+        column = into[0].parent_column if into else ""
+        key = known.get(f"{other.table}.{column}")
+        if key is None or other.table == entry.table:
+            raise Refused(GROUP, name=other.name)
+        keys.append(mg.Dimension(f"gm_key_{place}", other.table, column, key.column_type))
+        numbered.append((place, other.one))
+        needed.append((other.table, column))
+        return keys[-1].id
+
+    def dimension(name: str) -> str:
+        other = known[name]
+        found = dimensions.get((other.table, other.column)) if other.kind == gm.COLUMN else None
+        if found is None:
+            raise Refused(GROUP, name=other.name)
+        return found
+
+    groups = tuple(numbered_group(place, known[name]) if known[name].numbered else dimension(name)
+                   for place, name in enumerate(plan.groups))
+    filters = tuple((dimension(name), value) for name, value in plan.filters)
+    fact, over = entry.table, None
+    if entry.kind == gm.TABLE and operation == gm.ROWS and plan.groups:
+        over = _several_parents(catalogue, entry.table, [known[name].table for name in plan.groups])
+        if over is not None:
+            fact, operation = over[0], gm.DIFFERENT
+    tables = {t.name: t for t in catalogue.model.tables}
+    own = tables.get(fact)
+    time_column = (own.time_column or "") if own is not None else ""
+    dated = None
+    if not time_column and (plan.year or plan.time_split) and own is not None:
+        dated = _parent_date(catalogue, own)
+        if dated is not None:
+            time_column = mg.ROW_DATE
+    edge = entry.role == gm.R_DATE and operation in (gm.OP_MIN, gm.OP_MAX)
+    if edge:  # the first or last day of a date column is read as the days with data of that column, never as a number
+        if plan.groups:
+            raise Refused(GROUP, name=known[plan.groups[0]].name)
+        unit = catalogue.model.time_units[0]
+        dated, time_column = replace(own, time_column=entry.column, time_unit=unit), entry.column
+    if plan.time_split and not time_column:
+        raise Refused(NO_DATE, name=entry.name)
+
+    types = {m.column: m.column_type for m in catalogue.model.measures if m.table == entry.table}
+    if over is not None:
+        columns = tuple(dict.fromkeys((*columns, (fact, over[1]), (fact, over[2]))))
+    additivity = "additive" if operation in _ADDING or operation == gm.ROWS else "non_additive"
+    if entry.kind == gm.PRODUCT:
+        measures = tuple(gm.product_measures(entry, "additive"))
+        inner = gm.product_formula([m.id for m in measures])
+    elif over is not None:  # each thing once per group, counted on the rows of the link table
+        measures = (mg.Measure(_PLAN_MEASURE, fact, over[1], additivity=additivity, column_type=known[f"{fact}.{over[1]}"].column_type,
+                               generated=True),)
+        inner = _PLAN_MEASURE
+    else:
+        if entry.kind == gm.TABLE:
+            column, column_type = entry.parts[0]
+        else:
+            column, column_type = entry.column, entry.column_type or types.get(entry.column)
+        if operation == gm.OP_LAST:
+            additivity = mg._SEMI_PREFIX + mg._SEMI_LAST  # noqa: SLF001
+        measures = (mg.Measure(_PLAN_MEASURE, entry.table, column, additivity=additivity, column_type=column_type, generated=True,
+                               aggregate=mg.ROW_COUNT if operation == gm.ROWS else None),)
+        inner = _PLAN_MEASURE
+    name, meaning, per = entry.name, entry.meaning, ()
+    if plan.per:
+        table = known.get(plan.per)
+        into = [k for k in catalogue.model.links if k.accepted and not k.private and k.parent_table == plan.per]
+        if table is None or table.kind != gm.TABLE or plan.per == entry.table or not into:
+            raise Refused(GROUP, name=plan.per)
+        direct = next((k for k in into if k.child_table == entry.table), None)
+        # the link's own column of this table; else the key of the asked table, reached the way the planner finds (or refuses)
+        per = (entry.table, direct.child_column) if direct else (plan.per, into[0].parent_column)
+        name = get_message("CAT-PER-NAME", operation=plan.operation, thing=table.one, name=entry.name)
+        meaning = f"{name}. {entry.meaning}"
+        key = known.get(f"{per[0]}.{per[1]}")
+        if key is None:
+            raise Refused(GROUP, name=plan.per)
+        columns = tuple(dict.fromkeys((*columns, per)))
+        per = (*per, key.column_type)
+    if dated is not None and dated.date_via:
+        via = dated.date_via
+        parent = next(e for e in catalogue.entries if e.id == via[1]) if via[1] in known else None
+        name = get_message("CAT-PARENT-DATE", name=name, thing=parent.one if parent else via[1])
+        meaning = get_message("CAT-PARENT-DATE", name=meaning.rstrip("."), thing=parent.one if parent else via[1])
+        columns = tuple(dict.fromkeys((*columns, (entry.table, via[0]), (via[1], via[2]), (via[1], via[3]))))
+    spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
+                         built_by_app=True)
+    columns = tuple(dict.fromkeys((*columns, *needed)))
+    return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
+                    numbered=tuple(numbered), extra=tuple(keys), overlap=over is not None, edge=operation if edge else "",
+                    text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
+                    in _TEXT_TYPES,
+                    automatic=operation in entry.automatic, dated=dated)

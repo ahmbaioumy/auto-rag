@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-wording-6 (from app-wording 5503efc39729f065f350e6de68e6ff0f621d0724)
+ALL
