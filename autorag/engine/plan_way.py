@@ -937,7 +937,7 @@ class PlanWay:
             undefined = plan_rules.undefined(question, entries, [v for _, v in values])
             message_id, fields = "PLAN-SAY-NO-DEFINITION", {"words": ", ".join(undefined)}
             thing = qp.thing_named(question, entries)[0]
-            if thing is not None and set(map(str.casefold, undefined)) <= set(self._set("question_plan_vague")["date_compare"]) \
+            if thing is not None and set(map(str.casefold, undefined)) <= set(self._set("question_plan_vague").get("date_compare", ())) \
                     and len([x for x in entries if x["table"] == thing["table"] and x["role"] == gm.R_DATE]) > 1:
                 message_id = "PLAN-SAY-NO-DATE-COMPARE"
         elif rule is not None and not rule.allowed and rule.why in ("waits", "not_summable"):

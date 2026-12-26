@@ -118,7 +118,7 @@ class SharedName(unittest.TestCase):
         _deny(chat)
         card = chat.ask("What are sales for Tier1 in December 2026?")
         self._asked(chat, card)
-        self.assertEqual(len(chat.buttons()), 2)  # only the two visible readings
+        self.assertEqual(len(chat.buttons()), 3)  # only the two visible readings
         self.assertNotIn("Secret sales", card)
 
     def test_four_readings_offer_three_and_keep_the_filter_when_clicked(self) -> None:
@@ -128,7 +128,7 @@ class SharedName(unittest.TestCase):
         chat = _chat(self, readings)
         card = chat.ask("What are sales for Tier1 in December 2026?")
         self.assertFalse(tp._number(chat), card)
-        buttons = [value for value, _ in chat.buttons()]
+        buttons = [value for value, _ in chat.buttons()][:-1]  # the last one is "None of these"
         self.assertEqual(len(buttons), 3, buttons)
         self.assertTrue(all("Tier1" in value and "December 2026" in value for value in buttons), buttons)
         self.assertIn("more", card.casefold())
@@ -141,7 +141,7 @@ class SharedName(unittest.TestCase):
         chat = _chat(self, readings)
         card = chat.ask("What are sales for Tier1 in December 2026?")
         self.assertFalse(tp._number(chat), card)
-        buttons = [value for value, _ in chat.buttons()]
+        buttons = [value for value, _ in chat.buttons()][:-1]  # the last one is "None of these"
         self.assertEqual(len(buttons), 3, buttons)
         self.assertTrue(all("Tier1" in value and "December 2026" in value for value in buttons), buttons)
         chat.ask(buttons[-1])

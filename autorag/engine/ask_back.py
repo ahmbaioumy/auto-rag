@@ -335,18 +335,14 @@ class AskBack:
             parts.append(get_message(_WHICH))
         return " ".join(parts)
 
-    def _asking(self, out: Any, offers: Sequence[_Offer], said: str = "", *, more: bool = False,
-                complete_readings_only: bool = False) -> Any:
+    def _asking(self, out: Any, offers: Sequence[_Offer], said: str = "", *, more: bool = False) -> Any:
         """The original refusal (same id, same reason) with the question back and its buttons."""
         message = f"{out.message} {self._sentence(offers)} {said}".strip()
         if more:
             message = f"{message} {get_message(_MORE_READINGS)}".strip()
         resources = tuple(dict.fromkeys([*out.resources, *(r for o in offers for r in o.resources)]))
-        choices = self._buttons(offers)
-        if complete_readings_only:
-            choices = tuple(choice for choice in choices if choice.value in {offer.question for offer in offers})
         return self.engine._hidden_now_pass(dataclasses.replace(  # noqa: SLF001
-            out, message=message, choices=choices, resources=resources))
+            out, message=message, choices=self._buttons(offers), resources=resources))
 
     def _list_reply(self, principal_id: str, question: str) -> Any:
         e = self.engine
@@ -868,7 +864,7 @@ class AskBack:
         state.asked, state.shown_buttons, state.in_row = asked, tuple(o.question for o in offers), state.in_row + 1
         if self._changed(question, _Vocabulary(self, question, principal_id), offers):
             return None  # a period or value the buttons would not carry: no number behind them
-        return self._asking(out, offers, more=more, complete_readings_only=True)
+        return self._asking(out, offers, more=more)
 
     # ---- month without a year ------------------------------------------------------------------------------------------------
 

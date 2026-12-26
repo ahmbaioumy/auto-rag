@@ -292,7 +292,7 @@ def vague(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[
     """(readings, the vague words) for a word of size or quality with no figure: the named thing ordered by the sums of the
     records that belong to it, then by how many there are. No limit on a value is ever invented. Every other word of the
     question must be explained; a filter or period stands in every reading. ([], "") when that is not so."""
-    said = [w for w in settings["size"] if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", question, re.IGNORECASE)]
+    said = [w for w in settings.get("size", ()) if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", question, re.IGNORECASE)]
     spoken = language.blank(question, language.phrase_spans(question, [v for _, v in values], []))
     thing, noun = thing_named(spoken, entries)  # "Depot North" is a value, not the thing asked about
     if not said or thing is None:
@@ -330,7 +330,7 @@ def vague(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[
         away = below.get(entry["table"], 0)
         if group and away and entry["kind"] == gm.TABLE and able(entry, gm.ROWS):
             found.append((2, away, gm.ROWS, entry["id"], group))
-        elif group and away and entry["kind"] != gm.TABLE and rank < 2 and able(entry, gm.OP_SUM):
+        elif group and away and entry["kind"] != gm.TABLE and (money or entry["role"] == "quantity") and able(entry, gm.OP_SUM):
             found.append((rank, away, gm.OP_SUM, entry["id"], group))
     if not found and not below:  # nothing belongs to it: its own largest amount (never in the place of its records)
         found = [(0, 0, gm.OP_MAX, e["id"], "") for e in usable if e["table"] == thing["table"] and e["role"] == "amount"
