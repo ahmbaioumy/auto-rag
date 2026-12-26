@@ -5,6 +5,8 @@ web:
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536
   csv_max_rows: 500
+  # Confirm data page: how many questions of one kind stand open before the rest is folded.
+  confirm_open_items: 4
 refresh:
   schedule_kind:
     name: "Update schedule"

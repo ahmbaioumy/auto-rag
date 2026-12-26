@@ -705,19 +705,38 @@ class AdminKnowledge:
             return exc.message_id
         return "saved"
 
-    def accept_listed_links(self, generation: str, *, by: str) -> int | str:
-        """The one button under "Probably right": a yes for every link listed there on the page the admin read, stored at once.
-        The number confirmed, "UI-LINKS-CHANGED" (the data changed since the page was read) or a message id."""
+    def recommendation(self) -> dict[str, list]:
+        """Everything the page's one button would confirm, so the page can name it: {"columns": [(table, name, choice,
+        column type)], "links": [entries of links()], "ways": [(start, goal)]}. Names only."""
+        out: dict[str, list] = {"columns": [], "links": [], "ways": []}
+        try:
+            build = self._build()
+        except ValueError:
+            return out
+        out["columns"] = [(p.table, p.name, p.proposal, p.column_type) for p in gm.list_proposals(build)
+                          if p.certainty == gm.CLEAR and p.proposal and not p.decision]
+        chosen = {km.sha256_hex(s.subject) for s in (*am.recommended_links(build.link_states),
+                                                     *am.listed_links(build.link_states))}
+        out["links"] = [row for row in self.links()["links"] if row["reference"] in chosen]
+        out["ways"] = [tuple(subject.split(">", 1)) for subject, _key in mg.recommended_ways(build.model)]
+        return out
+
+    def accept_all(self, generation: str, *, by: str) -> int | str:
+        """The page's one button: the recommended choices, then the listed links of the page the admin read."""
         if not self._current(generation):
             return "UI-LINKS-CHANGED"
+        listed = {s.subject for s in am.listed_links(self._build().link_states)}
+        count = self.recommended(by=by)
+        if not isinstance(count, int):
+            return count
         try:
-            listed = [am.Confirmation(am.Q_LINK, state.subject, am.ACCEPT, by=by)
-                      for state in am.listed_links(self._build().link_states)]
-            if listed:
-                kb.save_confirmations(self.store, listed)
+            more = [am.Confirmation(am.Q_LINK, s.subject, am.ACCEPT, by=by)
+                    for s in am.listed_links(self._build().link_states) if s.subject in listed]
+            if more:
+                kb.save_confirmations(self.store, more)
         except StoreRefusedError as exc:
             return exc.message_id
-        return len(listed)
+        return count + len(more)
 
     def recommended(self, *, by: str) -> int | str:
         """"Use the recommended choices": the clear figures and the clear links in one click; the number confirmed, or a message

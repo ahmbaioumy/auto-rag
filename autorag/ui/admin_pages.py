@@ -182,47 +182,79 @@ def rights_notice(ctx: AdminContext) -> str:
 
 
 def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
-    """The Columns part: the notice of the last save, the rights sentence, then one choice per column."""
+    """The Columns part: the rights sentence, then one fold per table with one choice per column."""
     data = ctx.knowledge.columns(principal)
     service = ctx.config
     params = request.query_params
-    saved = ""
-    for _table, entries in data["tables"]:  # only a subject the page lists is ever said back
-        for entry in entries:
-            proposal = entry["proposal"]
-            if params.get("saved") == proposal.subject and entry["choice"]:
-                types = frozenset(str(x).lower() for x in service.engine_setting("answer_model", "time_types"))
-                groups = frozenset(str(x).lower() for x in service.engine_setting("answer_model", "dimension_types"))
-                kind = columns_view.value_kind(entry["type"], types, groups)
-                saved = _t(ctx, "UI-COLUMNS-SAVED", name=proposal.name,
-                           choice=_text(service, columns_view.choice_key(entry["choice"], kind, proposal.kind)))
-    notice = '<p class="notice" role="status">{}</p>'.format(saved) if saved else ""
-    if data["pack_dropped"]:
-        notice += '<p class="notice">{}</p>'.format(_t(ctx, "UI-PACK-NOT-FITTING"))
+    notice = '<p class="notice">{}</p>'.format(_t(ctx, "UI-PACK-NOT-FITTING")) if data["pack_dropped"] else ""
+    time_types, group_types = _types(ctx)
     return notice + rights_notice(ctx) + columns_view.columns_section(
         data, lambda key, **values: _text(service, key, **values), _hidden("csrf_token", request.cookies.get("csrf", "")),
-        time_types=frozenset(str(x).lower() for x in service.engine_setting("answer_model", "time_types")),
-        group_types=frozenset(str(x).lower() for x in service.engine_setting("answer_model", "dimension_types")),
-        search_from=int(service.engine_setting("generated_measures", "search_from")), search=params.get("q", ""))
+        time_types=time_types, group_types=group_types,
+        search_from=int(service.engine_setting("generated_measures", "search_from")), search=params.get("q", ""),
+        saved=params.get("saved", ""))
 
 
 def _all_box(ctx: AdminContext, request: Request) -> str:
-    """"Accept all recommended": figures, columns and links in one click, above everything it changes."""
+    """The top of the page: what is recommended in one sentence, one button for it, and every item of it by name (folded)."""
     if not ctx.knowledge.resources():
         return ""
-    done_now = request.query_params.get("all", "")
-    notice = '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-COLUMNS-SAVED-ALL", count=done_now)) \
-        if done_now.isdigit() else ""
-    return '{}<div class="card">{}<p class="muted">{}</p></div>'.format(
-        notice, form(ctx, request, "/admin/data/recommended", "", "UI-COLUMNS-ALL"), _t(ctx, "UI-COLUMNS-ALL-HELP"))
+    offered = ctx.knowledge.recommendation()
+    say = lambda key, **values: _escape(_text(ctx.config, key, **values))  # noqa: E731
+    counts = {name: len(offered[name]) for name in ("columns", "links", "ways")}
+    total = sum(counts.values())
+    if not total:
+        return '<div class="card"><h2>{}</h2><p>{}</p></div>'.format(say("UI-RECOMMEND-HEADING"), say("UI-RECOMMEND-NONE"))
+    tables: dict[str, list[str]] = {}
+    for table, name, choice, column_type in offered["columns"]:
+        kind = columns_view.value_kind(column_type, *_types(ctx))
+        tables.setdefault(table, []).append("{}: {}".format(
+            _escape(name), say(columns_view.choice_key(choice, kind))))
+    named = "".join("<h3>{}</h3><ul>{}</ul>".format(
+        _escape(links_view.words(table)), "".join("<li>{}</li>".format(line) for line in lines))
+        for table, lines in tables.items())
+    if offered["links"]:
+        named += "<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-HEADING"), "".join(
+            "<li>{}</li>".format(links_view.line(row, say, lambda key, **values: _text(ctx.config, key, **values)))
+            for row in offered["links"]))
+    if offered["ways"]:
+        named += "<ul>{}</ul>".format("".join("<li>{}</li>".format(say(
+            "UI-RECOMMEND-WAY", start=links_view.words(start), goal=links_view.words(goal))) for start, goal in offered["ways"]))
+    generation = str(ctx.knowledge.store.active_generation())
+    return ('<div class="card"><h2>{}</h2><p>{}</p>{}<details><summary>{}</summary>{}</details></div>').format(
+        say("UI-RECOMMEND-HEADING"), say("UI-RECOMMEND-SENTENCE", total=total, **counts),
+        form(ctx, request, "/admin/data/recommended", _hidden("generation", generation), "UI-COLUMNS-ALL"),
+        say("UI-RECOMMEND-SEE", total=total), named)
+
+
+def _types(ctx: AdminContext) -> tuple[frozenset[str], frozenset[str]]:
+    """(time types, group types) of the answer model settings."""
+    return tuple(frozenset(str(x).lower() for x in ctx.config.engine_setting("answer_model", key))
+                 for key in ("time_types", "dimension_types"))
+
+
+def _saved_notice(ctx: AdminContext, request: Request, principal: str) -> str:
+    """What the last click saved, said at the top of the page."""
+    params = request.query_params
+    if params.get("all", "").isdigit():
+        return '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-COLUMNS-SAVED-ALL", count=params["all"]))
+    if params.get("link") == "1":
+        return '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-LINKS-SAVED"))
+    for _table, entries in ctx.knowledge.columns(principal)["tables"]:  # only a subject the page lists is ever said back
+        for entry in entries:
+            proposal = entry["proposal"]
+            if params.get("saved") == proposal.subject and entry["choice"]:
+                kind = columns_view.value_kind(entry["type"], *_types(ctx))
+                return '<p class="notice" role="status">{}</p>'.format(_t(
+                    ctx, "UI-COLUMNS-SAVED", name=proposal.name,
+                    choice=_text(ctx.config, columns_view.choice_key(entry["choice"], kind, proposal.kind))))
+    return ""
 
 
 def _links_body(ctx: AdminContext, request: Request) -> str:
-    notice = ""
-    if request.query_params.get("link") == "1":
-        notice = '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-LINKS-SAVED"))
-    return notice + links_view.links_section(ctx.knowledge.links(), lambda key, **values: _text(ctx.config, key, **values),
-                                             _hidden("csrf_token", request.cookies.get("csrf", "")))
+    return links_view.links_section(ctx.knowledge.links(), lambda key, **values: _text(ctx.config, key, **values),
+                                    _hidden("csrf_token", request.cookies.get("csrf", "")),
+                                    int(_ui_setting(ctx.config, "web", "confirm_open_items")))
 
 
 def _doubtful(ctx: AdminContext, request: Request, review: dict[str, Any]) -> str:
@@ -242,16 +274,18 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     undecided = "".join("<li>{}</li>".format(_escape(path) if path else _t(ctx, "UI-ADMIN-PROTECTED-COLUMN", number=number))
                         for number, path in enumerate(review["undecided"], 1))
     if undecided:  # not part of the button: these stay hidden from users and from the AI
-        undecided = "<h2>{}</h2><p>{}</p><ul>{}</ul>".format(_t(ctx, "UI-ADMIN-DECIDE"), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
+        undecided = "<details><summary>{} ({})</summary><p>{}</p><ul>{}</ul></details>".format(
+            _t(ctx, "UI-ADMIN-DECIDE"), len(review["undecided"]), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
     listed = _links_body(ctx, request) + _columns_body(ctx, request, principal)
-    head = "<h1>{}</h1>{}".format(_t(ctx, "UI-ADMIN-DATA"), _all_box(ctx, request))
+    head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal), _all_box(ctx, request))
     doubtful = _doubtful(ctx, request, review)
     if not (review["open"] and (review["columns"] or review["bindings"])):
         return "{}<p>{}</p>{}{}{}".format(head, _t(ctx, "UI-ADMIN-DATA-NOTHING"), undecided, doubtful, listed)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
-    columns = "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>".format(
-        _t(ctx, "UI-ADMIN-COLUMN"), _t(ctx, "UI-ADMIN-NOW"), _t(ctx, "UI-ADMIN-PROPOSED"), rows)
+    columns = "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}" \
+        "</tbody></table></details>".format(_t(ctx, "UI-REVIEW-SHOW", count=len(review["columns"])),
+                                            _t(ctx, "UI-ADMIN-COLUMN"), _t(ctx, "UI-ADMIN-NOW"), _t(ctx, "UI-ADMIN-PROPOSED"), rows)
     bindings = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-BINDING", field=field, place=place)) for field, place in review["bindings"])
     button = form(ctx, request, "/admin/data/confirm", _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM")
     return "{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}".format(
@@ -509,10 +543,10 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         subject, choice = data.get("subject", ""), data.get("choice", "")
         outcome = ctx.knowledge.choose(subject, choice, by=admin, name=data.get("name", ""),
                                        words=tuple(data.get("words", "").split(",")), time_column=data.get("time_column", ""))
-        return outcome, "column_" + choice, subject, "/admin/data?saved=" + quote(subject, safe="")
+        return outcome, "column_" + choice, subject, "/admin/data?saved={}#saved".format(quote(subject, safe=""))
 
     def all_recommended(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
-        found = ctx.knowledge.recommended(by=admin)
+        found = ctx.knowledge.accept_all(data.get("generation", ""), by=admin)
         ok = isinstance(found, int)
         return ("saved" if ok else found), "column_recommended", str(ctx.knowledge.source_id), "/admin/data?all={}".format(found)
 
@@ -527,15 +561,6 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post("/admin/data/recommended")
     async def admin_data_recommended(request: Request) -> Response:
         return await column_change(request, all_recommended)
-
-    def listed_links(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
-        found = ctx.knowledge.accept_listed_links(data.get("generation", ""), by=admin)
-        ok = isinstance(found, int)
-        return ("saved" if ok else found), "links_recommended", str(found), "/admin/data?link=1#links"
-
-    @app.post("/admin/data/links/recommended")
-    async def admin_links_recommended(request: Request) -> Response:
-        return await column_change(request, listed_links)
 
     def one_link(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
         reference, choice = data.get("reference", ""), data.get("choice", "")

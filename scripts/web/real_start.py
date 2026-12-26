@@ -763,6 +763,7 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
     run.step("the update page says one new column waits", offered in body, body[:400])
     if offered in body:
         press(page, "#update-panel a[href='/admin/data']")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
         pictures(run, page, "92b-confirm-new-column")
         run.step("Confirm data lists the new column", "pallet_count" in page.inner_text("body"))
         press(page, "form[action='/admin/data/confirm'] button")

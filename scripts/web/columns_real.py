@@ -96,6 +96,7 @@ def run(out: Path) -> None:
 
     def choose(page, subject: str, choice: str, words: str | None = None) -> None:
         page.goto(url + "/admin/data")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
         one = card(page, subject)
         one.locator("select[name=choice]").select_option(choice)
         if words is not None:
@@ -135,6 +136,7 @@ def run(out: Path) -> None:
             rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
 
             admin.goto(url + "/admin/data")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             check("Nobody may see these tables yet" in admin.inner_text("body"), "the page says nobody may see the tables yet")
             check(card(admin, "orders.net_amt").count() == 1 and card(admin, "orders.zone").count() == 1,
                   "the Columns list holds every column")

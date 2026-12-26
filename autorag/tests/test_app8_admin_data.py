@@ -116,12 +116,19 @@ class ConfirmData(unittest.TestCase):
         self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DATA-CHANGED"), sent.text)
         self.assertEqual(self._accepted(), {})
 
-    def test_the_listed_links_button_hands_over_the_generation_of_the_page(self) -> None:
+    def test_the_one_button_hands_over_the_generation_of_the_page(self) -> None:
         admin = self.world.signed_in("ada")
-        with mock.patch.object(self.world.knowledge, "accept_listed_links", return_value=2) as accept:
-            sent = self.world.post(admin, "/admin/data/links/recommended", {"generation": "7"})
+        with mock.patch.object(self.world.knowledge, "accept_all", return_value=2) as accept:
+            sent = self.world.post(admin, "/admin/data/recommended", {"generation": "7"})
         self.assertEqual(sent.status_code, 303)
         accept.assert_called_once_with("7", by="ada")
+
+    def test_every_recommended_item_is_named_on_the_page(self) -> None:
+        page = self.world.signed_in("ada").get("/admin/data", headers=_HOST).text
+        named = self.world.knowledge.recommendation()
+        for _table, name, _choice, _type in named["columns"]:
+            self.assertIn(name, page)
+        self.assertIn(f"See all {sum(map(len, named.values()))} by name", page)
 
     def test_the_one_button_for_everything_is_at_the_top_of_the_page_once(self) -> None:
         page = self.world.signed_in("ada").get("/admin/data", headers=_HOST).text

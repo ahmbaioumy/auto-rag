@@ -30,7 +30,6 @@ POST_ROUTES = {
     "/admin/users/block": {"username": "ann"},
     "/admin/roles/create": {"role": "viewers"},
     "/admin/rights": {"role": "clerk", f"r:{SRC}/refund": "on"},
-    "/admin/data/links/recommended": {},
     "/admin/users/import": {"csv": "username,role,temporary_password\nzed,user," + _TEMP},
 }
 

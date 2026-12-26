@@ -137,6 +137,7 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
                 submit(page, "form[action='/admin/sources/build'] button", "build")
                 page.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=600000)
             go(page, "/admin/data", "open confirm data")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             pictures(page, "1-before")
             if page.locator("form[action='/admin/data/confirm'] button").count():
                 submit(page, "form[action='/admin/data/confirm'] button", "confirm the data")
