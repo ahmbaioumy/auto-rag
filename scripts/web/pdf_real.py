@@ -144,6 +144,10 @@ def run(out: Path) -> None:
         record(label, question, got, ok, str({k: str(v) for k, v in numbers.items()}))
 
     def build(admin, name: str) -> str:
+        admin.goto(url + "/admin/sources")
+        if "/login" in admin.url:
+            rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
+            admin.goto(url + "/admin/sources")
         began = time.monotonic()
         submit(admin, "form[action='/admin/sources/build'] button")
         state = ""
