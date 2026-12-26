@@ -325,6 +325,7 @@ def release_rows(
     on = _mask_enabled(config, config_service)
     known = _make_known(known_values)
     secret_policy = build_floor_policy(config_service)
+    keys: dict[str, str] = {}  # the column names repeat on every row: each is scrubbed once
     out: list[dict[str, Any]] = []
     for row in rows:
         new: dict[str, Any] = {}
@@ -336,7 +337,10 @@ def release_rows(
                 released = _pii_patterns()[1]
             else:
                 released = _release_cell(v, cls, known, on, config, config_service)
-            _put_unique(new, _mask_key(str(k), known), released)
+            key = keys.get(str(k))
+            if key is None:
+                key = keys[str(k)] = _mask_key(str(k), known)
+            _put_unique(new, key, released)
         out.append(new)
     return out
 
