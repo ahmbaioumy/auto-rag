@@ -153,6 +153,8 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
         columns = [c for c, _ in e.parts] if e.kind == gm.PRODUCT else [e.column]
         if not all(allowed(e.table, c) for c in columns):
             continue
+        if e.role == gm.R_PERSONAL and not any(ready for _, ready in e.operations):
+            continue  # personal and waiting for the admin: not offered, not in the AI's list
         out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
                     "operations": [op for op, ready in e.operations if ready],
                     "waiting": [op for op, ready in e.operations if not ready],

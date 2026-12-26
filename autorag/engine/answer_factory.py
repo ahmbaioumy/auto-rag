@@ -28,6 +28,7 @@ from sqlglot import expressions as exp
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_model as am
 from autorag.engine import discovery
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import language
@@ -239,13 +240,17 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
 def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
                    hidden_names: Collection[str], config_service: ConfigService) -> dict[str, Any]:
     """run-speed: the value store of one source for the generation being made (value_store.document). Only text columns the
-    answer model may use: public or restricted and no hidden name, so no hidden, secret or customer-data column is ever stored.
+    answer model may use: public or restricted and no hidden name, so no hidden, secret or customer-data column is ever stored,
+    and no personal one (`generated_measures.is_personal`; one the admin lets in use is read at the question).
     Each value passes THE release and the hidden-name removal first. A column over the limit, or past the total limit, is
     marked "over" and looked up live. No rights are applied here: the store belongs to no user."""
     names, usable = am.usable_columns(snapshot, classes, tuple(hidden_names))
     types = am._Settings.read(config_service).dimension_types  # noqa: SLF001 - the model's own text types
+    personal = gm.Settings.read(config_service)
+    spoken_table = {plan: info.name for plan, info in names.values()}
     wanted = [(table, column) for (table, column), info in usable.items()
-              if mg._base_type(info.type_name) in types and not info.not_comparable]  # noqa: SLF001
+              if mg._base_type(info.type_name) in types and not info.not_comparable  # noqa: SLF001
+              and not gm.is_personal(column, personal, spoken_table[table], info.address_values)]
     columns: dict[str, dict[str, Any]] = {}
     if wanted:
         per_column = vs.setting(config_service, "max_values_per_column")

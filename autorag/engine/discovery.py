@@ -1213,7 +1213,21 @@ class _Scanner:
             self.min_max(conn, t)
         for t in live:
             self.samples(conn, t, raw, exempt)
+        self.drop_personal_values(tables)
         return exempt
+
+    def drop_personal_values(self, tables: list[TableInfo]) -> None:
+        """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest
+        (`generated_measures.is_personal`, the one rule)."""
+        from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
+
+        settings = gm.Settings.read(self.svc)
+        for t in tables:
+            for c in t.columns:
+                if gm.is_personal(c.name, settings, t.name, c.address_values):
+                    c.min_value = c.max_value = None
+                    for row in t.samples:
+                        row.pop(c.name, None)
 
     def _flags(self, tables: list[TableInfo], raw: _RawCatalog) -> None:
         for t in tables:

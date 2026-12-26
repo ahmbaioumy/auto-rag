@@ -9,6 +9,7 @@ Real SQLite file, real build, real rights, real engine, no pack. Every expected 
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import unittest
 from decimal import Decimal
@@ -186,7 +187,16 @@ class CalculateTest(unittest.TestCase):
         roles = {e.id: e.role for e in catalogue.entries}
         self.assertEqual(roles["customers.first_name"], gm.R_PERSONAL)
         self.assertNotIn(("customers", "first_name"), {(d.table, d.column) for d in catalogue.model.dimensions})
-        self.assertTrue(cg.listing(catalogue, lambda table, column: True))
+        listed = [e["id"] for e in cg.listing(catalogue, lambda table, column: True)]
+        self.assertIn("customers.region", listed)
+        self.assertNotIn("customers.first_name", listed)
+
+    def test_no_value_of_a_personal_column_is_stored_anywhere_in_the_generation(self) -> None:
+        generation = self.world.store.active_generation()
+        stored = b"".join(p.read_bytes() for p in Path(self.world.store.gen_dir(generation)).rglob("*") if p.is_file())
+        self.assertIn(b"West", stored)  # a group's values are kept for the word search
+        for name in (b"Ann", b"Ben"):
+            self.assertIsNone(re.search(rb"\b" + name + rb"\b", stored), name)
 
 
 if __name__ == "__main__":
