@@ -29,7 +29,7 @@ _NUMBER = r"(?<![\w.,])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s?%|\s+(?:perce
 _SCOPE_WIDE = re.compile(r"(?:^| )(?:overall|in total) ")
 _TOTAL = re.compile(r"(?:^| )total(?:s|ed|led)? ")
 
-# (the one row the last clause spoke of, (row, "high"/"low" of a ranking or "up"/"down" of a change), its subject)
+# (the one row the last clause spoke of, (row, "high"/"low" of a ranking, "list-high"/"list-low" after "followed by", or "up"/"down"), its subject)
 _State = tuple[int | None, tuple[int, str] | None, int | None]
 
 
@@ -327,22 +327,27 @@ def _check(kind: str, match: re.Match[str], state: _State, item: ResultInput, ro
     if not _comparable(rows):
         return None
     if family == "rank":
-        low = groups.get("W") is not None
+        low = groups.get("W") is not None  # no such group: "higher than any other"
         edge = (min if low else max)(r.raw for r in rows)
         if item.cut or row.raw != edge or sum(r.raw == edge for r in rows) != 1:
             return None
         return left, (left, "low" if low else "high"), left
     if family == "next":
-        if ranking is None or ranking[1] not in ("low", "high"):
-            return single if kind == "next-3" else None
-        start, way = ranking
+        order = ranking[1] if ranking is not None else ""
+        # "X with 5" alone is a plain value; "followed by X" (and each "Y with 3" after it) is also a place in the order
+        if kind == "next-3" and not order.startswith("list-"):
+            return single
+        way = order.removeprefix("list-")
+        if way not in ("low", "high"):
+            return None
+        start = ranking[0]
         beyond = [r.raw for r in rows if (r.raw > rows[start].raw if way == "low" else r.raw < rows[start].raw)]
         if item.cut or not beyond:
             return None
         nearest = min(beyond) if way == "low" else max(beyond)
         if row.raw != nearest or sum(r.raw == nearest for r in rows) != 1:
             return None
-        return left, (left, way), left
+        return left, (left, "list-" + way), left
     if family == "share":
         share = None if item.cut or item.row_limited else _share(rows, left)
         if share is None or not says("P", _decimal(_shown_amount(share, "percent", item.verifier_settings)), True):
@@ -356,6 +361,14 @@ def _check(kind: str, match: re.Match[str], state: _State, item: ResultInput, ro
         return None
     if family == "difference":
         return (None, ranking, None) if row.raw != other.raw else None
+    if family == "equal":
+        if row.raw != other.raw or not says("A", other.number, other.percent):
+            return None
+        if groups.get("P") is not None:
+            share = None if item.cut or item.row_limited else _share(rows, left)
+            if share is None or not says("P", _decimal(_shown_amount(share, "percent", item.verifier_settings)), True):
+                return None
+        return None, ranking, None
     if not says("B", other.number, other.percent):
         return None
     if family in ("compare", "more"):

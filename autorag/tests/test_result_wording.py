@@ -105,6 +105,21 @@ class ResultWordingTests(unittest.TestCase):
         self.assertFalse(validate_wording("2012 fell by 3 from 2013.", years, 4))
         self.assertFalse(validate_wording("2013 rose by 3 from 2012.", years, 4))
 
+    def test_followed_by_is_a_place_in_the_order(self) -> None:
+        item = _item(("Sports", 74), ("Foreign", 73), ("Family", 69), ("Music", 51), groups=("category",))
+        for text in ("Sports has the highest value at 74, followed by Foreign at 73, and Family at 69.",
+                     "Sports has 74, which is higher than any other category.", "Sports has 74 and Music has 51."):
+            with self.subTest(text=text):
+                self.assertTrue(validate_wording(text, item, 4))
+        for text in ("Sports has the highest value at 74, followed by Foreign at 73, and Music at 51.",
+                     "Sports has the highest value at 74, followed by Family at 69.", "Sports has 74, then Music with 51.",
+                     "Foreign has 73, which is higher than any other category."):
+            with self.subTest(text=text):
+                self.assertFalse(validate_wording(text, item, 4))
+        tied = _item(("Ireland", 6), ("Hungary", 6), ("Chile", 8), groups=("country",))
+        self.assertTrue(validate_wording("Ireland and Hungary have the same value, 6.", tied, 4))
+        self.assertFalse(validate_wording("Ireland and Chile have the same value, 6.", tied, 4))
+
     def test_no_share_or_rank_where_it_is_not_proven(self) -> None:
         average = _item(("North", 30), ("South", 10), additive=False, groups=("region",))
         self.assertFalse(validate_wording("North accounts for 75.00% of the total.", average, 4))
