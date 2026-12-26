@@ -701,6 +701,20 @@ class AdminKnowledge:
             return exc.message_id
         return "saved"
 
+    def accept_listed_links(self, generation: str, *, by: str) -> int | str:
+        """The one button under "Probably right": a yes for every clear waiting link of the page the admin read, stored at once.
+        The number confirmed, "UI-LINKS-CHANGED" (the data changed since the page was read) or a message id."""
+        if not self._current(generation):
+            return "UI-LINKS-CHANGED"
+        try:
+            listed = [am.Confirmation(am.Q_LINK, state.subject, am.ACCEPT, by=by)
+                      for state in self._build().link_states if state.clear and state.state == am.L_WAITING]
+            if listed:
+                kb.save_confirmations(self.store, listed)
+        except StoreRefusedError as exc:
+            return exc.message_id
+        return len(listed)
+
     def recommended(self, *, by: str) -> int | str:
         """"Use the recommended choices": the clear figures and the clear links in one click; the number confirmed, or a message
         id. Doubtful and personal ones stay as they are."""

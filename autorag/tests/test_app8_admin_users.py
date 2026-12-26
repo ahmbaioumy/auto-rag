@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import unittest
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -116,14 +117,17 @@ class UsersAndRights(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn('href="/admin/sources"', page.text)
         self.assertIn("Continue: Connect a source", page.text)
+        for path in ("/admin/users", "/admin/data", "/admin/sources", "/admin/update", "/admin/model"):
+            self.assertIn(f'href="{path}"', page.text)  # every admin page stays reachable from here
 
     def test_the_page_lists_users_and_one_box_per_source_and_table(self) -> None:
         page = self.admin.get("/admin/users", headers=_HOST)
         self.assertEqual(page.status_code, 200)
         for user in ("ada", "ann", "cid"):
             self.assertIn(user, page.text)
-        for resource in (SRC, f"{SRC}/sale", f"{SRC}/refund"):
+        for resource in (f"{SRC}/sale", f"{SRC}/refund"):
             self.assertIn(f'name="r:{resource}"', page.text)
+        self.assertNotIn(f'name="r:{SRC}"', page.text)  # a right on the whole source would include tables added later
         self.assertIn("<label", page.text)
         self.assertIn("All tables of this source", page.text)
         self.assertIn("Allow sale", page.text)
@@ -153,22 +157,41 @@ class UsersAndRights(unittest.TestCase):
         users = {u: active for u, active, _ in self.world.app.auth.policy_snapshot()[1]}
         self.assertTrue(users["ada"])
 
+    def _allowed(self, role: str = "clerk") -> set[str]:
+        return {path for r, path, effect in self.world.app.auth.policy_snapshot()[2] if r == role and effect == "allow"}
+
     def test_rights_page_offers_source_wide_grant_and_hidden_column_notice(self) -> None:
         page = self.admin.get("/admin/users", headers=_HOST)
-        self.assertIn('name="r:' + SRC + '"', page.text)
+        self.assertIn(f'name="all_source" value="{SRC}"', page.text)
         self.assertIn("All tables of this source", page.text)
         self.assertIn("Hidden and personal columns stay hidden", page.text)
 
-    def test_source_button_grants_all_tables_without_exposing_a_normal_user(self) -> None:
+    def test_source_button_grants_exactly_the_tables_of_this_source(self) -> None:
         result = self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
         self.assertEqual(result.status_code, 303)
-        rights = {(role, path) for role, path, effect in self.world.app.auth.policy_snapshot()[2] if effect == "allow"}
-        self.assertIn(("clerk", SRC), rights)
-        result = self.world.post(self.admin, "/admin/rights", {"role": "clerk", "grant_table": f"{SRC}/sale"})
-        self.assertEqual(result.status_code, 303)
-        rights = {(role, path) for role, path, effect in self.world.app.auth.policy_snapshot()[2] if effect == "allow"}
-        self.assertTrue({("clerk", SRC), ("clerk", f"{SRC}/sale")} <= rights)
+        self.assertEqual(self._allowed(), {f"{SRC}/sale", f"{SRC}/refund"})
         self.assertEqual(self.world.signed_in("ann").get("/admin/users", headers=_HOST).status_code, 403)
+
+    def test_an_older_right_on_the_whole_source_becomes_rights_on_its_tables(self) -> None:
+        self.world.app.auth.grant_resource("clerk", [SRC])
+        page = self.admin.get("/admin/users", headers=_HOST).text
+        fieldset = page.split("<legend>clerk</legend>", 1)[1].split("</fieldset>", 1)[0]
+        self.assertEqual(fieldset.count(" checked"), 2)
+        self.world.post(self.admin, "/admin/rights", {"role": "clerk", f"r:{SRC}/sale": "on", f"r:{SRC}/refund": "on"})
+        self.assertEqual(self._allowed(), {f"{SRC}/sale", f"{SRC}/refund"})
+
+    def test_a_table_that_comes_with_an_update_gets_no_right_and_is_named(self) -> None:
+        self.assertNotIn("new table", self.admin.get("/admin/users", headers=_HOST).text)
+        self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
+        self.assertNotIn("new table", self.admin.get("/admin/users", headers=_HOST).text)
+        more = [*self.world.knowledge.resources(), (f"{SRC}/visit", "visit")]
+        with mock.patch.object(self.world.knowledge, "resources", return_value=more):
+            self.assertIn("1 new table without rights: visit", self.admin.get("/admin/users", headers=_HOST).text)
+            self.assertNotIn(f"{SRC}/visit", self._allowed())
+            self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
+            self.assertIn(f"{SRC}/visit", self._allowed())
+            self.assertNotIn("new table", self.admin.get("/admin/users", headers=_HOST).text)
+
     def test_boxes_grant_and_take_away_rights(self) -> None:
         auth = self.world.app.auth
         page = self.world.post(self.admin, "/admin/rights", {"role": "clerk", f"r:{SRC}/sale": "on", f"r:{SRC}/refund": "on"})

@@ -70,6 +70,7 @@ _RECOVERY_PENDING_KEY = "recovery_pending"
 _RECOVERY_AUDIT_PENDING_KEY = "recovery_audit_pending"
 _LAST_RECOVERY_AT_KEY = "last_recovery_at"
 _DATA_IDENTITY_KEY = "data_identity_id"
+_TABLES_SEEN_KEY = "rights_tables_seen:"
 _RULE_ID = "CORE-AUTH-01"
 _CAUSE_LOCKED = "locked"
 _RESET_ACTION = "password_reset"
@@ -885,6 +886,16 @@ class AuthStore:
     def user_count(self) -> int:
         with closing(self._connect()) as conn:
             return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+    def tables_seen(self, source_id: str) -> frozenset[str] | None:
+        """The tables of a source that the rights page offered when rights were last saved; None = never saved."""
+        with closing(self._connect()) as conn:
+            raw = self._get_meta_text(conn, _TABLES_SEEN_KEY + source_id)
+        return None if raw is None else frozenset(json.loads(raw))
+
+    def note_tables_seen(self, source_id: str, paths: Iterable[str]) -> None:
+        with self._tx() as conn:
+            self._set_meta_text(conn, _TABLES_SEEN_KEY + source_id, json.dumps(sorted(paths)))
 
     @staticmethod
     def _get_meta_text(conn: sqlite3.Connection, key: str) -> str | None:

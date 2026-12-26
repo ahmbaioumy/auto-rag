@@ -56,9 +56,7 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
     total = sum(len(entries) for _, entries in data["tables"])
     if not total and not data["protected"]:
         return heading + "<p>{}</p>".format(say("UI-COLUMNS-NOTHING"))
-    out = [heading, "<p>{}</p>".format(say("UI-COLUMNS-HELP")),
-           '<form method="post" action="/admin/data/recommended">{}<button type="submit">{}</button></form><p>{}</p>'.format(
-               form_guard, say("UI-COLUMNS-ALL"), say("UI-COLUMNS-ALL-HELP"))]
+    out = [heading, "<p>{}</p>".format(say("UI-COLUMNS-HELP"))]
     if total >= search_from:
         out.append('<form method="get" action="/admin/data"><label for="column-search">{}</label><input id="column-search" '
                    'name="q" type="search" value="{}"><button type="submit">{}</button></form>'.format(
