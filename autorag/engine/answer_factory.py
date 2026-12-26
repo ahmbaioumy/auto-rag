@@ -300,6 +300,7 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
     if wanted:
         per_column = vs.setting(config_service, "max_values_per_column")
         left = vs.setting(config_service, "max_values_total")
+        longest = vs.setting(config_service, "max_average_value_length")
         policy = build_policy(config_service.load(), config_service)
 
         def release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -326,7 +327,9 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
                 query = _member_query(table, column, connector.dialect)
                 plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
                 raw = connector.execute_query(plan.sql(connector.dialect))
-                if len(raw) < count:  # the query row limit cut the list: never a part of a column as all of it
+                # documents and notes are typed by nobody: not copied, looked up live like a column over the limit
+                long_texts = sum(len(str(row.get(_MEMBER_ALIAS))) for row in raw) > longest * len(raw)
+                if long_texts or len(raw) < count:  # the query row limit cut the list: never a part of a column as all of it
                     columns[vs.column_key(table, column)] = {"over": True}
                     continue
                 left -= count

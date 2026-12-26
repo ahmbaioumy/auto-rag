@@ -1586,6 +1586,9 @@ value_store:
   # Topic: answers. Plain name: "Most values kept for word search, all columns together". Default 500000, recommended 500000,
   # range 1000-5000000. Columns past this are looked up in the source when asked.
   max_values_total: 500000
+  # Topic: answers. Plain name: "Longest text kept for word search, characters on average". Default 200, recommended 200,
+  # range 20-10000. A column of longer texts (documents, notes) is not kept; its words are looked up in the source when asked.
+  max_average_value_length: 200
   # Topic: answers. Plain name: "Longest name looked up in the source, in words". Default 6, recommended 6, range 1-12.
   lookup_max_words: 6
   # Topic: answers. Plain name: "Most word groups of one question looked up in the source". Default 40, recommended 40,
