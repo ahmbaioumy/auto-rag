@@ -238,13 +238,15 @@ def refresh(store: Any) -> bool:
 
 # ------------------------------------------------------------------------------------------------ suggestions and names
 
-def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI) -> Any:
+def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI,
+                    role: str = "", learned_from: str = "") -> Any:
     """An AI suggestion or learned name about one entry (`subject` = its id; "table.column=value" for a value). It is stored as
     an item of the generation and is never more than doubtful."""
     if origin not in (AI, LEARNED):
         raise ValueError(origin)
     content = {"names": [n.strip() for n in names if n and n.strip()], "meaning": meaning.strip(), "one": one.strip(),
                "origin": origin}
+    content.update({k: v for k, v in (("role", role), ("learned_from", learned_from)) if v})  # role: only ever shown
     key = km.sha256_hex(km.canonical_json([subject, origin]))[:16]
     return km.build_item(item_id=f"layer-{key}", kind=SUGGESTION_KIND, subject=subject, scope={SUGGESTION_KIND: origin},
                          effective_from=None, effective_to=None, grain=km.Grain(), additivity=None, authority="model_draft",
@@ -358,6 +360,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             origin, state = CODE, DOUBTFUL
             why = say("LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME", column=entry.column)
         meaning, _ = meaning_of(entry.id, info.comment, entry.meaning, personal)
+        guessed = next((c["role"] for c in suggested.get(entry.id, ()) if c.get("role")), "")
+        if guessed and entry.role == gm.R_UNKNOWN and state != CONFIRMED:  # it opens no calculation
+            why = f"{why} {say('LAYER-EV-AI-ROLE', role=guessed)}"
         ops = dict(entry.operations)
         money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
         currency = next((c.name for c in tables[entry.table].columns if money and gm._has(c.name, settings.currency_words)  # noqa: SLF001
