@@ -444,6 +444,12 @@ generated_measures:
     recommended: 14
     range: [1, 100]
     topic: "Privacy"
+  protected_word_similarity:
+    name: "How alike a typed word must be to a protected name"
+    default: 0.8
+    recommended: 0.8
+    range: [0.5, 1.0]
+    topic: "Privacy"
   person_birth_first_year:
     name: "Oldest year of a birthday"
     default: 1900

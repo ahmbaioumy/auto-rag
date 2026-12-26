@@ -16,6 +16,7 @@ from autorag.engine.config import ConfigService
 
 MAIL, WEB, PHONE, FREE_TEXT, PERSON_TABLE, FULL_NAME, NAME_LIKE, BIRTH, POSITION, COPIED = (
     "mail", "web", "phone", "free_text", "person_table", "full_name", "name_like", "birth", "position", "copied_name")
+NAME_PART = "name_part"  # certainly a part of a person's name: protected, never asked
 _LATITUDE, _LONGITUDE, _MONTH, _DAY = 90, 180, 12, 31  # what the numbers are, not a choice
 _SECTION = "generated_measures"
 
@@ -238,6 +239,9 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                  if _explicit(c.name, settings) or kinds[(*place, c.name)] & {FULL_NAME, NAME_LIKE}
                  and (c.distinct_count or 0) >= rules.distinct * rows}
         for i, c in enumerate(t.columns):
+            low, high = gm._as_number(c.min_value), gm._as_number(c.max_value)  # noqa: SLF001
+            c.negative = low is not None and low < 0
+            c.running = bool(rows) and c.distinct_count == rows and low is not None and high is not None and high - low + 1 == rows
             key = (*place, c.name)
             found, distinct_count = kinds[key], c.distinct_count
             small = distinct_count is not None and 0 < distinct_count <= rules.list_max and rows >= distinct_count * rules.repeat
@@ -253,7 +257,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                 why = POSITION if not (_year(c.min_value) or gm._name_parts(c.name)) else BIRTH  # noqa: SLF001
             if not why and thing:
                 if c.name in things[place]:
-                    why = PERSON_TABLE
+                    why = NAME_PART
                 else:
                     c.cleared = True  # only the responsible person's columns: the rest is about the thing
                     if text and FREE_TEXT in found:
@@ -262,7 +266,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                 # a part of a name stands beside the names and is short (a title, a suffix), however few the values are
                 part = text and bool({i - 1, i + 1} & names) and max(map(len, texts)) <= rules.part and not code
                 if part or (text and (_explicit(c.name, settings) or FULL_NAME in found) and not code):
-                    why = PERSON_TABLE
+                    why = NAME_PART
                 elif text and FREE_TEXT in found:
                     why = FREE_TEXT
                 elif shared and not gm._has(c.name, settings.personal_words):  # noqa: SLF001 - a place, category, status

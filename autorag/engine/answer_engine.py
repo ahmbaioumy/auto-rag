@@ -183,6 +183,7 @@ class Catalogue:
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
     read_at: str = ""  # when the source was last read for this generation (ISO); told with an unknown word
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
+    protected: tuple[tuple[str, str], ...] = ()  # (table, column) of the protected columns: asked for, the answer says only so
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
     # (word, measure name, ACL paths of every table of the proposed binding) of measures that wait for the admin's source review
     # (WO-APP5 2): asked by a user with rights on all those tables = MSG-KNW-04; anybody else = the unknown-word reply; never a number
@@ -689,6 +690,43 @@ class AnswerEngine:
 
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
+    def _asks_protected(self, question: str, principal_id: str) -> bool:
+        """Whether the question names a protected column (its stored name, its words, a slip of the pen), by a person who may
+        see its table. Words that also name something open do not count, unless the protected table stands beside them."""
+        if self._catalogue_for is not None:
+            generation = self._store.active_generation()
+            self._tls.catalogue = self._catalogue_for(generation) if generation is not None else None
+        cat = self._catalogue
+        if not cat.protected:
+            self._tls.catalogue = None
+            return False
+        split = lambda name: [w.casefold() for w in gm.words_of(name)]  # noqa: E731
+        lang = language.load()
+        known = [item for name in vars(lang) if isinstance(getattr(lang, name), tuple)
+                 for item in getattr(lang, name) if isinstance(item, str)]
+        known += [e.column for e in cat.entries if e.role != gm.R_PERSONAL] + [e.name for e in cat.entries if e.role != gm.R_PERSONAL]
+        known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
+        known = {w for text in known for w in split(text)}
+        said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
+        least = float(self._service.engine_setting("generated_measures", "protected_word_similarity"))
+        source = cat.source_id
+        for table, column in cat.protected:
+            words = split(column)
+            target = "".join(words)
+            things = set(split(table.split(".")[-1]))
+            things |= {w.rstrip("s") for w in things}
+            for size in {1, len(words)}:
+                for at in range(len(said) - size + 1):
+                    window = said[at:at + size]
+                    text = "".join(window)
+                    beside = {w.rstrip("s") for w in said[:at] + said[at + size:]} & things
+                    close = text == target or (len(target) >= 5 and (beside or not set(window) <= known)
+                                               and difflib.SequenceMatcher(None, text, target).ratio() >= least)
+                    if close and (beside or not set(window) <= known) \
+                            and self._gate.check(principal_id, tuple(mb.table_paths((table,), source))).allowed:
+                        return True
+        return False
+
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
                filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False,
                conversation_id: str = "", ai: Any = None, without_ai: bool = False, thinking: str | None = None) -> Answer:
@@ -699,6 +737,10 @@ class AnswerEngine:
         `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
+        if self._asks_protected(question, principal_id):
+            out = Answer(ar.REFUSAL, message_id=cg.PROTECTED, message=get_message(cg.PROTECTED))
+            self._record(principal_id, out, _Call())
+            return out
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
         self._tls.planner = planner
@@ -2812,7 +2854,7 @@ class AnswerEngine:
         least = int(self._service.engine_setting("generated_measures", "min_persons_in_group"))
         too_few = _Stop(Answer(ar.REFUSAL, message_id="CAT-REFUSE-TOO-FEW", message=get_message("CAT-REFUSE-TOO-FEW", k=least)))
         alias, key = hit
-        here = [plan.args.get("from"), *(plan.args.get("joins") or ())]
+        here = [plan.args.get("from_") or plan.args.get("from"), *(plan.args.get("joins") or ())]
         if not isinstance(plan, exp.Select) or (call.plan is not None and call.plan.per) \
                 or alias not in {part.this.alias_or_name for part in here if part is not None}:
             raise too_few

@@ -47,10 +47,11 @@ def _db(path: Path) -> Path:
         conn.execute("CREATE TABLE tenant (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, surname TEXT NOT NULL, sal TEXT, "
                      "home_town TEXT NOT NULL, sex TEXT NOT NULL, home_lat REAL NOT NULL, home_lon REAL NOT NULL, "
                      "b_year INTEGER NOT NULL, b_month INTEGER NOT NULL, b_day INTEGER NOT NULL, mobile TEXT NOT NULL, "
-                     "rent_amount INTEGER NOT NULL)")
-        conn.executemany("INSERT INTO tenant VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+                     "rent_amount INTEGER NOT NULL, trade_of TEXT NOT NULL)")
+        conn.executemany("INSERT INTO tenant VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
             (i, *_name(i), ("Mr", "Mrs", "Dr")[i % 3], _town(i), "fm"[i % 2], 48.0 + i / 997.0, 11.0 + i / 991.0,
-             1940 + i % 61, 1 + i % 12, 1 + i % 28, f"+49 151 {i:07d}", 300 + (i * 37) % 700)
+             1940 + i % 61, 1 + i % 12, 1 + i % 28, f"+49 151 {i:07d}", 300 + (i * 37) % 700,
+             f"trade {i % 90}")
             for i in range(1, _PEOPLE + 1)])
         conn.execute("CREATE TABLE blocks (id INTEGER PRIMARY KEY, block_name TEXT NOT NULL, keeper_first TEXT NOT NULL, "
                      "keeper_last TEXT NOT NULL, keeper_phone TEXT NOT NULL, town TEXT NOT NULL, postcode TEXT NOT NULL, "
@@ -118,22 +119,36 @@ class ThreeStatesTest(unittest.TestCase):
         self.assertEqual(few.answer.message_id, "CAT-REFUSE-TOO-FEW")
         self.assertEqual(list(few.rows), [])
 
-    def test_a_protected_column_and_an_unknown_word_get_the_same_answer(self) -> None:
+    def test_a_protected_column_is_called_protected_and_never_named(self) -> None:
         unknown = self._calculate(trc._plan("different", "tenant.shoe_size")).answer  # noqa: SLF001
+        self.assertEqual(unknown.message_id, "CAT-REFUSE-UNKNOWN")
         for plan in (trc._plan("different", "tenant.surname"),  # noqa: SLF001
                      trc._plan("rows", "tenant", split=["tenant.surname"]),  # noqa: SLF001
                      trc._plan("rows", "repairs", filters=[{"column": "repairs.told_by", "value": "Aylin Abel"}])):  # noqa: SLF001
             answer = self._calculate(plan).answer
-            self.assertEqual((answer.message_id, answer.message), (unknown.message_id, unknown.message))
-            self.assertNotIn("surname", answer.message)
+            self.assertEqual(answer.message, "This is protected information.")
 
-    def test_one_question_per_table(self) -> None:
-        asked = [p for p in gm.list_proposals(self.world.model()) if p.kind in (gm.P_PERSONAL, gm.P_NAMES)
-                 and p.certainty == gm.DOUBTFUL]
-        self.assertEqual(sorted(p.table for p in asked), ["blocks", "repairs", "tenant"], [p.subject for p in asked])
-        card = next(p for p in asked if p.table == "tenant")
-        for word in ("surname", "home_town", "sex"):
-            self.assertIn(word, card.reason)
+    def test_every_protected_column_asked_in_words_gets_protected_and_nothing_else(self) -> None:
+        engine = self.world.engine(self.auth)
+        for column in PROTECTED:
+            table, name = column.split(".")
+            everyday = name.replace("_", " ")
+            slip = everyday[:-3] + everyday[-2:] if len(everyday) > 5 else everyday
+            for asked in (f"how many different {column}", f"show the {everyday} of each {table}", f"{table} by {slip}"):
+                with self.subTest(asked=asked):
+                    answer = engine.answer(asked, "ann")
+                    self.assertEqual(answer.message_id, cg.PROTECTED)
+                    self.assertEqual((answer.message, answer.text or "", answer.admin_message or ""),
+                                     ("This is protected information.", "", ""))
+        for asked in ("how many tenants", "how many repairs by trade"):
+            self.assertNotEqual(engine.answer(asked, "ann").message_id, cg.PROTECTED, asked)
+        self.assertNotEqual(engine.answer("how many different surname", "bob").message_id, cg.PROTECTED)  # no right at all
+
+    def test_protected_is_not_asked(self) -> None:
+        proposals = gm.list_proposals(self.world.model())
+        asked = [p.subject for p in proposals if p.kind in (gm.P_PERSONAL, gm.P_NAMES) and p.certainty == gm.DOUBTFUL]
+        self.assertEqual(asked, ["tenant.*persons"])  # hidden only for its table, and a grouping: one question
+        self.assertIn("tenant.*names", [p.subject for p in proposals])  # still one click away
 
     def test_a_whole_amount_with_the_name_and_the_facts_is_offered_with_a_click(self) -> None:
         entry = next(e for e in self._listed() if e["id"] == "tenant.rent_amount")

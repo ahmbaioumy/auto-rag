@@ -102,6 +102,9 @@ class ColumnInfo(_SnapModel):
     # L2c (`person_evidence.judge`): a place, category or status of many persons (groups and filters of totals only), and a
     # column judged NOT to be about a person, whatever a word of its name says
     crowd: bool = Field(default=False, exclude_if=lambda value: not value)
+    # facts of a number's range, kept because a stored snapshot holds no smallest or largest value
+    negative: bool = Field(default=False, exclude_if=lambda value: not value)
+    running: bool = Field(default=False, exclude_if=lambda value: not value)  # every row another whole number, one by one
     cleared: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @property

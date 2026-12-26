@@ -505,21 +505,20 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                                   _text(config_service, "MEA-WHY-NAMES", table=thing), (USE, HIDDEN),
                                   _text(config_service, "MEA-NAMES", table=thing), (), stored,
                                   getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else ""))
-    for plan, info in names.values():  # L2c: ONE question per table about what is protected; its lines are no own questions
+    for plan, info in names.values():  # L2c: PROTECTED IS NOT ASKED; a question only where hiding blocks something needed
         lines = {p.subject for p in proposals if p.table == plan and p.kind in (P_PERSONAL, P_NAMES) and not p.decision}
-        held = [c.name for c in info.columns if (plan, c.name) in listable
-                and is_personal(c.name, settings, info.name, listable[(plan, c.name)].about_a_person, listable[(plan, c.name)].cleared)]
-        if not held or not lines:
+        proposals = [replace(p, certainty=CLEAR, proposal=HIDDEN) if p.subject in lines else p for p in proposals]
+        blocking = [c.name for c in info.columns if f"{plan}.{c.name}" in lines and (plan, c.name) in listable
+                    and _blocks(listable[(plan, c.name)], (plan, c.name) in linked, info.row_count, config_service)]
+        if not blocking:
             continue
-        groups = [c.name for c in info.columns if (plan, c.name) in listable and listable[(plan, c.name)].crowd]
         decision = next((d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.subject == f"{plan}.{_PERSONS}"), None)
         stored = decision.choice if decision is not None and decision.choice != WITHDRAWN else ""
         thing = table_forms(info.name, settings)[0]
-        reason = _text(config_service, "MEA-WHY-PERSONS-TABLE" if info.persons or about_persons(info.name, settings)
-                       else "MEA-WHY-PERSONS-IN", table=thing, count=len(held), columns=", ".join(held),
+        groups = [c.name for c in info.columns if (plan, c.name) in listable and listable[(plan, c.name)].crowd]
+        reason = _text(config_service, "MEA-WHY-PERSONS-TABLE", table=thing, columns=", ".join(blocking),
                        groups=", ".join(groups) or _text(config_service, "MEA-NONE"))
-        proposals = [replace(p, certainty=CLEAR, proposal=HIDDEN) if p.subject in lines else p for p in proposals]
-        proposals.append(Proposal(f"{plan}.{_PERSONS}", plan, _PERSONS, P_PERSONAL, HIDDEN, DOUBTFUL, reason, (HIDDEN,),
+        proposals.append(Proposal(f"{plan}.{_PERSONS}", plan, _PERSONS, P_PERSONAL, "", DOUBTFUL, reason, (HIDDEN,),
                                   _text(config_service, "MEA-PERSONS", table=thing), (), stored,
                                   getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else ""))
     proposals = [replace(p, reason=f"{p.reason} {_text(config_service, 'MEA-AUTO')}")
@@ -594,19 +593,26 @@ def role_basis(column: str, info: discovery.ColumnInfo, settings: Settings, role
     return "name" if missing_facts(info, settings, rows, few) else "both"
 
 
+def _blocks(info: discovery.ColumnInfo, linked: bool, rows: int | None, service: ConfigService) -> bool:
+    """Whether hiding this column takes something people need: a link, or a grouping (it is hidden only because of its table,
+    its values repeat, and nothing in them says it names a person)."""
+    if linked:
+        return True
+    share = float(service.engine_setting(_SECTION, "person_distinct_share"))
+    return info.person == "person_table" and bool(info.distinct_count) and info.distinct_count < share * (rows or 0)
+
+
 def missing_facts(info: discovery.ColumnInfo, settings: Settings, rows: int | None, few: int) -> tuple[str, ...]:
     """What the measured facts do not confirm of an amount or a quantity its name claims (ids of texts); () = they agree."""
     whole = base_type(info.type_name) in settings.integer_discount_types
-    low, high = _as_number(info.min_value), _as_number(info.max_value)
     missing = []
     if not rows or rows < few:
         missing.append("LAYER-FACT-ROWS")
     if info.distinct_count is not None and info.distinct_count < 2:
         missing.append("LAYER-FACT-DIFFERS")
-    if whole and (low is None or low < 0):
+    if whole and info.negative:
         missing.append("LAYER-FACT-NOT-NEGATIVE")
-    if whole and rows and rows >= few and info.distinct_count == rows and low is not None and high is not None \
-            and high - low + 1 == rows:
+    if whole and info.running:
         missing.append("LAYER-FACT-RUNNING")  # one after the other: a running number, whatever it is called
     return tuple(missing)
 

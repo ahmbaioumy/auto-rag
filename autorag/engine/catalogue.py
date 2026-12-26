@@ -41,6 +41,7 @@ _NEVER_SUM = frozenset({gm.R_PRICE, gm.R_SCORE, gm.R_ID})
 
 # reasons of a refused plan: ids of the strings file
 BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REFUSE-OPERATION"
+PROTECTED = "CAT-REFUSE-PROTECTED"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
@@ -285,8 +286,10 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     out: list[tuple[str, str]] = []
     for name in names:
         entry = known.get(name)
-        if entry is None or (entry.role == gm.R_PERSONAL and not any(ready for _, ready in entry.operations)):
-            raise Refused(UNKNOWN, name=name)  # a protected column and an unknown word: the same answer
+        if entry is None:
+            raise Refused(UNKNOWN, name=name)
+        if entry.role == gm.R_PERSONAL and not any(ready for _, ready in entry.operations):
+            raise Refused(PROTECTED)  # never the name of the column or of its table
         out += [(entry.table, c) for c, _ in entry.parts] if entry.kind == gm.PRODUCT else [(entry.table, entry.column)]
     return tuple(dict.fromkeys(out))
 

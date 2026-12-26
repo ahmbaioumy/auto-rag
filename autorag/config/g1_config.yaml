@@ -1502,6 +1502,11 @@ generated_measures:
     recommended: 14
     range: [1, 100]
     topic: measures
+  protected_word_similarity:
+    default: 0.8
+    recommended: 0.8
+    range: [0.5, 1.0]
+    topic: measures
   person_birth_first_year:
     default: 1900
     recommended: 1900

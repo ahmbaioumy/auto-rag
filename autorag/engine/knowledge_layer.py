@@ -368,6 +368,10 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             origin, state = CODE, DOUBTFUL
             why = say({"both": "LAYER-EV-BOTH", "facts": "LAYER-EV-DECIMALS"}.get(
                 entry.basis, "LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME"), column=entry.column)
+            if entry.basis == "name":  # which facts the data does not confirm
+                missing = gm.missing_facts(info, settings, tables[entry.table].row_count,
+                                           int(config_service.load().get("auto_build.min_value_check_rows")))
+                why = "; ".join([why, *(say(key) for key in missing)])
         meaning, _ = meaning_of(entry.id, info.comment, entry.meaning, personal)
         ops = dict(entry.operations)
         money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
