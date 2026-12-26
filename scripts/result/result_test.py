@@ -120,6 +120,8 @@ class PageParser(html.parser.HTMLParser):
             self.stack.append(("progress", tag))
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "tr":
+            self.row_open = False
         for index in range(len(self.stack) - 1, -1, -1):
             kind, value = self.stack[index]
             if kind == "tag" and value == tag:
@@ -155,6 +157,15 @@ class PageParser(html.parser.HTMLParser):
     def handle_data(self, data: str) -> None:
         text = data.strip()
         if not text:
+            return
+        # run-ask-plan: the cells of one table row are one line, so a number stands on the line of its label
+        row = next((i for i, (kind, value) in enumerate(self.stack) if (kind, value) == ("tag", "tr")), None)
+        joined = row is not None and getattr(self, "row_open", False)
+        self.row_open = row is not None
+        if joined:
+            for parts in (self.answer_parts, self.active_answer_block, self.card_parts, self.active_card_block):
+                if parts:
+                    parts[-1] += " " + text
             return
         self.text_parts.append(text)
         if self.message_ids and any(kind == "message-id" for kind, _ in self.stack):

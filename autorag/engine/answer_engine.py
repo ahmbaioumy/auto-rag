@@ -790,7 +790,10 @@ class AnswerEngine:
     def _combined(out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]]) -> Answer:
         """The answer of several calculations: the lines of the rows, with the notes and source of the last one."""
         text = "\n".join(f"{', '.join(labels)}: {value}" if labels else str(value) for labels, value in rows)
-        return replace(out, text=text, period=None, data_range=None, handoff=None)
+        # "not the whole period you asked for" is about ONE period of the split: said of the whole list it would be false
+        notes = tuple(n for n in out.answer_notes if n.kind != "partial_data_range")
+        return replace(out, text=text, period=None, data_range=None, handoff=None, answer_notes=notes,
+                       note_texts=note_sentences(notes))
 
     def _plan_range(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                     period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call) -> None:

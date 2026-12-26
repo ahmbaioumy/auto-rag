@@ -50,6 +50,10 @@ def _matches(expected: list, text: str, need_keys: bool, extras: list) -> bool:
         named = [i for i, line in enumerate(lines) if key and str(key).casefold() in line]
         if key and need_keys and not named:
             return False
+        if key and str(key).isdigit():  # run-ask-plan: a label that is a number (a year) is no shown value
+            label = next((n for n in free if n[2] in named and str(n[0]) == str(key)), None)
+            if label is not None:
+                free.remove(label)
         hit = next((n for n in free if same(n[0], n[1], value, kind) and (not named or n[2] in named)), None)
         if hit is None:
             return False
