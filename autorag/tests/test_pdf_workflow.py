@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -413,3 +414,130 @@ class PdfReviewTests(unittest.TestCase):
             result = build_pdf_index([pdf], index_path=root / "d.sqlite3", config=svc.load(), svc=svc, folder="pub")
             self.assertEqual(result["indexed"], ["half.pdf"])
             self.assertEqual(result["warnings"], ["Pages 2 and 5 of 'half.pdf' could not be read."])
+
+
+def _answers(svc, pdf, index_path, **more):
+    return app_main.Answers(None, "x", _Switch(), config_service=svc, documents_index_path=index_path,
+                            pdf_selection=lambda: _selection(pdf), **more)
+
+
+def _idle(updater) -> None:
+    for _ in range(500):
+        if not updater._supervisor._run_lock.locked():  # noqa: SLF001
+            return
+        time.sleep(0.01)
+    raise AssertionError("the background run did not end")
+
+
+class PdfLastRoundTests(unittest.TestCase):
+    def test_passage_says_when_read_and_history_says_changed_since(self) -> None:
+        for change in ("changed", "deleted", "moved"):
+            with self.subTest(change), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                svc, pdf, index_path = _built(root, ["the cedar marker says oldword"])
+                asked: list[bool] = []
+                answers = _answers(svc, pdf, index_path, pdf_changed=lambda: asked.append(True))
+                got = answers.ask("reader", "c", "cedar marker")
+                self.assertRegex(got.text, r'File "guide\.pdf", Page 1 \(read on \d{1,2} \w{3} \d{4}.*\): "')
+                self.assertEqual(answers.since_notes("reader", got), [])
+                if change == "changed":
+                    builders.make_text_pdf(pdf, pages=["the cedar marker says newword"])
+                elif change == "deleted":
+                    pdf.unlink()
+                else:
+                    pdf.rename(root / "elsewhere.pdf")
+                self.assertTrue(answers.can_release("reader", got))  # the passage stays as a record
+                self.assertEqual(answers.since_notes("reader", got), ['The file "guide.pdf" has changed since this answer.'])
+                self.assertEqual(answers.since_notes("visitor", got), [])
+                self.assertEqual(asked, [])  # looking at the history starts no reading
+
+    def test_stamps_come_from_the_index_that_was_searched(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            svc, pdf, index_path = _built(root, ["the cedar marker says oldword"])
+            answers = _answers(svc, pdf, index_path)
+            close = doc_index.DocIndex.close
+            done: list[bool] = []
+
+            def close_then_rebuild(index) -> None:
+                close(index)
+                if not done and Path(index_path).is_file():
+                    done.append(True)
+                    builders.make_text_pdf(pdf, pages=["the cedar marker says newword"])
+                    build_pdf_index([pdf], index_path=index_path, config=svc.load(), svc=svc, folder="pub")
+
+            with patch.object(doc_index.DocIndex, "close", close_then_rebuild):
+                got = answers.ask("reader", "c", "cedar marker")
+            self.assertTrue(done)
+            self.assertNotIn("oldword", got.text)
+
+    def test_one_lock_for_the_whole_reading_and_stale_memory_never_wins(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            state_path = root / knowledge_build.BUILD_STATE_FILE
+            state_path.write_text(json.dumps({"state": "ready", "pdf_folder": str(root), "pdf_files": ["a.pdf"],
+                                              "pdf_built_at": "2026-12-20T02:00:00+00:00"}), encoding="utf-8")
+            store = _Store(root)
+            svc = ConfigService()
+            updater = PdfDailyUpdater(store=store, config_service=svc, data_root=root)
+            free: list[bool] = []
+
+            def worker(*_args, **_kwargs):
+                def look() -> None:
+                    got = store.lock.acquire(blocking=False)
+                    free.append(got)
+                    if got:
+                        store.lock.release()
+
+                other = threading.Thread(target=look)
+                other.start()
+                other.join()
+                return {"indexed": ["a.pdf"], "warnings": []}
+
+            with patch("autorag.engine.pdf_library.run_pdf_worker", side_effect=worker):
+                updater.update_once()
+            self.assertEqual(free, [False])
+
+            controller = SourcesController(svc, store=store)  # its memory: all fine
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            saved["pdf_update_failed"] = "2026-12-26T02:00:00+00:00"
+            state_path.write_text(json.dumps(saved), encoding="utf-8")
+            controller._write_state()  # noqa: SLF001 - any later write of the page
+            self.assertIn("pdf_update_failed", json.loads(state_path.read_text(encoding="utf-8")))
+
+    def test_questions_keep_the_waits_and_the_daily_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            svc, pdf, index_path = _built(root, ["the cedar marker says oldword"])
+            (root / knowledge_build.BUILD_STATE_FILE).write_text(
+                json.dumps({"pdf_folder": str(root), "pdf_files": ["guide.pdf"]}), encoding="utf-8")
+            updater = PdfDailyUpdater(store=_Store(root), config_service=svc, data_root=root)
+            answers = _answers(svc, pdf, index_path, pdf_changed=updater.request)
+            builders.make_text_pdf(pdf, pages=["the cedar marker says newword"])
+            limit = int(svc.engine_setting("update", "retry_max_tries_per_day"))
+            with patch("autorag.engine.pdf_library.run_pdf_worker", side_effect=OSError("time limit")) as worker:
+                self.assertIn("is being read again", answers.ask("reader", "c", "cedar marker").text)
+                _idle(updater)
+                self.assertIn("will be read at the next update", answers.ask("reader", "c", "cedar marker").text)
+                self.assertEqual(worker.call_count, 1)  # the wait between tries holds
+                for _ in range(limit + 3):
+                    updater._supervisor._retry_due = updater._supervisor._clock() if updater._supervisor._retry_due else None  # noqa: SLF001
+                    answers.ask("reader", "c", "cedar marker")
+                    _idle(updater)
+                self.assertEqual(worker.call_count, limit)
+                self.assertIn("will be read at the next update", answers.ask("reader", "c", "cedar marker").text)
+
+    def test_update_now_and_a_changed_time_reach_the_pdf_files(self) -> None:
+        from autorag.engine.app_update import AppUpdateService
+
+        service = object.__new__(AppUpdateService)
+        service.source, service.supervisor, service.also = object(), Mock(), Mock()
+        service.config_service = Mock()
+        service.config_service.save.return_value = ConfigService().load()
+        service.request_update()
+        service.also.request_now.assert_called_once_with()
+        self.assertTrue(service.set_schedule({"daily_time": "03:00"}))
+        service.also.set_schedule.assert_called_once()
+
