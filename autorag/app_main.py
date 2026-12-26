@@ -231,13 +231,17 @@ class Answers:
             setting = engine._service.engine_setting  # noqa: SLF001
             seconds, most = float(setting("answer", "stable_beginning_warm_seconds")), int(setting("answer", "stable_beginning_people"))
             lists: set[tuple[str, ...]] = set()
+            slots, held = int(setting("answer", "stable_beginning_slots")), 0
             for principal in principals:
                 if len(lists) >= most:
                     break
                 texts = engine._plan_way.beginnings(principal, ai)  # noqa: SLF001
                 if not texts or tuple(texts) in lists:
                     continue
+                if lists and slots and held + len(texts) > slots:
+                    break  # the server has no place left: a further list would push an earlier one out
                 lists.add(tuple(texts))
+                held += len(texts)
                 for text in texts:
                     mark = hashlib.sha256(text.encode("utf-8")).hexdigest()
                     if mark not in done:

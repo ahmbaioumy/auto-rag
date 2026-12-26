@@ -170,6 +170,13 @@ answer:
     range: [0, 8]
     topic: "Answers"
     advanced: true
+  stable_beginning_slots:
+    name: "Places of the model server that keep a list"
+    default: 4
+    recommended: 4
+    range: [0, 4]
+    topic: "Answers"
+    advanced: true
   stable_beginning_check_seconds:
     name: "How often to look for a new list to read (seconds)"
     default: 15
@@ -201,8 +208,8 @@ answer:
     advanced: true
   whole_sentence_call_seconds:
     name: "Maximum time for one whole question reading (seconds)"
-    default: 20
-    recommended: 20
+    default: 25
+    recommended: 25
     range: [1, 30]
     topic: "Answers"
     advanced: true
