@@ -73,8 +73,8 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn('name="csrf_token" value="token"', html)
 
     def test_saved_pdf_selection_can_start_build_and_progress_escapes_warnings(self) -> None:
-        html = build_page([], [], (), {"pdf_files": ["guide.pdf"], "pdf_indexed": ["guide.pdf"],
-                                     "pdf_warnings": ["<scan.pdf> has no readable text"]},
+        html = build_page([], [], (), {"state": "ready", "pdf_files": ["guide.pdf"],
+                                     "pdf_indexed": ["guide.pdf"], "pdf_warnings": ["<scan.pdf> has no readable text"]},
                           lambda key, **values: key)
         self.assertIn('action="/admin/sources/build"', html)
         self.assertIn("guide.pdf", html)
@@ -191,7 +191,7 @@ class SourcesControllerTests(unittest.TestCase):
             (root / "notes.txt").write_text("skip", encoding="utf-8")
             service = Mock()
             service.engine_setting.side_effect = lambda _group, key: (
-                [".docx", ".pdf", ".xlsx"] if key == "office_extensions" else 10
+                {"office_extensions": [".docx", ".pdf", ".xlsx"], "pdf_extension": ".pdf"}.get(key, 10)
             )
             controller = SourcesController(service)
             preview = controller.preview_pdf_folder(str(root))

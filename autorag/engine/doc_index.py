@@ -844,12 +844,13 @@ class DocIndex:
             parent_meta_rows = self._conn.execute(
                 f"SELECT p.parent_id, p.doc_id, s.source_path, p.section_label, p.text, p.table_regions "
                 f"FROM {self._parents} p LEFT JOIN {self._sources} s ON s.doc_id = p.doc_id "
-                f"WHERE p.parent_id IN ({placeholders})",
+                f"WHERE parent_id IN ({placeholders})",
                 sel_pids,
             ).fetchall()
             parent_meta = {
-                str(r[0]): (str(r[1]), None if r[2] is None else str(r[2]), str(r[3]), str(r[4]), *_decode_table_regions(str(r[5])))
-                for r in parent_meta_rows
+                str(parent): (str(doc), None if source is None else str(source), str(label), str(body),
+                              *_decode_table_regions(str(regions)))
+                for parent, doc, source, label, body, regions in parent_meta_rows
             }
             gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
 

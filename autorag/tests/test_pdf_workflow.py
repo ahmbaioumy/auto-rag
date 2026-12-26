@@ -213,7 +213,7 @@ class PdfBuildTests(unittest.TestCase):
             with patch("autorag.engine.appcontainer_worker.launch_worker", return_value=worker) as launch:
                 result = run_pdf_worker([source], index_path=root / "docs.sqlite3", svc=svc, folder="pub")
             self.assertEqual(result, {"indexed": ["guide.pdf"], "warnings": []})
-            self.assertIn(str(source.resolve()), worker.write_line.call_args.args[0])
+            self.assertEqual(json.loads(worker.write_line.call_args.args[0])["files"], [str(source.resolve())])
             self.assertEqual(launch.call_args.kwargs["input_dirs"], [root.resolve()])
 
     def test_build_replaces_changed_and_deleted_files_and_keeps_page_citations(self) -> None:
@@ -244,7 +244,7 @@ class PdfBuildTests(unittest.TestCase):
                 reader = doc_index.Principal(user="reader", roles=frozenset({"reader"}), is_admin=False)
                 no_access = doc_index.Principal(user="other", roles=frozenset(), is_admin=False)
                 hit = index.grouped_search("newword", reader, limit=1)[0]
-                self.assertEqual(hit.source_path, str(first))
+                self.assertEqual(hit.source_path, str(first.resolve()))
                 self.assertEqual(hit.section_label, "Page 1")
                 self.assertEqual(index.grouped_search("newword", no_access, limit=1), [])
                 self.assertEqual(index.grouped_search("oldword", reader, limit=1), [])
