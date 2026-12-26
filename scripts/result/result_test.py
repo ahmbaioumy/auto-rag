@@ -843,7 +843,9 @@ def _say(client: HttpPerson, chat_form: dict[str, Any], question: str) -> tuple[
     for field in (f for form in buttons[:1] for f in form["fields"] if f["name"] == "conversation_id"):
         chat_form["fields"] = [f for f in chat_form["fields"] if f["name"] != "conversation_id"] + [field]  # one chat
     if clicked:
-        page = client.submit(page, buttons[0], button=buttons[0]["buttons"][0])
+        # the page repeats older turns: the reading of THIS turn is the last button before "None of these"
+        last = [f for f in buttons if f["buttons"][0].get("value") != "None of these"][-1]
+        page = client.submit(page, last, button=last["buttons"][0])
     answer, _, _, _ = _answer_fields(page)
     kinds = parse(page).answer_kinds
     number = bool(kinds and "result" in kinds[-1])

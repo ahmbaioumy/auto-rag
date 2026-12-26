@@ -298,7 +298,13 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                 and column & set(words["place_words"]):
             named.append((1.0, e["id"]))  # "by country": also the country an order was shipped to
     named.sort(key=lambda item: -item[0])
-    # "the highest invoice total": the largest value, not the first of some groups
+    # "the highest invoice total": the largest value of the column Total - its name, not a sum and not groups
+    for e in usable:
+        noun = " ".join(_tokens(" ".join(gm.words_of(e["table"]))))
+        if noun and _tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))) == ["total"] and re.search(
+                rf"\b(?:{language.load().alternatives(words['rank_by_group'])}) {re.escape(noun)} total\b", " ".join(_tokens(question))):
+            asked, named, ranking, splitting, top = [gm.OP_MAX], [], False, False, 0
+            break
     if ranking and not named and asked and not _said(text, words["split"]) and set(asked) - {gm.OP_SUM} in ({gm.OP_MAX}, {gm.OP_MIN}):
         ranking = splitting = False
         top = 0

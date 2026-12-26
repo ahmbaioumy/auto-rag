@@ -134,6 +134,7 @@ class ReadingsThatGaveAnotherNumber(unittest.TestCase):
     def test_the_highest_total_is_the_largest_value(self) -> None:
         entries = [_entry("Invoice", "unknown", ["rows"], kind="table", date=""),
                    _entry("Invoice.Total", "amount", ["sum", "average", "smallest", "largest"], date="")]
+        entries[0]["group"] = True  # a thing without a name is named by its number
         first = _plans("What was the highest invoice total?", entries)[0]
         self.assertEqual((first["operation"], first["column"], first["split"], first["top"]), ("largest", "Invoice.Total", [], 0))
 
