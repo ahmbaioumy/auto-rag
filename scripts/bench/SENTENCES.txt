@@ -1,0 +1,19 @@
+PRACTICE SENTENCES (52 records, 16 pairs = 32, plus 12 everyday and 8 short)
+
+Count per kind (records / pairs or refuse-ask):
+- grain: 6 (3 pairs)
+- date: 6 (3 pairs)
+- restriction: 6 (3 pairs)
+- ambiguous value: 4 (2 pairs)
+- near meaning: 6 (3 pairs)
+- follow-up: 4 (2 pairs; s30 after s29, s32 after s31)
+- everyday: 12 (4 refuse/ask: s41 refuse, s42 ask, s43 ask, s44 ask)
+- short: 8 (4 refuse/ask: s45 refuse, s46 refuse, s47 ask, s48 ask)
+Total refuse/ask = 8. Databases: car_retails 32, beer_factory 20.
+
+Five keys I am least sure of:
+1. s15 - "late" is taken as shippedDate > requiredDate for status = 'Shipped'; another reader may define late against a different date or threshold.
+2. s16 - the 3-day grace is my reading of "more than 3 days late"; the public question's JULIANDAY sign convention is easy to flip.
+3. s11 - rootbeer.PurchaseDate is read as "bought in stores"; the public questions use "bought" for both PurchaseDate and TransactionDate.
+4. s18 - "only in cans" is read as AvailableInBottles = 'FALSE' and AvailableInKegs = 'FALSE'; NULL values, if any, would be excluded by that test.
+5. s42 - "customer satisfaction" is marked ask; a lenient reader might accept average star rating as one honest reading.
