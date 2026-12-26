@@ -126,7 +126,8 @@ class TheOfferStaysTrue(_Offer):
         everything = list(self.entries)
         self.way._everything = lambda catalogue: everything
         self.entries = [e for e in everything if e["id"] != "Invoice.Total"]
-        self.assertIsNone(self.offer())
+        out = self.offer()
+        self.assertFalse(out.choices if out else ())
 
     def test_d_a_hidden_name_is_on_no_button(self) -> None:
         self.hidden = ("Total",)

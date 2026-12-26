@@ -401,10 +401,11 @@ class PlanWay:
         # the question names a figure this person may not see ("total units"): no other figure is offered in its place
         best = candidates(question, self._everything(catalogue), values, words)
         if best and best[0][0]["column"] not in {x["id"] for x in entries}:
-            return None
+            plans = []  # from here on it is answered like a name that does not exist
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
+        held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
         modelled = self._model_plan(question, principal_id, entries, words, planner, again) \
-            if planner is not None and not why else None
+            if planner is not None and not why and not held else None
         if modelled is not None:
             plans = [modelled, *plans]
         for place, (form, explained) in enumerate(plans[: most * most]):
