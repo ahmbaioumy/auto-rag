@@ -151,20 +151,26 @@ class SourceRefused(RuntimeError):
         self.message_id = message_id
 
 
-def configured_entry(cfg: EngineConfig, svc: ConfigService | None = None) -> Mapping[str, Any] | None:
+def configured_entries(cfg: EngineConfig, svc: ConfigService | None = None) -> list[Mapping[str, Any]]:
     entries = [e for e in (cfg.get("sources.sql_connections") or []) if isinstance(e, Mapping)]
     service = svc or ConfigService()
-    limit = int(service.engine_setting("sources_admin", "connection_limit"))
-    limited = entries[:limit]
-    return limited[0] if limited else None
+    return entries[:int(service.engine_setting("sources_admin", "connection_limit"))]
 
 
-def assigned_pack(cfg: EngineConfig, svc: ConfigService, pack: Mapping[str, Any] | None) -> Mapping[str, Any]:
+def configured_entry(cfg: EngineConfig, svc: ConfigService | None = None) -> Mapping[str, Any] | None:
+    """The first configured source: the one questions are answered from."""
+    entries = configured_entries(cfg, svc)
+    return entries[0] if entries else None
+
+
+def assigned_pack(cfg: EngineConfig, svc: ConfigService, pack: Mapping[str, Any] | None,
+                  source_id: str = "") -> Mapping[str, Any]:
     """The pack for the database in use: a pack named in `knowledge.active_domain_pack` counts only for the database the admin
     assigned it to (`domain_pack` of its connection), never for another one. No name in the settings = the pack as given."""
     name = str(cfg.get("knowledge.active_domain_pack") or "")
     if name:
-        entry = configured_entry(cfg, svc)
+        entry = (next((e for e in configured_entries(cfg, svc) if source_id_of(e) == source_id), None) if source_id
+                 else configured_entry(cfg, svc))
         if entry is None or str(entry.get("domain_pack") or "") != name:
             return {}
     return pack or {}
@@ -275,12 +281,13 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
     return kb.KnowledgeSource(sid, connect_server, catalog, egress.socket_guard.intercept_sockets, denied)
 
 
-def answer_tables(cfg: EngineConfig, snapshot: discovery.Snapshot | None, hidden_names: Collection[str] = ()) -> tuple[str, ...]:
+def answer_tables(cfg: EngineConfig, snapshot: discovery.Snapshot | None, hidden_names: Collection[str] = (),
+                  source_id: str = "") -> tuple[str, ...]:
     """No snapshot = no table (every number refused). `sources.selected_tables` set = only those of the snapshot's tables."""
     if snapshot is None:
         return ()
     found = kb.allowed_tables(snapshot, tuple(hidden_names))
-    chosen = {str(t).casefold() for t in (cfg.get("sources.selected_tables") or [])}
+    chosen = {str(t).casefold() for t in kb.selected_tables(cfg, source_id)}
     if NO_TABLES_SELECTED.casefold() in chosen:
         return ()
     return tuple(t for t in found if not chosen or t.casefold() in chosen)

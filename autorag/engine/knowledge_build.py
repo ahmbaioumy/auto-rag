@@ -29,7 +29,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import NO_TABLES_SELECTED, ConfigService, EngineConfig
 from autorag.engine.knowledge_store import KnowledgeStore, PublishResult
 from autorag.engine import value_store as vs
 from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
@@ -53,10 +53,12 @@ _CONFIRMATION_FIELDS = tuple(f.name for f in dataclasses.fields(am.Confirmation)
 Progress = Callable[[str, int, int], None]
 
 
-def recover_interrupted_build(store: KnowledgeStore) -> bool:
+def recover_interrupted_build(store: KnowledgeStore, stores: Any = None, served: str = "") -> bool:
     """Restore the last proven generation before any startup component reads the active generation.
 
     False means the interrupted run had no prior proven generation or its restoration failed; callers must refuse answers.
+    `store` holds the build state; with `stores` (one store per source) the generation is restored in the store of the source
+    that was being built, and only an interrupted build of the `served` source can refuse answers.
     """
     with kref.source_operation_lock(store):
         path = Path(store.root) / BUILD_STATE_FILE
@@ -68,6 +70,8 @@ def recover_interrupted_build(store: KnowledgeStore) -> bool:
             return False
         if not isinstance(state, dict):
             return False
+        building = str(state.get("building_source") or "")
+        built_in = stores.for_source(building) if stores is not None and building else store
         if state.get("state") == _RUNNING_STATE or state.get("step") in (*STEPS, _RUNNING_STATE):
             previous = state.get("previous_generation")
             if previous is None:
@@ -76,8 +80,8 @@ def recover_interrupted_build(store: KnowledgeStore) -> bool:
             else:
                 try:
                     generation = int(previous)
-                    if store.active_generation() != generation:
-                        store.activate(generation)
+                    if built_in.active_generation() != generation:
+                        built_in.activate(generation)
                     state.update({"state": "stopped", "step": "stopped", "step_text": "UI-SOURCE-BUILD-STOPPED",
                                   "reason": _STOPPED_KEPT_REASON})
                 except Exception:
@@ -91,6 +95,8 @@ def recover_interrupted_build(store: KnowledgeStore) -> bool:
                 with contextlib.suppress(OSError):
                     temp_path.unlink()
                 return False
+        if stores is not None and served and building and building != served:
+            return True
         return state.get("reason") not in {_NO_BASE_REASON, _RESTORE_FAILED_REASON}
 
 
@@ -126,6 +132,24 @@ class BuildFailed(RuntimeError):
         self.step, self.error_type = step, error_type
 
 
+def selected_tables(config: Any, source_id: str = "") -> list[str]:
+    """The table ticks of one source. Its connection's own `selected_tables` when it has them; else the flat
+    `sources.selected_tables` for the FIRST configured source (old settings; a source not configured reads it too); another
+    source without its own ticks has none (never another source's ticks)."""
+    flat = lambda: [str(t) for t in (config.get("sources.selected_tables") or [])]  # noqa: E731
+    if not source_id:
+        return flat()
+    entries = [e for e in (config.get("sources.sql_connections") or []) if isinstance(e, Mapping)]
+    for number, entry in enumerate(entries):
+        if str(entry.get("id") or entry.get("name") or entry.get("database")) != source_id:
+            continue
+        own = entry.get("selected_tables")
+        if own is not None:
+            return [str(t) for t in own]
+        return flat() if not number else [NO_TABLES_SELECTED]
+    return flat()
+
+
 def _no_progress(_step: str, _done: int, _total: int) -> None:
     return None
 
@@ -148,7 +172,8 @@ def scan_and_import(source: KnowledgeSource, config_service: ConfigService, conf
             failure.failure_kind = status.failure_kind or "unknown"
             raise failure
         snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=config,
-                                  audit_store=audit_store, selected_tables=config.get("sources.selected_tables") or None,
+                                  audit_store=audit_store,
+                                  selected_tables=selected_tables(config, source.source_id) or None,
                                   write_output=False)
     finally:
         _close(catalog)

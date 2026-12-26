@@ -62,6 +62,7 @@ class SqlConnectionItem(BaseModel):
     tls_cafile: Optional[StrictStr] = None
     expected_hostname: Optional[StrictStr] = None
     domain_pack: Optional[StrictStr] = None  # the industry pack the admin assigned to THIS database (none = no pack)
+    selected_tables: Optional[list[StrictStr]] = None  # THIS source's table ticks (none: see knowledge_build.selected_tables)
 
     @field_validator("server", "database")
     @classmethod
