@@ -1,0 +1,2 @@
+# Snapshot file list for ci/proof-j3c (from loop-target c5beb61d99934488bee7336d25ec6fb574f7f8d9)
+ALL

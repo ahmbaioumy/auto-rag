@@ -1,0 +1,120 @@
+"""The "Columns" part of the Confirm data page: one choice per column (use it / keep it hidden), grouped by table.
+
+Pure HTML from `app_main.AdminKnowledge.columns()`: names, kinds of values and words only, never a value. One small form per column
+(plain POST, no script), so a saved choice is one click; no table element, so a narrow screen never scrolls sideways. All texts
+are catalogue ids."""
+
+from __future__ import annotations
+
+from html import escape
+from typing import Any, Callable, Mapping
+
+from autorag.engine import generated_measures as gm
+from autorag.engine import metric_guards as mg
+
+_KIND_KEYS = {"date": "UI-COLUMNS-KIND-DATE", "text": "UI-COLUMNS-KIND-TEXT", "whole": "UI-COLUMNS-KIND-WHOLE",
+              "decimal": "UI-COLUMNS-KIND-DECIMAL", "yesno": "UI-COLUMNS-KIND-YESNO", "other": "UI-COLUMNS-KIND-OTHER"}
+
+
+def value_kind(type_name: str, time_types: frozenset[str], group_types: frozenset[str]) -> str:
+    """The catalogue id of the KIND of values a column of this declared type holds."""
+    base = gm.base_type(type_name)
+    if base in time_types:
+        kind = "date"
+    elif mg.is_integer_type(type_name):
+        kind = "whole"
+    elif mg.is_numeric_type(type_name):
+        kind = "decimal"
+    elif base in group_types:
+        kind = "text"
+    else:
+        kind = "yesno" if base in ("bit", "bool", "boolean") else "other"
+    return _KIND_KEYS[kind]
+
+
+def choice_key(choice: str, type_key: str, proposal_kind: str = "") -> str:
+    """The catalogue id of a choice. A key, group or other plain column is just "Use": no smallest or largest is made of it."""
+    plain = proposal_kind in (gm.P_KEY, gm.P_GROUP, gm.P_OTHER)
+    if choice == gm.USE and type_key != _KIND_KEYS["text"] and not plain:
+        number = type_key in (_KIND_KEYS["whole"], _KIND_KEYS["decimal"])
+        return "UI-COLUMNS-CHOICE-use-number" if number else "UI-COLUMNS-CHOICE-use"
+    return "UI-COLUMNS-CHOICE-" + choice
+
+
+def default_choice(proposal: Any, stored: str) -> str:
+    """What the page preselects: the admin's choice, else a CLEAR proposal; doubtful and personal ones start as "Keep hidden"."""
+    if stored:
+        return stored
+    return proposal.proposal if proposal.certainty == gm.CLEAR and proposal.proposal else gm.HIDDEN
+
+
+def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: str, *, time_types: frozenset[str],
+                    group_types: frozenset[str], search_from: int, search: str = "") -> str:
+    """`t` = catalogue text (not escaped). `form_guard`: the hidden anti-forgery field every form carries (admin_pages._hidden)."""
+    say = lambda key, **values: escape(t(key, **values))  # noqa: E731
+    heading = "<h2>{}</h2>".format(say("UI-COLUMNS-HEADING"))
+    total = sum(len(entries) for _, entries in data["tables"])
+    if not total and not data["protected"]:
+        return heading + "<p>{}</p>".format(say("UI-COLUMNS-NOTHING"))
+    out = [heading, "<p>{}</p>".format(say("UI-COLUMNS-HELP"))]
+    if total >= search_from:
+        out.append('<form method="get" action="/admin/data"><label for="column-search">{}</label><input id="column-search" '
+                   'name="q" type="search" value="{}"><button type="submit">{}</button></form>'.format(
+                       say("UI-COLUMNS-SEARCH"), escape(search), say("UI-COLUMNS-SEARCH-BUTTON")))
+    wanted = search.strip().casefold()
+    number = 0
+    for table, entries in data["tables"]:
+        cards = []
+        for entry in entries:
+            number += 1
+            proposal = entry["proposal"]
+            if wanted and not any(wanted in text.casefold() for text in (proposal.subject, proposal.name, *entry["words"])):
+                continue
+            cards.append(_card(number, entry, say, form_guard, time_types, group_types))
+        if cards:
+            out.append('<h3>{} {} <span class="muted">{}</span></h3>{}'.format(
+                say("UI-COLUMNS-TABLE"), escape(gm.spoken(table.split(".")[-1])),
+                say("UI-COLUMNS-RAW", name=table), "".join(cards)))
+    if data["protected"]:
+        items = "".join("<li>{}</li>".format(escape(name) if name else say("UI-ADMIN-PROTECTED-COLUMN", number=n))
+                        for n, name in enumerate(data["protected"], 1))
+        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-COLUMNS-PROTECTED"), items))
+    return "".join(out)
+
+
+def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_guard: str, time_types: frozenset[str],
+          group_types: frozenset[str]) -> str:
+    proposal, stored = entry["proposal"], entry["choice"]
+    kind = value_kind(entry["type"], time_types, group_types)
+    ident = "column-{}".format(number)
+    status = (say("UI-COLUMNS-DECIDED", choice=_plain(say, choice_key(stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-WAITING"))
+    head = ('<p><strong>{}</strong> <span class="muted">{}</span></p><p>{} {}. {}</p><p>{}</p>').format(
+        escape(proposal.name), say("UI-COLUMNS-RAW", name=proposal.column), say("UI-COLUMNS-KIND"), say(kind),
+        escape(proposal.reason), status)
+    choices = [c for c in (gm.SUM, gm.AVG, gm.LAST, gm.USE) if c in proposal.allowed] + [gm.HIDDEN]
+    selected = default_choice(proposal, stored)
+    options = "".join('<option value="{}"{}>{}</option>'.format(c, " selected" if c == selected else "", say(choice_key(c, kind, proposal.kind)))
+                      for c in choices)
+    dates = ""
+    if proposal.date_columns:
+        dates = ('<label for="{0}-date">{1}</label><select id="{0}-date" name="time_column"><option value="">{2}</option>{3}'
+                 '</select>').format(ident, say("UI-COLUMNS-DATE"), say("UI-COLUMNS-DATE-NONE"), "".join(
+                     '<option value="{0}"{1}>{0}</option>'.format(escape(d), " selected" if d == entry["time_column"] else "")
+                     for d in proposal.date_columns))
+    return ('<article class="card" id="{0}">{1}<form method="post" action="/admin/data/column">{2}'
+            '<input type="hidden" name="subject" value="{3}">'
+            '<label for="{0}-choice">{4}</label><select id="{0}-choice" name="choice">{5}</select>'
+            '<label for="{0}-words">{6}</label><input id="{0}-words" name="words" type="text" value="{7}">'
+            '<p class="muted">{8}</p>'
+            '<label for="{0}-name">{9}</label><input id="{0}-name" name="name" type="text" value="{10}">'
+            '{11}<p><button type="submit">{12}</button></p></form></article>').format(
+                ident, head, form_guard, escape(proposal.subject), say("UI-COLUMNS-CHOICE"), options, say("UI-COLUMNS-WORDS"),
+                escape(", ".join(entry["words"])), say("UI-COLUMNS-WORDS-HELP"), say("UI-COLUMNS-NAME"),
+                escape(proposal.name), dates, say("UI-COLUMNS-SAVE"))
+
+
+def _plain(say: Callable[..., str], key: str) -> str:
+    """A catalogue text for use inside another one (which escapes it again)."""
+    from html import unescape
+
+    return unescape(say(key))

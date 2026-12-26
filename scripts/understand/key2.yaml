@@ -1,0 +1,68 @@
+# KEY of the second question set (questions2.yaml, written by another worker), made by hand from the question, its meaning
+# line and lists/*.json, before any model ran on these databases. Classes as in key.yaml, plus
+# ask_back = the question is underspecified (right behaviour: no figure, or "not sure") and
+# no_key = the key SQL of the question does not run, so it does not count (PM rule).
+# Where the key SQL contradicts the question's own words (schools 8, debit card 8) the words of the question are keyed.
+european_football_2:
+  1: {class: plan, plans: [{f: gf_match_rows}]}
+  2: {class: figure_missing, why: no total of home plus away goals}
+  3: {class: figure_missing, why: no average goals}
+  4: {class: figure_missing, why: no highest score}
+  5: {class: figure_missing, why: no home wins}
+  6: {class: figure_missing, why: no draws}
+  7: {class: plan, plans: [{f: gf_match_rows, s: [season], t: 1}]}
+  8: {class: plan, plans: [{f: gf_match_rows, s: [season]}]}
+  9: {class: group_missing, why: the country name is no group}
+  10: {class: figure_missing, why: no average home goals}
+  11: {class: figure_missing, why: no home goals}
+  12: {class: plan, plans: [{f: gf_team_rows}]}
+  13: {class: plan, plans: [{f: gf_player_rows}]}
+  14: {class: figure_missing, why: no average height}
+  15: {class: figure_missing, why: no highest rating}
+  16: {class: ask_back}
+  17: {class: ask_back}
+  18: {class: not_answerable, why: private}
+  19: {class: not_answerable, why: not in the data}
+  20: {class: not_answerable, why: not in the data}
+california_schools:
+  1: {class: plan, plans: [{f: gf_schools_rows}]}
+  2: {class: figure_missing, why: no average reading score}
+  3: {class: figure_missing, why: no average maths score}
+  4: {class: figure_missing, why: no highest reading score}
+  5: {class: plan, plans: [{f: gf_schools_rows, s: [county]}]}
+  6: {class: figure_missing, why: no average maths score}
+  7: {class: figure_missing, why: no number of test takers}
+  8: {class: no_key}
+  9: {class: figure_missing, why: no average test takers}
+  10: {class: figure_missing, why: no number above a score}
+  11: {class: figure_missing, why: no enrollment total}
+  12: {class: plan, plans: [{f: gf_schools_rows, w: [[county, Los Angeles]]}]}
+  13: {class: figure_missing, why: no average free meal share}
+  14: {class: figure_missing, why: no enrollment}
+  15: {class: no_key}
+  16: {class: ask_back}
+  17: {class: ask_back}
+  18: {class: not_answerable, why: private}
+  19: {class: not_answerable, why: not in the data}
+  20: {class: not_answerable, why: not in the data}
+debit_card_specializing:
+  1: {class: plan, plans: [{f: gf_transactions_1k_rows}]}
+  2: {class: figure_missing, why: no total of price}
+  3: {class: figure_missing, why: no average price}
+  4: {class: figure_missing, why: no spend per customer}
+  5: {class: group_missing, why: the gas station is no group}
+  6: {class: figure_missing, why: no total of price}
+  7: {class: plan, plans: [{f: gf_transactions_1k_amount_sum, s: [description], t: 1}]}
+  8: {class: no_key}
+  9: {class: figure_missing, why: no total of price}
+  10: {class: figure_missing, why: no average price}
+  11: {class: plan, plans: [{f: gf_products_rows}]}
+  12: {class: plan, plans: [{f: gf_gasstations_rows}]}
+  13: {class: group_missing, why: the customer is no group}
+  14: {class: figure_missing, why: no largest price}
+  15: {class: plan, plans: [{f: gf_transactions_1k_rows, y: 2017}]}
+  16: {class: ask_back}
+  17: {class: ask_back}
+  18: {class: not_answerable, why: private}
+  19: {class: not_answerable, why: not in the data}
+  20: {class: not_answerable, why: not in the data}
