@@ -873,6 +873,9 @@ answer:
   read_instructions: "list"
   # Topic: answers. Plain name: "One short thought before the reading". Default off, range on | off.
   read_think: "off"
+  # Topic: answers. Plain name: "Show the model the values of columns that hold few values". Most different values of such a
+  # column; 0 = off. Default 0, recommended 12, range 0-50.
+  read_value_lists: 0
   # Topic: answers. Plain name: "Longest short thought (tokens)". Default 220, range 50-400.
   read_think_tokens: 220
   # Topic: answers. Plain name: "Longest short thought (characters)". Default 600, range 100-1500.

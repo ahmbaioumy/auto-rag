@@ -200,6 +200,13 @@ answer:
     range: [100, 1500]
     topic: "Answers"
     advanced: true
+  read_value_lists:
+    name: "Show the model the values of columns that hold few values (most values, 0 = off)"
+    default: 0
+    recommended: 0
+    range: [0, 50]
+    topic: "Answers"
+    advanced: true
   one_reader:
     name: "When one whole sentence reader is unavailable"
     default: "ask"

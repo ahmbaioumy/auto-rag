@@ -789,6 +789,13 @@ class PlanWay:
             schema = read_form.narrowed(schema, known, int(limits["most_filters"]))
             block = read_form.said(known)
             asked = f"{block}\nQUESTION: {question}" if block else question
+        most_values = int(self._set("read_value_lists")) if whole_sentence else 0
+        if most_values:  # per person, the same for every question: stays in the unchanged beginning
+            columns = {d.id: f"{d.table}.{d.column}" for d in e.catalogue_now().model.dimensions}
+            held = [(columns[d], value) for d, value in e._ask_back._members(principal_id) if d in columns]  # noqa: SLF001
+            lists = read_form.value_lists(seen, held, most_values, lambda text: km.find_restricted(text, hidden))
+            system = "\n".join(part for part in (system, read_form.lists_said(lists)) if part)
+            schema = read_form.only_listed(schema, lists)
         if parts:
             schema = read_form.in_parts(schema, int(limits["value_length"]))
         if whole_sentence and str(self._set("read_think")) == "on":

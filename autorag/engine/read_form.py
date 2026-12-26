@@ -48,12 +48,19 @@ def hints(question: str, seen: Sequence[Mapping[str, Any]], values: Sequence[tup
         digits = re.findall(r"(?<![\w.,-])\d{1,3}(?![\w.,-])", rest)
         spelled = [int(n) for n, group in words["numbers"].items() if _said(rest, group)]
         number = int(digits[0]) if digits else spelled[0] if spelled else None
+    # a said word that is also a word of the list's names ("price") or, with a period, the verb of a date column
+    # ("shipped in 2005") may be no value at all: offered, never forced
+    named = {s for e in usable for name, _ in plan_list.every_name(e) for s in plan_list.stems(name)}
+    dates = {s for e in seen if e["role"] == gm.R_DATE for s in plan_list.stems(" ".join(gm.words_of(e["id"].split(".")[-1])))}
+    soft = {v: c for v, c in found.items()
+            if set(plan_list.stems(v)) <= named or ((years or months) and set(plan_list.stems(v)) & dates)}
+    found = {v: c for v, c in found.items() if v not in soft}
     tables = [(plan_list.found(question, e["name"]), e["id"]) for e in usable if e["kind"] == gm.TABLE]
     operations = {op: said for op, group in words["operations"].items() if (said := _said(question, group))}
     units = "|".join(re.escape(w) for w in words["roles"].get("quantity", ()))
     how_many = bool(re.search(r"(?<![\w-])how\s+many(?![\w-])", question, re.IGNORECASE)
                     and not (units and re.search(rf"how\s+many\s+(?:{units})(?![\w-])", question, re.IGNORECASE)))
-    return {"values": found, "years": years, "months": months, "top": number,
+    return {"values": found, "soft": soft, "years": years, "months": months, "top": number,
             "tables": [(said, identifier) for said, identifier in tables if said], "operations": operations,
             "how_many": how_many}
 
@@ -63,6 +70,9 @@ def said(known: Mapping[str, Any]) -> str:
     lines = []
     if known["values"]:
         lines.append("FOUND IN THE DATA: " + "; ".join(f'"{v}" = {" or ".join(c)}' for v, c in known["values"].items()))
+    if known.get("soft"):
+        lines.append("MAYBE ONLY AN ORDINARY WORD: " + "; ".join(
+            f'"{v}" = {" or ".join(c)}' for v, c in known["soft"].items()))
     if known["years"] or known["months"]:
         lines.append(f"PERIOD FOUND: year {known['years'] or 0} month {known['months'] or 0}")
     if known["top"] is not None:
@@ -114,6 +124,47 @@ def narrowed(schema: Mapping[str, Any], known: Mapping[str, Any], most_filters: 
             for branch in (*real, *nothing):
                 branch["properties"][key] = {"type": "integer", "enum": [found[0] if found else 0]}
     out["anyOf"] = [*real, *nothing]
+    return out
+
+
+def value_lists(seen: Sequence[Mapping[str, Any]], members: Sequence[tuple[str, str]], most: int,
+                restricted: Any) -> dict[str, list[str]]:
+    """Columns that hold only a few different values, with these values as the data writes them. Only columns of this
+    person's list that are not personal; a hidden name never appears."""
+    open_columns = {e["id"] for e in qp.listed(seen) if e["group"] and e["role"] != gm.R_PERSONAL}
+    held: dict[str, dict[str, None]] = {}
+    for column, value in members:
+        if column in open_columns:
+            held.setdefault(column, {})[value] = None
+    return {c: list(v) for c, v in held.items()
+            if len(v) <= most and not any(restricted(f"{c} {value}") for value in v)}
+
+
+def lists_said(lists: Mapping[str, Sequence[str]]) -> str:
+    if not lists:
+        return ""
+    return "\n".join(["Columns with few values, with every value they hold (a filter on them uses exactly one of these):",
+                      *(f"{c}: {' | '.join(v)}" for c, v in lists.items())])
+
+
+def only_listed(schema: Mapping[str, Any], lists: Mapping[str, Sequence[str]]) -> dict[str, Any]:
+    """A filter on such a column can only be written with a value the column holds."""
+    out = copy.deepcopy(dict(schema))
+    for branch in out["anyOf"]:
+        filters = branch["properties"]["filters"]
+        if not filters.get("maxItems"):
+            continue
+        item = filters["items"]
+        columns = item["properties"]["column"]["enum"]
+        few = [c for c in columns if c in lists]
+        if not few:
+            continue
+        choices = [{**item, "properties": {"column": {"type": "string", "enum": [c]},
+                                           "value": {"type": "string", "enum": list(lists[c])}}} for c in few]
+        others = [c for c in columns if c not in lists]
+        if others:
+            choices.append({**item, "properties": {**item["properties"], "column": {"type": "string", "enum": others}}})
+        filters["items"] = {"anyOf": choices}
     return out
 
 

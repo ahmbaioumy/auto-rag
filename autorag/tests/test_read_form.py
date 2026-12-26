@@ -23,7 +23,7 @@ _LIMITS = {"value_length": 40, "most_filters": 3, "most_splits": 2, "most_bindin
 
 def _entry(identifier: str, kind: str, role: str, group: bool = False) -> dict[str, Any]:
     return {"id": identifier, "kind": kind, "role": role, "group": group, "table": identifier.split(".")[0],
-            "name": identifier.split(".")[-1].lower(), "meaning": "", "names": []}
+            "name": identifier.split(".")[-1].lower(), "meaning": "", "names": [], "operations": [], "waiting": []}
 
 
 def _words() -> dict[str, Any]:
@@ -43,6 +43,21 @@ class PureParts(unittest.TestCase):
         block = read_form.said(known)
         self.assertNotIn("Sender", block)
         self.assertNotIn("Secret", block)
+
+    def test_value_lists_and_soft_words(self) -> None:
+        seen = [_entry("Parcel.State", gm.COLUMN, "group", True), _entry("Parcel.Sender", gm.COLUMN, gm.R_PERSONAL, True),
+                _entry("Parcel.PostedOn", gm.COLUMN, gm.R_DATE)]
+        lists = read_form.value_lists(seen, [("Parcel.State", "Posted"), ("Parcel.State", "Lost"),
+                                             ("Parcel.Sender", "Ann")], 12, lambda text: False)
+        self.assertEqual(lists, {"Parcel.State": ["Posted", "Lost"]})
+        schema = {"anyOf": [{"properties": {"filters": {"maxItems": 2, "items": {"type": "object", "properties": {
+            "column": {"type": "string", "enum": ["Parcel.State", "Parcel.City"]}, "value": {"type": "string"}}}}}}]}
+        items = read_form.only_listed(schema, lists)["anyOf"][0]["properties"]["filters"]["items"]["anyOf"]
+        self.assertEqual(items[0]["properties"]["value"]["enum"], ["Posted", "Lost"])
+        self.assertEqual(items[1]["properties"]["column"]["enum"], ["Parcel.City"])
+        known = read_form.hints("How many parcels were posted in 2019?", seen, [("Parcel.State", "Posted")], _words(),
+                                lambda text: False)
+        self.assertEqual((known["values"], known["soft"]), ({}, {"Posted": ["Parcel.State"]}))
 
     def test_narrowed_and_in_parts(self) -> None:
         schema = {"anyOf": [
@@ -92,7 +107,7 @@ class EverySwitchOnOneWalk(unittest.TestCase):
                        config_service=world.svc)
         shipped = world.svc.engine_setting
         on = {"read_whole_sentence": "on", "read_order": "parts", "read_hints": "on", "read_instructions": "fixed",
-              "read_think": "on"}
+              "read_think": "on", "read_value_lists": 12}
         world.svc.engine_setting = lambda section, key: (on[key] if section == "answer" and key in on
                                                          else shipped(section, key))
         asked: list[tuple[str, str]] = []
