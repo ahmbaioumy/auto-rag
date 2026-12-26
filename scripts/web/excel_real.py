@@ -305,6 +305,12 @@ def run(case: str, out: Path) -> None:
                 submit(admin, "form[action='/admin/data/confirm'] button")
             if admin.locator("form[action='/admin/data/recommended'] button").count():
                 submit(admin, "form[action='/admin/data/recommended'] button")
+            if case == "twosheets":  # the figure of the second sheet waits for the administrator's own word, as any figure
+                card = admin.locator("article.card").filter(has=admin.locator("input[name=subject][value='Returns.returned']"))
+                if card.count():
+                    card.locator("select[name=choice]").select_option("sum")
+                    with admin.expect_navigation():
+                        card.locator("button[type=submit]").click()
             rs.pictures(shots, admin, case + "-2-data")
 
             admin.goto(url + "/admin/users")

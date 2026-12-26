@@ -539,6 +539,43 @@ class WorkbookSourceTests(unittest.TestCase):
             with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "sales"').fetchone()[0], 12.0)
 
+    def test_title_rows_and_the_total_row_stay_out_also_after_rows_are_added(self) -> None:
+        from autorag.engine.config import ConfigService
+
+        def write(path: Path, amounts) -> None:
+            book = Workbook()
+            sheet = book.active
+            sheet.title = "Sales"
+            for row in (("Overview of a shop",), (), ("name", "amount")):
+                sheet.append(row)
+            for index, amount in enumerate(amounts):
+                sheet.append(("A" + str(index), amount))
+            sheet.append(("Total", sum(amounts)))
+            book.save(path)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "sales.xlsx"
+            write(source, [1, 2])
+            proposal = propose_workbook(source)
+            table = proposal["tables"][0]
+            self.assertEqual((table["header_row"], table["total_rows"]), (3, [6]))
+            database = root / "managed.sqlite"
+            publish_workbook(source, database, proposal, {"Sales": {"header_row": 3, "columns": table["columns"],
+                             "exclude_total": True, "total_rows": [6]}}, original_path=source)
+            write(source, [1, 2, 40])
+            self.assertEqual(refresh_managed_workbook(database, ConfigService())["status"], "current")
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*), SUM("amount") FROM "Sales"').fetchone(), (3, 43))
+
+    def test_doubtful_numbers_and_dates_are_never_chosen(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "doubt.csv"
+            source.write_text("thousands;day;code;clear;first\n1.234;01/02/2025;007;1.234,50;13/01/2025\n", encoding="utf-8")
+            columns = propose_workbook(source)["tables"][0]["columns"]
+            self.assertEqual([(c["type"], c["number_format"]) for c in columns],
+                             [("text", ""), ("text", ""), ("text", ""), ("number", "comma_decimal"), ("date", "day_first")])
+
 
 if __name__ == "__main__":
     unittest.main()
