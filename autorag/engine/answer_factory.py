@@ -295,7 +295,7 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
     spoken_table = {plan: info.name for plan, info in names.values()}
     wanted = [(table, column) for (table, column), info in usable.items()
               if mg._base_type(info.type_name) in types and not info.not_comparable  # noqa: SLF001
-              and not gm.is_personal(column, personal, spoken_table[table], info.address_values)]
+              and not gm.is_personal(column, personal, spoken_table[table], info.about_a_person)]
     columns: dict[str, dict[str, Any]] = {}
     if wanted:
         per_column = vs.setting(config_service, "max_values_per_column")

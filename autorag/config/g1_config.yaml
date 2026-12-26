@@ -858,6 +858,7 @@ answer:
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
+  declared_link_min_share: 0.95
   route_step_limit: 20000
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
@@ -1376,9 +1377,24 @@ generated_measures:
     recommended: [score, rating, rank, grade]
     range: words
     topic: measures
+  count_number_words:
+    default: [number, num, nbr]
+    recommended: [number, num, nbr]
+    range: words
+    topic: measures
+  count_joiners:
+    default: [of]
+    recommended: [of]
+    range: words
+    topic: measures
+  singular_endings:
+    default: [ss, us, is]
+    recommended: [ss, us, is]
+    range: words
+    topic: measures
   quantity_words:
-    default: [qty, quantity, units]
-    recommended: [qty, quantity, units]
+    default: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
+    recommended: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
     range: words
     topic: measures
   price_words:
@@ -1410,6 +1426,71 @@ generated_measures:
     default: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
     recommended: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
     range: text
+    topic: measures
+  person_mail_pattern:
+    default: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    recommended: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    range: text
+    topic: measures
+  person_web_pattern:
+    default: '^(https?://|www\.)\S+|\.(jpe?g|png|gif|bmp|webp)$'
+    recommended: '^(https?://|www\.)\S+|\.(jpe?g|png|gif|bmp|webp)$'
+    range: text
+    topic: measures
+  person_phone_pattern:
+    default: '^(?=(?:\D*\d){7})(\+|\(|0)[\d\s()./-]+$'
+    recommended: '^(?=(?:\D*\d){7})(\+|\(|0)[\d\s()./-]+$'
+    range: text
+    topic: measures
+  person_value_share:
+    default: 0.8
+    recommended: 0.8
+    range: [0.0, 1.0]
+    topic: measures
+  person_list_max_values:
+    default: 30
+    recommended: 30
+    range: [1, 1000]
+    topic: measures
+  person_list_repeat:
+    default: 3
+    recommended: 3
+    range: [2, 100]
+    topic: measures
+  person_distinct_share:
+    default: 0.8
+    recommended: 0.8
+    range: [0.0, 1.0]
+    topic: measures
+  person_min_values:
+    default: 8
+    recommended: 8
+    range: [2, 1000]
+    topic: measures
+  person_text_length:
+    default: 60
+    recommended: 60
+    range: [10, 1000]
+    topic: measures
+  person_shared_word_share:
+    default: 0.3
+    recommended: 0.3
+    range: [0.0, 1.0]
+    topic: measures
+  person_birth_first_year:
+    default: 1900
+    recommended: 1900
+    range: [1800, 2100]
+    topic: measures
+  person_birth_youngest_age:
+    default: 10
+    recommended: 10
+    range: [0, 100]
+    topic: measures
+  person_birth_span_years:
+    default: 10
+    recommended: 10
+    range: [1, 100]
     topic: measures
   address_value_share:
     default: 0.5

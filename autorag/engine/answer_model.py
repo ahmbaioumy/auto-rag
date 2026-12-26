@@ -329,6 +329,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     admin_items: list[AdminRecord] = list(proof.doubts) if proof is not None else []  # one question per doubt, with its measured shares
     if snapshot.dialect != "sqlite":  # there a "timestamp" is a row version, not a date: neither date nor number nor measure
         usable = {place: info for place, info in usable.items() if mg._base_type(info.type_name) not in settings.row_version_types}  # noqa: SLF001
+    raised = {i.subject for i in items if i.kind == "layer_suggestion" and i.content.get("personal")}  # AI: only ever more
+    usable = {place: info.model_copy(update={"person": "ai"}) if f"{place[0]}.{place[1]}" in raised else info
+              for place, info in usable.items()}
     listable = usable  # what the admin page lists, kept-hidden columns included
     kept = gm.kept_hidden(confirmations)
     usable = {place: info for place, info in usable.items() if place not in kept}  # enters nothing: no figure, group, link
@@ -365,7 +368,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
     waiting = tuple(d for d in dimensions if (d.table, d.column) not in confirmed
                     and (confirm_groups or gm.is_personal(d.column, measure_settings, d.table,
-                                                         usable[(d.table, d.column)].address_values)))
+                                                         usable[(d.table, d.column)].about_a_person)))
     dimensions = tuple(d for d in dimensions if d not in waiting)
     # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
     picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
@@ -530,6 +533,14 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             states.append(LinkState(item.item_id, *ends, L_CONFIRMED if yes else L_UNCONFIRMED, why, share, can_accept=found))
             joined.update({(child, c) for c in child_cols} | {(parent, c) for c in parent_cols})
             continue
+        elif (usable_key and decision is None and edge is not None and "declared_fk" in edge.sources and edge.unique_parent_key
+              and share is not None and share >= float(service.engine_setting("answer_model", "declared_link_min_share"))):
+            # declared by the database and nearly every row has its partner: in use, the rows left out are named
+            out.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=True, noted=True, coverage=True,
+                               evidenced=_evidenced(content, edge), parent_key_origin=edge.parent_key_origin or "declared"))
+            states.append(LinkState(item.item_id, *ends, L_UNCONFIRMED, W_DECLARED, share))
+            joined.update({(child, c) for c in child_cols} | {(parent, c) for c in parent_cols})
+            continue
         else:
             reason = R_NOT_PROVEN
         admin_items.append(AdminRecord(Q_LINK, item.item_id, reason, _link_evidence(item, edge)))
@@ -543,7 +554,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             liftable = reason == R_NOT_PROVEN
             clear = (liftable and link.evidenced and not link.chance and edge is not None and not edge.orphan_rows
                      and (declared_key or edge.accepted) and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
-            why = W_CHANCE if liftable and link.chance and not link.evidenced else reason
+            why = W_CHANCE if liftable and not link.evidenced else reason  # found by numbers only: folded, not asked
             asked.append((link, LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=liftable, clear=clear)))
         elif reason == R_NOT_PROVEN and not item.admin_conflict and _only_values_point_there(edge):
             why = W_CHANCE if DENSE_OVERLAP in edge.corroboration_flags else reason
@@ -800,11 +811,16 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
            source_confirmation: Confirmation | None = None, *, stock_tables: Collection[str] = ()) -> mg.Table:
     """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). Exactly one
     usable date column is the time column; several wait for the admin's choice, so a period question is refused until then."""
-    dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types]  # noqa: SLF001
+    dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types  # noqa: SLF001
+             and not usable[(name, c.name)].person]  # a birthday never dates the rows
     pick = chosen.get((Q_TIME, name))
     time = pick.column if pick is not None and pick.column in dated else gm.clear_date(info.name, dated, measure_settings)
     if time is None and len(dated) > 1:
         admin_items.append(AdminRecord(Q_TIME, name, R_SEVERAL_DATES, choices=tuple(dated)))
+    via, unit = None, settings.time_units[0] if time else None
+    months = [] if dated else [c for c in info.columns if (name, c.name) in usable and c.date_form in gm.MONTH_FORMS]
+    if len(months) == 1:  # no date column, one column of months: the table is dated by it, month by month
+        time, via, unit = mg.ROW_DATE, (months[0].name, "", "", months[0].date_form), settings.time_units[-1]
     grain = keys.get(name, [()])[0]
     confirmation = chosen.get((Q_COMPLETENESS, name))
     if confirmation and confirmation.choice in ("complete", "sample"):
@@ -815,7 +831,7 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
         completeness = declared_completeness.get(name)
     if completeness not in ("complete", "sample"):
         completeness = "unknown"
-    return mg.Table(name, grain, time_column=time, time_unit=settings.time_units[0] if time else None,
+    return mg.Table(name, grain, time_column=time, time_unit=unit, date_via=via,
                     label=info.name, completeness=completeness,
                     entity_columns=_entity_columns(name, time, keys, chosen, admin_items, name in stock_tables))
 

@@ -81,6 +81,6 @@ def confirm(world: World, *, everything: bool) -> None:
         if roles.get(p.subject) in (gm.R_ID, gm.R_PERSONAL) or not choice:
             continue
         records.append(gm.decision(p.subject, choice, by="admin", table=p.table, column=p.column,
-                                   column_type=gm._column_type(build, p)))  # noqa: SLF001
+                                   column_type=p.column_type))
     if records:
         gm._save(world.store, records, None, world.svc, "confirm_one", "admin")  # noqa: SLF001

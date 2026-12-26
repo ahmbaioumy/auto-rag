@@ -333,7 +333,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
 
     said_tables = {e["table"] for e in entries if e["kind"] == gm.TABLE
                    and set(_tokens(" ".join(gm.words_of(e["name"])))) <= asked_words}
-    amounts = collections.Counter(e["table"] for e in usable if e["role"] == "amount" and e["kind"] != gm.PRODUCT)
+    amounts = collections.Counter(e["table"] for e in usable if _named_amount(e) and e["kind"] != gm.PRODUCT)
     if gm.OP_SUM in asked and len(asked) > 1 and any(
             e["table"] in said_tables and _tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))) == ["total"] for e in usable):
         asked = [op for op in asked if op != gm.OP_SUM]  # "the highest invoice total": Total is the column's name
@@ -350,7 +350,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         if e["kind"] == gm.COLUMN and deductions & set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))):
             continue  # what is taken off a figure is never offered in its place
         explained = tuple(_said(text, words["roles"].get(e["role"], ())))
-        only = e["role"] == "amount" and e["table"] in said_tables and amounts[e["table"]] == 1 and e["kind"] != gm.PRODUCT \
+        only = _named_amount(e) and e["table"] in said_tables and amounts[e["table"]] == 1 and e["kind"] != gm.PRODUCT \
             and bool(set(asked) & set(_SECOND)) and not named
         if e["kind"] != gm.TABLE:  # the table's name alone names no column of it
             own = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1].replace("*", " ")))))
@@ -428,7 +428,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     # "total" with nothing named: every amount that can be added up is asked back, never a refusal
     if not out and not per and not splitting and gm.OP_SUM in asked and "total" in asked_words:
         for e in usable:
-            if e["role"] != "amount" or gm.OP_SUM not in (*e["operations"], *e["waiting"]):
+            if not _named_amount(e) or gm.OP_SUM not in (*e["operations"], *e["waiting"]):
                 continue
             form = {"operation": gm.OP_SUM, "column": e["id"], "filters": [], "split": [], "year": years[0] if years else 0,
                     "month": months[0] if months and years else 0, "top": 0, "words_not_understood": [], "sure": "no"}
@@ -446,6 +446,11 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     if any(in_named(form) for _, form, _ in out):
         out = [item for item in out if in_named(item[1]) or not item[2]]
     return [(form, explained) for _, form, explained in out]
+
+
+def _named_amount(entry: Mapping[str, Any]) -> bool:
+    """An amount by its name or declared type; one that only has decimals is never taken as "the amount" of a table."""
+    return entry["role"] == "amount" and entry.get("basis") != "facts"
 
 
 class PlanWay:

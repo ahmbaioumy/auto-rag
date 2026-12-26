@@ -142,6 +142,19 @@ ROW_DATE = "gm_row_date"  # the column that carries the parent row's date (Table
 def dated_source(table: Table, alias: str) -> exp.Expression:
     """The rows of `table`, each with the date of the one row it belongs to. LEFT JOIN: a row without a parent has no date."""
     column, parent, key, date = table.date_via  # type: ignore[misc]
+    if not parent:  # the table's own column of months (`date` names its form): each row dated by the first day of its month
+        def put(into: exp.Expression, mark: str, value: exp.Expression) -> exp.Expression:
+            return exp.Replace(this=into, expression=exp.Literal.string(mark), replacement=value)  # the guard allows no "||"
+
+        month = exp.column(column, table="gm_c")
+        if date == "month_number":  # "201207"
+            part = lambda start, length: exp.Substring(this=month.copy(), start=exp.Literal.number(start),  # noqa: E731
+                                                       length=exp.Literal.number(length))
+            day = put(put(exp.Literal.string("yyyy-mm-01"), "yyyy", part(1, 4)), "mm", part(5, 2))
+        else:
+            day = put(exp.Literal.string("gm-01"), "gm", month)
+        rows = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier("gm_c")), exp.alias_(day, ROW_DATE))
+        return rows.from_(_table_node(table.name).as_("gm_c")).subquery(alias)
     rows = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier("gm_c")),
                       exp.alias_(exp.column(date, table="gm_p"), ROW_DATE))
     rows = rows.from_(_table_node(table.name).as_("gm_c")).join(
@@ -1253,7 +1266,9 @@ def _check_grain(world: _World, request: Request, block: _Block) -> None:
         if table.time_unit in units and units.index(request.time_unit) < units.index(table.time_unit):
             raise _refuse(REASON_FINER, MSG_FINER_GRAIN, metric=request.metric, source_grain=label, requested_grain=request.time_unit)
     if request.period is not None:
-        if table.time_column is None or table.time_unit != (units[0] if units else None):
+        # data stored month by month answers whole months exactly, and no part of a month
+        whole = table.date_via is not None and not table.date_via[1] and all(day.day == 1 for day in request.period)
+        if table.time_column is None or (table.time_unit != (units[0] if units else None) and not whole):
             raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_PERIOD))
     if block.semi is not None and (table.time_column is None or table.time_column not in table.grain or len(table.grain) < 2):
         raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))

@@ -239,13 +239,16 @@ def refresh(store: Any) -> bool:
 
 # ------------------------------------------------------------------------------------------------ suggestions and names
 
-def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI) -> Any:
+def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI,
+                    personal: bool = False) -> Any:
     """An AI suggestion or learned name about one entry (`subject` = its id; "table.column=value" for a value). It is stored as
     an item of the generation and is never more than doubtful."""
     if origin not in (AI, LEARNED):
         raise ValueError(origin)
     content = {"names": [n.strip() for n in names if n and n.strip()], "meaning": meaning.strip(), "one": one.strip(),
                "origin": origin}
+    if personal:  # an AI may only raise protection, never lower it
+        content["personal"] = True
     key = km.sha256_hex(km.canonical_json([subject, origin]))[:16]
     return km.build_item(item_id=f"layer-{key}", kind=SUGGESTION_KIND, subject=subject, scope={SUGGESTION_KIND: origin},
                          effective_from=None, effective_to=None, grain=km.Grain(), additivity=None, authority="model_draft",
@@ -301,7 +304,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
     suggested: dict[str, list[Any]] = {}
     for item in sorted((i for i in items if i.kind == SUGGESTION_KIND and i.owner == "system"), key=lambda i: i.item_id):
         suggested.setdefault(item.subject, []).append(item.content)
-    dated = {t.name: t.time_column or "" for t in build.model.tables}
+    dated = {t.name: (t.date_via[0] if t.date_via else t.time_column or "") for t in build.model.tables}
     links = {(k.child_table, k.child_column): k for k in build.model.links if k.accepted and not k.private}
     keys = {(plan, c) for plan, t in tables.items() for c in (*t.primary_key, *(x for u in t.unique_keys for x in u))}
     alone = {(plan, k[0]) for plan, t in tables.items() for k in (t.primary_key, *t.unique_keys) if len(k) == 1}
@@ -350,19 +353,27 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             origin, state, why = ADMIN, CONFIRMED, say("LAYER-EV-ADMIN")
         elif personal:
             origin, state = CODE, SURE if info.address_values else DOUBTFUL
-            why = say("LAYER-EV-VALUES" if info.address_values else "LAYER-EV-NAME", column=entry.column)
+            why = say("LAYER-EV-PERSON" if info.person else "LAYER-EV-VALUES" if info.address_values else "LAYER-EV-NAME",
+                      column=entry.column)
         elif entry.role == gm.R_ID and (link is not None or place in keys):
             origin, state = (DATABASE, SURE) if place in keys or not link.found else (CODE, SURE)
             why = say("LAYER-EV-KEY") if place in keys else say("LAYER-EV-LINK", parent=link.parent_table)
-        elif entry.role in (gm.R_DATE, gm.R_YESNO, gm.R_GROUP):
+        elif info.date_form:  # text that holds months, or days whose day and month order nobody has said
+            origin = CODE
+            state = SURE if info.date_form in gm.MONTH_FORMS else DOUBTFUL
+            why = say("LAYER-EV-MONTHS" if info.date_form in gm.MONTH_FORMS else "LAYER-EV-DAY-ORDER", column=entry.column)
+        elif info.looks == "number_text":
+            origin, state, why = CODE, DOUBTFUL, say("LAYER-EV-NUMBER-TEXT", column=entry.column)
+        elif entry.role in (gm.R_DATE, gm.R_YESNO, gm.R_GROUP, gm.R_NAME, gm.R_TEXT):
             read_as_date = entry.role == gm.R_DATE and gm.base_type(declared) not in settings.time_types
             origin, state = (CODE if read_as_date else DATABASE), SURE
             why = say("LAYER-EV-MEASURED" if read_as_date else "LAYER-EV-TYPE", type=declared)
-        elif entry.role == gm.R_AMOUNT and gm.base_type(info.type_name) in gm._MONEY_TYPES:  # noqa: SLF001
+        elif entry.basis == "declared":
             origin, state, why = DATABASE, SURE, say("LAYER-EV-TYPE", type=declared)
-        else:  # the role rests on the name (or on nothing): never sure
+        else:  # the role rests on the name, on the values alone or on nothing: never sure
             origin, state = CODE, DOUBTFUL
-            why = say("LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME", column=entry.column)
+            why = say({"both": "LAYER-EV-BOTH", "facts": "LAYER-EV-DECIMALS"}.get(
+                entry.basis, "LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME"), column=entry.column)
         meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning, personal)
         ops = dict(entry.operations)
         money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)

@@ -199,11 +199,14 @@ class PlainCalculationsTest(unittest.TestCase):
         for operation, column, query in (
                 ("average", "trips.unit_price", "SELECT AVG(unit_price) FROM trips"),
                 ("largest", "trips.rating", "SELECT MAX(rating) FROM trips"),
-                ("sum", "trips.freight", "SELECT SUM(freight) FROM trips"),
-                ("sum", "trips.unit_price*quantity", "SELECT SUM(unit_price*quantity) FROM trips")):
+                ("sum", "trips.freight", "SELECT SUM(freight) FROM trips")):
             with self.subTest(column=column, operation=operation):
                 answer = self._one(_plan(operation, column), query)
                 self.assertIn("CAT-NOTE-AUTO", [n.message_id for n in answer.answer_notes])
+        # a price times a count is never added up without the admin's Yes (LAYER-FORM 0a)
+        self.assertIsNotNone(self._calculate(_plan("sum", "trips.unit_price*quantity")).answer.message_id)
+        self._save("trips.unit_price*quantity", gm.SUM)
+        self._one(_plan("sum", "trips.unit_price*quantity"), "SELECT SUM(unit_price*quantity) FROM trips")
         self._save("trips.freight", gm.SUM)
         confirmed = self._one(_plan("sum", "trips.freight"), "SELECT SUM(freight) FROM trips")
         self.assertNotIn("CAT-NOTE-AUTO", [n.message_id for n in confirmed.answer_notes])
