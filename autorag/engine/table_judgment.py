@@ -495,6 +495,7 @@ def _judge_usual_date(
     eligible = [col for col in date_candidates
                 if isinstance(columns.get(col), Mapping)
                 and columns[col].get("birth_like") is not True and columns[col].get("person_evidence") != "rare_date"
+                and columns[col].get("date_form") != "month"  # a month without its year is no date
                 and not (gm._name_parts(col) & settings.person_life_words)  # noqa: SLF001
                 and not (gm._name_parts(col) & settings.non_usual_date_words)]  # noqa: SLF001
     if decision and decision.get("state") == "confirmed":

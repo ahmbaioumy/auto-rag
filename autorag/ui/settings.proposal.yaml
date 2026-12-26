@@ -380,8 +380,8 @@ generated_measures:
     topic: "Measures"
   person_group_words:
     name: "Repeated group columns that stay open in person tables"
-    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier]
-    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier]
+    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
+    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
     range: words
     topic: "Measures"
   person_open_words:
@@ -431,6 +431,12 @@ generated_measures:
     default: '[A-Za-z0-9_.\-]+'
     recommended: '[A-Za-z0-9_.\-]+'
     range: text
+    topic: "Measures"
+  date_year_words:
+    name: "Words of a column that holds years"
+    default: [year, yr, season]
+    recommended: [year, yr, season]
+    range: words
     topic: "Measures"
   date_year_digits:
     name: "Digits in a year-only date number"

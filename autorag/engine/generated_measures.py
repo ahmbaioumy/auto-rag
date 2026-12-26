@@ -467,7 +467,8 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             own = decision if confirmed else None
             proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
                                  currency, role, single)
-            if (_mixed(info, settings) or _unit_unsaid(c.name, settings)) and role in (R_AMOUNT, R_PRICE, R_QUANTITY):
+            if ((_mixed(info, settings) or _unit_unsaid(c.name, settings)) and role in (R_AMOUNT, R_PRICE, R_QUANTITY)
+                    and proposal.certainty != DOUBTFUL):  # a reason already given stays
                 proposal = replace(proposal, proposal="", certainty=DOUBTFUL,
                                    reason=_text(config_service, "MEA-WHY-DOUBT", column=c.name))
             proposals.append(proposal)

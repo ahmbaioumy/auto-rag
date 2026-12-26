@@ -1448,8 +1448,8 @@ generated_measures:
     range: [0.0, 1.0]
     topic: measures
   person_group_words:
-    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier]
-    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier]
+    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
+    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
     range: words
     topic: measures
   person_open_words:
@@ -1491,6 +1491,11 @@ generated_measures:
     default: '[A-Za-z0-9_.\-]+'
     recommended: '[A-Za-z0-9_.\-]+'
     range: text
+    topic: measures
+  date_year_words:
+    default: [year, yr, season]
+    recommended: [year, yr, season]
+    range: words
     topic: measures
   date_year_digits:
     default: 4

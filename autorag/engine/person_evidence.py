@@ -38,6 +38,7 @@ class _Rules:
         self.shared = float(get("person_shared_word_share"))
         self.oldest, self.youngest = int(get("person_birth_first_year")), int(get("person_birth_youngest_age"))
         self.year_digits = int(get("date_year_digits"))
+        self.year_words = frozenset(str(w).casefold() for w in get("date_year_words"))
         self.sentence = int(get("person_sentence_words"))
         self.varied = float(get("person_account_distinct_share"))
         self.account = re.compile(str(get("person_account_pattern")))
@@ -132,7 +133,7 @@ def _year_number(value: Any, rules: _Rules) -> bool:
     """A whole number in the configured calendar-year range, measured as a year-only date."""
     number = gm._as_number(value)  # noqa: SLF001
     text = str(value)
-    return (number is not None and number <= _dt.date.today().year and number == int(number)
+    return (number is not None and rules.oldest <= number <= _dt.date.today().year and number == int(number)
             and len(text) == rules.year_digits and text.isdigit())
 
 
@@ -333,7 +334,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             sample = values.get(key, ())
             if (not text and sample and gm.base_type(c.type_name) not in settings.time_types
                     and (all(_day_number(v, rules) for v in (c.min_value, c.max_value, *sample))
-                         or all(_year_number(v, rules) for v in (c.min_value, c.max_value, *sample)))):
+                         or bool(gm._name_parts(c.name) & rules.year_words)  # noqa: SLF001 - else any amount of four digits
+                         and all(_year_number(v, rules) for v in (c.min_value, c.max_value, *sample)))):
                 c.looks = gm.DATE_NUMBER
             if text:
                 varied = bool(distinct_count) and distinct_count > rules.group_share * rows

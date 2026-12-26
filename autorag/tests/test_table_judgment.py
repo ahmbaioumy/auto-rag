@@ -200,9 +200,7 @@ class TableJudgmentTests(unittest.TestCase):
         columns = derive_columns(result, facts)
         self.assertTrue(columns["day"]["key_member"])
         self.assertEqual(columns["day"]["role"], "date")
-        self.assertIsNone(result["usual_date"])
-        self.assertIsNotNone(result["named_date"])
-        self.assertFalse(result["named_date"]["sure"])
+        self.assertEqual(result["usual_date"], "day")  # one date only: it is the date
 
     def test_confirmed_observation_date_becomes_usual_date(self) -> None:
         info = table(
@@ -266,7 +264,7 @@ class TableJudgmentTests(unittest.TestCase):
         facts = collect_facts(info, [], birth_columns={"birth_date"})
         result = judge(facts)
         self.assertIsNone(result["usual_date"])
-        self.assertEqual(result["named_date"]["column"], "birth_date")
+        self.assertIsNone(result["named_date"]["column"])  # a birth date is never offered
         self.assertFalse(result["named_date"]["sure"])
 
     def test_opaque_unique_code_and_declared_fk_are_link_evidence(self) -> None:
