@@ -101,11 +101,11 @@ def _average_plans() -> list[mg.Decision]:
         model = mg.Model(
             tables=(mg.Table(table, ("item_id", "day"), time_column="day", time_unit="day"), mg.Table("groups", ("id",)), mg.Table("other", ("id",), time_column="day", time_unit="day")),
             measures=(
-                mg.Measure("qty", table, "qty"), mg.Measure("stock", table, "qty", additivity="semi_additive:avg"), mg.Measure("units", "other", "units"),
-                mg.Measure("top", table, "qty"), mg.Measure("bottom", table, "qty2"),
+                mg.Measure("qty", table, "qty", additivity="additive"), mg.Measure("stock", table, "qty", additivity="semi_additive:avg"), mg.Measure("units", "other", "units", additivity="additive"),
+                mg.Measure("top", table, "qty", additivity="additive"), mg.Measure("bottom", table, "qty2", additivity="additive"),
             ),
             dimensions=(mg.Dimension("grp", "groups", "label"), mg.Dimension("item", table, "item_id")),
-            links=(mg.Link(table, "gid", "groups", "id"), mg.Link("other", "gid", "groups", "id")),
+            links=(mg.Link(table, "gid", "groups", "id", accepted=True), mg.Link("other", "gid", "groups", "id", accepted=True)),
             time_units=("day", "month"),
         )
         add(model, "AVG(qty)")
@@ -162,7 +162,7 @@ class TestAveragesAndDivisionsAreFloatingInTsql(unittest.TestCase):
         conn.executescript("CREATE TABLE s(item_id INTEGER, day TEXT, qty INTEGER); INSERT INTO s VALUES (1,'2026-02-01',1),(1,'2026-02-02',2),(2,'2026-02-01',3);")
         for additivity, formula, expected in (("additive", "AVG(qty)", 2.0), ("semi_additive:avg", "SUM(qty)", 1.5 + 3.0)):
             model = mg.Model(
-                tables=(mg.Table("s", ("item_id", "day"), time_column="day", time_unit="day"),),
+                tables=(mg.Table("s", ("item_id", "day"), time_column="day", time_unit="day", entity_columns=("item_id",)),),
                 measures=(mg.Measure("qty", "s", "qty", additivity=additivity),), dimensions=(), links=(), time_units=("day", "month"),
             )
             decision = mg.plan_metric(model, mg.Request(metric="M", formula=formula), dialect=_SQLITE)
@@ -177,7 +177,7 @@ class TestTsqlRendering(unittest.TestCase):
     def _model(self, **names: str) -> mg.Model:
         return mg.Model(
             tables=(mg.Table(names.get("table", "facts"), ("id",), time_column="day", time_unit="day"), mg.Table("regions", ("id",))),
-            measures=(mg.Measure("amount", names.get("table", "facts"), names.get("amount", "amount")),),
+            measures=(mg.Measure("amount", names.get("table", "facts"), names.get("amount", "amount"), additivity="additive"),),
             dimensions=(mg.Dimension("region", names.get("table", "facts"), names.get("region", "region")),), links=(), time_units=("day", "month"),
         )
 
@@ -210,21 +210,21 @@ class TestTsqlRendering(unittest.TestCase):
         self.assertIn("N'x'' OR ''1''=''1 " + self._UNICODE + "'", decision.sql(_TSQL))
         self.assertIn("'x'' OR ''1''=''1 " + self._UNICODE + "'", decision.sql(_SQLITE))
         plain = self._plan("SUM(amount)", filters=(mg.Filter("region", "North"),))
-        self.assertIn("= 'North'", plain.sql(_TSQL))  # every SQL Server code page agrees on ASCII; the column keeps its own type
+        self.assertIn("IN ('North')", plain.sql(_TSQL))  # exact raw member spellings use the same safe predicate for ASCII
         self.assertNotIn("N'", plain.sql(_TSQL))
 
     def test_r1_several_facts_and_semi_additive_plans_convert_their_literals_too(self) -> None:
         model = mg.Model(
             tables=(
                 mg.Table("facts", ("id",), time_column="day", time_unit="day"), mg.Table("other", ("id",), time_column="day", time_unit="day"),
-                mg.Table("regions", ("id",)), mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day"),
+                mg.Table("regions", ("id",)), mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day", entity_columns=("account_id",)),
             ),
             measures=(
-                mg.Measure("amount", "facts", "amount"), mg.Measure("units", "other", "units"),
+                mg.Measure("amount", "facts", "amount", additivity="additive"), mg.Measure("units", "other", "units", additivity="additive"),
                 mg.Measure("bal", "snaps", "balance", additivity="semi_additive:last"),
             ),
             dimensions=(mg.Dimension("region", "regions", "label"),),
-            links=(mg.Link("facts", "rid", "regions", "id"), mg.Link("other", "rid", "regions", "id"), mg.Link("snaps", "rid", "regions", "id")),
+            links=(mg.Link("facts", "rid", "regions", "id", accepted=True), mg.Link("other", "rid", "regions", "id", accepted=True), mg.Link("snaps", "rid", "regions", "id", accepted=True)),
             time_units=("day", "month"),
         )
         period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
@@ -238,6 +238,126 @@ class TestTsqlRendering(unittest.TestCase):
                 self.assertGreaterEqual(len(list(sqlglot.parse_one(text, read=_TSQL).find_all(sx.National))), 1)
                 self.assertNotIn(self._UNICODE, decision.sql(_SQLITE).replace(f"'{self._UNICODE}'", ""))
 
+    def test_many_group_members_render_one_flat_selection_and_keep_all_sqlite_groups(self) -> None:
+        members = (
+            ("Site01", ("Site01", "SITE01", "site01 ")), ("Site02", ("Site02", "SITE02", "site02 ")),
+            ("Site03", ("Site03", "SITE03", "site03 ")), ("Site04", ("Site04", "SITE04", "site04 ")),
+            ("Site05", ("Site05", "SITE05", "site05 ")), ("Site06", ("Site06", "SITE06", "site06 ")),
+            ("Site07", ("Site07", "SITE07", "site07 ")), ("Site08", ("Site08", "SITE08", "site08 ")),
+            ("Site09", ("Site09", "SITE09", "site09 ")), ("Site10", ("Site10", "SITE10", "site10 ")),
+            ("Site11", ("Site11", "SITE11", "site11 ")), ("Site12", ("Site12", "SITE12", "site12 ")),
+            ("Site13", ("Site13", "SITE13", "site13 ")), ("Site14", ("Site14", "SITE14", "site14 ")),
+            ("Site15", ("Site15", "SITE15", "site15 ")), ("Site16", ("Site16", "SITE16", "site16 ")),
+            ("Site17", ("Site17", "SITE17", "site17 ")), ("Site18", ("Site18", "SITE18", "site18 ")),
+            ("Site19", ("Site19", "SITE19", "site19 ")), ("Site20", ("Site20", "SITE20", "site20 ")),
+            ("Site21", ("Site21", "SITE21", "site21 ")), ("Site22", ("Site22", "SITE22", "site22 ")),
+            ("Site23", ("Site23", "SITE23", "site23 ")), ("Site24", ("Site24", "SITE24", "site24 ")),
+            ("Site25", ("Site25", "SITE25", "site25 ")), ("Site26", ("Site26", "SITE26", "site26 ")),
+            ("Site27", ("Site27", "SITE27", "site27 ")), ("Site28", ("Site28", "SITE28", "site28 ")),
+            ("Site29", ("Site29", "SITE29", "site29 ")), ("Site30", ("Site30", "SITE30", "site30 ")),
+            ("Site31", ("Site31", "SITE31", "site31 ")), ("Site32", ("Site32", "SITE32", "site32 ")),
+            ("Site33", ("Site33", "SITE33", "site33 ")), ("Site34", ("Site34", "SITE34", "site34 ")),
+            ("Site35", ("Site35", "SITE35", "site35 ")), ("Site36", ("Site36", "SITE36", "site36 ")),
+            ("Site37", ("Site37", "SITE37", "site37 ")), ("Site38", ("Site38", "SITE38", "site38 ")),
+            ("Site39", ("Site39", "SITE39", "site39 ")), ("Site40", ("Site40", "SITE40", "site40 ")),
+            ("Site41", ("Site41", "SITE41", "site41 ")), ("Site42", ("Site42", "SITE42", "site42 ")),
+            ("Site43", ("Site43", "SITE43", "site43 ")), ("Site44", ("Site44", "SITE44", "site44 ")),
+            ("Site45", ("Site45", "SITE45", "site45 ")), ("Site46", ("Site46", "SITE46", "site46 ")),
+            ("Site47", ("Site47", "SITE47", "site47 ")), ("Site48", ("Site48", "SITE48", "site48 ")),
+            ("Site49", ("Site49", "SITE49", "site49 ")), ("Site50", ("Site50", "SITE50", "site50 ")),
+            ("Site51", ("Site51", "SITE51", "site51 ")), ("Site52", ("Site52", "SITE52", "site52 ")),
+            ("Site53", ("Site53", "SITE53", "site53 ")), ("Site54", ("Site54", "SITE54", "site54 ")),
+            ("Site55", ("Site55", "SITE55", "site55 ")), ("Site56", ("Site56", "SITE56", "site56 ")),
+            ("Site57", ("Site57", "SITE57", "site57 ")), ("Site58", ("Site58", "SITE58", "site58 ")),
+            ("Site59", ("Site59", "SITE59", "site59 ")), ("Site60", ("Site60", "SITE60", "site60 ")),
+        )
+        model = mg.Model(
+            tables=(mg.Table("facts", ("row_id",)),),
+            measures=(mg.Measure("sales", "facts", "sales", additivity="additive"),),
+            dimensions=(mg.Dimension("site", "facts", "site"),), links=(),
+        )
+        group_members = tuple(("site", label, spellings) for label, spellings in members)
+        rows = [(group_index * 10 + raw_index, raw, raw_index)
+                for group_index, (_, spellings) in enumerate(members, 1)
+                for raw_index, raw in enumerate(spellings, 1)]
+        rows.extend(((9001, None, 5), (9002, "", 7), (9003, "   ", 11), (9004, "unlisted", 13)))
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE facts (row_id INTEGER, site TEXT, sales INTEGER)")
+            connection.executemany("INSERT INTO facts VALUES (?, ?, ?)", rows)
+            decision = mg.plan_metric(model, mg.Request(metric="Sales", formula="SUM(sales)", group_by=("site",),
+                                                        group_members=group_members), dialect=_SQLITE)
+            self.assertTrue(decision.allowed, decision.message)
+            groups = dict(connection.execute(decision.sql(_SQLITE)).fetchall())
+            total = connection.execute("SELECT SUM(sales) FROM facts").fetchone()[0]
+        self.assertEqual(len(groups), 62)
+        self.assertTrue(all(groups[label] == 6 for label, _ in members))
+        self.assertEqual(groups["MSG-SEM-23"], 23)
+        self.assertEqual(groups["MSG-SEM-24"], 13)
+        self.assertEqual(sum(groups.values()), total)
+        text = decision.sql(_TSQL)
+        tree = sqlglot.parse_one(text, read=_TSQL)
+        branches = list(tree.find_all(sx.Case))
+        self.assertEqual(len(branches), 2, text)  # the group column and its GROUP BY, the same flat selection
+        for branch in branches:
+            self.assertEqual(len(branch.args["ifs"]), 61, text)
+            self.assertIsNone(branch.find_ancestor(sx.Case), text)  # SQL Server refuses more than ten levels of nesting
+        self.assertNotIn("IIF(", text)
+
+    def test_generated_names_do_not_shadow_columns_in_a_company_table(self) -> None:
+        model = mg.Model(
+            tables=(
+                mg.Table("facts", ("entity_id", "latest_day"), time_column="latest_day", time_unit="day",
+                         entity_columns=("entity_id",)),
+                mg.Table("other", ("other_id",)), mg.Table("regions", ("region_id",)),
+            ),
+            measures=(
+                mg.Measure("amount", "facts", "amount", additivity="additive"),
+                mg.Measure("balance", "facts", "balance", additivity="semi_additive:avg"),
+                mg.Measure("units", "other", "units", additivity="additive"),
+            ),
+            dimensions=(
+                mg.Dimension("value", "regions", "label"),
+                mg.Dimension("source_value", "facts", "value"),
+                mg.Dimension("latest_day", "facts", "latest_day"),
+                mg.Dimension("total_rows", "facts", "total_rows"),
+                mg.Dimension("empty_rows", "facts", "empty_rows"),
+                mg.Dimension("group_count", "facts", "group_count"),
+                mg.Dimension("g3_dim_1", "facts", "g3_dim_1"),
+                mg.Dimension("g3_grp_1", "facts", "g3_grp_1"),
+                mg.Dimension("g3_avg_1", "facts", "g3_avg_1"),
+            ),
+            links=(mg.Link("facts", "region_id", "regions", "region_id", accepted=True),
+                   mg.Link("other", "region_id", "regions", "region_id", accepted=True)),
+            time_units=("day",),
+        )
+        request = mg.Request(metric="Combined", formula="SUM(amount) + SUM(balance) + SUM(units)",
+                             group_by=("value",), group_members=(("value", "North", ("North",)),))
+        with sqlite3.connect(":memory:") as connection:
+            connection.executescript(
+                "CREATE TABLE regions (region_id INTEGER PRIMARY KEY, label TEXT);"
+                "CREATE TABLE facts (entity_id TEXT, latest_day TEXT, region_id INTEGER, amount INTEGER, balance REAL, "
+                "total_rows INTEGER, empty_rows INTEGER, group_count INTEGER, g3_dim_1 TEXT, g3_grp_1 TEXT, "
+                "g3_avg_1 TEXT, value TEXT, PRIMARY KEY (entity_id, latest_day));"
+                "CREATE TABLE other (other_id INTEGER PRIMARY KEY, region_id INTEGER, units INTEGER);"
+                "INSERT INTO regions VALUES (1, 'North');"
+                "INSERT INTO facts VALUES ('A', '2026-12-01', 1, 10, 100, 1, 0, 1, 'x', 'y', 'z', 'source');"
+                "INSERT INTO facts VALUES ('A', '2026-12-02', 1, 11, 120, 1, 0, 1, 'x', 'y', 'z', 'source');"
+                "INSERT INTO other VALUES (1, 1, 5);"
+            )
+            decision = mg.plan_metric(model, request, dialect=_SQLITE)
+            self.assertTrue(decision.allowed, decision.message)
+            cursor = connection.execute(decision.sql(_SQLITE))
+            columns = tuple(item[0] for item in cursor.description)
+            rows = cursor.fetchall()
+        self.assertEqual(len(set(columns)), 2)
+        self.assertEqual(rows, [("North", 136.0)])
+        self.assertEqual(columns[0], decision.columns[0])
+        self.assertEqual(columns[-1], decision.columns[-1])
+        text = decision.sql(_TSQL)
+        self.assertIn("g3_dim_2", text)
+        self.assertIn("g3_grp_2", text)
+        self.assertIn("g3_avg_2", text)
+
     def test_r2a_period_boundaries_are_dates_in_tsql_so_dateformat_cannot_swap_day_and_month(self) -> None:
         period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
         decision = self._plan("SUM(amount)", period=period)
@@ -248,8 +368,9 @@ class TestTsqlRendering(unittest.TestCase):
         self.assertNotIn("CAST('2026", decision.sql(_SQLITE))
         # every plan form: the first/last/average rows, several facts and an ordinary filter all carry the same cast
         model = mg.Model(
-            tables=(mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day"), mg.Table("other", ("id",), time_column="day", time_unit="day")),
-            measures=(mg.Measure("bal", "snaps", "balance", additivity="semi_additive:last"), mg.Measure("units", "other", "units")),
+            tables=(mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day", entity_columns=("account_id",)),
+                    mg.Table("other", ("id",), time_column="day", time_unit="day")),
+            measures=(mg.Measure("bal", "snaps", "balance", additivity="semi_additive:last"), mg.Measure("units", "other", "units", additivity="additive")),
             dimensions=(), links=(), time_units=("day", "month"),
         )
         for formula in ("SUM(bal)", "SUM(bal) + SUM(units)"):
@@ -341,7 +462,7 @@ def _name_case(rng: random.Random) -> dict[str, Any]:
 def _model_for(case: dict[str, Any]) -> mg.Model:
     table = f"{case['schema']}.{case['table']}" if case["schema"] else case["table"]
     return mg.Model(
-        tables=(mg.Table(table, ("id",)),), measures=(mg.Measure("amount", table, case["amount"]),),
+        tables=(mg.Table(table, ("id",)),), measures=(mg.Measure("amount", table, case["amount"], additivity="additive"),),
         dimensions=(mg.Dimension("region", table, case["label"]),), links=(),
     )
 
@@ -392,7 +513,7 @@ class TestNamesAreDataNeverSql(unittest.TestCase):
     def test_ambiguous_table_spellings_are_refused_with_a_plain_message(self) -> None:
         for name in ("", ".sales", "dbo.", "a.b.c", "dbo.[sales]", '"dbo".sales', "dbo.`sales`", "dbo.sa\nles", "sa\x00les", "[sales]"):
             with self.subTest(name=name):
-                model = mg.Model(tables=(mg.Table(name, ("id",)),), measures=(mg.Measure("amount", name, "amount"),), dimensions=(), links=())
+                model = mg.Model(tables=(mg.Table(name, ("id",)),), measures=(mg.Measure("amount", name, "amount", additivity="additive"),), dimensions=(), links=())
                 decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)"), dialect=_SQLITE)
                 self.assertFalse(decision.allowed)
                 self.assertTrue(decision.message)
@@ -400,8 +521,8 @@ class TestNamesAreDataNeverSql(unittest.TestCase):
 
     def test_ordinary_names_render_the_same_sql_as_before(self) -> None:
         model = mg.Model(
-            tables=(mg.Table("dbo.sales", ("id",)), mg.Table("regions", ("id",))), measures=(mg.Measure("amount", "dbo.sales", "amount"),),
-            dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("dbo.sales", "rid", "regions", "id"),),
+            tables=(mg.Table("dbo.sales", ("id",)), mg.Table("regions", ("id",))), measures=(mg.Measure("amount", "dbo.sales", "amount", additivity="additive"),),
+            dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("dbo.sales", "rid", "regions", "id", accepted=True),),
         )
         decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", group_by=("region",)), dialect=_SQLITE)
         self.assertEqual(
@@ -574,11 +695,11 @@ class TestLiveSqlServerParity(unittest.TestCase):
         model = mg.Model(
             tables=(mg.Table("samples", ("item_id", "day"), time_column="day", time_unit="day"), mg.Table("groups", ("id",)), mg.Table("other", ("id",), time_column="day", time_unit="day")),
             measures=(
-                mg.Measure("qty", "samples", "qty"), mg.Measure("stock", "samples", "qty", additivity="semi_additive:avg"), mg.Measure("units", "other", "units"),
-                mg.Measure("top", "samples", "qty"), mg.Measure("bottom", "samples", "qty2"),
+                mg.Measure("qty", "samples", "qty", additivity="additive"), mg.Measure("stock", "samples", "qty", additivity="semi_additive:avg"), mg.Measure("units", "other", "units", additivity="additive"),
+                mg.Measure("top", "samples", "qty", additivity="additive"), mg.Measure("bottom", "samples", "qty2", additivity="additive"),
             ),
             dimensions=(mg.Dimension("grp", "groups", "label"), mg.Dimension("item", "samples", "item_id")),
-            links=(mg.Link("samples", "gid", "groups", "id"), mg.Link("other", "gid", "groups", "id")),
+            links=(mg.Link("samples", "gid", "groups", "id", accepted=True), mg.Link("other", "gid", "groups", "id", accepted=True)),
             time_units=("day", "month"),
         )
         # per item the mean of the snapshots: item 1 -> 1.5, item 2 -> 3.5, item 3 -> 1 (no group: its group is NULL, and no `other` row has it: NULL);
@@ -650,8 +771,8 @@ class TestLiveSqlServerParity(unittest.TestCase):
                 facts = [(i, ids[r["group"]], r["a"], r["b"], r["c"]) for i, r in enumerate(rows, 1)]
                 model = mg.Model(
                     tables=(mg.Table("facts", ("id",)), mg.Table("regions", ("id",))),
-                    measures=(mg.Measure("a", "facts", "va"), mg.Measure("b", "facts", "vb"), mg.Measure("c", "facts", "t")),
-                    dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("facts", "rid", "regions", "id"),),
+                    measures=(mg.Measure("a", "facts", "va", additivity="additive"), mg.Measure("b", "facts", "vb", additivity="additive"), mg.Measure("c", "facts", "t", additivity="additive")),
+                    dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("facts", "rid", "regions", "id", accepted=True),),
                 )
                 where = f"seed={_SEED} tree={counts['trees']} grouped={grouped} formula={text}"
                 decision = mg.plan_metric(model, mg.Request(metric="M", formula=text, group_by=("region",) if grouped else ()), dialect=_SQLITE)
@@ -692,7 +813,7 @@ class TestLiveSqlServerParity(unittest.TestCase):
     def test_r1_unicode_filters_where_and_case_literals_select_the_right_rows_whatever_the_code_page(self) -> None:
         target = "\u5317"
         model = mg.Model(
-            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount"),),
+            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
             dimensions=(mg.Dimension("region", "facts", "region"),), links=(),
         )
         source = (
@@ -728,7 +849,7 @@ class TestLiveSqlServerParity(unittest.TestCase):
             "(3, CONVERT(datetime, '20260203', 112), 100), (4, CONVERT(datetime, '20260301', 112), 1000)) AS v(id, day, amount))"
         )
         model = mg.Model(
-            tables=(mg.Table("facts", ("id",), time_column="day", time_unit="day"),), measures=(mg.Measure("amount", "facts", "amount"),),
+            tables=(mg.Table("facts", ("id",), time_column="day", time_unit="day"),), measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
             dimensions=(), links=(), time_units=("day", "month"),
         )
         decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_SQLITE)
@@ -752,7 +873,7 @@ class TestLiveSqlServerParity(unittest.TestCase):
     def test_r2a_a_date_and_a_text_date_column_give_the_same_rows(self) -> None:
         period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
         model = mg.Model(
-            tables=(mg.Table("facts", ("id",), time_column="day", time_unit="day"),), measures=(mg.Measure("amount", "facts", "amount"),),
+            tables=(mg.Table("facts", ("id",), time_column="day", time_unit="day"),), measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
             dimensions=(), links=(), time_units=("day", "month"),
         )
         decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", period=period), dialect=_SQLITE)
@@ -766,7 +887,7 @@ class TestLiveSqlServerParity(unittest.TestCase):
     def test_r2b_reserved_word_and_spaced_names_run_on_sql_server(self) -> None:
         model = mg.Model(
             tables=(mg.Table("select", ("id",), time_column="order", time_unit="day"),),
-            measures=(mg.Measure("amount", "select", "group"),), dimensions=(mg.Dimension("region", "select", "my label"),), links=(), time_units=("day", "month"),
+            measures=(mg.Measure("amount", "select", "group", additivity="additive"),), dimensions=(mg.Dimension("region", "select", "my label"),), links=(), time_units=("day", "month"),
         )
         source = (
             "[select] AS (SELECT * FROM (VALUES (1, CAST('2026-02-03' AS date), 5, 'x'), (2, CAST('2026-02-04' AS date), 7, 'x'), "
@@ -781,7 +902,7 @@ class TestLiveSqlServerParity(unittest.TestCase):
         """Known dialect difference, NOT changed: SQL Server's default collation is case-insensitive and ignores trailing spaces in
         comparisons; SQLite compares exactly. The same plan therefore groups 'North' and 'north' together on SQL Server only."""
         model = mg.Model(
-            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount"),),
+            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),),
             dimensions=(mg.Dimension("region", "facts", "region"),), links=(),
         )
         data = [(1, "North", 1), (2, "north", 10), (3, "NORTH ", 100), (4, "South", 1000)]
@@ -808,7 +929,7 @@ class TestLiveSqlServerParity(unittest.TestCase):
         """Known limit, reported to the PM: the model does not know column types, and no exact widening exists that is safe for every
         type (BIGINT truncates decimals, FLOAT loses exactness). SUM(int) overflow is an error (never a wrong number)."""
         model = mg.Model(
-            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount"),), dimensions=(), links=(),
+            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount", additivity="additive"),), dimensions=(), links=(),
         )
         decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)"), dialect=_SQLITE)
         source = _values_cte("facts", ["id", "amount"], ["int", "int"], [(1, 2_000_000_000), (2, 2_000_000_000)])
