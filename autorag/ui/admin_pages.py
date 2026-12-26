@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from autorag.engine import value_store
+from autorag.engine import app_sources, value_store
 from autorag.engine.auth_session import AuthError
 from autorag.ui import columns_view, links_view
 from autorag.ui.csv_import import preview_users_csv
@@ -284,7 +284,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     def setup_home(principal: str) -> str:
         source_id = ctx.sources.active_id() if ctx.sources is not None else ""
         configured = bool(source_id)
-        selected = configured and bool(ctx.sources.selected_for(source_id))
+        selected = configured and bool(set(ctx.sources.selected_for(source_id)) - {app_sources.NO_TABLES_SELECTED})
         built = bool(ctx.knowledge is not None and ctx.knowledge.store.active_generation() is not None)
         review_open = False
         paths: list[str] = []

@@ -14,6 +14,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from autorag import app_main
+from autorag.engine import app_sources
 from autorag.tests.test_app6_integrated import SRC, _App, _PASSWORD
 from autorag.ui.server import _text, create_app
 
@@ -121,6 +122,14 @@ class UsersAndRights(unittest.TestCase):
         self.assertIn("Continue: Connect a source", page.text)
         for path in ("/admin/users", "/admin/data", "/admin/sources", "/admin/update", "/admin/model"):
             self.assertIn(f'href="{path}"', page.text)  # every admin page stays reachable from here
+
+    def test_a_connection_with_no_table_chosen_has_not_done_the_table_step(self) -> None:
+        sources = mock.Mock(active_id=mock.Mock(return_value=SRC),
+                            selected_for=mock.Mock(return_value=[app_sources.NO_TABLES_SELECTED]))
+        with mock.patch.object(self.world.web.state.admin_context, "sources", sources):
+            page = self.admin.get("/admin", headers=_HOST).text
+        self.assertIn("Done: Connect a source", page)
+        self.assertNotIn("Done: Choose tables", page)
 
     def test_the_page_lists_users_and_one_box_per_source_and_table(self) -> None:
         page = self.admin.get("/admin/users", headers=_HOST)
