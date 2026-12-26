@@ -795,7 +795,7 @@ answer:
       "pin"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
-    "MSG-SEM-94", "MSG-SEM-66"]
+    "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]
   # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year
@@ -910,6 +910,9 @@ answer:
   # Topic: answers. Plain name: "Words before a place". A word of the question after one of these is never read away by the
   # model: it names a place or a set, and either the plan filters by it or the person is asked. Editable list.
   place_prepositions: ["in", "from", "at", "near", "within", "inside", "outside"]
+  # Plain name: "Latest words that are also verbs". One of these before one of the following words is the verb ("customers
+  # live in Boston"), not a question for the newest data. Editable lists.
+  latest_word_is_a_verb: {words: ["live"], followed_by: ["in", "at", "near", "there", "within", "inside", "outside", "around"]}
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]

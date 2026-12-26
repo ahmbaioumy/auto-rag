@@ -633,6 +633,33 @@ class PlanWay:
         return [(c, v) for c, v in found
                 if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)]
 
+    def _placed(self, catalogue: Any, form: Mapping[str, Any], values: Sequence[tuple[str, str]],
+                known: Mapping[str, Mapping[str, Any]], principal_id: str) -> tuple[bool, list[tuple[str, dict[str, str]]]]:
+        """The rule of the filters for a reading. (False, why): the counted table holds a said value in its own column and
+        the reading filters another one. (True, notes): the reading may be shown; a note names an own column of the same name
+        that was not looked in."""
+        e = self.engine
+        entry = known.get(form["column"])
+        if entry is None or not form["filters"]:
+            return True, []
+        counted = entry["table"]
+        layer = {d.id for d in catalogue.model.dimensions}
+        unlisted = [(dim, value) for dim, value in e._ask_back._members(principal_id) if dim not in layer]  # noqa: SLF001
+        notes: list[tuple[str, dict[str, str]]] = []
+        for chosen in form["filters"]:
+            said = chosen["value"].casefold()
+            listed = {c for c, v in values if v.casefold() == said}
+            other = {dim for dim, v in unlisted if v.strip().casefold() == said}
+            own = {c for c in listed | other if c.rsplit(".", 1)[0] == counted}
+            if own and chosen["column"] not in own:
+                column = sorted(own)[0].rsplit(".", 1)[-1]
+                return False, [("PLAN-SAY-NOT-IN-LAYER", {"column": column})] if own <= other else []
+            name = chosen["column"].rsplit(".", 1)[-1]
+            if not own and e._own_closed(counted, {name.casefold()}, principal_id):  # noqa: SLF001
+                table = known.get(counted, {}).get("name", counted)
+                notes.append(("PLAN-SAY-OWN-CLOSED", {"column": name, "table": table}))
+        return True, notes
+
     def _spelled(self, question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
                  values: Sequence[tuple[str, str]]) -> dict[str, str]:
         left = read_words.unknown(question, entries, [v for _, v in values], words)
@@ -919,6 +946,10 @@ class PlanWay:
                 if whole_sentence and plan_rules.validate_reading(question, form, entries, values, words):
                     why.append((ASK, {}))
                     break
+                may, not_looked = self._placed(catalogue, form, values, known, principal_id)
+                if not may:
+                    why.extend(not_looked)
+                    break
                 try:
                     plan = cg.read_plan(form)
                     prepared = cg.prepare(catalogue, plan, operation_words=plan.operation)
@@ -952,6 +983,8 @@ class PlanWay:
                     value = f"{value} ({word}: {known[identifier]['name']})"
                 for word, right in spelling.items():
                     sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=right)
+                for _, fields in not_looked:
+                    sentence += " " + get_message("PLAN-SAY-OWN-CLOSED", **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
                 if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden):
                     break
                 used = [p + (f"/{column}" if column else "") for table, column in columns
@@ -1183,7 +1216,17 @@ class PlanWay:
         if rule is not None and (not rule.allowed or form["column"] in rule.figures - rule.allowed):
             message_id, fields = _blocked(rule)
             return said(message_id, get_message(message_id, **{k: e._clean(v) for k, v in fields.items()}))  # noqa: SLF001
-        if not self._whole() and _letter_for_letter(question, last.form, form, entries):
+        known = {x["id"]: x for x in entries}
+        may, not_looked = self._placed(catalogue, form, values, known, principal_id)
+        if not may:
+            return said("FOLLOW-SAY-UNCLEAR", get_message("FOLLOW-SAY-UNCLEAR", words=question.strip(" ?.!")))
+        for _, fields in not_looked:
+            got = replace(got, said=f"{got.said} " + get_message("PLAN-SAY-OWN-CLOSED",
+                                                                **{k: e._clean(v) for k, v in fields.items()}))  # noqa: SLF001
+        counted = known.get(form["column"], {}).get("table", "")
+        near = e._hops(counted) if form["filters"] else {}  # noqa: SLF001
+        far = any(f["column"].rsplit(".", 1)[0] not in near for f in form["filters"])  # a detour is asked, not taken
+        if not self._whole() and not far and not not_looked and _letter_for_letter(question, last.form, form, entries):
             out = self._confirm(form, principal_id, conversation_id)
             return out if out.message_id else replace(out, read_note=got.said)
         refusal = self._computes(form, principal_id)
