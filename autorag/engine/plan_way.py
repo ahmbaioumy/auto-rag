@@ -741,6 +741,25 @@ class PlanWay:
         finally:
             self.engine._tls.catalogue = None  # noqa: SLF001
 
+    def offered_view(self, typed: str, principal_id: str) -> tuple[str, dict[str, Any]]:
+        """What the closed candidates are made from: this person's entries without hidden names, and the stored values this
+        person may see. (the question with its relative dates written out, the view). The catalogue is the caller's."""
+        e = self.engine
+        catalogue = e.catalogue_now()
+        entries = self._listing(catalogue, principal_id)
+        words = qp.words_of_the_app(e._service)  # noqa: SLF001
+        question = dated(typed, e._wall().date(), first=True)  # noqa: SLF001
+        values = self._values(catalogue, entries, question, principal_id)
+        hidden = e._hidden()  # noqa: SLF001
+        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
+        seen = [{**x, "names": [n for n in x.get("names", ()) if not km.find_restricted(n[0], hidden)]} for x in seen]
+        columns = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
+        groups = {x["id"] for x in seen if x["group"]}
+        members = [(columns[d], value) for d, value in e._ask_back._members(principal_id)  # noqa: SLF001
+                   if columns.get(d) in groups and not km.find_restricted(value, hidden)]
+        return question, {"entries": seen, "values": [(c, v) for c, v in values if not km.find_restricted(v, hidden)],
+                          "members": members, "words": words}
+
     def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],
                     words: Mapping[str, Any], planner: Any, again: bool,
                     values: Sequence[tuple[str, str]] = (), *, deadline: float | None = None,

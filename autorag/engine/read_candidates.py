@@ -1,357 +1,295 @@
-"""Closed, phrase-backed readings for one question; the model selects candidate ids only."""
+"""read9: the offered readings of one question, as closed candidates; the model only selects ids.
+
+What is offered comes from this person's part of the layer and from the values this person may see; code writes every
+column, value, date and number. Nothing here reads a database or calls a model. `view`: {entries, values, members, words}
+- entries: the rights-filtered list without hidden names; values: (column, stored value) the question says; members:
+(column, stored value) of the group columns, read with the same rights."""
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 from typing import Any, Mapping, Sequence
 
+from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import language
 from autorag.engine import plan_list
-from autorag.engine.config import get_engine_setting
+from autorag.engine import plan_rules
+from autorag.engine import question_plan as qp
 
-_TOKEN = re.compile(r"[^\W_]+(?:[-'][^\W_]+)*", re.UNICODE)
-_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+_TOKEN = re.compile(r"[^\W_]+(?:[-'&][^\W_]+)*", re.UNICODE)
+_YEAR = re.compile(r"(?<![\w-])(?:19|20)\d\d(?![\w-])")
+_SLOTS = ("measure", "filter", "time", "group", "order")
+_ADDED = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_FIGURE)
+_FLAG = {"true", "false", "yes", "no", "y", "n", "0", "1"}
+_YES = {"true", "yes", "y", "1"}
 
 
 def spans(question: str, words: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Return numbered, original-offset spans. All alternate contiguous boundaries remain available."""
-    tokens = list(_TOKEN.finditer(question))
-    grammar = [*words.get("rank", ()), *words.get("time", ()), *words.get("split", ())]
-    grammar += [w for values in words.get("operations", {}).values() for w in values]
-    grammar += [w for values in words.get("numbers", {}).values() for w in values]
-    grammar += [w for values in words.get("roles", {}).values() for w in values]
-    grammar += [w for w in language.load().months]
-    grammar_tokens = {token.casefold() for phrase in grammar for token in _TOKEN.findall(phrase)}
-    out = []
-    for start_index, start_match in enumerate(tokens):
-        for end_index in range(start_index, len(tokens)):
-            end_match = tokens[end_index]
-            text = question[start_match.start():end_match.end()]
-            role = "grammar" if all(t.group().casefold() in grammar_tokens for t in tokens[start_index:end_index + 1]) else "meaning"
-            out.append({"id": f"w{len(out) + 1}", "start": start_match.start(), "end": end_match.end(),
-                        "text": text, "role": role})
-    return out
+    """The words of the question, numbered, with their place in the original text."""
+    filler = {s for w in language.load().filler_words for s in plan_list.stems(w)}
+    return [{"id": f"w{n}", "start": m.start(), "end": m.end(), "text": m.group(),
+             "role": "grammar" if set(plan_list.stems(m.group())) <= filler else "meaning"}
+            for n, m in enumerate(_TOKEN.finditer(question), 1)]
 
 
-def _candidate(slot: str, source: str, payload: Mapping[str, Any], evidence: Mapping[str, Any], text: str,
-               needs: Sequence[str] = (), sure: bool = True) -> dict[str, Any]:
-    return {"id": "", "slot": slot, "spans": [source] if source else [], "payload": dict(payload), "evidence": dict(evidence),
-            "needs": list(needs), "sure": sure, "text": text}
+def _spans_of(said: str, question: str, found: Sequence[Mapping[str, Any]]) -> list[str]:
+    at = question.casefold().find(said.casefold()) if said else -1
+    return [s["id"] for s in found if at >= 0 and s["start"] < at + len(said) and s["end"] > at]
 
 
-def _source(question: str, phrase: str, spans_found: Sequence[Mapping[str, Any]]) -> str:
-    if not phrase:
-        return ""
-    match = plan_list.found(question, phrase)
-    return next((item["id"] for item in spans_found if item["text"].casefold() == match.casefold()), "")
+def _said(question: str, group: Sequence[str]) -> str:
+    for word in group:
+        match = re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", question, re.IGNORECASE)
+        if match:
+            return match.group()
+    return ""
 
 
-def _from_product_view(question: str, view: Mapping[str, Any], clock: dt.date | dt.datetime,
-                       previous: Mapping[str, Any] | None) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Adapt the rights-filtered view and calculator-approved readings produced by PlanWay."""
-    from autorag.engine import catalogue as cg
-    from autorag.engine import followup, plan_rules, plan_way
+def _name(entry: Mapping[str, Any]) -> str:
+    return " ".join(gm.words_of(entry["id"].split(".")[-1].replace("*", " "))).casefold() or entry["id"]
 
-    entries, values, words = view["entries"], view["values"], view["words"]
-    dated_question = plan_way.dated(question, clock, first=True)
-    years = _YEAR.findall(question)
-    plans, _ = plan_way.candidates(dated_question, entries, values, words) if len(years) < 2 else ([], [])
-    whole = spans(question, words)
-    known = {entry["id"]: entry for entry in entries}
-    follow_form = None
-    prior_form = getattr(previous, "form", previous.get("form", previous) if isinstance(previous, Mapping) else {}) if previous else {}
-    if previous and hasattr(previous, "principal_id") and hasattr(previous, "conversation_id"):
-        follow_question = plan_way.dated(question, clock, first=False)
-        followed = followup.read(previous, follow_question, principal_id=previous.principal_id,
-            conversation_id=previous.conversation_id, mark=previous.mark,
-            now=clock if isinstance(clock, dt.datetime) else dt.datetime.combine(clock, dt.time.min),
-            entries=entries, values=values, words=words,
-            settings=get_engine_setting("answer", "followup"),
-            whole=get_engine_setting("answer", "read_whole_sentence") == "on")
-        if followed.kind == followup.PLAN:
-            follow_form = followed.form
-    provisional: list[tuple[dict[str, Any], str]] = []
-    measure_alias: dict[str, str] = {}
-    for form, explained in plans:
-        column = known.get(form["column"])
-        if column is None:
-            continue
-        figure_phrase = " ".join(explained) or column.get("name", column["id"])
-        figure_source = _source(question, figure_phrase, whole) or _source(question, column.get("name", ""), whole)
-        if not figure_source:
-            figure_source = next((item["id"] for item in whole if item["role"] == "meaning"), "")
-        measure_id = f"m{len([1 for item, _ in provisional if item['slot'] == 'measure']) + 1}"
-        per = form.get("per", "")
-        count_text = column.get("name", column["id"])
-        measure = _candidate("measure", figure_source,
-            {"operation": form["operation"], "column": form["column"], "counts": count_text,
-             "per": per or "record", "first": gm.OP_SUM if per else None},
-            {"kind": "column_name" if column["kind"] != gm.TABLE else "table_name", "column": form["column"],
-             "said": figure_phrase, "meant": column.get("name", column["id"])},
-            f"{form['operation']} {count_text}" + (f" per {per}" if per else " per record"), sure=True)
-        measure["id"] = measure_id
-        duplicate_measure = next((old for old, _ in provisional if old["slot"] == "measure" and old["payload"] == measure["payload"]), None)
-        if duplicate_measure is not None:
-            measure_alias[measure_id] = duplicate_measure["id"]
-        else:
-            provisional.append((measure, json.dumps(form, sort_keys=True, ensure_ascii=False)))
-        for filter_form in form.get("filters", ()):
-            entry = known.get(filter_form["column"])
-            source = _source(question, filter_form["value"], whole)
-            if not entry or not source:
-                continue
-            candidate = _candidate("filter", source,
-                {"column": entry["id"], "operator": "=", "value": filter_form["value"],
-                 "role": {"thing": entry.get("table", ""), "path": tuple(entry.get("parents", ())) }},
-                {"kind": "exact_value", "column": entry["id"], "said": filter_form["value"], "meant": filter_form["value"]},
-                f"Filter {entry.get('name', entry['id'])} to {filter_form['value']}.", [measure_id])
-            candidate["needs"] = [measure_alias.get(need, need) for need in candidate["needs"]]
-            provisional.append((candidate, json.dumps(form, sort_keys=True, ensure_ascii=False)))
-        if form.get("date") and (form.get("year") or form.get("month")):
-            date_choice, two = plan_rules.date_choice(dated_question, entries, form["column"])
-            if date_choice and not two and date_choice == form["date"]:
-                date_entry = known.get(date_choice)
-                source = _source(question, date_entry.get("name", "") if date_entry else "", whole)
-                if not source:
-                    source = next((item["id"] for item in whole if re.search(r"\d", item["text"])), "")
-                interval = cg.span(form["year"], form["month"])
-                if date_entry and source and interval:
-                    time_candidate = _candidate("time", source,
-                        {"date_column": date_choice, "event": date_entry.get("name", date_entry["table"]),
-                         "from": interval[0].isoformat(), "to": interval[1].isoformat()},
-                        {"kind": "date_word", "column": date_choice, "said": question, "meant": date_entry.get("name", date_choice)},
-                        f"Use {date_entry.get('name', date_choice)} for this period.", [measure_alias.get(measure_id, measure_id)])
-                    provisional.append((time_candidate, json.dumps(form, sort_keys=True)))
-        for group in form.get("split", ()):
-            entry = known.get(group)
-            if not entry:
-                continue
-            phrase = next((word for word in words.get("split", ()) if plan_list.found(question, word)), "")
-            source = _source(question, phrase, whole)
-            if source:
-                group_candidate = _candidate("group", source, {"column": group},
-                    {"kind": "grammar_phrase", "column": group, "said": phrase, "meant": entry.get("name", group)},
-                    f"Group by {entry.get('name', group)}.", [measure_alias.get(measure_id, measure_id)])
-                provisional.append((group_candidate, json.dumps(form, sort_keys=True)))
-        if form.get("top"):
-            rank_phrase = next((word for word in words.get("rank", ()) if plan_list.found(question, word)), "")
-            source = _source(question, rank_phrase, whole)
-            if source:
-                lowest_words = words.get("operations", {}).get(gm.OP_MIN, ())
-                direction = "ascending" if any(plan_list.found(question, word) for word in lowest_words) else "descending"
-                order_candidate = _candidate("order", source,
-                    {"by": measure_id, "direction": direction, "limit": form["top"]},
-                    {"kind": "grammar_phrase", "column": form["column"], "said": rank_phrase, "meant": direction},
-                    f"Order {direction} and return {form['top']}.", [measure_alias.get(measure_id, measure_id)])
-                provisional.append((order_candidate, json.dumps(form, sort_keys=True)))
-    if previous:
-        prior_column = known.get(prior_form.get("column", ""))
-        if prior_column:
-            inherited_measure_id = "m_inherited"
-            prior_per = prior_form.get("per", "")
-            inherited_measure = _candidate("measure", "",
-                {"operation": prior_form["operation"], "column": prior_form["column"],
-                 "counts": prior_column.get("name", prior_form["column"]), "per": prior_per or "record",
-                 "first": gm.OP_SUM if prior_per else None},
-                {"kind": "inherited", "column": prior_form["column"], "said": "confirmed plan",
-                 "meant": prior_column.get("name", prior_form["column"])},
-                f"Keep {prior_form['operation']} {prior_column.get('name', prior_form['column'])} from the confirmed plan.")
-            inherited_measure["id"] = inherited_measure_id
-            provisional.append((inherited_measure, "inherited"))
-            for prior_filter in prior_form.get("filters", ()):
-                entry = known.get(prior_filter["column"])
-                if entry:
-                    provisional.append((_candidate("filter", "",
-                        {"column": prior_filter["column"], "operator": "=", "value": prior_filter["value"],
-                         "role": {"thing": entry.get("table", ""), "path": tuple(entry.get("parents", ())) }},
-                        {"kind": "inherited", "column": prior_filter["column"], "said": "confirmed plan",
-                         "meant": prior_filter["value"]}, f"Keep the confirmed filter {entry.get('name', entry['id'])} = {prior_filter['value']}.",
-                        [inherited_measure_id]), "inherited"))
-            for prior_group in prior_form.get("split", ()):
-                if prior_group not in (cg.YEAR, cg.MONTH) and prior_group in known:
-                    entry = known[prior_group]
-                    provisional.append((_candidate("group", "", {"column": prior_group},
-                        {"kind": "inherited", "column": prior_group, "said": "confirmed plan",
-                         "meant": entry.get("name", prior_group)}, f"Keep the confirmed group {entry.get('name', prior_group)}.",
-                        [inherited_measure_id]), "inherited"))
-            if prior_form.get("date") and prior_form.get("year"):
-                interval = cg.span(prior_form["year"], prior_form.get("month", 0))
-                date_entry = known.get(prior_form["date"])
-                if interval and date_entry:
-                    provisional.append((_candidate("time", "",
-                        {"date_column": prior_form["date"], "event": date_entry.get("name", date_entry["table"]),
-                         "from": interval[0].isoformat(), "to": interval[1].isoformat()},
-                        {"kind": "inherited", "column": prior_form["date"], "said": "confirmed plan",
-                         "meant": date_entry.get("name", prior_form["date"])},
-                        f"Keep the confirmed period on {date_entry.get('name', prior_form['date'])}.",
-                        [inherited_measure_id]), "inherited"))
-            if prior_form.get("top"):
-                provisional.append((_candidate("order", "",
-                    {"by": inherited_measure_id, "direction": "descending", "limit": prior_form["top"]},
-                    {"kind": "inherited", "column": prior_form["column"], "said": "confirmed plan", "meant": "order"},
-                    f"Keep the confirmed limit of {prior_form['top']}.", [inherited_measure_id]), "inherited"))
-            if follow_form:
-                changed_measure = any(prior_form.get(key) != follow_form.get(key) for key in ("operation", "column", "per"))
-                if changed_measure:
-                    changed_entry = known.get(follow_form["column"])
-                    if changed_entry:
-                        phrase = next((word for group in words.get("operations", {}).values() for word in group
-                                       if plan_list.found(question, word)), "")
-                        source = _source(question, phrase, whole) or next(
-                            (span["id"] for span in whole if span["role"] == "meaning"), "")
-                        provisional.append((_candidate("measure", source,
-                            {"operation": follow_form["operation"], "column": follow_form["column"],
-                             "counts": changed_entry.get("name", follow_form["column"]),
-                             "per": follow_form.get("per") or "record",
-                             "first": gm.OP_SUM if follow_form.get("per") else None},
-                            {"kind": "column_name", "column": follow_form["column"], "said": phrase or question,
-                             "meant": changed_entry.get("name", follow_form["column"])},
-                            f"Change the measure to {follow_form['operation']} {changed_entry.get('name', follow_form['column'])}."),
-                            "followup"))
-                old_filters = {(item["column"], item["value"]) for item in prior_form.get("filters", ())}
-                for changed_filter in follow_form.get("filters", ()):
-                    pair = (changed_filter["column"], changed_filter["value"])
-                    entry = known.get(pair[0])
-                    if pair not in old_filters and entry:
-                        source = _source(question, pair[1], whole)
-                        if source:
-                            provisional.append((_candidate("filter", source,
-                                {"column": pair[0], "operator": "=", "value": pair[1],
-                                 "role": {"thing": entry.get("table", ""), "path": tuple(entry.get("parents", ())) }},
-                                {"kind": "exact_value", "column": pair[0], "said": pair[1], "meant": pair[1]},
-                                f"Add filter {entry.get('name', pair[0])} = {pair[1]}.", [inherited_measure_id]), "followup"))
-                if (prior_form.get("date"), prior_form.get("year"), prior_form.get("month")) != (
-                        follow_form.get("date"), follow_form.get("year"), follow_form.get("month")):
-                    date_entry = known.get(follow_form.get("date", ""))
-                    interval = cg.span(follow_form.get("year", 0), follow_form.get("month", 0))
-                    source = next((span["id"] for span in whole if re.search(r"\d", span["text"])), "")
-                    if date_entry and interval and source:
-                        provisional.append((_candidate("time", source,
-                            {"date_column": follow_form["date"], "event": date_entry.get("name", date_entry["table"]),
-                             "from": interval[0].isoformat(), "to": interval[1].isoformat()},
-                            {"kind": "date_word", "column": follow_form["date"], "said": question,
-                             "meant": date_entry.get("name", follow_form["date"])},
-                            f"Change the period for {date_entry.get('name', follow_form['date'])}.",
-                            [inherited_measure_id]), "followup"))
-    setting = get_engine_setting("answer", "question_plan_choices")
-    limits = {slot: int(setting) for slot in ("filter", "time", "measure", "group", "order")}
-    by_slot: dict[str, list[dict[str, Any]]] = {slot: [] for slot in limits}
-    for candidate, key in provisional:
-        if not any(old["payload"] == candidate["payload"] and old["slot"] == candidate["slot"]
-                   and old["evidence"]["kind"] == candidate["evidence"]["kind"] for old in by_slot[candidate["slot"]]):
-            by_slot[candidate["slot"]].append(candidate)
-    cut: dict[str, int] = {}
-    result = []
-    for slot, choices in by_slot.items():
-        if len(choices) > limits[slot]:
-            cut[slot] = len(choices) - limits[slot]
-        result.extend(choices[:limits[slot]])
-    reissued: dict[str, str] = {}
-    for slot in limits:
-        for index, candidate in enumerate((item for item in result if item["slot"] == slot), 1):
-            old = candidate["id"]
-            candidate["id"] = f"{slot[0]}{index}"
-            if old:
-                reissued[old] = candidate["id"]
-    kept = []
-    for candidate in result:
-        if any(need not in reissued for need in candidate["needs"]):
-            cut[candidate["slot"]] = cut.get(candidate["slot"], 0) + 1
-            continue
-        candidate["needs"] = [reissued[need] for need in candidate["needs"]]
-        if candidate["slot"] == "order":
-            candidate["payload"]["by"] = reissued.get(candidate["payload"].get("by", ""), candidate["payload"].get("by"))
-        kept.append(candidate)
-    return kept, cut
+
+def _column_said(question: str, entry: Mapping[str, Any]) -> int:
+    """How much of this column the question says: 3 a whole name, 2 a word of its name, 1 a word of its meaning."""
+    if any(plan_list.found(question, name) for name, _ in plan_list.every_name(entry)):
+        return 3
+    filler = {s for w in language.load().filler_words for s in plan_list.stems(w)}
+    asked = set(plan_list.stems(question)) - filler
+    if asked & set(plan_list.stems(_name(entry))):
+        return 2
+    return 1 if asked & (set(plan_list.stems(entry.get("meaning", ""))) - filler) else 0
+
+
+def _is_flag(entry: Mapping[str, Any], held: Sequence[str]) -> bool:
+    return entry["role"] == gm.R_YESNO or bool(held) and {v.strip().casefold() for v in held} <= _FLAG
 
 
 def candidates(question: str, view: Mapping[str, Any], clock: dt.date | dt.datetime,
-               previous: Mapping[str, Any] | None = None) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Build phrase-supported candidates and a per-slot count of candidates removed by the cap."""
-    if isinstance(view, Mapping) and {"entries", "values", "words"} <= set(view):
-        return _from_product_view(question, view, clock, previous)
-    raise ValueError("a rights-filtered product view is required")
+               most: Mapping[str, int] | None = None) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """(candidates, per slot how many the cap left out). `question`: as asked, with relative dates already written out."""
+    if not {"entries", "values", "words"} <= set(view):
+        raise ValueError("a rights-filtered product view is required")
+    entries, words = list(view["entries"]), view["words"]
+    most = dict(most or {})
+    limits = {"measure": most.get("measure", 24), "filter": most.get("filter", 16), "time": most.get("time", 8),
+              "group": most.get("group", 12), "order": most.get("order", 2)}
+    usable = qp.listed(entries)
+    known = {e["id"]: e for e in entries}
+    tables = {e["table"]: e for e in usable if e["kind"] == gm.TABLE}
+    found_spans = spans(question, words)
+    asked = plan_rules.asked_operations(question, usable, words)
+    table_said = {t: _column_said(question, e) for t, e in tables.items()}
+    said = {e["id"]: _column_said(question, e) for e in usable}
+    values = [(c, v) for c, v in view["values"] if c in known and any(u["id"] == c for u in usable)]
+    held: dict[str, list[str]] = {}
+    for column, value in view.get("members", ()):
+        if any(u["id"] == column for u in usable):
+            held.setdefault(column, []).append(value)
+    years = sorted({int(y) for y in _YEAR.findall(question)})
+    months = [n for n, name in enumerate(language.load().months, 1) if _said(question, [name])]
+    out: list[tuple[float, dict[str, Any]]] = []
+
+    def add(score: float, slot: str, payload: Mapping[str, Any], text: str, phrase: str, kind: str, column: str) -> None:
+        if any(c["slot"] == slot and c["payload"] == payload for _, c in out):
+            return
+        out.append((score, {"id": "", "slot": slot, "spans": _spans_of(phrase, question, found_spans),
+                            "payload": dict(payload), "needs": [], "sure": score >= 2, "text": text,
+                            "evidence": {"kind": kind, "column": column, "said": phrase}}))
+
+    # ---- filters -------------------------------------------------------------------------------------------------------
+    verb_date = {plan_rules.date_choice(question, entries, e["id"])[0] for e in usable} - {""}
+    verb_words = {s for d in verb_date for s in plan_list.stems(_name({"id": d}))}
+    value_tables: set[str] = set()
+
+    def add_filter(score: float, column: str, value: str, phrase: str, kind: str) -> None:
+        # an event word that names the date of the period is not a restriction on a stored value as well
+        if (years or months) and set(plan_list.stems(value)) & verb_words:
+            return
+        entry = known[column]
+        add(score, "filter", {"column": column, "operator": "=", "value": value, "role": entry["table"]},
+            f"only where {column} = {value}", phrase, kind, column)
+
+    for column, value in values:
+        add_filter(4 + said.get(column, 0) / 10, column, value, _said(question, [value]) or value, "exact_value")
+        value_tables.add(known[column]["table"])
+    filler = {s for w in language.load().filler_words for s in plan_list.stems(w)}
+    for column, stored in held.items():
+        entry = known[column]
+        if _is_flag(entry, stored):
+            own = set(plan_list.stems(_name(entry))) - filler - set(plan_list.stems(entry["table"]))
+            hit = own & set(plan_list.stems(question))
+            if hit:
+                phrase = plan_list.found(question, sorted(hit)[0])
+                for value in stored:
+                    add_filter(2 + len(hit) + (value.strip().casefold() in _YES) / 10, column, value, phrase, "column_name")
+            continue
+        for value in stored:
+            if len(value) > 2 and not set(plan_list.stems(value)) <= filler and (phrase := plan_list.found(question, value)):
+                add_filter(3.5, column, value, phrase, "exact_value")
+                value_tables.add(entry["table"])
+    focus = {t for t, s in table_said.items() if s >= 2} | value_tables
+    for column, stored in held.items():  # very few values: the choice the person means may be a word the data does not use
+        entry = known[column]
+        if not _is_flag(entry, stored) and len(stored) <= 3 and entry["table"] in focus and entry["role"] != gm.R_DATE:
+            for value in stored:
+                add_filter(0.5, column, value, "", "column_name")
+
+    # ---- measures ------------------------------------------------------------------------------------------------------
+    how_many = bool(_said(question, ["how many", "number of", "count"]))
+    measure_tables: set[str] = set()
+    thing_stems = {t: set(plan_list.stems(_name({"id": t}))) for t in tables}
+    per_named = [t for t in tables if (name := tables[t]["name"]) and re.search(
+        rf"(?<![\w-])(?:per|each|every|an|a)\s+(?:\w+\s+)?{re.escape(plan_list.found(question, name) or chr(0))}(?![\w-])",
+        question, re.IGNORECASE)]
+
+    def add_measure(score: float, operation: str, entry: Mapping[str, Any], per: str = "") -> None:
+        column = entry["id"]
+        target = f"{entry['table']} records" if entry["kind"] == gm.TABLE else column
+        label = {gm.ROWS: f"number of {target}", gm.DIFFERENT: f"number of different values of {column}",
+                 gm.OP_SUM: f"total of {column}", gm.OP_AVG: f"average of {column} over single records",
+                 gm.OP_MIN: f"smallest {column}", gm.OP_MAX: f"largest {column}", gm.OP_LAST: f"newest {column}",
+                 gm.SHARE: f"percentage share of {target}"}.get(operation, f"{operation} of {target}")
+        if per:
+            label = f"first the total of {column} for each {per} record, then the {operation} of these totals"
+        meaning = entry.get("meaning", "")
+        if meaning and entry["kind"] != gm.TABLE:
+            label += f" ({meaning[:60]})"
+        phrase = next((plan_list.found(question, n) for n, _ in plan_list.every_name(entry)
+                       if plan_list.found(question, n)), "")
+        add(score, "measure", {"operation": operation, "column": column, "counts": target, "per": per or "record",
+                               "first": gm.OP_SUM if per else None}, label, phrase, "column_name", column)
+
+    for entry in usable:
+        ready, click, _ = plan_list.operations_of(entry)
+        operations = (*ready, *click)
+        own, of_table = said[entry["id"]], table_said.get(entry["table"], 0)
+        near = entry["table"] in value_tables
+        if entry["kind"] == gm.TABLE:
+            if gm.ROWS in operations and (how_many or gm.ROWS in asked or not asked):
+                add_measure(of_table * 1.5 + near + (2 if how_many else 0), gm.ROWS, entry)
+            continue
+        if gm.DIFFERENT in operations and (how_many or gm.DIFFERENT in asked):
+            linked = [t for t, stems_ in thing_stems.items()
+                      if t != entry["table"] and table_said.get(t, 0) >= 2 and stems_ <= set(plan_list.stems(_name(entry)))]
+            if linked or own >= 3 and entry["role"] != gm.R_ID:
+                add_measure(2.5 + own / 2 + near + bool(linked) * 2, gm.DIFFERENT, entry)
+        for operation in operations:
+            if operation in (gm.ROWS, gm.DIFFERENT):
+                continue
+            if how_many and not (operation == gm.OP_SUM and entry["role"] == gm.R_QUANTITY):
+                continue
+            wanted = operation in asked or (how_many and operation == gm.OP_SUM)
+            if asked and not wanted and not (operation == gm.OP_SUM and gm.OP_AVG not in asked and not how_many):
+                continue
+            score = own * 1.5 + of_table / 2 + near + (3 if wanted else 0) + (entry["role"] == gm.R_AMOUNT) / 2
+            if operation not in asked and operation not in (gm.OP_SUM,) and not asked:
+                score -= 2
+            grain = [p for p in per_named if p in entry.get("parents", ()) and entry["role"] in _ADDED]
+            if operation in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and grain:
+                for parent in grain:  # "average ... of an order": the totals per order, never the single records
+                    add_measure(score + 2, operation, entry, parent)
+                if operation == gm.OP_AVG and not _said(question, [f"{tables[p]['name']} line" for p in grain]):
+                    continue
+            add_measure(score, operation, entry)
+    measure_tables = {known[c["payload"]["column"]]["table"] for _, c in out
+                      if c["slot"] == "measure" and c["payload"]["column"] in known}
+
+    # ---- time ----------------------------------------------------------------------------------------------------------
+    if len(years) == 1 and len(months) <= 1:
+        interval = cg.span(years[0], months[0] if months else 0)
+        near = measure_tables | {p for t in measure_tables for p in tables.get(t, {}).get("parents", ())}
+        usual = {e.get("usual_date", "") for e in entries if e["table"] in focus}
+        for entry in entries:
+            if entry["role"] != gm.R_DATE or entry["table"] not in near or interval is None:
+                continue
+            score = 1 + 3 * (entry["id"] in verb_date) + (entry["id"] in usual) + table_said.get(entry["table"], 0) / 2
+            add(score, "time", {"date_column": entry["id"], "event": _name(entry), "from": interval[0].isoformat(),
+                                "to": interval[1].isoformat()},
+                f"period {interval[0]} to before {interval[1]}, by {entry['id']}", str(years[0]), "date_word", entry["id"])
+
+    # ---- groups and order ------------------------------------------------------------------------------------------------
+    rank = _said(question, words["rank"])
+    splitting = rank or _said(question, words["split"]) or re.search(r"(?i)\b(?:which|each|every|per|by)\b", question)
+    if splitting:
+        for entry in usable:
+            own = said[entry["id"]]
+            named = entry["kind"] == gm.TABLE and plan_list.name_column(usable, entry["table"])
+            if not (entry["group"] or named) or own < 1 or entry["table"] in per_named and not rank:
+                continue
+            column = entry["id"]
+            phrase = next((plan_list.found(question, n) for n, _ in plan_list.every_name(entry)
+                           if plan_list.found(question, n)), "")
+            add(own, "group", {"column": column}, f"one result for each {column}", phrase, "column_name", column)
+        for unit in (cg.YEAR, cg.MONTH):
+            if re.search(rf"(?i)\b(?:per|by|each|every)\s+{unit}\b", question):
+                add(5, "group", {"time_step": unit}, f"one result for each {unit}", unit, "grammar_phrase", unit)
+    if rank and not _said(question, ["least", "fewest", "lowest", "smallest"]):
+        rest = _YEAR.sub(" ", question)
+        digits = re.findall(r"(?<![\w.,-])\d{1,3}(?![\w.,-])", rest)
+        spelled = [int(n) for n, group in words["numbers"].items() if _said(rest, group)]
+        number = int(digits[0]) if digits else spelled[0] if spelled else 1
+        add(3, "order", {"by": "measure", "direction": "descending", "limit": number},
+            f"only the {number} with the most", rank, "grammar_phrase", "")
+
+    result: list[dict[str, Any]] = []
+    cut: dict[str, int] = {}
+    for slot in _SLOTS:
+        ranked = [c for _, c in sorted((x for x in out if x[1]["slot"] == slot), key=lambda x: -x[0])]
+        if len(ranked) > limits[slot]:
+            cut[slot] = len(ranked) - limits[slot]
+        for index, candidate in enumerate(ranked[:limits[slot]], 1):
+            candidate["id"] = f"{slot[0]}{index}"
+            result.append(candidate)
+    return result, cut
 
 
 def response_schema(filter_ids: Sequence[str], time_ids: Sequence[str], measure_ids: Sequence[str], group_ids: Sequence[str],
                     order_ids: Sequence[str], span_ids: Sequence[str]) -> dict[str, Any]:
     def pick(ids: Sequence[str]) -> dict[str, Any]:
         return {"type": "string", "enum": ["none", *ids]}
-    def many(ids: Sequence[str]) -> dict[str, Any]:
-        return {"type": "array", "maxItems": len(ids), "items": {"type": "string", "enum": list(ids) or ["none"]}}
-    fields = {"filters": many(filter_ids), "time": pick(time_ids), "measure": pick(measure_ids), "groups": many(group_ids),
-              "order": pick(order_ids), "unresolved": many(span_ids)}
+
+    def many(ids: Sequence[str], most: int) -> dict[str, Any]:
+        return {"type": "array", "maxItems": min(most, len(ids)),
+                "items": {"type": "string", "enum": list(ids) or ["none"]}}
+
+    fields = {"filters": many(filter_ids, 3), "time": pick(time_ids), "measure": pick(measure_ids),
+              "groups": many(group_ids, 2), "order": pick(order_ids), "unresolved": many(span_ids, 4)}
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
 def expand(choice: Mapping[str, Any], offered: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Validate closed selections and return the calculator's existing plan form."""
-    expected = {"filters", "time", "measure", "groups", "order", "unresolved"}
-    if set(choice) != expected:
+    """Validate closed selections and return the calculator's plan form. ValueError: no reading (never a guess)."""
+    if set(choice) != {"filters", "time", "measure", "groups", "order", "unresolved"}:
         raise ValueError("choice fields")
     ids = {c["id"]: c for c in offered}
-    if len(ids) != len(offered) or any(not isinstance(identifier, str) for identifier in ids):
+    if len(ids) != len(offered):
         raise ValueError("duplicate offered ids")
-    for key in ("filters", "groups", "unresolved"):
-        if not isinstance(choice[key], list) or "none" in choice[key] or len(set(choice[key])) != len(choice[key]):
-            raise ValueError("invalid list selection")
-    singles = [choice["time"], choice["measure"], choice["order"]]
-    if any(not isinstance(value, str) for value in singles):
-        raise ValueError("invalid single selection")
-    selected_ids = [*choice["filters"], *choice["groups"], *choice["unresolved"], *(x for x in singles if x != "none")]
-    if len(set(selected_ids)) != len(selected_ids) or any(x not in ids for x in selected_ids):
-        raise ValueError("foreign or repeated selection")
+
+    def picked(identifier: str, slot: str) -> Mapping[str, Any]:
+        item = ids.get(identifier)
+        if item is None or item["slot"] != slot:
+            raise ValueError("foreign selection or wrong field")
+        return item["payload"]
+
     if choice["unresolved"]:
         raise ValueError("unresolved spans")
-    by_slot = {"filter": choice["filters"], "group": choice["groups"], "time": [] if choice["time"] == "none" else [choice["time"]],
-               "measure": [] if choice["measure"] == "none" else [choice["measure"]],
-               "order": [] if choice["order"] == "none" else [choice["order"]]}
-    if not by_slot["measure"]:
+    if choice["measure"] == "none":
         raise ValueError("missing measure")
-    selected = {slot: [ids[x] for x in picks] for slot, picks in by_slot.items()}
-    if any(candidate.get("slot") != slot for slot, picks in selected.items() for candidate in picks):
-        raise ValueError("candidate in wrong field")
-    chosen_ids = set(selected_ids)
-    if any(not set(candidate.get("needs", ())) <= chosen_ids for picks in selected.values() for candidate in picks):
-        raise ValueError("missing dependencies")
-    for inherited in (candidate for candidate in offered if candidate.get("evidence", {}).get("kind") == "inherited"):
-        slot = inherited.get("slot")
-        payload = inherited.get("payload", {})
-        chosen = selected.get(slot, ())
-        if slot == "filter":
-            kept = any(item["payload"].get("column") == payload.get("column") for item in chosen)
-        elif slot == "group":
-            kept = any(item["payload"].get("column") == payload.get("column") for item in chosen)
-        elif slot in ("time", "order", "measure"):
-            kept = bool(chosen)
-        else:
-            kept = True
-        if not kept:
-            raise ValueError("inherited plan part omitted")
-    filter_columns = [candidate["payload"].get("column") for candidate in selected["filter"]]
-    if len(set(filter_columns)) != len(filter_columns):
+    measure = picked(choice["measure"], "measure")
+    filters = [picked(i, "filter") for i in dict.fromkeys(choice["filters"])]
+    if len({f["column"] for f in filters}) != len(filters):
         raise ValueError("conflicting filters")
-    measure = selected["measure"][0]["payload"]
-    time = selected["time"][0]["payload"] if selected["time"] else {}
-    filters = [{"column": c["payload"]["column"], "value": c["payload"]["value"]} for c in selected["filter"]]
-    groups = [c["payload"].get("column", c["payload"].get("time_step")) for c in selected["group"]]
-    order = selected["order"][0]["payload"] if selected["order"] else {}
-    if order and order.get("by") not in {selected["measure"][0]["id"], measure.get("column"), measure.get("operation")}:
-        raise ValueError("order measure mismatch")
-    if order and order.get("direction") != "descending":
-        raise ValueError("unsupported order direction")
-    for candidate in selected["filter"]:
-        if not {"column", "operator", "value", "role"} <= set(candidate["payload"]):
-            raise ValueError("invalid filter candidate")
-    if selected["time"]:
-        begin, end = selected["time"][0]["payload"].get("from"), selected["time"][0]["payload"].get("to")
-        if not isinstance(begin, str) or not isinstance(end, str) or not begin < end:
-            raise ValueError("invalid interval")
-    period_start = time.get("from", "0001-01-01") if time else "0001-01-01"
-    month = int(period_start[5:7]) if time and period_start[5:7] != "01" else 0
-    return {"operation": measure["operation"], "column": measure["column"], "filters": filters, "split": groups,
-            "year": int(period_start[:4]) if time else 0, "month": month,
-            "date": time.get("date_column", ""), "top": order.get("limit", 0),
-            "per": measure.get("per", "") if measure.get("first") else ""}
+    groups = [picked(i, "group") for i in dict.fromkeys(choice["groups"])]
+    order = {} if choice["order"] == "none" else picked(choice["order"], "order")
+    time = {} if choice["time"] == "none" else picked(choice["time"], "time")
+    if order and not groups:
+        raise ValueError("order without a group")
+    year = int(time["from"][:4]) if time else 0
+    whole_year = bool(time) and time["from"][5:] == "01-01" and int(time["to"][:4]) == year + 1
+    return {"operation": measure["operation"], "column": measure["column"],
+            "filters": [{"column": f["column"], "value": f["value"]} for f in filters],
+            "split": [g.get("column", g.get("time_step")) for g in groups],
+            "year": year, "month": 0 if not time or whole_year else int(time["from"][5:7]),
+            "top": order.get("limit", 0), "per": measure["per"] if measure.get("first") else "none",
+            **({"date": time["date_column"]} if time else {})}
