@@ -66,11 +66,8 @@ def pdf_index_path(data_root: Path, svc: ConfigService) -> Path:
 
 
 def _file_hash(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def changed_files(index_path: Path, paths: Sequence[Path]) -> list[Path]:
