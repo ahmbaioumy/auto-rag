@@ -36,7 +36,7 @@ class ManualContentTests(unittest.TestCase):
         code = "".join(p.read_text(encoding="utf-8") for p in list(UI.glob("*.py")) + list((ROOT / "engine").glob("*.py"))
                        + list((UI / "templates").glob("*")))
         now = COMING.sub("", MANUAL)
-        built = tuple(re.findall(r'["\']((?:UI|MSG)-[A-Za-z-]+-)["\'] *\\+', code))  # keys the code builds from a beginning
+        built = tuple(re.findall(r'["\']((?:UI|MSG)-[A-Za-z-]+-)["\'] *\+', code))  # keys the code builds from a beginning
         wrong = []
         for name in sorted(set(re.findall("“([^”]+)”", now))):
             if name in STARTS:
