@@ -530,6 +530,12 @@ class SourcesController:
             if (not had_connections and not selected) or (previous is not None and not same_database):
                 selected = [app_sources.NO_TABLES_SELECTED]
             self.svc.save({"sources": {"sql_connections": connections, "selected_tables": selected}})
+            if previous is not None and not same_database:  # another database under this connection: the old ticks are not its
+                with self._lock:
+                    choices = dict(self._state.get("table_choices") or {})
+                    if choices.pop(str(entry.get("id") or ""), None) is not None:
+                        self._state["table_choices"] = choices
+                        self._write_state()
         except Exception as exc:
             if entry["dialect"] == "sql_server" and not keep_saved_password:
                 self._vault_delete(self._vault_service(credential_id), str(entry["username"]))

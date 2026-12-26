@@ -213,7 +213,9 @@ class PdfBuildTests(unittest.TestCase):
             svc = ConfigService(user_config_path=data / "settings.yaml")
             target = pdf_library.pdf_index_path(data, svc)
             result = run_pdf_worker([docs / "guide.pdf"], index_path=target, svc=svc, folder="pub")
+            documents = result.pop("documents")
             self.assertEqual(result, {"indexed": ["guide.pdf"], "warnings": []})
+            self.assertEqual([(d["name"], d["state"], d["pages"]) for d in documents], [("guide.pdf", "used", 1)])
             admin = doc_index.Principal("admin", frozenset(), True)
             self.assertEqual(len(search_pdf_passages(target, "cedar marker", svc=svc, principal=admin)), 1)
 
@@ -229,7 +231,7 @@ class PdfBuildTests(unittest.TestCase):
             worker.teardown.return_value = {"relaunch_blocked": False, "remaining_acl_sids": [], "cleanup_errors": []}
             with patch("autorag.engine.appcontainer_worker.launch_worker", return_value=worker) as launch:
                 result = run_pdf_worker([source], index_path=root / "docs.sqlite3", svc=svc, folder="pub")
-            self.assertEqual(result, {"indexed": ["guide.pdf"], "warnings": []})
+            self.assertEqual(result, {"indexed": ["guide.pdf"], "warnings": [], "documents": []})
             self.assertEqual(json.loads(worker.write_line.call_args.args[0])["files"], [str(source.resolve())])
             self.assertEqual(launch.call_args.kwargs["input_dirs"], [root.resolve()])
 
