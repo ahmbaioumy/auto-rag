@@ -607,6 +607,8 @@ PLAN-SAY-WHICH: "I can read your question in more than one way. Which one is rig
 PLAN-SAY-TOOK: "I took \"{words}\" to mean {column}."
 PLAN-SAY-READ-AS: "I read your question as: {plan}."
 PLAN-SAY-NONE: "None of these"
+FOLLOW-SAY-KEPT: "Kept from before: {parts}."
+FOLLOW-SAY-UNCLEAR: "I could not apply this to your last question: {words}. Please ask the whole question."
 PLAN-SAY-PER-LINE: "taken over single {table} records (per line)"
 PLAN-SAY-DATE-BY: "dated by {column}"
 PLAN-SAY-UP-TO-TODAY: "up to today"
