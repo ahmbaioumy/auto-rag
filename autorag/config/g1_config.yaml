@@ -1554,11 +1554,6 @@ generated_measures:
     recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
     range: "words"
     topic: measures
-  irregular_words:
-    default: ["people:person", "children:child", "men:man", "women:woman", "movies:movie", "statuses:status", "buses:bus", "campuses:campus", "bonuses:bonus", "staff:staff", "series:series", "data:data", "media:media", "news:news", "goods:goods", "equipment:equipment", "information:information"]
-    recommended: ["people:person", "children:child", "men:man", "women:woman", "movies:movie", "statuses:status", "buses:bus", "campuses:campus", "bonuses:bonus", "staff:staff", "series:series", "data:data", "media:media", "news:news", "goods:goods", "equipment:equipment", "information:information"]
-    range: "words"
-    topic: measures
   link_code_words:
     default: [id, key, code, "no", nr, num, number, ref]
     recommended: [id, key, code, "no", nr, num, number, ref]
