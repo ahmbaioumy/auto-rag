@@ -6,7 +6,10 @@ what one row is, or which date is usual, and nothing shows which parts of the la
 
 from __future__ import annotations
 
+import contextlib
 import html
+import json
+import sqlite3
 import unittest
 from typing import Any
 from unittest import mock
@@ -18,6 +21,7 @@ from autorag.engine import knowledge_layer as kl
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
 from autorag.tests import test_run_measures as trm
+from autorag.tests import test_run_speed as rs
 from autorag.ui import understood_pages as up
 from autorag.ui import understood_view as uv
 
@@ -357,3 +361,231 @@ class JoinedTest(_Case):
         page = uv.page(data, lambda key, **values: _text(self.world.svc, key, **values), "")
         self.assertIn("2 personal columns, protected", page)
         self.assertIn("One row is one trip", page)
+
+
+class TakeBackAndNewTest(_Case):
+    """run-layer L6c: every decision can be taken back, and what an update brought is listed."""
+
+    def take_back(self, kind: str, subject: str) -> str:
+        return up.take_back(self.admin, "admin", kind, subject, str(self.data()["generation"]))
+
+    def shape(self) -> dict[str, Any]:
+        return {e.id: (e.state, tuple(e.ready), tuple(e.click), tuple(e.needs_yes), e.row, e.meaning, sorted(e.names), e.date)
+                for e in self.data()["entries"].values()}
+
+    def test_every_decision_of_the_page_returns_to_the_automatic_state(self) -> None:
+        before, doubts = self.shape(), [d["key"] for d in self.data()["doubts"]]
+        self.assertEqual(self.data()["taken"], [])
+        product = next(d for d in self.data()["doubts"] if d["cause"] == "sums" and "*" in d["subject"])
+        self.assertEqual(self.answer(product["key"], "yes"), "saved")
+        self.assertEqual(self.change("link:legs.trip_id>trips.id", choice="reject"), "saved")
+        self.assertEqual(self.change("trips", meaning="Every run.", row="run", names="runs", date="trip_date"), "saved")
+        self.assertEqual(self.change("trips.freight", choice="hidden"), "saved")
+        found = self.data()["taken"]
+        self.assertEqual({d["kind"] for d in found},
+                         {gm.Q_MEASURE, am.Q_LINK, kl.Q_ROW, kl.Q_MEANING, am.Q_NAME, am.Q_TIME})
+        self.assertIn("Take back", self.page())
+        self.assertNotIn("UI-UNDERSTOOD", self.page())
+        for one in found:
+            self.assertEqual(self.take_back(one["kind"], one["subject"]), "saved", one)
+        self.assertEqual(self.data()["taken"], [])
+        self.assertEqual(self.shape(), before)
+        self.assertEqual([d["key"] for d in self.data()["doubts"]], doubts)
+        self.assertEqual(self.take_back(am.Q_LINK, "nothing"), "UI-LINKS-CHANGED")
+
+    def test_a_column_the_admin_had_opened_is_closed_again(self) -> None:
+        from autorag.engine import source_review as sr
+
+        def columns() -> dict[str, str]:
+            with self.world.store.reader_for(self.world.store.active_generation()) as reader:
+                return dict(sr.accepted(reader.read_items(), trm.SRC).get("columns") or {})
+
+        before = columns()
+        self.admin._accept_column("tolls.currency")  # noqa: SLF001 - what "use" does for a column hidden for few values
+        self.assertNotEqual(columns(), before)
+        self.assertEqual(self.change("tolls.currency", choice="hidden"), "saved")
+        self.assertEqual(self.take_back(gm.Q_MEASURE, "tolls.currency"), "saved")
+        self.assertEqual(columns(), before)
+
+    def test_new_since_lists_what_an_update_brought_and_nothing_else(self) -> None:
+        from autorag.engine import knowledge_build as kb
+        from autorag.engine import layer_changes as lc
+
+        self.assertNotIn("New since", self.page())
+        kb.republish(self.world.store, self.world.store.active_generation(), add_items=[
+            lc._item(place, {"on": on, "why": why, "stale": [["measure", place]], "open": False})  # noqa: SLF001
+            for place, on, why in (("trips.freight", "2026-12-20", lc.TYPE), ("trips.old_one", "2026-12-21", lc.GONE),
+                                   ("nowhere.x", "2026-12-21", lc.NEW))])
+        self.assertEqual([(e["why"], e["column"]) for e in self.data()["new"]], [("gone", ""), ("type", "freight")])
+        page = self.page()
+        self.assertIn("New since 2026-12-20 (2)", page)
+        self.assertIn('href="/admin/understood?open=trips.freight#e-trips-freight"', page)
+        self.assertIn("a column of trips", page)
+        self.assertNotIn("old_one", page)
+        self.assertLess(page.index("New since"), page.index('data-doubt="'))
+
+    def test_protected_changes_are_one_neutral_entry_per_table(self) -> None:
+        from autorag.engine import knowledge_build as kb
+        from autorag.engine import layer_changes as lc
+
+        items = [lc._item(place, {"on": "2026-12-22", "why": why, "stale": [["measure", place]], "open": False})  # noqa: SLF001
+                 for place, why in (("trips.secret_new", lc.NEW), ("trips.secret_changed", lc.TYPE),
+                                    ("trips.secret_gone", lc.GONE), ("routes.secret_new", lc.NEW))]
+        kb.republish(self.world.store, self.world.store.active_generation(), add_items=items,
+                     add_files={kb.HIDDEN_NAMES_FILE: b'["secret_new", "secret_changed", "secret_gone"]'})
+        found = lc.new_since(items, ("secret_new", "secret_changed", "secret_gone"))  # the page alone, on named entries
+        self.assertEqual([(one["why"], one["table"], one["count"]) for one in found],
+                         [("protected", "trips", 3), ("protected", "routes", 1)])
+        self.assertNotIn("secret", repr(found))
+        page = self.page()
+        self.assertIn("3 protected columns changed in trips", page)
+        self.assertNotIn("secret", page)
+
+    def test_a_protected_column_is_never_stored_by_name(self) -> None:
+        from autorag.engine import generated_measures as gm
+        from autorag.engine import answer_model as am
+        from autorag.engine import layer_changes as lc
+
+        def entry(place: str, why: str, stale: list) -> Any:
+            return lc._item(place, {"on": "2026-12-22", "why": why, "stale": stale, "open": False})  # noqa: SLF001
+
+        decision = am.Confirmation(gm.Q_MEASURE, "trips.secret_changed", gm.WITHDRAWN + "-not")
+        old = [entry("trips.secret_new", lc.NEW, []), entry("trips.freight", lc.NEW, []),
+               entry("trips.secret_changed", lc.TYPE, [[decision.kind, decision.subject]]), entry("trips.secret_gone", lc.GONE, [])]
+        stored = lc.neutral(old, [], {"secret_new", "secret_changed", "secret_gone"}, [])
+        self.assertEqual(sorted(i.subject for i in stored), ["protected:trips", "trips.freight"])
+        self.assertNotIn("secret", json.dumps([[i.subject, i.scope, i.content] for i in stored]))
+        self.assertNotIn(decision.subject, [c.subject for c in lc.hold([decision], stored) if c.choice == decision.choice])
+        later = lc.neutral(stored, [], {"freight"}, [])  # a column that BECOMES protected loses its named entry
+        self.assertEqual([i.subject for i in later], ["protected:trips"])
+        self.assertEqual([(one["why"], one["count"]) for one in lc.new_since(later)], [("protected", 4)])
+
+    def test_new_column_status_is_rendered_from_active_generation(self) -> None:
+        from autorag.engine import knowledge_build as kb
+        from autorag.engine import layer_changes as lc
+
+        kb.republish(self.world.store, self.world.store.active_generation(), add_items=[
+            lc._item("trips.freight", {"on": "2026-12-22", "why": lc.NEW, "stale": [], "open": False})])  # noqa: SLF001
+        found = self.data()["new"]
+        self.assertIn(("new", "freight"), [(one["why"], one["column"]) for one in found])
+        self.assertIn("freight", self.page())
+        data = self.data()
+        with mock.patch.object(app_main.AdminKnowledge, "_may_see", return_value=True):
+            data = self.data()
+        data["entries"].pop("trips.freight", None)
+        with self.world.store.reader_for(self.world.store.active_generation()) as reader:
+            stored = reader.read_items()
+        found = lc.new_since(stored, kb.read_hidden_names(self.world.store, self.world.store.active_generation()))
+        self.assertIn(("new", "freight"), [(one["why"], one["column"]) for one in up._new(data, found, {"trips"})])  # noqa: SLF001
+
+    def test_a_column_an_update_added_is_listed_after_a_take_back(self) -> None:
+        """The way of scripts/layer/page_proof.py without a browser: Yes, take back, new column, update, the page. The admin
+        of this test has no right to any column, as in the started app."""
+        from autorag.engine import layer_changes as lc
+        from autorag.engine.app_update import create_update_service
+
+        world = self.world
+        doubt = self.data()["doubts"][0]
+        self.assertTrue(self.answer(doubt["key"], "yes"))
+        taken = self.data()["taken"][0]
+        up.take_back(self.admin, "admin", taken["kind"], taken["subject"], str(self.data()["generation"]))
+        with contextlib.closing(sqlite3.connect(world.db)) as conn, conn:
+            conn.execute("ALTER TABLE trips ADD COLUMN tip_amount DECIMAL(8,2)")
+            conn.execute("UPDATE trips SET tip_amount = 1.5")
+        service = create_update_service(store=world.store, source=world.source, pack={}, config_service=world.svc,
+                                        audit=world.audit)
+        self.addCleanup(service.stop)
+        self.assertTrue(service.supervisor.run_now("by_hand"), service.scheduler.list_runs()[:1])
+        with world.store.reader_for(world.store.active_generation()) as reader:
+            stored = lc.of(reader.read_items())
+        self.assertEqual(stored["trips.tip_amount"]["why"], lc.NEW)  # 1: the stored status
+        self.assertIn(("new", "tip_amount"), [(one["why"], one.get("column")) for one in self.data()["new"]])  # 2: the data
+        found = self.page()  # 3: the page
+        self.assertIn("tip amount", found[found.index('class="u-new'):])
+
+    def test_protected_columns_are_hidden_and_not_waiting(self) -> None:
+        import types
+
+        from autorag.ui import columns_view as cv
+
+        def entry(kind: str, certainty: str, proposal: str = "", choice: str = "") -> dict[str, Any]:
+            return {"choice": choice, "proposal": types.SimpleNamespace(
+                kind=kind, certainty=certainty, proposal=proposal, decision="")}
+
+        entries = [entry(gm.P_PERSONAL, gm.CLEAR), entry(gm.P_GROUP, gm.CLEAR, gm.USE), entry(gm.P_OTHER, "doubtful"),
+                   entry(gm.P_GROUP, gm.CLEAR, gm.USE, choice=gm.USE)]
+        self.assertEqual(cv.counts(entries), (1, 1, 1))
+
+
+class TakeBackAndStoredValuesTest(unittest.TestCase):
+    """run-layer L6d: closing works at once; what comes back is read live until the next Build stores it again."""
+
+    def setUp(self) -> None:
+        self.world, self.auth = rs._ready(self)  # noqa: SLF001 - customers.region with stored values
+
+    def admin(self) -> Any:
+        return app_main.AdminKnowledge(self.world.store, rs.SRC, self.world.svc)
+
+    def take_back(self, subject: str) -> None:
+        generation = str(self.world.store.active_generation())
+        with mock.patch.object(app_main.AdminKnowledge, "_may_see", return_value=True):
+            self.assertEqual(up.take_back(self.admin(), "admin", gm.Q_MEASURE, subject, generation), "saved")
+
+    def choose(self, subject: str, choice: str) -> None:
+        self.assertEqual(self.admin().choose(subject, choice, by="admin", name="", words=(), time_column=""), "saved")
+
+    def members(self) -> set[str]:
+        return self.world.members(self.world.engine(self.auth), "ann")
+
+    def answer(self, question: str) -> Any:
+        return self.world.engine(self.auth).answer(question, "ann")
+
+    def west(self) -> Any:
+        return self.answer("What is the total amount in orders for region West?")
+
+    def test_a_column_kept_hidden_and_taken_back(self) -> None:
+        gm.confirm_one(self.world.store, self.world.model(), "orders.amount", gm.SUM, by="admin", audit=self.world.audit,
+                       config_service=self.world.svc)
+        expected = trm._number(self, self.west())  # noqa: SLF001
+        self.choose("customers.region", gm.HIDDEN)
+        self.assertNotIn(b"West", self.world.every_value_file())
+        self.assertIsNotNone(self.west().message_id)
+        self.take_back("customers.region")
+        self.assertEqual(trm._number(self, self.west()), expected)  # noqa: SLF001 - at once, read from the source
+        self.world.build()
+        self.assertIn(b"West", self.world.every_value_file())  # and stored again
+        self.assertEqual(trm._number(self, self.west()), expected)  # noqa: SLF001
+
+    def test_an_opened_column_taken_back_is_closed_at_once(self) -> None:
+        with sqlite3.connect(self.world.db) as conn:  # "weight" is a word for one person: protected until the admin opens it
+            conn.execute("ALTER TABLE customers ADD COLUMN weight_class TEXT")
+            conn.execute("UPDATE customers SET weight_class = CASE WHEN id % 2 = 0 THEN 'Zulufeather' ELSE 'Zuluheavy' END")
+        self.world.build()
+        self.assertNotIn(b"Zulufeather", self.world.every_value_file())
+        question = "What is the total amount in orders for weight class Zulufeather?"
+        gm.confirm_one(self.world.store, self.world.model(), "orders.amount", gm.SUM, by="admin", audit=self.world.audit,
+                       config_service=self.world.svc)
+        self.assertIsNotNone(self.answer(question).message_id)
+        self.choose("customers.weight_class", gm.USE)
+        self.world.build()
+        expected = trm._number(self, self.answer(question))  # noqa: SLF001
+        self.assertIn("weight", self.catalogue())
+        answers = app_main.Answers(None, "UI-SOURCE-NOT-CONNECTED")
+        entry = mock.Mock(store=self.world.store)
+        shown = app_main._Release((), (f"{rs.SRC}/customers/weight_class",), None, (None, None), None,  # noqa: SLF001
+                                  kept=answers._kept(entry))  # noqa: SLF001 - a reply of the history that read the column
+        self.assertFalse(answers._uses_hidden(shown, entry))  # noqa: SLF001
+        self.take_back("customers.weight_class")
+        self.assertTrue(answers._uses_hidden(shown, entry))  # noqa: SLF001 - the stored history
+        self.assertNotIn(b"Zulufeather", self.world.every_value_file())  # the stored values, at once
+        out = self.answer(question)
+        self.assertIsNotNone(out.message_id, out)  # answers
+        self.assertNotIn(str(int(expected)), f"{out.text}{out.message}")
+        self.assertNotIn("Zulufeather", self.members())  # choices
+        self.assertNotIn("weight", self.catalogue())  # the list the AI gets
+        self.world.build()
+        self.assertNotIn(b"Zulufeather", self.world.every_value_file())
+
+    def catalogue(self) -> str:
+        found = self.world.engine(self.auth)._catalogue_for(self.world.store.active_generation())  # noqa: SLF001
+        return repr((found.metrics, getattr(found, "model", None) and found.model.dimensions))

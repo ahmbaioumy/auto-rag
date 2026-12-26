@@ -33,6 +33,8 @@ from autorag.engine.config import ConfigService
 _SECTION = "generated_measures"
 Q_MEASURE = "measure"  # Confirmation.kind of one admin decision about a column's measures
 # choices of the admin (Confirmation.choice); "" or WITHDRAWN = no decision (taken back)
+TAKEN = "taken_back"  # the admin took the decision back on the page: read as "no decision" (automatic again)
+OPENED_CLOSED = "closed"  # an opened column (answer_model.Q_OPENED) that is closed again
 WAITS = "changed"  # never stored: an update changed the column, nothing is used by itself until the admin decides
 SUM, AVG, LAST, USE, HIDDEN, WITHDRAWN = "sum", "avg", "last", "use", "hidden", "withdrawn"
 CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only

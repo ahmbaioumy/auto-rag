@@ -416,7 +416,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
 
     changes = lc.of(items)
     stale = {s[1]: c["on"] for c in changes.values() for s in c.get("stale") or () if s[0] == gm.Q_MEASURE}
-    waits = {place: c for place, c in changes.items() if c.get("open")}
+    standing = {d.subject for d in decisions if getattr(d, "kind", "") == gm.Q_MEASURE
+                and d.choice not in ("", gm.WITHDRAWN, gm.WAITS)}
+    waits = {place: c for place, c in changes.items() if c.get("open") and place not in standing}
 
     def finish(entry: Any, **fields: Any) -> Any:
         places = [f"{entry.table}.{entry.column}"] if entry.kind == gm.COLUMN else [f"{entry.table}.{c}" for c, _ in entry.parts]

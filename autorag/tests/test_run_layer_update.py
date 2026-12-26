@@ -10,6 +10,8 @@ Real SQLite file, real build, real update service, real rights and engine, inven
 from __future__ import annotations
 
 import dataclasses
+import json
+import re
 import sqlite3
 import unittest
 from contextlib import closing
@@ -114,6 +116,20 @@ class UnchangedTest(_Case):
         self.assertEqual(service.summary(self.world.store.active_generation()), {"tables": 0, "new": 0, "waiting": 0})
         self.assertIn(("takings", kl.AI, kl.DOUBTFUL), self.entries()["orders.amount"].names)
 
+    def layer_file(self) -> dict[str, Any]:
+        folder = self.world.store.gen_dir(self.world.store.active_generation())
+        return json.loads((folder / kl.FILE).read_text(encoding="utf-8"))
+
+    def test_two_updates_of_an_unchanged_source_write_the_same_layer(self) -> None:
+        self.update()
+        first = self.layer_file()
+        self.update()
+        second = self.layer_file()
+        for held in (first, second):
+            for source in held["sources"].values():
+                source.pop("key")  # covers the files of its generation, which hold the reading time and the generation number
+        self.assertEqual(json.dumps(second, sort_keys=True), json.dumps(first, sort_keys=True))
+
 
 class ChangeTest(_Case):
     def waits(self, service: Any, why: str) -> None:
@@ -198,6 +214,61 @@ class ChangeTest(_Case):
         self.assertEqual(lc.of(self.items())["customers.id"]["why"], lc.UNIQUE)
         result = self.ask("sum", "orders.amount", split=["customers.region"])
         self.assertTrue(result.answer.message_id, result.rows)
+
+
+class TakeBackTest(_Case):
+    def test_a_decision_taken_back_after_a_change_leaves_the_column_waiting(self) -> None:
+        self.change(*_rebuilt("orders", _ORDERS.format(amount="REAL"), "SELECT * FROM orders"))
+        self.update()
+        gm.confirm_one(self.world.store, self.world.model(), "orders.amount", "sum", by="ada", time_column="order_date",
+                       config_service=self.world.svc)
+        gm.take_back(self.world.store, "orders.amount", by="ada", config_service=self.world.svc)
+        self.assertIn("changed on", self.refused())
+        self.assertFalse(set(self.entries()["orders.amount"].ready) & {gm.OP_SUM, gm.OP_AVG, gm.OP_MIN, gm.OP_MAX})
+        self.update()
+        self.assertTrue(self.refused())
+
+    def test_without_a_change_taking_back_is_the_state_before_the_decision(self) -> None:
+        gm.take_back(self.world.store, "orders.amount", by="ada", config_service=self.world.svc)
+        taken = self.entries()["orders.amount"]
+        fresh = trm._World(self)  # noqa: SLF001 - the same data, nobody ever decided
+        fresh.build()
+        before = next(e for e in fresh.model().entries if e.id == "orders.amount")
+        self.assertEqual((taken.operations, taken.automatic), (before.operations, before.automatic))
+
+    def test_new_since_lists_what_came_with_its_day_and_reason(self) -> None:
+        self.change("ALTER TABLE orders ADD COLUMN fee INTEGER", "UPDATE orders SET fee = 1")
+        self.update()
+        listed = lc.new_since(self.items())
+        self.assertEqual([(e["id"], e["why"]) for e in listed], [("orders.fee", lc.NEW)])
+        self.assertTrue(listed[0]["on"])
+        kept = lc.new_since(self.items(), hidden=("fee",))  # protected: a count per table, no name
+        self.assertEqual([(e["id"], e["why"], e["table"], e["count"]) for e in kept], [("", lc.PROTECTED, "orders", 1)])
+        self.assertNotIn("fee", repr(kept))
+
+
+class ProductTest(unittest.TestCase):
+    def test_a_product_on_a_changed_column_is_not_used_by_itself(self) -> None:
+        world = trc._Haulage(self)  # noqa: SLF001
+        world.build()
+        product = next(e for e in world.model().entries if e.kind == gm.PRODUCT)
+        gm.confirm_one(world.store, world.model(), product.id, gm.SUM, by="admin", config_service=world.svc)
+        self.assertTrue(next(e for e in world.model().entries if e.id == product.id).ready)
+        column = product.parts[0][0]
+        with closing(sqlite3.connect(world.db)) as conn, conn:
+            (create,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (product.table,)).fetchone()
+            fresh = create.replace(f"TABLE {product.table}", "TABLE fresh", 1)
+            fresh = re.sub(rf"\b{column} \w+(\([\d,]+\))?", f"{column} NUMERIC", fresh)
+            conn.execute(fresh)
+            conn.execute(f"INSERT INTO fresh SELECT * FROM {product.table}")
+            conn.execute(f"DROP TABLE {product.table}")
+            conn.execute(f"ALTER TABLE fresh RENAME TO {product.table}")
+        service = create_update_service(store=world.store, source=world.source, pack={}, config_service=world.svc,
+                                        audit=world.audit)
+        self.addCleanup(service.stop)
+        self.assertTrue(service.supervisor.run_now("by_hand"), service.scheduler.list_runs()[:1])
+        after = next(e for e in world.model().entries if e.id == product.id)
+        self.assertEqual((after.ready, after.automatic, bool(after.changed)), ((), (), True))
 
 
 class SafeTest(_Case):

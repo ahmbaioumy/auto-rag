@@ -20,6 +20,7 @@ from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
+from autorag.engine import layer_changes as lc
 from autorag.engine import source_review as src_review
 from autorag.engine import wording
 from autorag.engine import pdf_library
@@ -69,7 +70,8 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
     visible = kb.allowed_tables(snapshot, hidden)
     proposals = {p.subject: p for p in gm.list_proposals(build)}
     with store.reader_for(generation) as reader:
-        decisions = {(c.kind, c.subject): c for c in kb.confirmations_from_items(reader.read_items())}
+        items = reader.read_items()
+    decisions = {(c.kind, c.subject): c for c in kb.confirmations_from_items(items)}
     paths = {f"{am.physical_name(snapshot.dialect, t.schema_name, t.name)}.{c.name}":
              f"{t.schema_name}.{t.name}{kref.COLUMN_PATH_SEPARATOR}{c.name}" for t in snapshot.tables for c in t.columns}
     entries: dict[str, Any] = {}
@@ -120,6 +122,7 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         "generation": generation, "entries": entries, "protected": protected, "proposals": proposals, "unique": unique,
         "judged": judged, "growing": growing, "mixed": mixed,
         **measured, "columns": dict(asked_columns),  # the Confirm data page's own list, for its fold of possibly personal columns
+        "new_columns": _new_columns(knowledge, principal, store, generation, snapshot, hidden, paths),
         "decisions": decisions, "tables": tables,
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
         "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
@@ -128,6 +131,9 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
     data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
     data["doubts"] = _doubts(data)
+    seen = lambda subject: knowledge._may_see(principal, paths.get(subject, ""))  # noqa: E731, SLF001
+    data["taken"] = _taken(data, hidden, seen)
+    data["new"] = _new(data, lc.new_since(items, hidden), visible)
     asked = {i["subject"] for d in data["doubts"] for i in d.get("items", (d,))}
     counted = [e for e in entries.values() if e.id not in protected and e.role != gm.R_PERSONAL and not e.unlikely]
     data["sure"] = sum(e.kind != gm.FIGURE and e.state in (kl.SURE, kl.CONFIRMED) and e.id not in asked for e in counted)
@@ -135,6 +141,89 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
     data["learned"] = any(kl.AI in (e.meaning_from, e.row_from) or any(n[1] in (kl.AI, kl.LEARNED) for n in e.names)
                           for e in entries.values())
     return data
+
+
+def _new_columns(knowledge: Any, principal: str, store: Any, generation: int, snapshot: Any, hidden: Any,
+                 paths: dict[str, str]) -> dict[str, tuple[str, str]]:
+    """column id -> (table, column) of what an update found and the page may name although it has no entry yet: a column the
+    "Confirm data" page offers to this admin by name anyway, or one this admin may see. Never a secret or personal one."""
+    review = src_review.read_reviews(store, generation).get(knowledge.source_id) or {}
+    offered = set(review.get(src_review.NEW_KEY) or ()) & set(src_review.on_page(review, hidden)[0])
+    out = {}
+    for t in snapshot.tables:
+        for c in t.columns:
+            ident = am.physical_name(snapshot.dialect, t.schema_name, t.name) + "." + c.name
+            if c.sensitive or src_review.redacted(c.name, hidden):
+                continue
+            if src_review.path_of(t, c) in offered or knowledge._may_see(principal, paths.get(ident, "")):  # noqa: SLF001
+                out[ident] = (t.name, c.name)
+    return out
+
+
+_DECIDED = (gm.Q_MEASURE, am.Q_LINK, kl.Q_ROW, kl.Q_MEANING, am.Q_NAME, am.Q_TIME)
+
+
+def _taken(data: dict[str, Any], hidden: Any, seen: Any) -> list[dict[str, Any]]:
+    """Every decision of the admin that can be taken back. A name is shown only under the rules of the page: not on the hide
+    list, and a column that is not listed only to an admin who may see it."""
+    links = {s.subject: data["entries"].get(ident) for ident, s in data["states"].items()}
+    out = []
+    for (kind, subject), c in sorted(data["decisions"].items()):
+        if kind not in _DECIDED or c.choice == gm.WITHDRAWN:  # "taken back" is not read at all
+            continue
+        ident = subject.split("|", 1)[0] if kind == am.Q_NAME else subject
+        entry = links.get(subject) if kind == am.Q_LINK else data["entries"].get(ident)
+        if kind == am.Q_TIME:
+            entry = next((t for t in data["tables"] if t.table == subject), None)
+        table, _, column = (entry.table, "", entry.column) if entry is not None else ident.rpartition(".")
+        listed = ident in data["proposals"] and ident not in data["protected"]  # a kept-hidden column is in no entry
+        if (entry is None or ident in data["protected"]) and not (kind == gm.Q_MEASURE and (listed or seen(ident))):
+            continue
+        if src_review.redacted(column or table, hidden) or (c.name and km.redact_hidden(c.name, hidden) != c.name):
+            continue
+        out.append({"kind": kind, "subject": subject, "choice": c.choice, "text": c.column if kind == am.Q_TIME else c.name,
+                    "table": table, "column": column, "to": entry.to if kind == am.Q_LINK else ""})
+    return out
+
+
+def _new(data: dict[str, Any], found: list[dict[str, Any]], visible: Any) -> list[dict[str, Any]]:
+    """The entries of `layer_changes.new_since` the page lists anyway; a column that is gone is told by its table alone."""
+    out = []
+    for one in found:
+        if one["why"] == lc.PROTECTED:
+            table = one["table"]
+            if table in visible:
+                out.append({**one, "table": table, "column": ""})
+            continue
+        entry = data["entries"].get(one["id"])
+        if one["why"] == lc.GONE:
+            table = one["id"].rpartition(".")[0]
+            if table in visible:
+                out.append({**one, "id": "", "table": table, "column": ""})
+        elif entry is not None and one["id"] not in data["protected"] and entry.role != gm.R_PERSONAL:
+            out.append({**one, "table": entry.table, "column": entry.column})
+        elif entry is None and one["why"] == lc.NEW and one["id"] in data.get("new_columns", {}) \
+                and one["id"].rpartition(".")[0] in visible:
+            table, column = data["new_columns"][one["id"]]
+            out.append({**one, "table": table, "column": column})
+    return out
+
+
+def take_back(knowledge: Any, admin: str, kind: str, subject: str, generation: str) -> str:
+    """Back to the automatic state: the decision is stored as taken back (nothing is deleted); a column the admin had opened
+    is closed FIRST, so it is never more open in between."""
+    data = collect(knowledge, admin)
+    if data is None or generation != str(data["generation"]):
+        return _CHANGED
+    if not any((d["kind"], d["subject"]) == (kind, subject) for d in data["taken"]):
+        return _CHANGED
+    try:
+        if kind == gm.Q_MEASURE:
+            knowledge.close_column(subject)
+    except StoreRefusedError as exc:
+        return exc.message_id
+    record = am.Confirmation(kind, subject, gm.TAKEN, by=admin)
+    return _save(knowledge, [record])
 
 
 def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -353,7 +442,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         return understood_view.page(data, lambda key, **values: _text(ctx.config, key, **values),
                                     request.cookies.get("csrf", ""), open_id=query.get("open", ""),
                                     saved=query.get("saved") == "1", learn=query.get("learn") == "1",
-                                    newer=query.get("new") == "1")
+                                    newer=query.get("new") == "1", took=query.get("taken") == "1")
 
     @app.get(PATH)
     async def understood(request: Request) -> Response:
@@ -394,6 +483,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     async def understood_change(request: Request) -> Response:
         return await post(request, "understood_change", lambda admin, data: change(
             ctx.knowledge, admin, data.get("subject", ""), data, learner()), PATH + "?saved=1")
+
+    @app.post(PATH + "/take-back")
+    async def understood_take_back(request: Request) -> Response:
+        return await post(request, "understood_take_back", lambda admin, data: take_back(
+            ctx.knowledge, admin, data.get("kind", ""), data.get("subject", ""), data.get("generation", "")), PATH + "?saved=1&taken=1")
 
     @app.post(PATH + "/learn")
     async def understood_learn(request: Request) -> Response:

@@ -331,7 +331,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal), _all_box(ctx, request))
     doubtful = _doubtful(ctx, request, review)
     if not (review["open"] and (review["columns"] or review["bindings"])):
-        nothing = "" if asked else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
+        waits = any(sum(columns_view.counts(entries)[:2]) for _, entries in ctx.knowledge.columns(principal)["tables"])
+        nothing = "" if asked or waits else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
         return "{}{}{}{}{}".format(head, nothing, undecided, doubtful, listed)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])

@@ -553,12 +553,14 @@ class Answers:
 
     @staticmethod
     def _kept(entrypoint: Any) -> frozenset[tuple[str, ...]]:
-        """The columns the admin keeps hidden now, as (table parts..., column)."""
+        """The columns the admin keeps hidden now, or opened and took back, as (table parts..., column)."""
         generation = entrypoint.store.active_generation() if entrypoint is not None else None
         if generation is None:
             return frozenset()
         with entrypoint.store.reader_for(generation) as reader:
-            kept = gm.kept_hidden(kb.confirmations_from_items(reader.read_items()))
+            decided = kb.confirmations_from_items(reader.read_items())
+        kept = gm.kept_hidden(decided) | {tuple(c.subject.rsplit(".", 1)) for c in decided
+                                          if c.kind == am.Q_OPENED and c.choice == gm.OPENED_CLOSED}
         return frozenset((*table.split("."), column) for table, column in kept)
 
     @classmethod
@@ -787,7 +789,32 @@ class AdminKnowledge:
             accepted = src_review.accepted(reader.read_items(), self.source_id)
         review = {**accepted, "source_id": self.source_id,
                   "columns": {**(accepted.get("columns") or {}), path: kref.TAG_PUBLIC}}
-        kb.republish(self.store, generation, add_items=[src_review.review_item(review)])
+        opened = am.Confirmation(am.Q_OPENED, subject, str((accepted.get("columns") or {}).get(path, "-")), name=path)
+        kb.republish(self.store, generation, add_items=[src_review.review_item(review), kb.confirmation_item(opened)])
+
+    def close_column(self, subject: str) -> None:
+        """Before the admin's choice for a protected column is taken back: its stored values go now and older replies that read
+        it are no longer shown; a column hidden for few values also gets back the review tag it had. Else nothing happens."""
+        found = next((p for p in gm.list_proposals(self._build()) if p.subject == subject), None)
+        generation = self.store.active_generation()
+        with self.store.reader_for(generation) as reader:
+            items = reader.read_items()
+        opened = next((c for c in kb.confirmations_from_items(items)
+                       if (c.kind, c.subject) == (am.Q_OPENED, subject) and c.choice != gm.OPENED_CLOSED), None)
+        if opened is None and (found is None or found.kind not in (gm.P_PERSONAL, gm.P_FEW_VALUES)):
+            return
+        add = [kb.confirmation_item(am.Confirmation(am.Q_OPENED, subject, gm.OPENED_CLOSED))]
+        if opened is not None:
+            accepted = src_review.accepted(items, self.source_id)
+            columns = dict(accepted.get("columns") or {})
+            if opened.choice == "-":
+                columns.pop(opened.name, None)
+            else:
+                columns[opened.name] = opened.choice
+            add.append(src_review.review_item({**accepted, "source_id": self.source_id, "columns": columns}))
+        kb.republish(self.store, generation, add_items=add)
+        table, _, column = subject.rpartition(".")
+        value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, column)])
 
     def links(self) -> dict[str, Any]:
         """The "How your tables belong together" list: every link with the one state the answer model itself gives it, and the

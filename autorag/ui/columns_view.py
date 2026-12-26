@@ -76,14 +76,12 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
             cards.append(hidden_fold(hidden, say))
         if cards:
             decided = sum(1 for e in entries if e["choice"])
-            recommended = sum(1 for e in entries if not e["choice"] and _recommended(e["proposal"]))
+            recommended, waiting, kept = counts(entries)
             holds = any(saved and e["proposal"].subject == saved for e in entries)  # the table just saved stays open
-            hidden = sum(1 for e in entries if not e["choice"] and e["proposal"].kind in (gm.P_PERSONAL, gm.P_FEW_VALUES))
             out.append('<details{}{}><summary>{} <span class="muted">{}</span></summary>{}</details>'.format(
                 ' id="saved"' if holds else "", " open" if holds or wanted else "",
                 say("UI-COLUMNS-TABLE-SUMMARY", table=gm.spoken(table.split(".")[-1]), total=len(entries),
-                    recommended=recommended, hidden=hidden, waiting=len(entries) - decided - recommended - hidden,
-                    decided=decided),
+                    recommended=recommended, waiting=waiting, decided=decided, hidden=kept),
                 say("UI-COLUMNS-RAW", name=table), "".join(cards)))
     if data["protected"]:
         items = "".join("<li>{}</li>".format(escape(name) if name else say("UI-ADMIN-PROTECTED-COLUMN", number=n))
@@ -94,9 +92,8 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
 
 
 def open_count(data: Mapping[str, Any]) -> int:
-    """Columns the page still asks the admin about: not decided, and not hidden as personal."""
-    return sum(1 for _table, entries in data["tables"] for e in entries
-               if not e["choice"] and e["proposal"].kind not in (gm.P_PERSONAL, gm.P_FEW_VALUES))
+    """Columns the page still asks the admin about: not decided, and not hidden."""
+    return sum(sum(counts(entries)[:2]) for _table, entries in data["tables"])
 
 
 def folded(entry: Mapping[str, Any]) -> bool:
@@ -115,6 +112,13 @@ def hidden_columns(entries: list[Mapping[str, Any]], start: int, say: Callable[.
     """The fold of one table's possibly personal columns, for another page: the same cards, saved the same way."""
     cards = [_card(start + n, e, say, form_guard, time_types, group_types) for n, e in enumerate(entries, 1) if folded(e)]
     return hidden_fold(cards, say) if cards else ""
+def counts(entries: Any) -> tuple[int, int, int]:
+    """(recommended, waiting for you, hidden) of the undecided columns: the one count of the whole page. Hidden = possibly
+    personal or too few values: not asked, so not "waiting"."""
+    open_ = [e for e in entries if not e["choice"]]
+    kept = [e for e in open_ if e["proposal"].kind in (gm.P_PERSONAL, gm.P_FEW_VALUES)]
+    recommended = sum(1 for e in open_ if e not in kept and _recommended(e["proposal"]))
+    return recommended, len(open_) - len(kept) - recommended, len(kept)
 
 
 def _recommended(proposal: Any) -> bool:

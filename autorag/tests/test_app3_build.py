@@ -130,10 +130,12 @@ class BuildKnowledge(unittest.TestCase):
     def test_a_really_hidden_column_in_a_relationship_is_refused(self) -> None:
         result = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
         with self.store.reader_for(result.generation) as reader:
-            link = next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("from") == "main.sale")
+            link = next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("from") == "main.sale"
+                        and i.content.get("from_cols") == ["zone_id"] and "edge" in i.content)
 
         def judged(table: str, column: str, hidden: set[str]) -> object:
-            item = link.model_copy(update={"content": {**link.content, "from": table, "from_cols": [column]}})
+            edge = {**link.content["edge"], "from_cols": [column]}
+            item = link.model_copy(update={"content": {**link.content, "from": table, "from_cols": [column], "edge": edge}})
             return kref._relation_column_lists([item], result.snapshot, hidden)
 
         self.assertTrue(judged("main.sale", "zone_id", {"zone_id"}))  # the name of another table's hidden column
@@ -330,6 +332,7 @@ class BuildKnowledge(unittest.TestCase):
             stored = json.dumps([[i.subject, i.content] for i in reader.read_items()], default=str).casefold()
         for name in ("password", "reachline"):
             self.assertNotIn(name, stored)
+        self.assertIn('"protected:bill"', stored)  # both are counted in one entry without a name
 
         auth = MagicMock()
         auth.acl_epoch.return_value = 1
@@ -352,6 +355,7 @@ class BuildKnowledge(unittest.TestCase):
             asked, unknown = shown(form.format("password")), shown(form.format("zebrafish"))
             self.assertEqual(asked.replace("password", "zebrafish"), unknown, form.format("password"))  # a secret stays unknown
             # L2c: a column of contact data is named for what it is, never by its name or a value
+            # Contact columns are intentionally identified as protected, unlike secret columns.
             self.assertIn("cat-refuse-protected", shown(form.format("reachline")), form)
 
     def test_allowed_tables_come_from_the_snapshot(self) -> None:
