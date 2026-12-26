@@ -78,7 +78,7 @@ class StableBeginning(unittest.TestCase):
         rewrite = [text for which, text in self.ai.systems if which == "rewrite"]
         self.assertEqual(direct, ahead[:1] * 2)
         self.assertEqual(rewrite, ahead[1:2] * len(rewrite))
-        prompt = engine._service.load_prompt("read_whole_prompt")  # noqa: SLF001
+        prompt = engine._plan_way._direct_prompt()  # noqa: SLF001
         common = ahead[0].removesuffix(prompt)
         self.assertNotEqual(common, ahead[0])
         self.assertTrue(rewrite and all(text.startswith(common) for text in rewrite))

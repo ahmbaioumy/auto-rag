@@ -721,6 +721,14 @@ class PlanWay:
         parts = (listed, plan_list.examples(shown), prompt) if self._stable() else (prompt, listed, plan_list.examples(shown))
         return "\n".join(part for part in parts if part)
 
+    def _direct_prompt(self) -> str:
+        """What the model is asked to do with a whole sentence; with the stable beginning also to write it short."""
+        load = self.engine._service.load_prompt  # noqa: SLF001
+        parts = [load("read_whole_prompt")]
+        if self._stable():
+            parts.append(load("read_compact_prompt"))
+        return "\n".join(part.strip() for part in parts) if len(parts) > 1 else parts[0]
+
     def beginnings(self, principal_id: str, planner: Any) -> list[str]:
         """The system texts this person's next questions will start with, when they do not depend on the question (the whole
         list fits). Made only from this person's own entries. Switch off: none, nothing is read in advance."""
@@ -745,7 +753,7 @@ class PlanWay:
         out: list[str] = []
         if not whole_sentence and str(self._set("read_words")) == "on":  # the word step reads its list in both orders
             out += read_words.systems(seen, load("read_words_prompt"), int(self._set("read_words_asks")))
-        prompt = load("read_whole_prompt" if whole_sentence else "question_plan_prompt")
+        prompt = self._direct_prompt() if whole_sentence else load("question_plan_prompt")
         fitted = plan_list.fit(
             "", seen, planner.count_tokens,
             int(self._set("whole_sentence_list_tokens" if whole_sentence else "question_plan_list_tokens")),
@@ -774,7 +782,8 @@ class PlanWay:
             return ModelRead()
         began = time.monotonic()
         whole_sentence = deadline is not None
-        prompt = e._service.load_prompt("read_whole_prompt" if whole_sentence else "question_plan_prompt")  # noqa: SLF001
+        prompt = (self._direct_prompt() if whole_sentence
+                  else e._service.load_prompt("question_plan_prompt"))  # noqa: SLF001
         list_limit = self._set("whole_sentence_list_tokens") if whole_sentence else self._set("question_plan_list_tokens")
         budget_prompt = ("\n".join((prompt, e._service.load_prompt("read_rewrite_prompt")))
                          if whole_sentence else "")  # noqa: SLF001

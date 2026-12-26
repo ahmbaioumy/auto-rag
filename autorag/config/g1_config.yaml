@@ -32,6 +32,10 @@ paths:
   # Topic: answers. Plain name: "Instruction for the model that reads the whole question". Default and recommended: this file. Range: text file.
   read_whole_prompt:
     default: "autorag/config/prompts/read_whole.md"
+  # Topic: answers. Plain name: "How the model writes its whole-question reading". Added when the list is read once: a shorter
+  # reply is written faster. Default and recommended: this file. Range: text file.
+  read_compact_prompt:
+    default: "autorag/config/prompts/read_compact.md"
   loop_system_prompt:
     default: "autorag/config/prompts/loop_system.md"
     description: "System prompt of the model-led answer loop (tools, periods, reference rules; LOOP-SPEC)."
