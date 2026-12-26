@@ -1,0 +1,737 @@
+{
+  "site_packages": "C:\\Users\\lenovo\\AppData\\Local\\Temp\\g6-step0-venv\\Lib\\site-packages",
+  "binary_count": 34,
+  "encoding_scan": [
+    "ascii",
+    "utf-16le"
+  ],
+  "binaries_with_net_dll_imports": [
+    "lxml/etree.cp312-win_amd64.pyd",
+    "lxml/objectify.cp312-win_amd64.pyd"
+  ],
+  "binaries_with_dynamic_net_strings": [
+    "lxml/etree.cp312-win_amd64.pyd",
+    "lxml/objectify.cp312-win_amd64.pyd",
+    "numpy/random/bit_generator.cp312-win_amd64.pyd",
+    "numpy.libs/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
+    "numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+    "onnxruntime/capi/onnxruntime.dll",
+    "onnxruntime/capi/onnxruntime_pybind11_state.pyd",
+    "pypdfium2_raw/pdfium.dll",
+    "tokenizers/tokenizers.pyd"
+  ],
+  "binaries_with_broker_strings": [],
+  "current_process_loaded_net_dlls": [
+    "iphlpapi.dll",
+    "ws2_32.dll"
+  ],
+  "worker_module_inventories": {
+    "parser": {
+      "rc": 0,
+      "inventory": {
+        "role": "parser",
+        "workload": {
+          "docx_paras": 1,
+          "xlsx_sheets": [
+            "Sheet"
+          ],
+          "pdf_pages": 1
+        },
+        "before_count": 28,
+        "after_count": 54,
+        "net_dlls_before": [
+          "ws2_32.dll"
+        ],
+        "net_dlls_after": [
+          "iphlpapi.dll",
+          "ws2_32.dll"
+        ],
+        "net_dlls_loaded_delta": [
+          "iphlpapi.dll"
+        ],
+        "loaded_delta_sample": [
+          "_bz2.pyd",
+          "_decimal.pyd",
+          "_elementpath.cp312-win_amd64.pyd",
+          "_elementtree.pyd",
+          "_hashlib.pyd",
+          "_lzma.pyd",
+          "_multiarray_umath.cp312-win_amd64.pyd",
+          "_socket.pyd",
+          "_umath_linalg.cp312-win_amd64.pyd",
+          "_uuid.pyd",
+          "_wmi.pyd",
+          "crypt32.dll",
+          "etree.cp312-win_amd64.pyd",
+          "gdiplus.dll",
+          "iphlpapi.dll",
+          "kernel.appcore.dll",
+          "libcrypto-3-x64.dll",
+          "libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
+          "msctf.dll",
+          "msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+          "pdfium.dll",
+          "propsys.dll",
+          "pyexpat.pyd",
+          "select.pyd",
+          "uxtheme.dll",
+          "vcruntime140_1.dll"
+        ]
+      },
+      "raw_lines": [],
+      "teardown": {
+        "exit_code": 0,
+        "grants_total": 4,
+        "grants_revoked": 4,
+        "remaining_acl_sids": [],
+        "profile_name": "AutoRAG.G6.Worker.308cc6623c374bffbb6671b6d63a987b",
+        "sid_str": "S-1-15-2-2612623717-2324413934-3683183049-2161006492-1768992068-2872770980-223317391",
+        "profile_delete_hresult": 0
+      }
+    },
+    "embedding": {
+      "rc": 0,
+      "inventory": {
+        "role": "embedding",
+        "workload": {
+          "output_shape": [
+            1,
+            5,
+            384
+          ]
+        },
+        "before_count": 28,
+        "after_count": 57,
+        "net_dlls_before": [
+          "ws2_32.dll"
+        ],
+        "net_dlls_after": [
+          "iphlpapi.dll",
+          "ws2_32.dll"
+        ],
+        "net_dlls_loaded_delta": [
+          "iphlpapi.dll"
+        ],
+        "loaded_delta_sample": [
+          "_multiarray_umath.cp312-win_amd64.pyd",
+          "_socket.pyd",
+          "_umath_linalg.cp312-win_amd64.pyd",
+          "_wmi.pyd",
+          "cfgmgr32.dll",
+          "crypt32.dll",
+          "dbghelp.dll",
+          "devobj.dll",
+          "directxdatabasehelper.dll",
+          "dxcore.dll",
+          "dxgi.dll",
+          "iphlpapi.dll",
+          "kernel.appcore.dll",
+          "libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
+          "msasn1.dll",
+          "msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+          "msvcp140.dll",
+          "msvcp140_1.dll",
+          "onnxruntime_providers_shared.dll",
+          "onnxruntime_pybind11_state.pyd",
+          "powrprof.dll",
+          "propsys.dll",
+          "select.pyd",
+          "setupapi.dll",
+          "tokenizers.pyd",
+          "umpdc.dll",
+          "uxtheme.dll",
+          "vcruntime140_1.dll",
+          "wintrust.dll"
+        ]
+      },
+      "raw_lines": [],
+      "teardown": {
+        "exit_code": 0,
+        "grants_total": 5,
+        "grants_revoked": 5,
+        "remaining_acl_sids": [],
+        "profile_name": "AutoRAG.G6.Worker.93e422d6b3e24a81a3e0fd771473caf3",
+        "sid_str": "S-1-15-2-2396008255-2942856625-548993469-3976136750-259448153-1971392183-3349953654",
+        "profile_delete_hresult": 0
+      }
+    }
+  },
+  "binaries": [
+    {
+      "file": "_message.pyd",
+      "size_bytes": 779618,
+      "net_dll_imports": [],
+      "import_count": 3,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "google/_upb/_message.pyd"
+    },
+    {
+      "file": "_elementpath.cp312-win_amd64.pyd",
+      "size_bytes": 154624,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "lxml/_elementpath.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "builder.cp312-win_amd64.pyd",
+      "size_bytes": 92672,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "lxml/builder.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "etree.cp312-win_amd64.pyd",
+      "size_bytes": 4106752,
+      "net_dll_imports": [
+        "ws2_32.dll"
+      ],
+      "import_count": 16,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [
+        "GetProcAddress",
+        "LoadLibrary",
+        "connect",
+        "getaddrinfo"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "lxml/etree.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_difflib.cp312-win_amd64.pyd",
+      "size_bytes": 385536,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "lxml/html/_difflib.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "diff.cp312-win_amd64.pyd",
+      "size_bytes": 240640,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "lxml/html/diff.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "objectify.cp312-win_amd64.pyd",
+      "size_bytes": 1776128,
+      "net_dll_imports": [
+        "ws2_32.dll"
+      ],
+      "import_count": 14,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [
+        "GetProcAddress",
+        "LoadLibrary",
+        "connect",
+        "getaddrinfo"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "lxml/objectify.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "sax.cp312-win_amd64.pyd",
+      "size_bytes": 128512,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "lxml/sax.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_multiarray_tests.cp312-win_amd64.pyd",
+      "size_bytes": 66048,
+      "net_dll_imports": [],
+      "import_count": 7,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/_core/_multiarray_tests.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_multiarray_umath.cp312-win_amd64.pyd",
+      "size_bytes": 3855872,
+      "net_dll_imports": [],
+      "import_count": 16,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/_core/_multiarray_umath.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_operand_flag_tests.cp312-win_amd64.pyd",
+      "size_bytes": 12288,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/_core/_operand_flag_tests.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_rational_tests.cp312-win_amd64.pyd",
+      "size_bytes": 43520,
+      "net_dll_imports": [],
+      "import_count": 6,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/_core/_rational_tests.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_simd.cp312-win_amd64.pyd",
+      "size_bytes": 831488,
+      "net_dll_imports": [],
+      "import_count": 6,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/_core/_simd.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_struct_ufunc_tests.cp312-win_amd64.pyd",
+      "size_bytes": 14336,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/_core/_struct_ufunc_tests.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_umath_tests.cp312-win_amd64.pyd",
+      "size_bytes": 34304,
+      "net_dll_imports": [],
+      "import_count": 7,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/_core/_umath_tests.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_pocketfft_umath.cp312-win_amd64.pyd",
+      "size_bytes": 276480,
+      "net_dll_imports": [],
+      "import_count": 8,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/fft/_pocketfft_umath.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_umath_linalg.cp312-win_amd64.pyd",
+      "size_bytes": 112640,
+      "net_dll_imports": [],
+      "import_count": 7,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/linalg/_umath_linalg.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "lapack_lite.cp312-win_amd64.pyd",
+      "size_bytes": 18944,
+      "net_dll_imports": [],
+      "import_count": 5,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/linalg/lapack_lite.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_bounded_integers.cp312-win_amd64.pyd",
+      "size_bytes": 208896,
+      "net_dll_imports": [],
+      "import_count": 5,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/_bounded_integers.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_common.cp312-win_amd64.pyd",
+      "size_bytes": 177152,
+      "net_dll_imports": [],
+      "import_count": 5,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/_common.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_generator.cp312-win_amd64.pyd",
+      "size_bytes": 624640,
+      "net_dll_imports": [],
+      "import_count": 8,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/_generator.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_mt19937.cp312-win_amd64.pyd",
+      "size_bytes": 93184,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/_mt19937.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_pcg64.cp312-win_amd64.pyd",
+      "size_bytes": 105984,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/_pcg64.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_philox.cp312-win_amd64.pyd",
+      "size_bytes": 92672,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/_philox.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "_sfc64.cp312-win_amd64.pyd",
+      "size_bytes": 64000,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/_sfc64.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "bit_generator.cp312-win_amd64.pyd",
+      "size_bytes": 173568,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [
+        "connect"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/bit_generator.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "mtrand.cp312-win_amd64.pyd",
+      "size_bytes": 522752,
+      "net_dll_imports": [],
+      "import_count": 5,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy/random/mtrand.cp312-win_amd64.pyd"
+    },
+    {
+      "file": "libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
+      "size_bytes": 20589568,
+      "net_dll_imports": [],
+      "import_count": 14,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [
+        "GetProcAddress",
+        "connect"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy.libs/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll"
+    },
+    {
+      "file": "msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+      "size_bytes": 575056,
+      "net_dll_imports": [],
+      "import_count": 14,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [
+        "GetProcAddress",
+        "connect"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"
+    },
+    {
+      "file": "onnxruntime.dll",
+      "size_bytes": 22668640,
+      "net_dll_imports": [],
+      "import_count": 20,
+      "delay_import_count": 1,
+      "delay_imports": [
+        "SHELL32.dll"
+      ],
+      "dynamic_network_string_hits": [
+        "GetProcAddress",
+        "LoadLibrary",
+        "connect"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "onnxruntime/capi/onnxruntime.dll"
+    },
+    {
+      "file": "onnxruntime_providers_shared.dll",
+      "size_bytes": 21816,
+      "net_dll_imports": [],
+      "import_count": 3,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "onnxruntime/capi/onnxruntime_providers_shared.dll"
+    },
+    {
+      "file": "onnxruntime_pybind11_state.pyd",
+      "size_bytes": 23516512,
+      "net_dll_imports": [],
+      "import_count": 21,
+      "delay_import_count": 1,
+      "delay_imports": [
+        "SHELL32.dll"
+      ],
+      "dynamic_network_string_hits": [
+        "GetProcAddress",
+        "LoadLibrary",
+        "connect"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "onnxruntime/capi/onnxruntime_pybind11_state.pyd"
+    },
+    {
+      "file": "pdfium.dll",
+      "size_bytes": 8082944,
+      "net_dll_imports": [],
+      "import_count": 4,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [
+        "GetProcAddress",
+        "LoadLibrary",
+        "connect"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "pypdfium2_raw/pdfium.dll"
+    },
+    {
+      "file": "tokenizers.pyd",
+      "size_bytes": 7860736,
+      "net_dll_imports": [],
+      "import_count": 13,
+      "delay_import_count": 0,
+      "delay_imports": [],
+      "dynamic_network_string_hits": [
+        "GetProcAddress",
+        "LoadLibrary",
+        "connect"
+      ],
+      "broker_string_hits": [],
+      "encoding_scan": [
+        "ascii",
+        "utf-16le"
+      ],
+      "rel_path": "tokenizers/tokenizers.pyd"
+    }
+  ],
+  "status": "supporting_evidence_only",
+  "gaps_and_hold": [
+    {
+      "area": "A-transient-loader-events",
+      "status": "not shown \u2014 blocked by Windows design (AppContainer), not observed",
+      "disposition": "HOLD",
+      "route": "transient DLL load/unload between worker before/after snapshots",
+      "enforcement_cost": "admin-dependent ETW ImageLoad provider (forbidden under OWN-19) or kernel driver"
+    },
+    {
+      "area": "B-dynamic-network-function-instrumentation",
+      "status": "not shown \u2014 blocked by Windows design (AppContainer), not observed",
+      "disposition": "HOLD",
+      "route": "dynamically resolved network pointers (GetProcAddress / WSAIoctl -> ConnectEx) inside lxml",
+      "enforcement_cost": "in-process IAT/inline hooking across all DLLs (high complexity/fragility) or WFP kernel filter (admin required, forbidden under OWN-19)"
+    },
+    {
+      "area": "C-runtime-broker-winrt-com-rpc-pipes",
+      "status": "not shown \u2014 blocked by Windows design (AppContainer), not observed",
+      "disposition": "HOLD",
+      "route": "WinRT/COM/RPC/named-pipe delegated broker calls outside descendant PID tree",
+      "enforcement_cost": "admin ETW RPC/ALPC tracing or Windows Sandbox/VM isolation (heavyweight deployment cost)"
+    }
+  ]
+}
