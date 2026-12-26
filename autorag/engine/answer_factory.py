@@ -20,6 +20,7 @@ import datetime as _dt
 import json
 import re
 import threading
+import time
 from collections import Counter
 from typing import Any, Callable, Collection, Mapping, Sequence
 
@@ -282,6 +283,12 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
 _TIMED_OUT = "interrupted"  # what SQLite says when the query time limit stops a statement
 
 
+def _gave_up(exc: BaseException, numbers: Collection[int]) -> bool:
+    """The statement was stopped for its time: by our limit, by the driver, or cancelled by SQL Server (error number)."""
+    found = (exc, getattr(exc, "orig", None), exc.__cause__)
+    return any(isinstance(e, TimeoutError) or getattr(e, "msg_no", None) in numbers for e in found) or _TIMED_OUT in str(exc)
+
+
 def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
                    hidden_names: Collection[str], config_service: ConfigService, *, source_id: str = "",
                    denied: Collection[str] = ()) -> dict[str, Any]:
@@ -304,6 +311,8 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
         per_column = vs.setting(config_service, "max_values_per_column")
         left = vs.setting(config_service, "max_values_total")
         policy = build_policy(config_service.load(), config_service)
+        until = time.monotonic() + vs.setting(config_service, "max_prepare_seconds")  # the whole step, all columns
+        gave_up = {int(n) for n in config_service.engine_setting(vs.SECTION, "time_limit_error_numbers")}
 
         def release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             return ae.release_result(rows, {}, policy=policy, audit=None, config_service=config_service)
@@ -316,7 +325,7 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
                 raise ConnectorSecurityError(status.message)
             for table, column in wanted:
                 path = tuple(part.casefold() for part in (*((source_id,) if source_id else ()), *table.split("."), column))
-                if any(path[:len(parts)] == parts for parts in refused):
+                if time.monotonic() >= until or any(path[:len(parts)] == parts for parts in refused):
                     columns[vs.column_key(table, column)] = {"over": True}
                     continue
                 try:
@@ -335,8 +344,8 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
                         continue
                     left -= count
                     columns[vs.column_key(table, column)] = {"values": _visible_members(column, raw, release, redact)}
-                except Exception as exc:  # noqa: BLE001 - only the query time limit is passed over
-                    if _TIMED_OUT not in str(exc):
+                except Exception as exc:  # noqa: BLE001 - only a time limit is passed over
+                    if not _gave_up(exc, gave_up):
                         raise
                     columns[vs.column_key(table, column)] = {"over": True}  # too large to read in time: looked up live
         finally:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine.app_update import create_update_service
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine import value_store as vs
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as rm
@@ -178,6 +180,51 @@ class AColumnTooBigToCount(_Case):
 
         with patch.object(ReadOnlySqlConnector, "execute_query", slow):
             self.build(world)
+
+
+class _ServerGaveUp(Exception):
+    """Stub of what a SQL Server driver raises: the number says why, the text says nothing usable."""
+
+    def __init__(self, number: int) -> None:
+        super().__init__("die Anforderung wurde abgebrochen")
+        self.msg_no = number
+
+
+class TheValueStepHasAnEnd(_Case):
+    def counted(self, world: Any, fail: Any) -> list[str]:
+        real, asked = ReadOnlySqlConnector.execute_query, []
+
+        def slow(connector: Any, sql: str, *args: Any, **more: Any) -> Any:
+            if "member_count" in sql:
+                asked.append(sql)
+                fail()
+            return real(connector, sql, *args, **more)
+
+        with patch.object(ReadOnlySqlConnector, "execute_query", slow):
+            self.build(world)
+        return asked
+
+    def test_a_server_timeout_or_cancel_is_passed_over(self) -> None:
+        for error in (_ServerGaveUp(1222), _ServerGaveUp(-2), TimeoutError("timed out")):
+            with self.subTest(error=repr(error)):
+                def fail(error: Exception = error) -> None:
+                    raise error
+
+                self.assertTrue(self.counted(self.world(_state_link), fail))
+
+    def test_another_server_error_still_stops_the_build(self) -> None:
+        world = self.world(_state_link)
+        with self.assertRaises(AssertionError):
+            self.counted(world, lambda: (_ for _ in ()).throw(_ServerGaveUp(229)))  # 229: permission denied
+
+    def test_after_the_time_of_the_whole_step_no_column_is_read_any_more(self) -> None:
+        def fail() -> None:
+            time.sleep(1.1)
+            raise TimeoutError("timed out")
+
+        real = vs.setting
+        with patch.object(vs, "setting", lambda service, key: 1 if key == "max_prepare_seconds" else real(service, key)):
+            self.assertEqual(len(self.counted(self.world(_state_link), fail)), 1)
 
 
 class ATableNoLongerChosen(_Case):
