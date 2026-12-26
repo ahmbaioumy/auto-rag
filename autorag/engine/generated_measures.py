@@ -27,6 +27,7 @@ from typing import Any, Collection, Mapping, Sequence
 from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import metric_guards as mg
+from autorag.engine import wording
 from autorag.engine.config import ConfigService
 
 _SECTION = "generated_measures"
@@ -104,6 +105,7 @@ class Settings:
     count_number_words: frozenset[str] = frozenset()
     count_joiners: frozenset[str] = frozenset()
     singular_endings: tuple[str, ...] = ()
+    irregular_words: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -124,7 +126,8 @@ class Settings:
                    words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
                    words("yesno_types"), words("integer_types_without_fraction"),
                    words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
-                   words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))))
+                   words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))),
+                   wording.words(service)[1])
 
 
 @dataclass(frozen=True)
@@ -261,7 +264,9 @@ def table_forms(label: str, settings: Settings) -> tuple[str, ...]:
     for base in bases:
         head, _, last = base.rpartition(" ")
         forms.append(base)
-        forms += [f"{head} {w}".strip() for w in _other_number(last, settings.plural_endings)]
+        single = wording.one(last, settings.plural_endings, settings.irregular_words)  # the sentences' own rule
+        forms += [f"{head} {w}".strip() for w in (single, wording.many(single, settings.plural_endings,
+                                                                  settings.irregular_words))]
     return tuple(dict.fromkeys(forms))
 
 

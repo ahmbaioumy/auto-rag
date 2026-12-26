@@ -27,6 +27,7 @@ from autorag.ui.server import _text
 
 PATH = "/admin/understood"
 _CHANGED, _REFUSED = "UI-LINKS-CHANGED", "UI-COLUMNS-REFUSED"
+_NAME_REFUSED = "UI-UNDERSTOOD-NAME-REFUSED"
 _CAUSES = ("sums", "links", "dates", "tables", "kind")  # money first
 
 
@@ -35,7 +36,7 @@ def _limit(service: Any, tables: int) -> int:
     return per * max(1, math.ceil(tables / block))
 
 
-def collect(knowledge: Any, principal: str) -> dict[str, Any] | None:
+def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, Any] | None:
     """Everything the page shows; None = nothing built."""
     store = knowledge.store
     generation = store.active_generation()
@@ -76,6 +77,7 @@ def collect(knowledge: Any, principal: str) -> dict[str, Any] | None:
         "figures": sum(e.kind == gm.FIGURE and e.state != kl.REJECTED for e in entries.values()),
         "limit": _limit(knowledge._svc, len(tables)),  # noqa: SLF001
         "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
+    data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
     data["doubts"] = _doubts(data)
     asked = {d["subject"] for d in data["doubts"]}
     counted = [e for e in entries.values() if e.id not in protected and e.role != gm.R_PERSONAL and not e.unlikely]
@@ -159,7 +161,7 @@ def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str) -
     return _column(knowledge, data, subject, what["choice"], admin)
 
 
-def change(knowledge: Any, admin: str, subject: str, fields: dict[str, str]) -> str:
+def change(knowledge: Any, admin: str, subject: str, fields: dict[str, str], learner: Any = None) -> str:
     """One change form of the page: only what differs from what was shown is stored."""
     data = collect(knowledge, admin)
     entry = data["entries"].get(subject) if data is not None else None
@@ -178,8 +180,16 @@ def change(knowledge: Any, admin: str, subject: str, fields: dict[str, str]) -> 
     if "names" in fields:
         old = {w.casefold(): w for w in understood_view.words(entry)}
         new = {w.strip().casefold(): w.strip() for w in fields["names"].split(",") if w.strip()}
-        records += [kl.name_decision(subject, w, kl.NAME_REJECT, by=admin) for k, w in old.items() if k not in new]
-        records += [kl.name_decision(subject, w, kl.NAME_USE, by=admin) for k, w in new.items() if k not in old]
+        gone = [w for k, w in old.items() if k not in new]
+        added = [w for k, w in new.items() if k not in old]
+        if learner is None:
+            records += [kl.name_decision(subject, w, kl.NAME_REJECT, by=admin) for w in gone]
+            records += [kl.name_decision(subject, w, kl.NAME_USE, by=admin) for w in added]
+        else:  # the layer's own checks: a condition, a value or another entry's name is no name
+            for word in gone:
+                learner.reject_name(subject, word, by=admin)
+            if not all([learner.add_name(subject, word, by=admin) for word in added]):
+                return _NAME_REFUSED
     choice, date = fields.get("choice", ""), fields.get("date", "")
     if date and entry.kind == gm.TABLE:
         dates = {e.column for e in data["entries"].values()
@@ -198,8 +208,11 @@ def change(knowledge: Any, admin: str, subject: str, fields: dict[str, str]) -> 
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
+    def learner() -> Any:
+        return getattr(app.state, "layer_learner", None)  # only with a local model
+
     def body(request: Request, principal: str) -> str:
-        data = collect(ctx.knowledge, principal) if ctx.knowledge is not None else None
+        data = collect(ctx.knowledge, principal, learner()) if ctx.knowledge is not None else None
         query = request.query_params
         return understood_view.page(data, lambda key, **values: _text(ctx.config, key, **values),
                                     request.cookies.get("csrf", ""), open_id=query.get("open", ""),
@@ -236,10 +249,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post(PATH + "/change")
     async def understood_change(request: Request) -> Response:
         return await post(request, "understood_change", lambda admin, data: change(
-            ctx.knowledge, admin, data.get("subject", ""), data), PATH + "?saved=1")
+            ctx.knowledge, admin, data.get("subject", ""), data, learner()), PATH + "?saved=1")
 
     @app.post(PATH + "/learn")
     async def understood_learn(request: Request) -> Response:
-        start = getattr(ctx.knowledge, "learn_now", None)  # L3 fills it; until then the page says so
-        return await post(request, "understood_learn", lambda admin, _data: start(by=admin) if start else "saved",
-                          PATH + ("?saved=1" if start else "?learn=1"))
+        found = learner()
+
+        def start(_admin: str, _data: Any) -> str:
+            if found is not None:
+                found.learn_now()
+            return "saved"
+
+        return await post(request, "understood_learn", start, PATH + ("?saved=1" if found is not None else "?learn=1"))

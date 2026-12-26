@@ -291,6 +291,13 @@ class AiRunner:
         return self.plan_form(text, "", system_prompt=system_prompt, schema=schema, think=think, seconds=seconds,
                               max_tokens=max_tokens, schema_name="table_words", answering=False)
 
+    def count_tokens(self, text: str) -> int:
+        """The length of a text for the model, by the model's own tokenizer; a company server has none: a generous estimate."""
+        adapter = self.ready_adapter()
+        counter = getattr(adapter, "count_tokens", None)
+        found = counter(text) if callable(counter) else None
+        return found if found is not None else len(text) // int(self._service.engine_setting("answer", "chars_per_token")) + 1
+
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
                   seconds: float, max_tokens: int, schema_name: str = "query_form",
                   answering: bool = True) -> dict[str, Any] | None:
@@ -305,11 +312,13 @@ class AiRunner:
                 return None
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
+        trace: list[dict[str, Any]] = []
         try:
             self._wait_turn(ticket, token)
             reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
                                          schema_name=schema_name, schema=schema, deadline=time.monotonic() + seconds,
-                                         cancel=token, call_timeout_sec=seconds, retry_limit=0, max_tokens=max_tokens,
+                                         cancel=token, call_timeout_sec=seconds, max_tokens=max_tokens, trace=trace,
+                                         retry_limit=int(self._service.engine_setting("answer", "question_plan_retries")),
                                          template_args={"enable_thinking": think})
             return None if token.is_cancelled() else reply["parsed"]
         except EgressBlockedError:
@@ -319,6 +328,10 @@ class AiRunner:
                 self._stopped_why(token)  # leaving the page or signing out ends the question (AiStopped)
             return None
         finally:
+            for record in trace:  # where the seconds went: numbers only, no words
+                times = record.get("timings") or {}
+                _LOG.warning("PLAN-MODEL time %s", " ".join(f"{k}={v}" for k, v in sorted(times.items())
+                                                            if isinstance(v, (int, float))))
             with self._turn:
                 self._line.remove(ticket)
                 self._tokens.get(principal_id, set()).discard(token)

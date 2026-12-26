@@ -51,6 +51,9 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
         say("UI-UNDERSTOOD-SURE", sure=data["sure"], doubts=len(data["doubts"]))))
     if data["waiting"]:
         out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING", number=data["waiting"])))
+    meanings = data.get("meanings")
+    if meanings and meanings["done"]:
+        out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
     if not data["learned"]:
         out.append('<form class="u-learn notice" method="post" action="/admin/understood/learn">{}<span>{}</span> '
                    '<button type="submit">{}</button></form>'.format(

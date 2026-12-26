@@ -127,6 +127,25 @@ class NamesTest(_Case):
         self.assertNotIn("UI-UNDERSTOOD", page)
 
 
+class JoinedWordsTest(_Case):
+    def test_table_names_follow_the_sentence_rule(self) -> None:
+        settings = gm.Settings.read(self.world.svc)
+        self.assertNotIn("categorieses", gm.table_forms("categories", settings))
+        self.assertNotIn("countrys", gm.table_forms("country", settings))
+        self.assertIn("countries", gm.table_forms("country", settings))
+        self.assertIn("category", gm.table_forms("categories", settings))
+
+    def test_a_typed_name_goes_through_the_learning_checks(self) -> None:
+        learner = mock.Mock()
+        learner.add_name.return_value = False
+        data = self.data()
+        words = ", ".join([*uv.words(data["entries"]["trips.freight"]), "haul fee"])
+        outcome = up.change(self.admin, "admin", "trips.freight",
+                            {"generation": str(data["generation"]), "names": words}, learner)
+        self.assertEqual(outcome, "UI-UNDERSTOOD-NAME-REFUSED")
+        learner.add_name.assert_called_once_with("trips.freight", "haul fee", by="admin")
+
+
 class HonestTest(_Case):
     def test_no_meanings_learned_is_said_and_a_suggestion_is_marked(self) -> None:
         self.assertIn("Meanings and everyday words: not learned yet", self.page())

@@ -173,6 +173,8 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
 
     operation = form["operation"].upper()
     parts = [get_message(f"PLAN-SAY-{operation}", name=name(form["column"]))]
+    if form.get("counts"):  # one of the two readings of a count over several rows per thing
+        parts = [get_message(f"PLAN-SAY-{form['counts'].upper()}", thing=name(form["of"]), rows=name(form["column"]))]
     entry = known.get(form["column"], {})
     table = entry.get("table", "")
     if form.get("per"):  # two steps, said as two steps

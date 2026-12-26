@@ -121,8 +121,8 @@ app_model:
     range: [0.5, 0.99]
     topic: "model"
   restart_limit:
-    default: 2
-    recommended: 2
+    default: 1
+    recommended: 1
     range: [0, 10]
     topic: "model"
   port_attempts:
@@ -214,6 +214,16 @@ app_model:
     default: "localhost"
     recommended: "localhost"
     range: "loopback app origin"
+    topic: "model"
+  tokenize_path:
+    default: "/tokenize"
+    recommended: "/tokenize"
+    range: "the local model server's tokenizer endpoint"
+    topic: "model"
+  tokenize_timeout_sec:
+    default: 10
+    recommended: 10
+    range: [1, 60]
     topic: "model"
   completion_path:
     default: "/v1/chat/completions"
@@ -833,6 +843,17 @@ answer:
   question_plan_ai_seconds: 180
   # Topic: answers. Plain name: "Longest reading form of the model (tokens)". Default 400, recommended 400, range 100-2000.
   question_plan_ai_tokens: 400
+  # Topic: answers. Plain name: "Longest list of tables and figures the model reads (tokens)". Default 5000, recommended 5000,
+  # range 500-20000. The part that fits the question comes first; when what the question names does not fit, the app asks.
+  question_plan_list_tokens: 5000
+  # Plain name: "Letters per token, used to estimate the length when the model server can not count". Default 3, range 1-8.
+  chars_per_token: 3
+  # Plain name: "Repeats of a reading the model wrote wrongly". Default 0, range 0-2.
+  question_plan_retries: 0
+  # Plain name: "Words that state a condition". A question with one of these that no name and no stored value stands for is
+  # answered with the word that has no definition. Editable list.
+  state_words: ["late", "unpaid", "paid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
+    "approved", "failed", "overdue", "active", "inactive"]
   # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 256, recommended 256, range 64-4096.
   question_plan_think_tokens: 256
   # Topic: answers. Plain name: "Longest wait for a reading with thinking (seconds)". Default 60, recommended 60, range 5-600.
@@ -840,9 +861,12 @@ answer:
   # Topic: answers. Plain names: first and last year, most filters, splits and unknown words, longest filter value, largest
   # "top" number of the model's form. Range: year 1900-2100; counts 1-20; value_length 10-200; top_most 1-1000.
   question_plan_limits: {year_first: 1995, year_last: 2040, most_filters: 3, most_splits: 2, most_unknown: 6, value_length: 60,
-    top_most: 100}
+    top_most: 100, most_bindings: 6}
   # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
   question_plan_choices: 3
+  # Topic: answers. Plain name: "Words before a place". A word of the question after one of these is never read away by the
+  # model: it names a place or a set, and either the plan filters by it or the person is asked. Editable list.
+  place_prepositions: ["in", "from", "at", "near", "within", "inside", "outside"]
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
