@@ -185,13 +185,15 @@ class TheGateStaysClosed(_Case):
         self.assertNotIn("badge", json.dumps(cleaned.scope))
         unknown_label = link.model_copy(update={"content": {**link.content, "sources": ["badge"]}})
         unknown_paths = kref._relation_column_lists([unknown_label], snapshot, {"badge"})[link.item_id]  # noqa: SLF001
-        cleaned = item_gate.gate_in([unknown_label], source_id=rm.SRC, hidden_names={"badge"}, record=None,
-                                    column_lists={link.item_id: unknown_paths})[0]
-        self.assertNotIn("badge", json.dumps(cleaned.content["sources"]))
+        self.assertNotIn("sources", unknown_paths)  # a label the app does not write is not trusted: the gate refuses it
+        with self.assertRaises(item_gate.GateRefused):
+            item_gate.gate_in([unknown_label], source_id=rm.SRC, hidden_names={"badge"}, record=None,
+                              column_lists={link.item_id: unknown_paths})
 
     def test_injected_hidden_values_are_cleaned_at_all_depths(self) -> None:
         world = self.world(_same_name)
         link = self._link(world)
+        paths = kref._relation_column_lists([link], world.build().snapshot, {"badge"})  # noqa: SLF001 - as the publish does
         value = "lee7@example.org"
         record = sensitive.hidden_value_record([value], "salt", min_length=3)
         cases = (
@@ -203,12 +205,13 @@ class TheGateStaysClosed(_Case):
         for content in cases:
             item = link.model_copy(update={"content": content})
             try:
-                clean = item_gate.gate_in([item], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+                clean = item_gate.gate_in([item], source_id=rm.SRC, hidden_names={"badge"}, record=record,
+                                          column_lists=paths)[0]
             except item_gate.GateRefused:
                 continue
             self.assertNotIn(value, json.dumps(clean.content))
         scoped = link.model_copy(update={"scope": {"note": value}})
-        clean = item_gate.gate_in([scoped], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+        clean = item_gate.gate_in([scoped], source_id=rm.SRC, hidden_names={"badge"}, record=record, column_lists=paths)[0]
         self.assertNotIn(value, json.dumps(clean.scope))
 
     def test_structure_items_keep_the_full_name_and_value_gate(self) -> None:

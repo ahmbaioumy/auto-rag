@@ -10,7 +10,7 @@ Nothing confirmed is deleted. `hold` withholds the stale ones from the answer mo
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -21,6 +21,8 @@ from autorag.engine import knowledge_model as km
 KIND = "layer_change"
 SUMMARY_FILE = "layer_summary.json"
 TYPE, MEANING, DATE, UNIQUE, GONE, NEW = "type", "meaning", "date", "unique", "gone", "new"
+PROTECTED = "protected"
+_NEUTRAL = PROTECTED + ":"  # subject of the one entry per table that stands for its protected columns, without any name
 _HARD = (TYPE, MEANING, DATE, GONE)
 
 
@@ -146,6 +148,7 @@ def hold(confirmations: Sequence[Any], items: Sequence[km.KnowledgeItem]) -> tup
     decision back after a change therefore leads to waiting again, never to more than before the decision."""
     changes = of(items)
     stale = {tuple(s) for c in changes.values() for s in c.get("stale") or ()}
+    stale |= {(c.kind, c.subject) for c in confirmations if (c.kind, km.sha256_hex(c.subject)) in stale}
     waiting = {place for place, c in changes.items() if c.get("open")}
     out = [replace(c, choice=gm.WAITS)
            if c.kind == gm.Q_MEASURE and c.choice == gm.WITHDRAWN and waiting.intersection(_parts(c)) else c
@@ -158,6 +161,7 @@ def hold(confirmations: Sequence[Any], items: Sequence[km.KnowledgeItem]) -> tup
 def resolve(items: Sequence[km.KnowledgeItem], decided: Sequence[Any]) -> list[km.KnowledgeItem]:
     """The change items whose stale choices the admin's new decisions replace, updated."""
     made = {(d.kind, d.subject) for d in decided}
+    made |= {(kind, km.sha256_hex(subject)) for kind, subject in made}
     out = []
     for item in items:
         if item.kind != KIND:
@@ -169,13 +173,60 @@ def resolve(items: Sequence[km.KnowledgeItem], decided: Sequence[Any]) -> list[k
     return out
 
 
+def neutral(items: Sequence[km.KnowledgeItem], snapshots: Sequence[Any], hidden: Collection[str],
+            decisions: Sequence[Any]) -> list[km.KnowledgeItem]:
+    """The items as they may be STORED: a protected column (secret by name, personal by its values, or kept hidden) has no
+    entry under its name. All of a table are one entry that counts them; its choices wait under digests of their subjects.
+    A named entry an earlier update made is folded in as soon as its column is protected."""
+    names = tuple(str(n) for n in hidden)
+    sensitive = {f"{plan}.{c.name}" for snapshot in snapshots for plan, _t, c in _columns(snapshot).values() if c.sensitive}
+    sensitive |= {f"{table}.{column}" for table, column in am.kept_hidden_columns(decisions)}
+
+    def told(text: str) -> bool:
+        return not names or km.redact_hidden(text, names) == text
+
+    def protected(place: str) -> bool:
+        table, _, column = place.rpartition(".")
+        return place in sensitive or not told(column) or not told(table)
+
+    named = [i for i in items if i.kind == KIND and i.owner == "system" and not i.subject.startswith(_NEUTRAL)
+             and protected(i.subject)]
+    if not named:
+        return list(items)
+    folded = {i.item_id for i in named}
+    held = {i.subject: dict(i.content) for i in items if i.kind == KIND and i.subject.startswith(_NEUTRAL)}
+    made: dict[str, dict[str, Any]] = {}
+    for item in named:
+        table = item.subject.rpartition(".")[0]
+        subject = _NEUTRAL + (table if told(table) else "")
+        earlier = made.get(subject) or held.get(subject) or {"on": "", "digests": [], "stale": []}
+        stale = {tuple(s) for s in earlier.get("stale") or ()}
+        stale |= {(kind, km.sha256_hex(of_)) for kind, of_ in item.content.get("stale") or ()}
+        made[subject] = {"on": max(str(earlier["on"]), str(item.content.get("on", ""))), "why": PROTECTED, "open": False,
+                         "digests": sorted({*earlier["digests"], km.sha256_hex(item.subject)}),
+                         "stale": [list(s) for s in sorted(stale)]}
+    entries = {subject: _item(subject, content) for subject, content in made.items()}
+    out = [entries.pop(i.subject, i) if i.kind == KIND else i for i in items if i.item_id not in folded]
+    return [*out, *entries.values()]
+
+
 def new_since(items: Sequence[km.KnowledgeItem], hidden: Sequence[str] = ()) -> list[dict[str, Any]]:
-    """For the layer page, "New since <date>": {"id", "on", "why"} of every column an update found new, or changed and not yet
-    decided. Hidden names are left out. Newest first."""
+    """For the layer page, list changed columns by name only when public. Hidden statuses become one count per table."""
     hidden = tuple(hidden)
     decided = {i.content.get("subject") for i in items if i.owner == "admin" and i.content.get("kind") == gm.Q_MEASURE
                and i.content.get("choice") not in ("", gm.WITHDRAWN, gm.TAKEN)}
-    out = [{"id": place, "on": c["on"], "why": c["why"]} for place, c in of(items).items()
-           if (c["why"] == NEW or c.get("stale") or (c.get("open") and place not in decided))
-           and not (hidden and km.redact_hidden(place, hidden) != place)]
+    out = []
+    protected: dict[str, list[str]] = {}
+    for place, change in of(items).items():
+        if change["why"] == PROTECTED:
+            protected.setdefault(place[len(_NEUTRAL):], []).extend([str(change["on"])] * len(change["digests"]))
+            continue
+        if not (change["why"] == NEW or change.get("stale") or (change.get("open") and place not in decided)):
+            continue
+        if hidden and km.redact_hidden(place, hidden) != place:
+            protected.setdefault(place.rpartition(".")[0], []).append(str(change["on"]))
+            continue
+        out.append({"id": place, "on": change["on"], "why": change["why"]})
+    out.extend({"id": "", "table": table, "count": len(dates), "on": max(dates), "why": PROTECTED}
+               for table, dates in protected.items())
     return sorted(sorted(out, key=lambda e: e["id"]), key=lambda e: e["on"], reverse=True)

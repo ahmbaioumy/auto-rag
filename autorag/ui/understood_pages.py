@@ -77,6 +77,11 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
     data: dict[str, Any] = {
         "documents": [e for e in build.layer if e.kind == gm.DOCUMENT], "when": when,
         "generation": generation, "entries": entries, "protected": protected, "proposals": proposals,
+        "new_columns": {am.physical_name(snapshot.dialect, t.schema_name, t.name) + "." + c.name: (t.name, c.name)
+                        for t in snapshot.tables for c in t.columns
+                        if not c.sensitive and not src_review.redacted(c.name, hidden)
+                        and knowledge._may_see(principal, paths.get(
+                            am.physical_name(snapshot.dialect, t.schema_name, t.name) + "." + c.name, ""))},
         "decisions": decisions, "tables": tables,
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
         "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
@@ -127,6 +132,11 @@ def _new(data: dict[str, Any], found: list[dict[str, Any]], visible: Any) -> lis
     """The entries of `layer_changes.new_since` the page lists anyway; a column that is gone is told by its table alone."""
     out = []
     for one in found:
+        if one["why"] == lc.PROTECTED:
+            table = one["table"]
+            if table in visible:
+                out.append({**one, "table": table, "column": ""})
+            continue
         entry = data["entries"].get(one["id"])
         if one["why"] == lc.GONE:
             table = one["id"].rpartition(".")[0]
@@ -134,6 +144,10 @@ def _new(data: dict[str, Any], found: list[dict[str, Any]], visible: Any) -> lis
                 out.append({**one, "id": "", "table": table, "column": ""})
         elif entry is not None and one["id"] not in data["protected"] and entry.role != gm.R_PERSONAL:
             out.append({**one, "table": entry.table, "column": entry.column})
+        elif entry is None and one["why"] == lc.NEW and one["id"] in data.get("new_columns", {}) \
+                and one["id"].rpartition(".")[0] in visible:
+            table, column = data["new_columns"][one["id"]]
+            out.append({**one, "table": table, "column": column})
     return out
 
 

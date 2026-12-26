@@ -544,6 +544,8 @@ _LINK_FLAGS = frozenset({
     "not_checked", "open_alternative", "orphans_tolerated", "parent_not_unique", "role_playing",
     "route_search_stopped", "same_key_home_table", "second_role_column", "self_reference", "undecided_pointer",
     "unreadable_column", "digit_run", "too_few_values",
+    "chance_overlap", "child_larger_than_parent", "declared_fk", "disabled", "not_trusted", "orphans",
+    "partial_alphabet", "small_key_domain", "type_mismatch", "view_sql",
 })
 
 
@@ -569,13 +571,13 @@ def _relation_column_lists(
             names = item.content.get(key)
             if not isinstance(names, (list, tuple)) or not all(isinstance(n, str) and n in columns for n in names):
                 break
-            nested_names = edge.get(key)
-            if not isinstance(nested_names, (list, tuple)) or list(nested_names) != list(names):
-                break
-            for name in names:
+            for name in names:  # first: a hidden column is refused, whatever the copy inside `edge` says
                 low = km.normalize_hidden_name(name)
                 if columns[name] or (low in hidden and low not in sensitive_names):
                     raise item_gate.GateRefused(item_gate.MSG_REFUSED)
+            nested_names = edge.get(key)
+            if not isinstance(nested_names, (list, tuple)) or list(nested_names) != list(names):
+                break
             checked[key] = list(names)
         else:
             out[item.item_id] = {**checked, **{f"edge.{key}": value for key, value in checked.items()}}
@@ -1505,6 +1507,10 @@ class RefreshCoordinator:
                     merged_items, summary = lc.apply(merged_items, previous_structures[cap.source_id], cap.structure,
                                                      kb.confirmations_from_items(merged_items), befores.get(cap.source_id),
                                                      _dt_today())
+            # no protected column keeps a named entry, also one that became protected since it was written
+            merged_items = lc.neutral(merged_items,
+                                      [*previous_structures.values(), *(c.structure for c in captures if c.structure is not None)],
+                                      {*hide_now, *also_hidden}, kb.confirmations_from_items(merged_items))
             source_ids = set(new_marks) | updated_ids | ({item_owner(item, sql_now) for item in merged_items} - {""})
             prior_classifications: dict[str, Any] = {}
             raw_classifications = read_active_file(_SOURCE_CLASSIFICATIONS_NAME)

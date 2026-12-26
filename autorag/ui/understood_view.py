@@ -10,6 +10,7 @@ from urllib.parse import quote
 from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_layer as kl
+from autorag.engine import layer_changes as lc
 from autorag.ui import columns_view
 
 _NUMBER_ROLES = (gm.R_AMOUNT, gm.R_PRICE, gm.R_QUANTITY, gm.R_SCORE, gm.R_STOCK)
@@ -144,7 +145,10 @@ class _View:
         lines = []
         for one in found:
             table = self.table_name(one["table"])
-            if one["id"]:
+            if one["why"] == lc.PROTECTED:
+                key = "UI-UNDERSTOOD-NEW-PROTECTED-ONE" if one["count"] == 1 else "UI-UNDERSTOOD-NEW-PROTECTED-MANY"
+                what = self.say(key, count=one["count"], table=gm.spoken(one["table"].split(".")[-1]))
+            elif one["id"]:
                 what = '<a href="/admin/understood?open={}#{}">{} ({})</a>'.format(
                     quote(one["id"]), _anchor(one["id"]), escape(gm.spoken(one["column"])), table)
             else:

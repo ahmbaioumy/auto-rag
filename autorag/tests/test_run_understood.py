@@ -7,6 +7,7 @@ what one row is, or which date is usual, and nothing shows which parts of the la
 from __future__ import annotations
 
 import html
+import json
 import sqlite3
 import unittest
 from typing import Any
@@ -314,6 +315,60 @@ class TakeBackAndNewTest(_Case):
         self.assertIn("a column of trips", page)
         self.assertNotIn("old_one", page)
         self.assertLess(page.index("New since"), page.index('data-doubt="'))
+
+    def test_protected_changes_are_one_neutral_entry_per_table(self) -> None:
+        from autorag.engine import knowledge_build as kb
+        from autorag.engine import layer_changes as lc
+
+        items = [lc._item(place, {"on": "2026-12-22", "why": why, "stale": [["measure", place]], "open": False})  # noqa: SLF001
+                 for place, why in (("trips.secret_new", lc.NEW), ("trips.secret_changed", lc.TYPE),
+                                    ("trips.secret_gone", lc.GONE), ("routes.secret_new", lc.NEW))]
+        kb.republish(self.world.store, self.world.store.active_generation(), add_items=items,
+                     add_files={kb.HIDDEN_NAMES_FILE: b'["secret_new", "secret_changed", "secret_gone"]'})
+        found = lc.new_since(items, ("secret_new", "secret_changed", "secret_gone"))  # the page alone, on named entries
+        self.assertEqual([(one["why"], one["table"], one["count"]) for one in found],
+                         [("protected", "trips", 3), ("protected", "routes", 1)])
+        self.assertNotIn("secret", repr(found))
+        page = self.page()
+        self.assertIn("3 protected columns changed in trips", page)
+        self.assertNotIn("secret", page)
+
+    def test_a_protected_column_is_never_stored_by_name(self) -> None:
+        from autorag.engine import generated_measures as gm
+        from autorag.engine import answer_model as am
+        from autorag.engine import layer_changes as lc
+
+        def entry(place: str, why: str, stale: list) -> Any:
+            return lc._item(place, {"on": "2026-12-22", "why": why, "stale": stale, "open": False})  # noqa: SLF001
+
+        decision = am.Confirmation(gm.Q_MEASURE, "trips.secret_changed", gm.WITHDRAWN + "-not")
+        old = [entry("trips.secret_new", lc.NEW, []), entry("trips.freight", lc.NEW, []),
+               entry("trips.secret_changed", lc.TYPE, [[decision.kind, decision.subject]]), entry("trips.secret_gone", lc.GONE, [])]
+        stored = lc.neutral(old, [], {"secret_new", "secret_changed", "secret_gone"}, [])
+        self.assertEqual(sorted(i.subject for i in stored), ["protected:trips", "trips.freight"])
+        self.assertNotIn("secret", json.dumps([[i.subject, i.scope, i.content] for i in stored]))
+        self.assertNotIn(decision.subject, [c.subject for c in lc.hold([decision], stored) if c.choice == decision.choice])
+        later = lc.neutral(stored, [], {"freight"}, [])  # a column that BECOMES protected loses its named entry
+        self.assertEqual([i.subject for i in later], ["protected:trips"])
+        self.assertEqual([(one["why"], one["count"]) for one in lc.new_since(later)], [("protected", 4)])
+
+    def test_new_column_status_is_rendered_from_active_generation(self) -> None:
+        from autorag.engine import knowledge_build as kb
+        from autorag.engine import layer_changes as lc
+
+        kb.republish(self.world.store, self.world.store.active_generation(), add_items=[
+            lc._item("trips.freight", {"on": "2026-12-22", "why": lc.NEW, "stale": [], "open": False})])  # noqa: SLF001
+        found = self.data()["new"]
+        self.assertIn(("new", "freight"), [(one["why"], one["column"]) for one in found])
+        self.assertIn("freight", self.page())
+        data = self.data()
+        with mock.patch.object(app_main.AdminKnowledge, "_may_see", return_value=True):
+            data = self.data()
+        data["entries"].pop("trips.freight", None)
+        with self.world.store.reader_for(self.world.store.active_generation()) as reader:
+            stored = reader.read_items()
+        found = lc.new_since(stored, kb.read_hidden_names(self.world.store, self.world.store.active_generation()))
+        self.assertIn(("new", "freight"), [(one["why"], one["column"]) for one in up._new(data, found, {"trips"})])  # noqa: SLF001
 
     def test_protected_columns_are_hidden_and_not_waiting(self) -> None:
         import types

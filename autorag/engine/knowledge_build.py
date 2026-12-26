@@ -270,7 +270,21 @@ def republish(store: KnowledgeStore, generation: int | None, *, add_items: Seque
         items = reader.read_items()
     new = {i.item_id: i for i in add_items}
     kept = [i for i in items if i.item_id not in new]
-    result = store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=dict(add_files or {}),
+    from autorag.engine import layer_changes as lc  # late import: it imports the answer model
+
+    files = dict(add_files or {})
+    hidden = read_hidden_names(store, generation)
+    merged = [*kept, *new.values()]
+    if any(i.kind == lc.KIND for i in merged):  # a column that is protected now loses its named status entry
+        structures: Mapping[str, Any] = {}
+        if (store.gen_dir(generation) / STRUCTURE_FILE).exists():
+            with store.reader_for(generation) as reader:
+                structures = kref._structure_snapshots(reader.read_file(STRUCTURE_FILE))  # noqa: SLF001
+        listed = files.get(HIDDEN_NAMES_FILE)
+        merged = lc.neutral(merged, list(structures.values()),
+                            {*hidden, *(json.loads(listed.decode("utf-8")) if listed else ())},
+                            confirmations_from_items(merged))
+    result = store.publish_items(merged, hidden_names=hidden, files=files,
                                  expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
     hidden_now = am.kept_hidden_columns(confirmations_from_items([*kept, *new.values()]))
     if hidden_now:  # "Keep hidden": the values leave every value file at once

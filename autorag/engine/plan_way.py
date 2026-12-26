@@ -26,6 +26,7 @@ from autorag.engine import metric_builder as mb
 from autorag.engine import plan_list
 from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
+from autorag.engine import sensitive
 from autorag.engine.config import get_engine_setting, get_message
 
 _LOG = logging.getLogger(__name__)
@@ -161,6 +162,9 @@ def word_reason(question: str, entries: Sequence[Mapping[str, Any]], everything:
         if entry.id not in seen and (tell_rights or entry.role == gm.R_PERSONAL):
             names = (entry.name, " ".join(gm.words_of(entry.id.split(".")[-1])), *(n[0] for n in entry.names))
             closed |= {s for name in names for s in plan_list.stems(name)}
+    if hidden and unknown:  # a secret stays unknown: the same words as for a name that exists nowhere
+        floor = sensitive.build_floor_policy()
+        hidden = [n for n in hidden if not floor.secret_name(n)]
     if any(set(plan_list.stems(w)) & closed or km.find_restricted(w, hidden) for w in unknown):
         return "protected", []  # nothing of it is named: no stored name, table or value
     return ("unknown", unknown) if unknown else ("", [])

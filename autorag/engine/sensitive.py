@@ -171,6 +171,10 @@ class SensitivePolicy:
                 return True
         return False
 
+    def secret_name(self, name: str) -> bool:
+        """A secret by its name (password, token, pin): it reads like a word nothing is called, never as protected."""
+        return self._secret_name_match(name)
+
     def release_class(self, column_name: str, values: Iterable[Any]) -> str:
         """Release class of one result column: secret / contact_data / plain.
 

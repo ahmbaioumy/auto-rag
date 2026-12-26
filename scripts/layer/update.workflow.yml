@@ -1,11 +1,51 @@
 name: layer L6 update proof
 on:
   push:
-    branches: ['ci/layer-update*']
+    branches: ['ci/second-build*']
 permissions:
   contents: read
 jobs:
   named:
+    name: named (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: layer
+            files: >-
+              autorag/tests/test_run_layer_update.py
+              autorag/tests/test_run_layer.py
+              autorag/tests/test_run_layer_words.py
+              autorag/tests/test_run_update2.py
+              autorag/tests/test_run_update2_survive.py
+          - part: update
+            files: >-
+              autorag/tests/test_app_update.py
+              autorag/tests/test_app_update_integration.py
+              autorag/tests/test_app_update_path2c.py
+              autorag/tests/test_app_update_times.py
+              autorag/tests/test_admin_update_page.py
+              autorag/tests/test_g5_refresh.py
+              autorag/tests/test_app5_review.py
+          - part: gate
+            files: >-
+              autorag/tests/test_second_build.py
+              autorag/tests/test_app3_build.py
+              autorag/tests/test_app8_admin_data.py
+              autorag/tests/test_g2_sensitive.py
+              autorag/tests/test_g5_gate_in.py
+              autorag/tests/test_g5_gate_out.py
+          - part: measures
+            files: >-
+              autorag/tests/test_run_measures.py
+              autorag/tests/test_run_catalog.py
+          - part: pages
+            files: >-
+              autorag/tests/test_run_understood.py
+              autorag/tests/test_run_understood_web.py
+              autorag/tests/test_columns_page.py
+              autorag/tests/test_columns_confirm.py
+              autorag/tests/test_run_links_page.py
     runs-on: windows-latest
     timeout-minutes: 40
     env:
@@ -21,14 +61,7 @@ jobs:
       - run: |
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
-      - run: >-
-          python -m pytest -q -p no:cacheprovider autorag/tests/test_run_layer_update.py autorag/tests/test_run_layer.py
-          autorag/tests/test_run_layer_words.py autorag/tests/test_run_update2.py autorag/tests/test_run_update2_survive.py
-          autorag/tests/test_app_update.py autorag/tests/test_app_update_integration.py autorag/tests/test_app_update_path2c.py
-          autorag/tests/test_app_update_times.py autorag/tests/test_admin_update_page.py autorag/tests/test_g5_refresh.py
-          autorag/tests/test_app5_review.py autorag/tests/test_second_build.py autorag/tests/test_app3_build.py autorag/tests/test_g5_refresh.py autorag/tests/test_run_measures.py autorag/tests/test_run_catalog.py
-          autorag/tests/test_run_understood.py autorag/tests/test_run_understood_web.py autorag/tests/test_columns_page.py
-          autorag/tests/test_columns_confirm.py autorag/tests/test_app8_admin_data.py autorag/tests/test_run_links_page.py
+      - run: python -m pytest -q -p no:cacheprovider ${{ matrix.files }}
   real-app:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -51,6 +84,8 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python -u scripts/layer/update_proof.py
   kill:
+    needs: real-app
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -72,6 +107,8 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python -u scripts/layer/kill_proof.py
   page:
+    needs: kill
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -104,6 +141,7 @@ jobs:
   second:
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         database: [chinook, northwind, sakila, california_schools, debit_card_specializing, european_football_2]
     runs-on: windows-latest
