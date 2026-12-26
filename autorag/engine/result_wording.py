@@ -54,7 +54,7 @@ class WordingSettings:
     timeout_ms: int
     max_sentences: int
     retry_limit: int
-    fact_limit: int = 6
+    fact_limit: int = 5
     even_ratio: float = 1.25
     wide_ratio: float = 3.0
     opening_words: str = ""
@@ -561,6 +561,12 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
             break
     rest = ["highest", "overall", "share", "gap", "lowest", "latest", "turn", "step", "total", "half", "spread"]
     kinds = dict.fromkeys([*first, *rest])
+    # rows without a group name are no group: never named, and never counted as one of the groups
+    strings = loop_string_values.load()
+    unnamed = [name for name in (strings["MSG-SEM-60"], strings["MSG-SEM-61"]) if any(r.label == name for r in rows)]
+    if unnamed:
+        found.pop("half", None)
+        found = {kind: text for kind, text in found.items() if not any(name in text for name in unnamed)}
     return tuple(Fact(kind, found[kind]) for kind in kinds if kind in found)[:limit]
 
 

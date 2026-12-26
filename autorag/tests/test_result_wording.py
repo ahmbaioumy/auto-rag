@@ -162,6 +162,9 @@ class ResultWordingTests(unittest.TestCase):
         one = {f.kind: f.text for f in facts_of(_item(("North", 13), ("South", 12), ("East", 1)))}
         self.assertEqual(one["gap"], "North is 1 order ahead of South")
         self.assertNotIn("half", one)
+        blank = facts_of(_item(("North", 9), ("South", 8), ("(no group name)", 7), ("East", 1), ("West", 1), ("Mid", 1)))
+        self.assertNotIn("half", [f.kind for f in blank])
+        self.assertFalse([f.text for f in blank if "(no group name)" in f.text])
 
     def test_time_facts_say_only_what_the_rows_say(self) -> None:
         item = _item(("2024", 10), ("2025", 14), ("2026", 9), groups=("year",))

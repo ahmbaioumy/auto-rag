@@ -208,8 +208,8 @@ ai:
     topic: "AI"
   words_results_fact_limit:
     name: "AI result wording facts offered to the AI"
-    default: 6
-    recommended: 6
+    default: 5
+    recommended: 5
     range: [1, 12]
     topic: "AI"
   words_results_even_ratio:
@@ -231,8 +231,8 @@ ai:
     topic: "AI"
   words_results_connecting_words:
     name: "Words the AI text may join facts with"
-    default: "|Also,|In addition,|Beyond that,|Worth knowing:|and"
-    recommended: "|Also,|In addition,|Beyond that,|Worth knowing:|and"
+    default: "|Also,|In addition,|Beyond that,|Worth knowing:"
+    recommended: "|Also,|In addition,|Beyond that,|Worth knowing:"
     topic: "AI"
   waiting_limit:
     name: "Questions that may wait for the AI"
