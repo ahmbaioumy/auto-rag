@@ -1,0 +1,28 @@
+title: Loop proof, one run in the really started app
+works: works
+fails: fails
+not_there: not there yet
+ai_line: Answered with AI
+no_ai_line: Answered without AI
+acl_terms: [permission, not allowed, access, right]
+no_branch: no branch has it yet
+rows:
+  "1": First admin
+  "2": Choose the AI model and test it
+  "3": Connect
+  "4": Choose tables
+  "5": Build
+  "6": Confirm figures, words, links
+  "6r": Rights for the person who asks
+  "7": Set the update (every hour)
+  "8a": Five questions, AI off
+  "8b": Five questions, AI on (and off, compared)
+  "9": Change the data (new rows)
+  "10": Ask before and after the scheduled update
+  "11": User without the right is refused
+  "11b": The same with AI on
+  "12": Stop, start, ask again
+# which job reports which row
+parts:
+  loop: ["1", "3", "4", "5", "6", "6r", "7", "8a", "9", "10", "11", "12"]
+  ai: ["2", "8b", "11b"]
