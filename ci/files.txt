@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-ask-v6 (from plan-target edc806753f01c45e1904930166276d5ccc452991)
+ALL
