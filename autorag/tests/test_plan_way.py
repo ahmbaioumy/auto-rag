@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from autorag.engine import answer_router as ar
+from autorag.engine import generated_measures as gm
 from autorag.engine import plan_way
 from autorag.engine import question_plan as qp
 from autorag.engine.answer_engine import Answer, AnswerEngine, Calculation
@@ -352,6 +353,40 @@ class WordsAlone(unittest.TestCase):
         entries = [_entry("products", "unknown", ["rows"], kind="table", date=""),
                    dict(_entry("products.UnitsOnOrder", "quantity", ["sum"], date=""), name="units on order")]
         self.assertEqual(plan_way.candidates("How many units were sold?", entries, [], WORDS), [])
+
+
+def _linked(*columns):
+    """Customers and their invoices; parents and "many" as the product makes them from the layer's links."""
+    entries = [_entry("customer", "unknown", ["rows"], kind="table", date=""),
+               _entry("invoice", "unknown", ["rows"], kind="table", date=""),
+               _group("customer.country")]
+    entries += [_entry(f"invoice.{c}", "id", ["different"], date="") for c in columns]
+    links = [SimpleNamespace(kind=gm.LINK, table="invoice", column=c, to="customer.id", count="many-to-one", state="sure",
+                             accepted=True, private=False, child_table="invoice", parent_table="customer") for c in columns]
+    catalogue = SimpleNamespace(layer=links, model=SimpleNamespace(links=links))
+    return plan_way.PlanWay._with_many(catalogue, plan_way.PlanWay._with_parents(catalogue, entries))
+
+
+class DifferentThings(unittest.TestCase):
+    def test_different_things_are_the_records_of_their_table(self) -> None:
+        forms = _plans("How many different customers?", _linked("CustomerId"))
+        self.assertEqual({(f["operation"], f["column"]) for f in forms}, {("rows", "customer")})
+        forms = _plans("How many different countries?", _linked("CustomerId"))
+        self.assertEqual({(f["operation"], f["column"]) for f in forms}, {("different", "customer.country")})
+
+    def test_different_things_that_have_records_are_counted_over_the_link(self) -> None:
+        for question in ("How many different customers have an invoice?", "How many different customers placed invoices?"):
+            forms = _plans(question, _linked("CustomerId"))
+            self.assertEqual({(f["operation"], f["column"]) for f in forms}, {("different", "invoice.CustomerId")}, question)
+        model = {"operation": "rows", "column": "customer", "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
+        self.assertIsNone(plan_way.accepted("How many different customers have an invoice?", model, _linked("CustomerId"),
+                                            WORDS))
+
+    def test_never_all_things_and_never_one_of_two_links(self) -> None:
+        for question in ("How many different customers have no invoice?", "How many different customers have one invoice?",
+                         "How many different customers have not placed an invoice?"):
+            self.assertEqual(_plans(question, _linked("CustomerId")), [], question)
+        self.assertEqual(_plans("How many different customers have an invoice?", _linked("BuyerId", "PayerId")), [])
 
 
 class _Offer(unittest.TestCase):

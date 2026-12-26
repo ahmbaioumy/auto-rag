@@ -96,6 +96,32 @@ class TheCoreSaysWhichWordsAreUsed(unittest.TestCase):
         self.assertIn("value", qp.checks(question, invented, ENTRIES, WORDS))
         self.assertEqual(qp.checks(question, {**RIGHT, "operation": "average"}, ENTRIES, WORDS), [])
 
+    def test_words_that_only_say_the_data_holds_something(self) -> None:
+        form = {**RIGHT, "operation": "rows", "column": "Invoice", "filters": [], "year": 0, "month": 0}
+        for question in ("How many invoices are recorded?", "How many invoices are stored in the system?",
+                         "How many invoices happened?", "How many invoices do we have in our catalog?"):
+            self.assertEqual(qp.unused(question, form, ENTRIES, WORDS), (), question)
+        self.assertEqual(qp.unused("How many invoices are not recorded?", form, ENTRIES, WORDS), ("not",))
+        self.assertIn("Berlin", qp.unused("How many invoices are stored in Berlin?", form, ENTRIES, WORDS))
+        self.assertIn("yesterday", qp.unused("How many invoices happened yesterday?", form, ENTRIES, WORDS))
+
+    def test_a_name_of_the_data_or_a_stored_value_comes_first(self) -> None:
+        form = {**RIGHT, "operation": "rows", "column": "Invoice", "filters": [], "year": 0, "month": 0}
+        column = dict(ENTRIES[3], id="Invoice.Recorded", name="Recorded")
+        self.assertIn("recorded", qp.unused("How many invoices are recorded?", form, [*ENTRIES, column], WORDS))
+        status = dict(ENTRIES[3], said_values=("Listed",))
+        self.assertIn("listed", qp.unused("How many invoices are listed?", form, [*ENTRIES[:3], status], WORDS))
+
+    def test_row_words_after_the_name_of_the_table(self) -> None:
+        form = {**RIGHT, "operation": "rows", "column": "Invoice", "filters": [], "year": 0, "month": 0}
+        for question in ("How many invoice rows?", "How many invoice lines?"):
+            self.assertEqual(qp.unused(question, form, ENTRIES, WORDS), (), question)
+        self.assertIn("lines", qp.unused("How many lines?", form, ENTRIES, WORDS))
+        lines = dict(ENTRIES[0], id="InvoiceLine", table="InvoiceLine", name="invoice line", many={"Invoice": "x"})
+        self.assertIn("lines", qp.unused("How many invoice lines?", form, [*ENTRIES, lines], WORDS))
+        below = dict(lines, id="payment", table="payment", name="payment")  # records below invoices: "items" may mean them
+        self.assertIn("items", qp.unused("How many invoice items?", form, [*ENTRIES, below], WORDS))
+
 
 class WholeSentenceContracts(unittest.TestCase):
     def test_filter_collision_requires_the_exact_value_as_a_whole_word(self) -> None:

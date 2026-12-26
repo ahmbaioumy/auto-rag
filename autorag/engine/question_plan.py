@@ -113,6 +113,8 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         names += [str(form["year"]), *words["time"]]
     if form["month"] and form["month"] in _months_named(question):
         names.append(language.load().months[form["month"] - 1])
+    names += _data_words(entries, words)
+    names += _row_words(question, form, entries, words)
     # "in the rental database" says where the data is, it is no condition: only words naming a table may stand in between
     tables = {f.casefold() for e in entries for f in _forms(e["table"])}
     holders = "|".join(re.escape(w) for w in words.get("containers", ()))
@@ -126,6 +128,38 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
                                  meant=[*explained, *words.get("harmless", ())])
     two = (TWO_QUESTIONS,) if rest.two else ()
     return tuple(dict.fromkeys((*two, *rest.words, *rest.numbers, *rest.signs)))
+
+
+def _data_words(entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> list[str]:
+    """The phrases that only say that something stands in the data. None whose word is also a name of the layer or a stored
+    value the question says. What stands beside them ("not", a place, "yesterday") still has to be explained on its own."""
+    from autorag.engine import plan_list  # it imports this module
+
+    held = [n for e in entries for n, _ in plan_list.every_name(e)]
+    held += [t for e in entries for t in (*e.get("said_values", ()), " ".join(gm.words_of(e.get("table", ""))))]
+    taken = {s for text in held for s in plan_list.stems(text)}
+    plain = set(language.load().filler_words)
+    return [p for p in words.get("location_words", ())
+            if not set(plan_list.stems(" ".join(w for w in p.split() if w not in plain))) & taken]
+
+
+def _row_words(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+               words: Mapping[str, Any]) -> list[str]:
+    """"order detail lines", "sales rows": a row word after the name of a table of the plan means its records. A table
+    that is itself called so comes first; where a table has records below it, "lines" or "items" may mean those."""
+    from autorag.engine import plan_list  # it imports this module
+
+    tables = {e["table"]: e for e in entries if e.get("kind") == gm.TABLE}
+    called = [plan_list.stems(e["name"]) for e in tables.values()]
+    known = _by_id(entries)
+    out: list[str] = []
+    for table in {known[i]["table"] for i in _named(form) if i in known} & set(tables):
+        below = any(table in e.get("many", {}) for e in tables.values())
+        row_words = (*words.get("row_words", ()), *(() if below else words.get("part_row_words", ())))
+        for name in (tables[table]["name"], " ".join(gm.words_of(table))):
+            said = plan_list.found(question, name)
+            out += [f"{said} {word}" for word in row_words if said and plan_list.stems(f"{said} {word}") not in called]
+    return out
 
 
 def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],

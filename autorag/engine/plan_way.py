@@ -310,6 +310,56 @@ def _score(question: set[str], entry: Mapping[str, Any], table: str, explained: 
     return score + (len(question & of_table) / max(len(of_table), 1) if score else 0)
 
 
+def _after_different(question: str, thing: Mapping[str, Any], words: Mapping[str, Any]) -> str | None:
+    """What follows "how many different <thing>" in the question; None: the question does not ask that."""
+    said = plan_list.found(question, thing.get("name", ""))
+    either = language.load().alternatives
+    head = said and re.search(rf"\b(?:{either(words['operations'][gm.ROWS])})\s+(?:{either(words['operations'][gm.DIFFERENT])})"
+                              rf"\s+{re.escape(said)}(?![\w-])", question, re.IGNORECASE)
+    return question[head.end():] if head else None
+
+
+def _distinct_table(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> str:
+    """"how many different X" where X is a table with records and no column is called so: the count of its records."""
+    found = [e["id"] for e in entries if e["kind"] == gm.TABLE and _after_different(question, e, words) is not None
+             and not any(c["kind"] != gm.TABLE and c["group"] and c["role"] != gm.R_ID
+                         and plan_list.found(plan_list.found(question, e["name"]), c["name"]) for c in entries)]
+    return found[0] if len(found) == 1 else ""
+
+
+def _have_keys(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """"how many different X have / placed a Y": the column of Y's records that points at X, with the joining words said -
+    never all X. Y must be a table with several records per X over one link only."""
+    if {op for op, group in words["operations"].items() if _said(question, group)} - {gm.ROWS, gm.DIFFERENT}:
+        return {}
+    either = language.load().alternatives
+    tables = [e for e in entries if e["kind"] == gm.TABLE]
+    out: dict[str, tuple[str, ...]] = {}
+    for thing in tables:
+        rest = _after_different(question, thing, words)
+        if rest is None:
+            continue
+        for event in tables:
+            identifier = event.get("many", {}).get(thing["id"])
+            said = plan_list.found(rest, event["name"])
+            if not said or thing["id"] in event.get("several_ways", ()) or not any(
+                    e["id"] == identifier and e["role"] == gm.R_ID
+                    and gm.DIFFERENT in (*e["operations"], *e["waiting"]) for e in entries):
+                continue
+            joined = re.match(rf"\s+(?:(?:{either(words['link_openers'])})\s+)?((?:(?:{either(words['link_words'])})\s+)+)"
+                              rf"(?:(?:{either(words['link_articles'])})\s+)?{re.escape(said)}(?![\w-])", rest, re.IGNORECASE)
+            if joined:
+                out[identifier] = tuple(joined[1].split())
+    return out
+
+
+def _dropped_verbs(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                   joining: Sequence[str]) -> list[str]:
+    """`plan_rules.unexplained_verbs` without the joining words of "how many different X have a Y": the link stands for them."""
+    said = {w.casefold() for w in joining}
+    return [v for v in plan_rules.unexplained_verbs(question, form, entries) if v.casefold() not in said]
+
+
 def _per_words(question: str, per: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> tuple[str, ...]:
     """The words that the two steps account for: the parent thing's name and "value"."""
     name = next((e["name"] for e in entries if e["id"] == per), per)
@@ -339,10 +389,16 @@ def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
         explained = (*explained, *_per_words(question, per, entries, words))
     event_words = _event_keys(question, entries, words).get(form.get("column", ""), ())
     rule_words = plan_rules.explained_verbs(question, form, entries)
-    if qp.unused(question, form, entries, words,
-                 (*explained, *bound, *event_words, *rule_words, *_related(question, form))):
+    events = _have_keys(question, entries, words)
+    if events and (form["column"] not in events or form["operation"] != gm.DIFFERENT):
         return None
-    if plan_rules.unexplained_verbs(question, form, entries) or plan_rules.date_problem(question, form, entries):
+    said_so = list(events.get(form["column"], ()))
+    if form["operation"] == gm.ROWS and form["column"] == _distinct_table(question, entries, words):
+        said_so += _said(question, words["operations"][gm.DIFFERENT])
+    if qp.unused(question, form, entries, words,
+                 (*explained, *bound, *said_so, *event_words, *rule_words, *_related(question, form))):
+        return None
+    if _dropped_verbs(question, form, entries, said_so) or plan_rules.date_problem(question, form, entries):
         return None
     checked = {**form, "split": form["split"] or [per]} if per else form
     against = [c for c in qp.checks(question, checked, entries, words) if c not in ("unused", "operation")]
@@ -419,6 +475,10 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     asked_words = set(_tokens(question))
     asked_stems = {_stem(w) for w in asked_words}
     asked = plan_rules.asked_operations(question, usable, words)
+    events = _have_keys(question, entries, words)
+    distinct = "" if events else _distinct_table(question, entries, words)
+    if events or distinct:
+        asked = [gm.DIFFERENT] if events else [gm.ROWS]
     years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", question)]
     months = [n for n, name in enumerate(language.load().months, 1) if _said(text, [name])]
     ranking = bool(_said(text, words["rank"]))
@@ -469,6 +529,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     ranked = []
     event_keys = _event_keys(question, entries, words)
     for e in usable:
+        if events and e["id"] not in events:
+            continue  # "different X that have a Y" is nothing else
         if per:  # the totals of a parent thing: only what is added up per line below it
             if per not in e.get("parents", ()) or e["role"] not in _ADDED or \
                     (e["kind"] != gm.PRODUCT and e["table"] in products):
@@ -478,7 +540,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             continue
         if e["kind"] == gm.COLUMN and deductions & set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))):
             continue  # what is taken off a figure is never offered in its place
-        explained = tuple(_said(text, words["roles"].get(e["role"], ())))
+        explained = (*_said(text, words["roles"].get(e["role"], ())), *events.get(e["id"], ()))
         only = _named_amount(e) and e["table"] in said_tables and amounts[e["table"]] == 1 and e["kind"] != gm.PRODUCT \
             and bool(set(asked) & set(_SECOND)) and not named
         if e["kind"] != gm.TABLE:  # the table's name alone names no column of it
@@ -563,7 +625,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                         continue  # a share is of a group or of a condition
                     if form in seen or any(f["column"] == entry["id"] for f in chosen):
                         continue
-                    unexplained = plan_rules.unexplained_verbs(question, form, entries)
+                    unexplained = _dropped_verbs(question, form, entries, events.get(form["column"], ()))
                     if unexplained:
                         blocked_verbs.extend(unexplained)
                         continue
@@ -575,9 +637,10 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                     split_names = tuple(w for i in (*split, *(f["column"] for f in chosen)) for w in taught.get(i, ()))
                     event_words = event_keys.get(form["column"], ())
                     rule_words = plan_rules.explained_verbs(question, form, entries)
+                    said_so = _said(text, words["operations"][gm.DIFFERENT]) if entry["id"] == distinct else []
                     if qp.unused(question, form, entries, words,
-                                 (*explained, *split_names, *(w for w in read if not w.casefold().endswith("ed")),
-                                  *event_words, *rule_words,
+                                 (*explained, *said_so, *split_names,
+                                  *(w for w in read if not w.casefold().endswith("ed")), *event_words, *rule_words,
                                   *_related(question, form))):
                         continue
                     # "unused" is judged above, with the words the meaning explains; "operation" below
@@ -689,6 +752,8 @@ class PlanWay:
         for entry in entries:
             entry["many"] = {parent: column for table, parent, column in several
                              if table == entry["table"] and column in seen and parent in entry["parents"]}
+            entry["several_ways"] = tuple(p for p in entry["many"]  # two columns of this table point at the same parent
+                                          if len({c for t, q, c in several if (t, q) == (entry["table"], p)}) > 1)
         return entries
 
     def _everything(self, catalogue: Any) -> list[dict[str, Any]]:
@@ -709,8 +774,11 @@ class PlanWay:
                  if value.casefold() in lowered and language.may_stand(value, question, lowered)
                  and _said(question, [value])]
         # a value inside a longer value said ("York" in "New York") is that longer value only
-        return [(c, v) for c, v in found
+        kept = [(c, v) for c, v in found
                 if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)]
+        for entry in entries:  # a stored value said is never taken as a word that only says where the data lies
+            entry["said_values"] = tuple(v for c, v in kept if c == entry["id"])
+        return kept
 
     def _placed(self, catalogue: Any, form: Mapping[str, Any], values: Sequence[tuple[str, str]],
                 known: Mapping[str, Mapping[str, Any]], principal_id: str, kept: Sequence[str] = ()
