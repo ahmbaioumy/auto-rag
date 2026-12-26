@@ -475,8 +475,11 @@ class Learner:
         adapter = self._ready()
         if adapter is None or self._stopped.is_set() or not self._ai.idle():
             return False, None
+        gave_way = getattr(self._ai, "gave_way", 0)
         reply = self._ai.learn_form(text, system_prompt=system, schema=schema, think=bool(self._setting("think")),
                                     seconds=float(self._setting("seconds")), max_tokens=tokens)
+        if reply is None and getattr(self._ai, "gave_way", 0) != gave_way:
+            return False, None  # a question stopped the call: no bad reply, asked again later
         if self._ready() is not adapter:
             return False, None  # the model stopped or was replaced: asked again later
         return True, reply
