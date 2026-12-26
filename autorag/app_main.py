@@ -1,0 +1,1041 @@
+"""The app in one process (WO-APP3 point H). Start order: egress guard -> settings -> audit -> stores -> knowledge -> gate -> engine ->
+web server on 127.0.0.1; stop in the reverse order.
+
+The web server is made by a factory that is passed in (`ServerFactory`), so this file needs no web framework and is testable
+without one. The server gets `AppParts`; its chat route calls `parts.answers.ask(principal_id, conversation_id, question)`.
+A first start without any user issues the one-time first-admin token (owner-only file, `BootstrapManager`) and tells the server to
+show the existing first-run page; the token, any password and the session key are never logged, printed or put on a command line
+(the session key lives in the OS vault).
+"""
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import dataclasses
+import inspect
+import json
+import logging
+import os
+import re
+import secrets
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Protocol
+
+import yaml
+
+from autorag.engine import answer_engine as ae
+from autorag.engine.config import SETTINGS_LOCK
+from autorag.engine import answer_factory as af
+from autorag.engine import answer_model as am
+from autorag.engine import generated_measures as gm
+from autorag.engine import app_sources as src
+from autorag.engine import discovery
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_refresh as kref
+from autorag.engine import metric_guards as mg
+from autorag.engine import pack_validator
+from autorag.engine import source_review as src_review
+from autorag.engine.audit import AuditStore
+from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
+from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
+from autorag.engine.config import ConfigService, EngineConfig, get_message
+from autorag.engine.app_update import create_update_service
+from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
+from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
+from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
+from autorag.engine.rights import AuthAcl, AuthPolicySource
+
+_LOG = logging.getLogger("autorag.app")
+_SEC = "g9_security"
+_APP = "app_main"
+STEPS = ("egress", "settings", "audit", "stores", "knowledge", "gate", "engine", "server")
+
+
+class Server(Protocol):
+    def serve(self) -> None: ...  # blocks until the server is told to stop
+
+    def shutdown(self) -> None: ...
+
+
+@dataclasses.dataclass
+class AppParts:
+    config: EngineConfig
+    config_service: ConfigService
+    egress: EgressGuard
+    audit: AuditStore
+    auth: AuthStore
+    store: KnowledgeStore
+    answers: Answers
+    bootstrap: BootstrapManager
+    first_run: bool
+    host: str
+    port: int
+    source: kb.KnowledgeSource | None = None
+    admin: AdminKnowledge | None = None  # the admin pages' view of the knowledge layer (None: no source configured)
+    pack: Mapping[str, Any] | None = None
+    gate: Any = None
+    entrypoint: Any = None
+    data_root: Path | None = None
+    update_service: Any = None
+
+
+ServerFactory = Callable[[AppParts], Server]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Release:
+    """What one shown answer was released under (kept per user and release id, never per answer text)."""
+
+    texts: tuple[str, ...]
+    resources: tuple[str, ...]
+    handoff: Any  # the engine's handoff of a released answer; None for a refusal
+    state: tuple[Any, Any]  # (mask setting, hide-list key) read before the answer was made
+    columns: str | None  # the classification key of the columns used, in the answer's generation
+    once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
+    notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
+    choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
+    access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
+    kept: Any = frozenset()  # the columns kept hidden before the answer was made: it can not have read or named those
+
+
+class _Unknown:
+    """A value that could not be read: equal to nothing, so a record holding it is never shown (fail closed)."""
+
+    def __eq__(self, other: object) -> bool:
+        return False
+
+    __hash__ = object.__hash__
+
+
+class Answers:
+    """The calls the web server makes. `conversation_id` is kept for the chat page; follow-up memory is a later step.
+
+    Every answer handed to the page gets a release id; its release record keeps the identity it was released under (role scope,
+    ACL version, generation and watermarks, mask setting, hide-list key, approved sources, resources, the classification of the
+    columns used). `can_release` compares that record with the identity in force now before EVERY display, the first one directly
+    after the answer included: changed rights, mask setting, hide list or classification of the columns used = not shown
+    (UI-ANSWER-NO-LONGER-AVAILABLE); only the generation or the watermarks moved (a refresh) with everything else unchanged = shown,
+    with the reading time the answer carries. A record vouches only for its own text and its own user.
+    PM ruling (finding 1): there is no global lock between this comparison and the page leaving the server; a change saved in that
+    moment applies from the next display on. That remaining moment is accepted."""
+
+    @property
+    def connected(self) -> bool:
+        """A database is connected (an engine answers questions)."""
+        return self._engine is not None
+
+    @property
+    def max_records(self) -> int:
+        """B7: the one limit for release records AND history turns (app_main.release_records_max)."""
+        return max(self._max, 1)
+
+    def on_drop(self, listener: Callable[[str, str], None]) -> None:
+        """B7: `listener(principal_id, release_id)` is called (outside the lock) for every record dropped by the limit."""
+        self._dropped.append(listener)
+
+    def replace_engine(self, engine: ae.AnswerEngine, entrypoint: Any) -> None:
+        """Atomically swap the engine; the answer-use counter retires its connector after old questions finish."""
+        with self._lock:
+            previous = self._engine
+            self._engine, self._entry = engine, entrypoint
+            connector = self._retire_locked(previous) if previous is not engine else None
+        self._close_connector(connector)
+
+    def disconnect(self, refusal: str) -> None:
+        with self._lock:
+            previous = self._engine
+            self._engine, self._refusal = None, refusal
+            connector = self._retire_locked(previous)
+        self._close_connector(connector)
+
+    def _retire_locked(self, engine: Any) -> Any:
+        connector = getattr(engine, "_connector", None)
+        if connector is None:
+            return None
+        key = id(engine)
+        if self._active_answer_uses.get(key, 0):
+            self._retired_connectors[key] = connector
+            return None
+        return connector
+
+    @staticmethod
+    def _close_connector(connector: Any) -> None:
+        if connector is not None:
+            with contextlib.suppress(Exception):
+                connector.close()
+
+    def close_engines(self) -> None:
+        with self._lock:
+            connector = self._retire_locked(self._engine)
+            self._engine, self._entry = None, None
+            ready = [key for key in self._retired_connectors if not self._active_answer_uses.get(key)]
+            connectors = [connector, *(self._retired_connectors.pop(key) for key in ready)]
+        closed: set[int] = set()
+        for item in connectors:
+            if item is not None and id(item) not in closed:
+                closed.add(id(item))
+                self._close_connector(item)
+
+    def forget(self, principal_id: str, release_id: str) -> None:
+        """B7: the history dropped this turn: its record goes too (never one without the other)."""
+        with self._lock:
+            self._released.pop((principal_id, release_id), None)
+            self._fixed.pop((principal_id, release_id), None)
+
+    def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
+                 max_records: int | None = None) -> None:
+        """`entrypoint`: the app's AnswerOrchestrator (fresh release identity, hide list in force, the store). Without it an answer
+        that carries a handoff is never shown again (nothing to compare it with). `max_records`: release records kept (default:
+        engine setting app_main.release_records_max); the oldest is dropped first and its answer is then no longer shown."""
+        self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
+        self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
+        self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
+        self._lock = threading.Lock()
+        self._dropped: list[Callable[[str, str], None]] = []  # B7: told when a record goes (the history drops its turn)
+        # n12 F6: the fixed catalogue text of a "shown once" refusal, shown instead of it on every later display
+        self._fixed: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()
+        self._retired_connectors: dict[int, Any] = {}
+        self._active_answer_uses: dict[int, int] = {}
+
+    def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
+        with self._lock:
+            engine, entrypoint, refusal = self._engine, self._entry, self._refusal
+            if engine is not None:
+                key = id(engine)
+                self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
+        try:
+            return self._ask_locked(principal_id, conversation_id, question, engine, entrypoint, refusal)
+        finally:
+            if engine is not None:
+                connector = None
+                with self._lock:
+                    key = id(engine)
+                    remaining = self._active_answer_uses.get(key, 0) - 1
+                    if remaining > 0:
+                        self._active_answer_uses[key] = remaining
+                    else:
+                        self._active_answer_uses.pop(key, None)
+                        connector = self._retired_connectors.pop(key, None)
+                self._close_connector(connector)
+
+    def _ask_locked(self, principal_id: str, conversation_id: str, question: str, engine: Any,
+                    entrypoint: Any, refusal: str | None) -> ae.Answer:
+        state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
+        access = self._access(principal_id)
+        try:
+            kept = self._kept(entrypoint)
+        except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
+            kept = frozenset()
+        if engine is None:  # no usable source in the settings: never a number
+            out = ae.Answer("refused", message_id=refusal)
+        else:
+            # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
+            more = {"conversation_id": conversation_id} if "conversation_id" in inspect.signature(engine.answer).parameters else {}
+            out = engine.answer(question, principal_id, **more)
+        handoff = getattr(out, "handoff", None)
+        columns: str | None = None
+        if handoff is not None:
+            try:
+                columns = self._columns(handoff.pin.generation, out.resources, entrypoint)
+            except Exception:
+                columns = None
+        # B1, the ONE place for every reply: an answer is kept with its handoff; a refusal with its dependencies (resources) is
+        # kept and checked at every display like an answer; a refusal that names something (its text is more than the fixed
+        # catalogue text of its id) but has no known dependencies is shown once only, later "no longer available".
+        named = bool(_names_something(out) or getattr(out, "choices", ()))  # a button names a figure too (askback3)
+        once = handoff is None and not out.resources and (named or bool(getattr(out, "note_texts", ())))
+        # A refusal that is only the fixed catalogue text of its id reveals nothing, so it needs no rights to be shown. Without
+        # this every denial would check the very right the user lacks and read "no longer available" instead of the denial.
+        # notes are part of the released answer: they may name a group or a day, so an answer with notes needs the same rights
+        notes = tuple(getattr(out, "note_texts", ()) or ())
+        needed = tuple(out.resources) if handoff is not None or notes or named else ()
+        release_id = secrets.token_urlsafe(18)
+        dropped: list[tuple[str, str]] = []
+        with self._lock:
+            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
+                                                                  once, notes,
+                                                                  tuple(c.value for c in getattr(out, "choices", ())),
+                                                                  access, kept)
+            fixed = _fixed_form(out) if once else ""
+            if fixed:
+                self._fixed[(principal_id, release_id)] = fixed
+            while len(self._released) > self.max_records:  # B7: the oldest goes first
+                dropped.append(self._released.popitem(last=False)[0])
+            while len(self._fixed) > self.max_records:
+                self._fixed.popitem(last=False)
+            for key in dropped:
+                self._fixed.pop(key, None)
+        for key in dropped:  # outside the lock: the history takes its own lock
+            for listener in self._dropped:
+                with contextlib.suppress(Exception):
+                    listener(*key)
+        return dataclasses.replace(out, release_id=release_id)
+
+    def can_release(self, principal_id: str, answer: Any) -> bool:
+        def value(name: str) -> str:
+            return str((answer.get(name, "") if isinstance(answer, Mapping) else getattr(answer, name, "")) or "")
+
+        key = (principal_id, value("release_id"))
+        with self._lock:
+            record = self._released.get(key)
+            if record is not None and record.once and value("text") in record.texts:
+                self._released.pop(key, None)  # B1: shown this once, never again
+        if record is None or value("text") not in record.texts:
+            return False
+        shown = answer.get("note_texts") if isinstance(answer, Mapping) else getattr(answer, "note_texts", ())
+        if not set(map(str, shown or ())) <= set(map(str, record.notes)):  # a record vouches only for its own notes
+            return False
+        offered = answer.get("choices") if isinstance(answer, Mapping) else getattr(answer, "choices", ())
+        values = {str(c["value"] if isinstance(c, Mapping) else getattr(c, "value", c)) for c in (offered or ())}
+        if not values <= set(record.choices):
+            return False
+        try:
+            return self._still_valid(principal_id, record)
+        except Exception:  # anything that can not be read now: not shown
+            return False
+
+    def fixed_text(self, principal_id: str, answer: Any) -> str:
+        """n12 F6: for a "shown once" refusal (it named something but has no dependencies) the fixed catalogue text of its id, with
+        no name, word, list or note: what every later display shows instead of it, whatever the rights are now (it tells nothing).
+        "" for every other answer, which stays as it is ("no longer available" when it may not be shown)."""
+        release_id = str((answer.get("release_id", "") if isinstance(answer, Mapping) else getattr(answer, "release_id", "")) or "")
+        with self._lock:
+            return self._fixed.get((principal_id, release_id), "")
+
+    def shown_question(self, principal_id: str, question: str) -> str:
+        """A question as the history list and the transcript show it: the hidden label when it holds a name (or a word of a name)
+        hidden now; an unreadable hide list hides it too."""
+        try:
+            hidden = tuple(self._entry.current_hidden_names()) if self._entry is not None else ()
+        except Exception:
+            return get_message(ae._HIDDEN_LABEL)  # noqa: SLF001 - the one hidden label id
+        if not hidden:
+            return question
+        words = {w.casefold() for name in hidden for w in re.split(r"[\W_]+", str(name)) if w}
+        if any(part.casefold() in words for part in re.split(r"[\W_]+", question) if part) or \
+                kref.redact_answer_text(question, hidden) != question:
+            return get_message(ae._HIDDEN_LABEL)  # noqa: SLF001
+        return question
+
+    def _state(self, entrypoint: Any = None) -> tuple[Any, Any]:
+        """(mask setting, hide-list key) in force now; a value that can not be read is `_Unknown` (never equal)."""
+        mask: Any
+        try:
+            masking = getattr(self._gate, "masking", None)
+            mask = bool(masking()) if callable(masking) else None
+        except Exception:
+            mask = _Unknown()
+        hidden: Any
+        try:
+            hidden = entrypoint.hidden_names_key(entrypoint.current_hidden_names()) if entrypoint is not None else None
+        except Exception:
+            hidden = _Unknown()
+        return mask, hidden
+
+    def _access(self, principal_id: str) -> Any:
+        """The access identity an answer handoff carries (roles and rights version); `_Unknown` when it can not be read."""
+        try:
+            now = self._gate.check(principal_id, ())
+            return now.effective_role_scope, now.acl_version
+        except Exception:
+            return _Unknown()
+
+    @staticmethod
+    def _kept(entrypoint: Any) -> frozenset[tuple[str, ...]]:
+        """The columns the admin keeps hidden now, as (table parts..., column)."""
+        generation = entrypoint.store.active_generation() if entrypoint is not None else None
+        if generation is None:
+            return frozenset()
+        with entrypoint.store.reader_for(generation) as reader:
+            kept = gm.kept_hidden(kb.confirmations_from_items(reader.read_items()))
+        return frozenset((*table.split("."), column) for table, column in kept)
+
+    @classmethod
+    def _uses_hidden(cls, record: _Release, entrypoint: Any) -> bool:
+        """Whether a stored reply may hold a column the admin hid SINCE it was made. A reply with buttons or notes names members
+        or days and carries its tables only: a newly hidden column of such a table drops it too."""
+        hidden = cls._kept(entrypoint) - record.kept
+        used = [tuple(str(r).split("/")[1:]) for r in record.resources]
+        if any(path in hidden for path in used):
+            return True
+        return bool(record.choices or record.notes) and any(path == column[:-1] for path in used for column in hidden)
+
+    def _columns(self, generation: int, resources: Sequence[str], entrypoint: Any = None) -> str:
+        """The classification key of the columns used: the G5 tags and the admin's accepted review tags of `generation`."""
+        store = (entrypoint or self._entry).store
+        with store.reader_for(generation) as reader:
+            items = reader.read_items()
+        sources = {str(r).split("/", 1)[0] for r in resources}
+        accepted = {sid: dict(src_review.accepted(items, sid).get("columns") or {}) for sid in sources}
+        return kref.used_column_key(store, generation, resources, accepted)
+
+    def rights_epoch(self) -> str | None:
+        return self._gate.epoch() if self._gate is not None else None
+
+    def coordination_lock(self) -> Any:
+        return SETTINGS_LOCK
+
+    def _still_valid(self, principal_id: str, record: _Release) -> bool:
+        with self._lock:
+            entrypoint = self._entry
+        if record.state != self._state(entrypoint):
+            return False
+        if record.choices and record.access != self._access(principal_id):  # rows too: a reply with buttons has no handoff
+            return False
+        if record.resources and (self._gate is None or not self._gate.check(principal_id, record.resources).allowed):
+            return False
+        if record.resources and entrypoint is not None and self._uses_hidden(record, entrypoint):
+            return False
+        if record.handoff is None:
+            return True
+        if entrypoint is None or record.columns is None:
+            return False
+        fresh = entrypoint.release_identity(record.handoff)
+        if isinstance(fresh, str):  # prepare would refuse now
+            return False
+        before = record.handoff.cache_identity
+        fixed = ("principal_id", "effective_role_scope", "acl_version", "mask_enabled", "hidden_names_key", "approved_sources", "mode")
+        if any(getattr(fresh, name) != getattr(before, name) for name in fixed):
+            return False
+        if (fresh.knowledge_generation, fresh.source_watermarks) == (before.knowledge_generation, before.source_watermarks):
+            return True
+        return self._columns(fresh.knowledge_generation, record.resources, entrypoint) == record.columns  # a refresh: same tags = shown
+
+
+def _names_something(out: ae.Answer) -> bool:
+    """A refusal whose shown text is more than the fixed catalogue text of its id (it was filled with a name or a word)."""
+    if not out.message_id:
+        return bool(out.text)
+    shown = out.text or out.message
+    return bool(shown) and shown != ae._fieldless_text(out.message_id)  # noqa: SLF001 - the one fixed-text reader
+
+
+def _fixed_form(out: ae.Answer) -> str:
+    """n12 F6: the fixed catalogue text of a refusal's id (ae._fieldless_text, the reader of _names_something); the unknown-figure
+    reply in the form the engine gives when it has no measure to list. "" when there is none (everything stays as before)."""
+    if not out.message_id:
+        return ""
+    text = ae._fieldless_text(out.message_id)  # noqa: SLF001 - the one fixed-text reader
+    if not text and out.message_id == ae.MSG_NOTHING_FOUND:
+        with contextlib.suppress(Exception):
+            text = get_message(out.message_id, suggestions="")
+    return text
+
+
+def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
+    """The texts the web layer may show for an answer: its text, else its message, else the catalogue text of its id."""
+    texts = [t for t in (out.text, out.message) if t]
+    if out.message_id:
+        texts.append(out.message_id)
+        with contextlib.suppress(Exception):
+            texts.append(ConfigService().get_message(out.message_id))
+    return tuple(dict.fromkeys(texts))
+
+
+class AdminKnowledge:
+    """What the admin pages read from the active knowledge layer: the data source and its tables (rights boxes). Names only,
+    never a value; hidden tables are left out."""
+
+    def __init__(self, store: KnowledgeStore, source_id: str, config_service: ConfigService, gate: Any = None, *,
+                 model_provider: Callable[[int | None], Any] | None = None, pack: Mapping[str, Any] | None = None) -> None:
+        self.store, self.source_id, self._svc, self._gate = store, source_id, config_service, gate
+        self._model_provider, self._pack = model_provider, pack or {}
+
+    def resources(self) -> list[tuple[str, str]]:
+        """(ACL path, label): the source itself, then every table of its structure in the active generation."""
+        generation = self.store.active_generation()
+        if generation is None:
+            return []
+        snapshot = kb.read_structure(self.store, generation, self.source_id)
+        if snapshot is None:
+            return [(self.source_id, self.source_id)]
+        tables = kb.allowed_tables(snapshot, kb.read_hidden_names(self.store, generation))
+        return [(self.source_id, self.source_id)] + [(f"{self.source_id}/{t.replace('.', '/')}", t) for t in tables]
+
+    def may_see_any(self, principal_id: str, paths: Sequence[str]) -> bool:
+        """Whether the rights rules give this user at least one of the tables (`resources()`; the first path is the source)."""
+        return self._gate is not None and any(self._gate.check(principal_id, (path,)).allowed for path in paths[1:])
+
+    def review(self, principal_id: str = "") -> dict[str, Any]:
+        """The source review of the active generation for the "Confirm data" page: {"open", "fingerprint", "columns": [(column,
+        current tag, proposed tag)], "bindings": [(pack field, table.column)], "undecided": [column name, or "" when this admin has
+        no right to it]}. Names and tags only; an entry that names a hidden table, column or field is left out of "columns" and
+        "bindings" (the button does not confirm it); such a column is listed under "undecided" and stays hidden."""
+        generation = self.store.active_generation()
+        if generation is None:
+            return {"open": False, "fingerprint": "", "columns": [], "bindings": [], "undecided": [], "doubtful": []}
+        review = src_review.read_reviews(self.store, generation).get(self.source_id) or {}
+        with self.store.reader_for(generation) as reader:
+            accepted = src_review.accepted(reader.read_items(), self.source_id)
+        visible, places = src_review.on_page(review, kb.read_hidden_names(self.store, generation))
+        tags = kref.read_column_tags(self.store, generation, self.source_id)
+        waiting = set(review.get(src_review.NEW_KEY) or ()) - set(accepted.get("columns") or {})  # found by an update
+        doubtful = [(f, p) for f, p in places.items() if f in set(review.get(src_review.DOUBTFUL_KEY) or ())
+                    and (accepted.get("bindings") or {}).get(f) != p]
+        places = {f: p for f, p in places.items() if f not in set(review.get(src_review.DOUBTFUL_KEY) or ())}
+        columns = [(path, kref.TAG_UNCHECKED if path in waiting else tags.get(path, kref.TAG_UNCHECKED), tag)
+                   for path, tag in visible.items()]
+        undecided = [path if self._may_see(principal_id, path) else ""
+                     for path in sorted(review.get("columns") or {}) if path not in visible]
+        fingerprint = str(review.get("fingerprint", ""))
+        return {"open": bool(review) and accepted.get("fingerprint") != fingerprint, "fingerprint": fingerprint,
+                "columns": columns, "bindings": list(places.items()), "undecided": undecided, "doubtful": doubtful}
+
+    def _may_see(self, principal_id: str, path: str) -> bool:
+        """The rights rules decide, as for any reading: path "schema.table/column" of this source. No gate = nobody may."""
+        table, _, column = path.rpartition(kref.COLUMN_PATH_SEPARATOR)
+        resource = "/".join((self.source_id, *table.split(".", 1), column))
+        return self._gate is not None and self._gate.check(principal_id, (resource,)).allowed
+
+    def _fitting_pack(self, snapshot: Any) -> Mapping[str, Any]:
+        share = float(self._svc.engine_setting("generated_measures", "pack_min_fit"))
+        return self._pack if am.pack_fits(self._pack, snapshot, share) else {}
+
+    def columns(self, principal_id: str) -> dict[str, Any]:
+        """The "Columns" list of the Confirm data page: {"tables": [(table, [column entry])], "protected": [name or ""],
+        "pack_dropped": bool}. Names, types and words only, never a value; hidden names are in no entry."""
+        out: dict[str, Any] = {"tables": [], "protected": [], "pack_dropped": False}
+        generation = self.store.active_generation()
+        snapshot = kb.read_structure(self.store, generation, self.source_id) if generation is not None else None
+        if snapshot is None:
+            return out
+        pack = self._fitting_pack(snapshot)
+        out["pack_dropped"] = bool(self._pack) and not pack
+        hidden = kb.read_hidden_names(self.store, generation)
+        build = gm.current_build(self.store, self.source_id, config_service=self._svc, pack=pack, hidden_names=hidden)
+        with self.store.reader_for(generation) as reader:
+            decided = {c.subject: c for c in kb.confirmations_from_items(reader.read_items()) if c.kind == gm.Q_MEASURE}
+        visible = kb.allowed_tables(snapshot, hidden)
+        listed = {p.subject: p for p in gm.list_proposals(build)}
+        for table in snapshot.tables:
+            plan = am.physical_name(snapshot.dialect, table.schema_name, table.name)
+            if plan not in visible:  # allowed_tables names the tables as plans spell them, hidden ones out
+                continue
+            entries = []
+            for column in table.columns:
+                subject = f"{plan}.{column.name}"
+                proposal = listed.get(subject)
+                if src_review.redacted(column.name, hidden):
+                    continue
+                path = f"{table.schema_name}.{table.name}{kref.COLUMN_PATH_SEPARATOR}{column.name}"
+                if proposal is None or (proposal.kind == gm.P_FEW_VALUES and not self._may_see(principal_id, path)):
+                    out["protected"].append(f"{plan}.{column.name}" if self._may_see(principal_id, path) else "")
+                    continue
+                decision = decided.get(subject)
+                same_kind = decision is not None and (not decision.column_kind or
+                                                      decision.column_kind == gm.base_type(column.type_name))
+                choice = decision.choice if same_kind and decision.choice != gm.WITHDRAWN else ""
+                entries.append({"proposal": proposal, "type": str(column.type_name or ""),
+                                "words": tuple(decision.words) if decision is not None and choice else (),
+                                "time_column": decision.time_column if decision is not None and choice else "",
+                                "choice": choice})
+            if entries:
+                out["tables"].append((plan, entries))
+        return out
+
+    def _build(self) -> Any:
+        generation = self.store.active_generation()
+        snapshot = kb.read_structure(self.store, generation, self.source_id) if generation is not None else None
+        if snapshot is None:
+            raise ValueError(self.source_id)
+        return gm.current_build(self.store, self.source_id, config_service=self._svc, pack=self._fitting_pack(snapshot),
+                                hidden_names=kb.read_hidden_names(self.store, generation))
+
+    def choose(self, subject: str, choice: str, *, by: str, name: str, words: Sequence[str], time_column: str) -> str:
+        """One column's decision (also a change): "saved" or a message id (nothing stored)."""
+        try:
+            build = self._build()
+            found = next((p for p in gm.list_proposals(build) if p.subject == subject), None)
+            if found is not None and found.kind == gm.P_FEW_VALUES and choice != gm.HIDDEN:
+                self._accept_column(subject)  # hidden by the privacy rule for few values: the admin's "use" is that review
+                build = self._build()
+            if name.strip() == (found.name if found is not None else ""):
+                name = ""  # the Build's own name: nothing typed
+            gm.confirm_one(self.store, build, subject, choice, by=by, name=name, words=words, time_column=time_column,
+                           config_service=self._svc)
+        except StoreRefusedError as exc:
+            return exc.message_id
+        except ValueError:
+            return "UI-COLUMNS-REFUSED"
+        return "saved"
+
+    def _accept_column(self, subject: str) -> None:
+        generation = self.store.active_generation()
+        snapshot = kb.read_structure(self.store, generation, self.source_id)
+        plan, _, column = subject.rpartition(".")
+        path = next(src_review.path_of(t, c) for t in snapshot.tables for c in t.columns
+                    if c.name == column and am.physical_name(snapshot.dialect, t.schema_name, t.name) == plan)
+        with self.store.reader_for(generation) as reader:
+            accepted = src_review.accepted(reader.read_items(), self.source_id)
+        review = {**accepted, "source_id": self.source_id,
+                  "columns": {**(accepted.get("columns") or {}), path: kref.TAG_PUBLIC}}
+        kb.republish(self.store, generation, add_items=[src_review.review_item(review)])
+
+    def links(self) -> dict[str, Any]:
+        """The "How your tables belong together" list: every link with the one state the answer model itself gives it, and the
+        places where two certain ways exist. Names, states and shares only; a hidden column name is in no entry."""
+        generation = self.store.active_generation()
+        out: dict[str, Any] = {"generation": generation or 0, "links": [], "ways": []}
+        if generation is None or kb.read_structure(self.store, generation, self.source_id) is None:
+            return out
+        build = self._build()
+        hidden = kb.read_hidden_names(self.store, generation)
+        shown = lambda column: "" if not column or src_review.redacted(column, hidden) else column  # noqa: E731
+        for state in build.link_states:
+            out["links"].append({
+                "reference": km.sha256_hex(state.subject), "state": state.state, "why": state.why,
+                "weak": state.why in am.WEAK, "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
+                "parent_column": shown(state.parent_column), "can_accept": state.can_accept, "clear": state.clear,
+                "percent": None if state.share is None else int(state.share * 100)})  # rounded down: never more than measured
+        chosen = {f"{start}>{goal}": key for start, goal, key in build.model.usual_ways}
+        for start, goal, paths in mg.usual_way_questions(build.model):
+            subject = f"{start}>{goal}"
+            out["ways"].append({"subject": subject, "start": start, "goal": goal, "chosen": chosen.get(subject, ""), "options": [
+                {"key": mg.way_key(path), "path": [{"child": k.child_table, "parent": k.parent_table,
+                                                    "child_column": "" if k.private else shown(k.child_column)} for k in path]}
+                for path in paths]})
+        return out
+
+    def _current(self, generation: str) -> bool:
+        return generation == str(self.store.active_generation())
+
+    def choose_link(self, reference: str, choice: str, generation: str) -> str:
+        """Yes or No on one link: "saved", "UI-LINKS-CHANGED" (read the page again) or a message id; nothing else stores."""
+        if not self._current(generation) or choice not in (am.ACCEPT, am.REJECT):
+            return "UI-LINKS-CHANGED"
+        try:
+            state = next((s for s in self._build().link_states if km.sha256_hex(s.subject) == reference), None)
+            if state is None or (choice == am.ACCEPT and not state.can_accept):
+                return "UI-LINKS-CHANGED"
+            kb.save_confirmations(self.store, [am.Confirmation(am.Q_LINK, state.subject, choice)])
+        except StoreRefusedError as exc:
+            return exc.message_id
+        return "saved"
+
+    def choose_way(self, subject: str, choice: str, generation: str) -> str:
+        """The usual way between two tables ("" = none, the app asks again): "saved" or why not."""
+        if not self._current(generation):
+            return "UI-LINKS-CHANGED"
+        try:
+            found = next((w for w in mg.usual_way_questions(self._build().model) if f"{w[0]}>{w[1]}" == subject), None)
+            if found is None or (choice and choice not in {mg.way_key(path) for path in found[2]}):
+                return "UI-LINKS-CHANGED"
+            kb.save_confirmations(self.store, [am.Confirmation(am.Q_WAY, subject, choice)])
+        except StoreRefusedError as exc:
+            return exc.message_id
+        return "saved"
+
+    def recommended(self, *, by: str) -> int | str:
+        """"Use the recommended choices": the clear figures and the clear links in one click; the number confirmed, or a message
+        id. Doubtful and personal ones stay as they are."""
+        try:
+            figures = len(gm.confirm_all_clear(self.store, self._build(), by=by, config_service=self._svc))
+            links = [am.Confirmation(am.Q_LINK, s.subject, am.ACCEPT) for s in self._build().link_states if s.clear]
+            if links:
+                kb.save_confirmations(self.store, links)
+            return figures + len(links)
+        except StoreRefusedError as exc:
+            return exc.message_id
+        except ValueError:
+            return "UI-COLUMNS-REFUSED"
+
+    def accept_binding(self, fingerprint: str, field: str) -> str:
+        """A doubtful pack binding, accepted on its own (with the rest of the proposal as far as it is clear)."""
+        return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint,
+                                     also=(field,))
+
+    def confirm(self, fingerprint: str) -> str:
+        """THE same call as --confirm-review (`confirm_source_review`), on the app's own store: "confirmed" or a message id."""
+        return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint)
+
+
+def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore, config: EngineConfig,
+                            config_service: ConfigService, pack: Mapping[str, Any], egress: EgressGuard,
+                            audit: AuditStore, gate: Any, auth: AuthStore) -> tuple[ae.AnswerEngine, Any, AdminKnowledge]:
+    """One factory for startup and a source replacement after Build."""
+    generation = store.active_generation()
+    hidden_names = kb.read_hidden_names(store, generation) if generation is not None else ()
+    snapshot = kb.read_structure(store, generation, source.source_id)
+    entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=config_service)
+    connector = source.connect(list(src.answer_tables(config, snapshot, hidden_names)))
+    pack = src.assigned_pack(config_service.load(), config_service, pack)
+    engine = af.build_engine(config_service=config_service, pack=pack, source_id=source.source_id, store=store,
+                             confirm_groups=bool(config_service.engine_setting("generated_measures", "confirm_groups")),
+                             connector=connector, egress=egress, audit=audit, gate=gate, entrypoint=entrypoint,
+                             hidden_names=hidden_names,
+                             hidden_names_reader=lambda generation_id: (*kb.read_hidden_names(store, generation_id),
+                                                                        *entrypoint.current_hidden_names()))
+    admin = AdminKnowledge(store, source.source_id, config_service, gate=gate, model_provider=engine._catalogue_for, pack=pack)
+    return engine, entrypoint, admin
+
+
+class AppStatus:
+    """The status page: engine and answer service state, and per source the last reading time of the active generation."""
+
+    def __init__(self, store: KnowledgeStore, source: kb.KnowledgeSource | None, text: Callable[[str], str]) -> None:
+        self._store, self._source, self._text = store, source, text
+
+    def set_source(self, source: kb.KnowledgeSource | None) -> None:
+        self._source = source
+
+    def get_status(self, principal_id: str) -> dict[str, Any]:
+        generation = self._store.active_generation()
+        read_times: dict[str, str] = {}
+        if generation is not None and (self._store.gen_dir(generation) / kb.READ_TIMES_FILE).exists():
+            with self._store.reader_for(generation) as reader:
+                read_times = dict(json.loads(reader.read_file(kb.READ_TIMES_FILE).decode("utf-8")))
+        unknown = self._text("UI-UNKNOWN")
+        sources = []
+        if self._source is not None:
+            sid = self._source.source_id
+            sources.append({"source": sid, "health": self._text("UI-ENGINE-READY") if sid in read_times else unknown,
+                            "last_reading_time": read_times.get(sid, unknown)})
+        return {"engine": self._text("UI-ENGINE-READY") if generation is not None else unknown,
+                "model": self._text("UI-MODEL-READY"), "sources": sources}
+
+
+class WebServer:
+    """The FastAPI server of autorag/ui/server.py behind the `Server` protocol; imported only when used."""
+
+    def __init__(self, parts: AppParts) -> None:
+        from autorag.ui import server as web  # late import: app_main itself needs no web framework
+
+        self._web, self._parts = web, parts
+        status = AppStatus(parts.store, parts.source, lambda key: web._text(parts.config_service, key))  # noqa: SLF001
+        from autorag.ui.sources_pages import SourcesController
+
+        def source_ready(source: kb.KnowledgeSource) -> None:
+            engine, entrypoint, admin = build_source_components(
+                source, store=parts.store, config=parts.config_service.load(), config_service=parts.config_service,
+                pack=parts.pack or {}, egress=parts.egress, audit=parts.audit, gate=parts.gate, auth=parts.auth)
+            parts.answers.replace_engine(engine, entrypoint)
+            parts.entrypoint, parts.source = entrypoint, source
+            parts.admin = admin
+            if hasattr(self, "app"):
+                self.app.state.admin_context.knowledge = parts.admin
+                self.app.state.status_provider.set_source(source)
+            if parts.update_service is not None:
+                parts.update_service.set_source(source)
+
+        def source_unavailable() -> None:
+            parts.answers.disconnect("UI-SOURCE-NOT-CONNECTED")
+            parts.entrypoint, parts.source, parts.admin = None, None, None
+            status.set_source(None)
+            if hasattr(self, "app"):
+                self.app.state.admin_context.knowledge = None
+            if parts.update_service is not None:
+                parts.update_service.set_source(None)
+
+        data_root = parts.data_root or parts.store.root.parent
+        protected_roots = (
+            data_root,
+            _under(data_root, parts.config.get("logging.folder")),
+            _under(data_root, parts.config.get("knowledge.store_folder")),
+            _under(data_root, parts.config_service.engine_setting(_APP, "auth_file")).parent,
+        )
+        source_controller = SourcesController(parts.config_service, egress=parts.egress, audit=parts.audit,
+                                              store=parts.store, pack=parts.pack, on_published=source_ready,
+                                              on_unavailable=source_unavailable, auth_store=parts.auth,
+                                              data_root=data_root, protected_roots=protected_roots)
+        self._source_controller = source_controller
+        self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
+                                  bootstrap=parts.bootstrap if parts.first_run else None, admin=parts.admin,
+                                   sources=source_controller, update_service=parts.update_service)
+        # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
+        self._listener = parts.egress.open_web_listener(parts.port)
+
+    def serve(self) -> None:
+        self._web.serve(self.app, self._parts.port, self._parts.host, listener=self._listener)
+
+    def shutdown(self) -> None:
+        if self._parts.update_service is not None:
+            self._parts.update_service.stop()
+        self._listener.close()  # uvicorn stops on Ctrl+C and returns from serve()
+        wait_seconds = float(self._parts.config_service.engine_setting("app_main", "build_shutdown_wait_seconds"))
+        self._source_controller.stop_and_wait(wait_seconds)
+        self._parts.answers.close_engines()
+
+
+def web_server_factory(parts: AppParts) -> Server:
+    return WebServer(parts)
+
+
+def load_pack(cfg: EngineConfig) -> tuple[Mapping[str, Any], Path | None]:
+    """The active domain pack (`knowledge.active_domain_pack` in `knowledge.domain_packs_folder`); none or invalid = an empty pack
+    (no measure, so every number is refused)."""
+    name = str(cfg.get("knowledge.active_domain_pack") or "")
+    if not name:
+        return {}, None
+    folder = Path(str(cfg.get("knowledge.domain_packs_folder"))) / name
+    check = pack_validator.validate_pack(folder)
+    if not check.valid:
+        _LOG.error("pack_invalid pack=%s", check.pack_id or name)
+        return {}, None
+    manifest = yaml.safe_load((folder / "manifest.yaml").read_text(encoding="utf-8"))
+    pack = dict(yaml.safe_load((folder / str(manifest["files"]["definitions"])).read_text(encoding="utf-8")) or {})
+    pack.setdefault("pack", {"id": check.pack_id, "version": check.version})
+    return pack, folder
+
+
+class SettingsFileError(RuntimeError):
+    """The admin's settings file can not be used; `text` is the catalogue text (file, line or key; never a value)."""
+
+    def __init__(self, message_id: str, text: str) -> None:
+        super().__init__(text)
+        self.message_id, self.text = message_id, text
+
+
+def proposal_text(svc: ConfigService, key: str, **values: Any) -> str:
+    """A catalogue text: the settings catalogue first, then the UI proposal file (autorag/ui/strings.proposal.yaml)."""
+    try:
+        return str(svc.get_message(key, **values))
+    except Exception:
+        pass
+    catalogue = yaml.safe_load((Path(__file__).parent / "ui" / "strings.proposal.yaml").read_text(encoding="utf-8")) or {}
+    return str(catalogue.get(key, key)).format(**values)
+
+
+def settings_path(override: Path | str | None, svc: ConfigService) -> Path:
+    """The admin's settings file: the start option, else <app folder>\\<app_main.settings_file>; resolved ONCE to an absolute path
+    (a relative one counts from the start folder) and checked as local BEFORE any access. Only this path is handed on; a network
+    share, mapped network drive or device path stops the start."""
+    raw = str(Path(override) if override else app_root(svc) / str(svc.engine_setting(_APP, "settings_file")))
+    try:
+        check_lexical_path(raw, allow_lan=False, svc=svc)  # no file access
+        path = Path(os.path.abspath(raw))  # no file access either
+        # base: only the app's own folder (the path is absolute); the drive type is checked before the path is touched
+        validate_path(str(path), base=Path(__file__).parent, allow_lan=False, svc=svc)
+    except PathRejectedError:
+        raise SettingsFileError("UI-SETTINGS-FILE-NOT-LOCAL", proposal_text(svc, "UI-SETTINGS-FILE-NOT-LOCAL", path=raw)) from None
+    return path
+
+
+def _one_line(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def write_default_settings(svc: ConfigService, path: Path) -> None:
+    """The settings file of a first start (the config service writes it), with the app's own explanation texts."""
+    svc.write_first_settings(path, lambda key, **values: proposal_text(svc, key, **values))
+
+
+def settings_service(path: Path) -> ConfigService:
+    """THE settings service of the app: the admin's file at `path` (created from the defaults when missing). A file that is not
+    readable YAML stops with its line; a value the schema refuses (also a secret typed into the file) stops with its key. Never
+    a silent fall back to the defaults."""
+    base = ConfigService()
+    if not path.exists():
+        write_default_settings(base, path)
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        line = mark.line + 1 if mark is not None else 1
+        raise SettingsFileError("UI-SETTINGS-FILE-BROKEN", proposal_text(
+            base, "UI-SETTINGS-FILE-BROKEN", path=path, line=line, problem=_one_line(getattr(exc, "problem", "")))) from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SettingsFileError("UI-SETTINGS-FILE-BROKEN", proposal_text(
+            base, "UI-SETTINGS-FILE-BROKEN", path=path, line=1, problem=type(exc).__name__)) from None
+    if not isinstance(loaded, dict):
+        raise SettingsFileError("UI-SETTINGS-FILE-BROKEN", proposal_text(
+            base, "UI-SETTINGS-FILE-BROKEN", path=path, line=1, problem=type(loaded).__name__))
+    svc = ConfigService.for_settings_file(path)
+    try:
+        svc.load()
+    except Exception as exc:  # ConfigError names the key; pydantic errors are cut to their first line (no value is echoed)
+        raise SettingsFileError("UI-SETTINGS-FILE-INVALID", proposal_text(
+            base, "UI-SETTINGS-FILE-INVALID", path=path, detail=_one_line(str(exc).splitlines()[0] if str(exc) else type(exc).__name__))) from None
+    return svc
+
+
+def start_options(argv: Sequence[str]) -> Any:
+    """python -m autorag.app_main [--settings <file>] [--confirm-review]; no secret is ever a start option."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="autorag.app_main")
+    parser.add_argument("--settings", type=Path, default=None)
+    parser.add_argument("--confirm-review", action="store_true")
+    return parser.parse_args(list(argv))
+
+
+def _codec(vault: Any, cfg: EngineConfig, svc: ConfigService) -> SessionTokenCodec:
+    slot = str(svc.engine_setting(_SEC, "session_key_slot"))
+    raw = vault.get(slot)
+    if not raw:
+        raw = generate_signing_key(svc).hex()
+        vault.set(slot, raw)
+    return SessionTokenCodec(bytes.fromhex(raw), cfg, config_service=svc)
+
+
+def app_root(svc: ConfigService) -> Path:
+    """%<discovery_report.default_base_env>%\\<app_main.app_folder> (the user's own app data folder; no admin rights needed)."""
+    base = os.environ.get(str(svc.engine_setting("discovery_report", "default_base_env")))
+    return (Path(base) if base else Path.home()) / str(svc.engine_setting(_APP, "app_folder"))
+
+
+def _under(root: Path, value: Any) -> Path:
+    path = Path(str(value))
+    return path if path.is_absolute() else root / path
+
+
+def confirm_source_review(config_service: ConfigService | None = None, *, data_dir: Path | None = None,
+                          expected_fingerprint: str | None = None, store: KnowledgeStore | None = None,
+                          source_id: str | None = None, also: Sequence[str] = ()) -> str:
+    """THE documented admin call for WO-APP5 point 2: accept the build's proposal (one review per source) for the configured source
+    of this app, in the app's own store. Takes effect without a build (new generation) and survives every rebuild.
+    Returns "confirmed" or a message id: MSG-SEC-13 when the knowledge changed meanwhile (read again and repeat; nothing is lost),
+    `source_review.MSG_NO_REVIEW` when there is no proposal. A server route must call this same function."""
+    svc = config_service or ConfigService()
+    cfg = svc.load()
+    if store is None:  # the command line: the app's store from the settings; the admin page passes the running app's store
+        root = Path(data_dir) if data_dir is not None else app_root(svc)
+        settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
+        store = KnowledgeStore(settings)
+    if source_id is None:
+        entry = src.configured_entry(cfg, svc)
+        if entry is None:
+            return src_review.MSG_NO_REVIEW
+        source_id = src.source_id_of(entry)
+    try:  # sr.confirm republishes under the store's commit lock (expected generation checked there)
+        src_review.confirm(store, source_id, expected_fingerprint=expected_fingerprint, also=also)
+    except src_review.ReviewMissing:
+        return src_review.MSG_NO_REVIEW
+    except StoreRefusedError as exc:
+        return exc.message_id
+    return "confirmed"
+
+
+def run(server_factory: ServerFactory, *, config_service: ConfigService | None = None, config: EngineConfig | None = None,
+        data_dir: Path | None = None, vault: Any | None = None, pack_loader: Callable[[EngineConfig], tuple[Mapping[str, Any], Path | None]]
+        = load_pack, watchdog: bool = True, on_step: Callable[[str], None] | None = None,
+        settings_file: Path | str | None = None) -> int:
+    """Start, serve until the server stops, stop cleanly. 0 = stopped normally, 1 = a start step failed (message id logged).
+    Without `config_service` the settings are the admin's file (`settings_path`, created on the first start); a broken file stops
+    the start with its line or key (`settings_file_refused`), never with the defaults."""
+    step_done = on_step or (lambda _name: None)
+    if config_service is None:
+        try:
+            svc = settings_service(settings_path(settings_file, ConfigService()))
+        except SettingsFileError as exc:
+            _LOG.error("settings_file_refused message_id=%s text=%s", exc.message_id, exc.text)
+            return 1
+    else:
+        svc = config_service
+    with contextlib.ExitStack() as stack:
+        step = STEPS[0]
+        try:
+            cfg = config or svc.load()  # file read only: the guard needs the settings to know what is allowed
+            root = Path(data_dir) if data_dir is not None else app_root(svc)
+            logs = _under(root, cfg.get("logging.folder"))
+            logs.mkdir(parents=True, exist_ok=True)
+            egress = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=logs / str(svc.engine_setting(_APP, "audit_file")),
+                                             last_block_path=logs / str(svc.engine_setting(_APP, "egress_block_file")))
+            stack.enter_context(egress.socket_guard.intercept_sockets())
+            if watchdog:
+                egress.start_watchdog()
+                stack.callback(egress.stop_watchdog)
+            step_done(step)
+            step = STEPS[1]
+            host, port = str(cfg.get("network.engine_host")), int(cfg.get("network.engine_port"))
+            if host != str(svc.safety_floor("network.engine_host")):  # OWN-15: 127.0.0.1 only, no LAN hosting
+                raise PermissionError("network.engine_host")
+            step_done(step)
+            step = STEPS[2]
+            audit = AuditStore(logs / str(svc.engine_setting(_APP, "audit_file")))  # the file the egress guard writes too
+            step_done(step)
+            step = STEPS[3]
+            keys = vault if vault is not None else KeyringVault(str(svc.engine_setting(_SEC, "keyring_service")))
+            auth = AuthStore(root / str(svc.engine_setting(_APP, "auth_file")), cfg, config_service=svc, codec=_codec(keys, cfg, svc), audit_store=audit,
+                             ledger_vault=keys)
+            settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
+            store = KnowledgeStore(settings)
+            source_recovery_ready = kb.recover_interrupted_build(store)
+            step_done(step)
+            step = STEPS[4]
+            pack, _pack_dir = pack_loader(cfg)
+            source, refusal = None, None
+            try:
+                source = src.knowledge_source(
+                    cfg, svc, audit=audit, egress=egress, data_root=root,
+                    protected_roots=(logs, _under(root, cfg.get("knowledge.store_folder")),
+                                     _under(root, svc.engine_setting(_APP, "auth_file")).parent),
+                )
+            except src.SourceRefused as exc:
+                refusal = exc.message_id
+                _LOG.warning("source_refused message_id=%s", exc.message_id)
+            if source is not None and not source_recovery_ready:
+                source = None  # the admin Build action must replace a partial first generation
+                refusal = "UI-SOURCE-NOT-CONNECTED"
+            if source is not None and store.active_generation() is None:  # first start: build once; a failure keeps nothing half-made
+                try:
+                    kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit,
+                                       pack=src.assigned_pack(cfg, svc, pack) or None)
+                except kb.BuildFailed as exc:
+                    _LOG.error("build_failed step=%s error_type=%s", exc.step, exc.error_type)
+            step_done(step)
+            step = STEPS[5]
+            gate = af.make_gate(svc, AuthPolicySource(auth))
+            step_done(step)
+            step = STEPS[6]
+            engine = None
+            entrypoint = None
+            admin = None
+            if source is not None:
+                engine, entrypoint, admin = build_source_components(
+                    source, store=store, config=cfg, config_service=svc, pack=pack, egress=egress, audit=audit,
+                    gate=gate, auth=auth)
+            step_done(step)
+            step = STEPS[7]
+            bootstrap = BootstrapManager(auth, root / str(svc.engine_setting(_APP, "first_admin_token_file")), cfg, config_service=svc)
+            first_run = bootstrap.required()
+            if first_run:
+                bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
+                _LOG.warning("first_run message_id=MSG-ACC-05")
+            answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
+                              max_records=int(svc.engine_setting(_APP, "release_records_max")))
+            update_service = create_update_service(store=store, source=source, pack=pack or None,
+                                                   config_service=svc, audit=audit)
+            stack.callback(answers.close_engines)
+            parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
+                             pack, gate, entrypoint, root, update_service)
+            server = server_factory(parts)
+            stack.callback(server.shutdown)
+            if update_service is not None:
+                stack.callback(update_service.stop)
+                update_service.start()
+            step_done(step)
+        except Exception as exc:
+            _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)
+            if isinstance(exc, WatchdogFailureError):
+                _LOG.error("%s", exc)  # the network lock's own halt message (no data in it)
+            return 1
+        try:
+            server.serve()
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
+def main(argv: Sequence[str]) -> int:
+    """python -m autorag.app_main [--settings <file>] [--confirm-review]; no secret on the command line (settings file only)."""
+    options = start_options(argv)
+    if options.confirm_review:  # the admin accepts the build's proposal for the configured source (WO-APP5 point 2)
+        try:
+            svc = settings_service(settings_path(options.settings, ConfigService()))
+        except SettingsFileError as exc:
+            _LOG.error("settings_file_refused message_id=%s text=%s", exc.message_id, exc.text)
+            return 1
+        _LOG.info("confirm_review result=%s", confirm_source_review(svc))
+        return 0
+    return run(web_server_factory, settings_file=options.settings)
+
+
+if __name__ == "__main__":
+    import sys
+
+    logging.basicConfig(level=logging.INFO)
+    raise SystemExit(main(sys.argv[1:]))
