@@ -542,7 +542,7 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
                  text("UI-ADMIN-MODEL-OLD-KEPT") in body and "Status: Ready" in body
                  and [s.pid for s in servers()] == before, f"before={before} now={[s.pid for s in servers()]} {body[:400]}")
 
-        for attempt in (1, 2):
+        for attempt in range(1, int(svc.engine_setting("app_model", "restart_limit")) + 1):
             old = servers()[0]
             old.kill()
             old.wait(20)

@@ -277,13 +277,64 @@ def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
         return None
     checked = {**form, "split": form["split"] or [per]} if per else form
     against = [c for c in qp.checks(question, checked, entries, words) if c not in ("unused", "operation")]
-    if against:
+    if against or _other_thing(question, form, entries, words, bound):
         return None
     asked = [op for op, group in words["operations"].items() if _said(question.casefold(), group)]
     ranking = bool(_said(question.casefold(), words["rank"]))
     if asked and form["operation"] not in asked and not (form["operation"] == gm.ROWS and ranking):
         return None
     return explained
+
+
+def _named_groups(question: str, entries: Sequence[Mapping[str, Any]], usable: Sequence[Mapping[str, Any]],
+                  words: Mapping[str, Any], taught: Mapping[str, Sequence[str]]) -> list[tuple[float, str]]:
+    """The group columns the question names: the column's own words, a name of the layer, or its table's word for the column
+    that labels the table."""
+    tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
+    asked_words = set(_tokens(question))
+    asked_stems = {_stem(w) for w in asked_words}
+    named: list[tuple[float, str]] = []
+    persons = {e["table"] for e in entries if e["kind"] != gm.TABLE
+               and set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))) & set(words["person_words"])}
+    for e in usable:
+        if not e["group"]:
+            continue
+        column = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))))
+        of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
+        naming = {"name"} if e["table"] in persons else {"name", "title"}  # a person's title names nobody
+        label = bool(naming & column) and not column - naming - of_table - set(words["label_words"]) \
+            or column <= (of_table | naming)
+        own = column - {"name", "title"} - of_table
+        if taught[e["id"]]:
+            named.append((2.0, e["id"]))
+        elif own and {_stem(w) for w in own} <= asked_stems:
+            named.append((2.0, e["id"]))
+        elif label and of_table and of_table <= asked_words:
+            named.append((1.5, e["id"]))
+        elif len(column) > 1 and gm.words_of(e["id"].split(".")[-1])[-1].casefold() in asked_words - of_table \
+                and column & set(words["place_words"]):
+            named.append((1.0, e["id"]))  # "by country": also the country an order was shipped to
+    return named
+
+
+def _other_thing(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                 words: Mapping[str, Any], bound: Sequence[str]) -> bool:
+    """A group column that stands for another thing than the one said: "by employee" is never each city of employees."""
+    usable = qp.listed(entries)
+    known = {e["id"]: e for e in usable}
+    tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
+    taught = {e["id"]: tuple(said for said, _ in plan_list.mentions(question, e)) for e in usable}
+    named = {identifier for _, identifier in _named_groups(question, entries, usable, words, taught)}
+    asked_words = set(_tokens(question))
+    asked_stems = {_stem(w) for w in asked_words}
+    for identifier in form["split"]:
+        e = known.get(identifier)
+        if e is None or identifier in named:  # a year or a month, or what the question names
+            continue
+        noun = _tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"])))
+        if {_stem(w) for w in noun} & asked_stems and not any(plan_list.found(w, identifier.split(".")[-1]) for w in bound):
+            return True
+    return False
 
 
 def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
@@ -307,27 +358,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     # group columns the question names: the column's own words, or its table for the column that labels the table
     # the names of the layer somebody taught (AI, use, admin): they work without a running model
     taught = {e["id"]: tuple(said for said, _ in plan_list.mentions(question, e)) for e in usable}
-    named: list[tuple[float, str]] = []
-    persons = {e["table"] for e in entries if e["kind"] != gm.TABLE
-               and set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))) & set(words["person_words"])}
-    for e in usable:
-        if not e["group"]:
-            continue
-        column = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))))
-        of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
-        naming = {"name"} if e["table"] in persons else {"name", "title"}  # a person's title names nobody
-        label = bool(naming & column) and not column - naming - of_table - set(words["label_words"]) \
-            or column <= (of_table | naming)
-        own = column - {"name", "title"} - of_table
-        if taught[e["id"]]:
-            named.append((2.0, e["id"]))
-        elif own and {_stem(w) for w in own} <= asked_stems:
-            named.append((2.0, e["id"]))
-        elif label and of_table and of_table <= asked_words:
-            named.append((1.5, e["id"]))
-        elif len(column) > 1 and gm.words_of(e["id"].split(".")[-1])[-1].casefold() in asked_words - of_table \
-                and column & set(words["place_words"]):
-            named.append((1.0, e["id"]))  # "by country": also the country an order was shipped to
+    named = _named_groups(question, entries, usable, words, taught)
     named.sort(key=lambda item: -item[0])
     if set(asked) & {gm.OP_MAX, gm.OP_MIN} and text.lstrip().startswith("what") and not _said(text, words["split"]):
         things = {e["id"] for e in usable if e["kind"] == gm.TABLE}
@@ -631,7 +662,10 @@ class PlanWay:
         only_model: tuple[tuple[str, str], ...] = ()
         if modelled.form is not None:
             only_model = modelled.ask
-            plans = [(modelled.form, modelled.explained), *_as_well(modelled.form, modelled.also, entries), *plans]
+            read = [(modelled.form, modelled.explained), *_as_well(modelled.form, modelled.also, entries)]
+            figures = {form["column"] for form, _ in plans}
+            # several figures fit and code reads this one too: the model does not choose which of them stands first
+            plans = [*plans, *read] if len(figures) > 1 and modelled.form["column"] in figures else [*read, *plans]
         for place, (form, explained) in enumerate(plans[: most * most]):
             if len(shown) >= most:
                 break
@@ -703,16 +737,13 @@ class PlanWay:
             message_id, fields = core_said[0]
         elif modelled.too_big:
             message_id, fields = "PLAN-SAY-TOO-BIG", {}
+        elif after in set(self._set("question_plan_nothing_after")) and _nothing_called(question, entries, words):
+            # the core's own finding stands: one fixed sentence that repeats no name
+            message_id, fields = NOTHING_CALLED, {}
         elif modelled.left:  # ask back and name the word nothing stands for
             message_id, fields = "PLAN-SAY-WORD-LEFT", {"words": ", ".join(modelled.left)}
         elif after in set(self._set("question_plan_no_split_after")):
             message_id, fields = "PLAN-SAY-NO-SPLIT", {}
-        elif after in set(self._set("question_plan_nothing_after")):
-            unknown = _nothing_called(question, entries, words)
-            if not unknown:
-                return None
-            # one fixed sentence, true whether the thing is not stored or not the person's to see; it repeats no name
-            message_id, fields = NOTHING_CALLED, {}
         else:
             return None
         said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001

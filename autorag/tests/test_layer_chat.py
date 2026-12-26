@@ -97,6 +97,14 @@ class TheNamesWithoutAModel(unittest.TestCase):
         read = plan_way.candidates(question, _shop(("takings", "ai", "doubtful")), [], WORDS)
         self.assertEqual([(f["column"], "takings" in e) for f, e in read], [("orders.Sales", True)])
 
+    def test_each_employee_is_never_each_city_of_employees(self) -> None:
+        entries = [*_shop(), _entry("employees", "table", kind="table", name="Employees"),
+                   _entry("employees.City", "label", group=True)]
+        entries[0]["parents"] = ["employees"]
+        form = _form("orders.Sales", split=["employees.City"])
+        self.assertIsNone(plan_way.accepted("What is the total sales by employee?", form, entries, WORDS))
+        self.assertIsNotNone(plan_way.accepted("What is the total sales by city?", form, entries, WORDS))
+
     def test_names_made_from_the_columns_change_nothing(self) -> None:
         question = "What is the total sales?"
         with_own = _shop(("sales", "database", "sure"))
