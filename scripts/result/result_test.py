@@ -120,7 +120,7 @@ class PageParser(html.parser.HTMLParser):
             self.stack.append(("progress", tag))
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "tr":
+        if tag in ("tr", "p"):
             self.row_open = False
         for index in range(len(self.stack) - 1, -1, -1):
             kind, value = self.stack[index]
@@ -159,7 +159,7 @@ class PageParser(html.parser.HTMLParser):
         if not text:
             return
         # run-ask-plan: the cells of one table row are one line, so a number stands on the line of its label
-        row = next((i for i, (kind, value) in enumerate(self.stack) if (kind, value) == ("tag", "tr")), None)
+        row = next((i for i, (kind, value) in enumerate(self.stack) if (kind, value) in (("tag", "tr"), ("tag", "p"))), None)
         joined = row is not None and getattr(self, "row_open", False)
         self.row_open = row is not None
         if joined:
