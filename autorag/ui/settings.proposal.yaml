@@ -156,6 +156,34 @@ answer:
     range: ["on", "off"]
     topic: "Answers"
     help: "Two model readings are checked against the original question. A matching reading still needs a click."
+  read_stable_beginning:
+    name: "Read the list of tables once, not with every question"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "The list is read in advance after the start and after every Build, so questions are answered faster."
+  stable_beginning_people:
+    name: "Different lists read in advance"
+    default: 3
+    recommended: 3
+    range: [0, 8]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_check_seconds:
+    name: "How often to look for a new list to read (seconds)"
+    default: 15
+    recommended: 15
+    range: [5, 600]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_warm_seconds:
+    name: "Longest time to read one list in advance (seconds)"
+    default: 300
+    recommended: 300
+    range: [10, 900]
+    topic: "Answers"
+    advanced: true
   one_reader:
     name: "When one whole sentence reader is unavailable"
     default: "ask"
@@ -173,9 +201,9 @@ answer:
     advanced: true
   whole_sentence_call_seconds:
     name: "Maximum time for one whole question reading (seconds)"
-    default: 12
-    recommended: 12
-    range: [1, 12]
+    default: 20
+    recommended: 20
+    range: [1, 30]
     topic: "Answers"
     advanced: true
   whole_sentence_deadline_seconds:

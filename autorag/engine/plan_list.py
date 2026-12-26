@@ -288,6 +288,9 @@ def fit(question: str, entries: Sequence[Mapping[str, Any]], count: Callable[[st
         examples_text = examples(shown) if include_examples else ""
         return count("\n".join(part for part in (prompt, render(chosen), examples_text) if part))
 
+    every = set(by_id)
+    if size(every) <= limit:  # a small layer: the whole list, sized with ONE count, the same text for every question
+        return render(every), list(usable)
     chosen = set(needed)
     whole = render(chosen)
     if size(chosen) > limit:

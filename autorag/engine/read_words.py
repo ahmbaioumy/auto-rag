@@ -120,6 +120,15 @@ def _listing(shown: Sequence[Mapping[str, Any]], tables: Mapping[str, str]) -> s
     return "\n".join(lines)
 
 
+def systems(entries: Sequence[Mapping[str, Any]], prompt: str, asks: int) -> list[str]:
+    """The system text of each time a word is asked: the whole list, turned round every second time."""
+    shown = choosable(entries)
+    if not shown:
+        return []
+    tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
+    return [prompt + "\n" + _listing(shown[::-1] if turn % 2 else shown, tables) for turn in range(max(1, asks))]
+
+
 def read(question: str, left: Sequence[str], entries: Sequence[Mapping[str, Any]], planner: Any, principal_id: str,
          prompt: str, asks: int, seconds: float, tokens: int) -> list[dict[str, str | None]] | None:
     """One answer per word and per order of the list: an entry id, `CONDITION` or None ("none of these"). The whole list is
@@ -131,9 +140,8 @@ def read(question: str, left: Sequence[str], entries: Sequence[Mapping[str, Any]
     number = {"type": "integer", "enum": list(range(1, len(shown) + 3))}
     schema = {"type": "object", "properties": {"number": number}, "required": ["number"], "additionalProperties": False}
     out: list[dict[str, str | None]] = []
-    for turn in range(max(1, asks)):
+    for turn, system in enumerate(systems(entries, prompt, asks)):
         order = shown[::-1] if turn % 2 else shown
-        system = prompt + "\n" + _listing(order, tables)
         answers: dict[str, str | None] = {}
         for word in left:
             reply = planner.plan_form(f"Question: {question}\nWord: {word}", principal_id, system_prompt=system,

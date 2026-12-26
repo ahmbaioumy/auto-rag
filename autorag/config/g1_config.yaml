@@ -845,12 +845,21 @@ answer:
   question_plan_ai: "plan"
   # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
   read_whole_sentence: "off"
+  # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
+  # server keeps what it has read; lists are read in advance after the start and after every Build. Default on. Range: on | off.
+  read_stable_beginning: "on"
+  # Topic: answers. Plain name: "Different lists read in advance". People with the same rights share one. Default 3, range 0-8.
+  stable_beginning_people: 3
+  # Topic: answers. Plain name: "How often to look for a new list to read (seconds)". Default 15, range 5-600.
+  stable_beginning_check_seconds: 15
+  # Topic: answers. Plain name: "Longest time to read one list in advance (seconds)". Default 300, range 10-900.
+  stable_beginning_warm_seconds: 300
   # Topic: answers. Plain name: "Clarify when one of two sentence readings is missing". Default ask, recommended ask, range ask | card.
   one_reader: "ask"
   # Topic: answers. Plain name: "When to request the rewrite reading". Default always, recommended always, range always | when_needed.
   second_reading: "always"
-  # Topic: answers. Plain name: "Maximum time for one whole-sentence reading". Default 12, recommended 12, range 1-12 seconds.
-  whole_sentence_call_seconds: 12
+  # Topic: answers. Plain name: "Maximum time for one whole-sentence reading". Default 20, recommended 20, range 1-30 seconds.
+  whole_sentence_call_seconds: 20
   # Topic: answers. Plain name: "Maximum total time for both whole-sentence readings". Default 30, recommended 30, range 1-30 seconds.
   whole_sentence_deadline_seconds: 30
   # Topic: answers. Plain name: "Maximum output for the rewrite reading". Default 128, recommended 128, range 64-512 tokens.

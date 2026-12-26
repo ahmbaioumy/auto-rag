@@ -1,0 +1,165 @@
+"""The model reads a list once: the beginning of a question does not depend on the question, it can be read in advance, and it
+never holds an entry of another person. Real Build and engine; only the model is a stand-in."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+import unittest
+from typing import Any
+
+from autorag import app_main
+from autorag.engine import generated_measures as gm
+from autorag.engine import metric_builder as mb
+from autorag.engine.ai_path import AiRunner
+from autorag.tests import test_app3_rights as tr
+from autorag.tests import test_g9_auth_store as ta
+from autorag.tests import test_run_measures as trm
+
+setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the engine tests
+tearDownModule = tr.tearDownModule  # noqa: N816
+
+
+class _Ai:
+    """Records what would be sent; answers no question."""
+
+    def __init__(self) -> None:
+        self.systems: list[tuple[str, str]] = []  # (which reading, system text)
+        self.warmed: list[str] = []
+
+    def plan_form(self, question: str, principal_id: str, **more: Any) -> dict[str, Any]:
+        if "question" in more["schema"].get("properties", {}):
+            self.systems.append(("rewrite", more["system_prompt"]))
+            return {"question": "What is the total amount in orders?"}
+        self.systems.append(("direct", more["system_prompt"]))
+        return {"operation": "sum", "column": "orders.amount", "filters": [], "split": [], "year": 0, "month": 0, "top": 0,
+                "bindings": [{"words": "takings", "entry": "orders.amount"}], "words_not_understood": []}
+
+    def warm(self, system_prompt: str, seconds: float) -> bool:
+        self.warmed.append(system_prompt)
+        return True
+
+    def count_tokens(self, text: str) -> int:
+        return len(text) // 4
+
+    def enabled(self) -> bool:
+        return True
+
+    def ready_adapter(self) -> Any:
+        return self
+
+
+class StableBeginning(unittest.TestCase):
+    def setUp(self) -> None:
+        self.world, self.auth = trm._ready(self)  # noqa: SLF001
+        gm.confirm_one(self.world.store, self.world.model(), "orders.amount", gm.SUM, by="admin", audit=self.world.audit,
+                       config_service=self.world.svc)
+        self.settings: dict[str, Any] = {"read_whole_sentence": "on"}
+        shipped = self.world.svc.engine_setting
+        self.world.svc.engine_setting = lambda section, key: (self.settings[key] if section == "answer" and key in self.settings
+                                                              else shipped(section, key))
+        self.auth.ensure_role("limited")
+        self.auth.create_user("carl", ta._PW, roles=("limited",), must_change=False)  # noqa: SLF001
+        self.auth.grant_resource("limited", [trm.SRC])
+        self.auth.grant_resource("limited", list(mb.table_paths(("payments",), trm.SRC)), deny_rule=True)
+        self.ai = _Ai()
+
+    def beginnings(self, user: str = "ann") -> list[str]:
+        return self.world.engine(self.auth)._plan_way.beginnings(user, self.ai)  # noqa: SLF001
+
+    def test_every_question_and_both_readings_start_with_what_was_read_ahead(self) -> None:
+        engine = self.world.engine(self.auth)
+        ahead = engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
+        self.assertEqual(len(ahead), 1)
+        engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
+        engine.answer("How much takings came from payments?", "ann", conversation_id="b", ai=self.ai)
+        direct = [text for which, text in self.ai.systems if which == "direct"]
+        rewrite = [text for which, text in self.ai.systems if which == "rewrite"]
+        self.assertEqual(direct, ahead * 2)
+        prompt = engine._service.load_prompt("read_whole_prompt")  # noqa: SLF001
+        common = ahead[0].removesuffix(prompt)
+        self.assertNotEqual(common, ahead[0])
+        self.assertTrue(rewrite and all(text.startswith(common) for text in rewrite))
+
+    def test_no_entry_of_another_person_stands_in_the_beginning(self) -> None:
+        self.assertIn("payments", self.beginnings("ann")[0])
+        self.assertNotIn("payments", self.beginnings("carl")[0])
+        self.assertNotIn("secret_cost", self.beginnings("ann")[0])
+        self.assertEqual(self.beginnings("bob"), [])
+        self.assertEqual(sorted(self.auth.one_user_per_role_set()), ["ann", "bob", "carl"])
+        self.auth.create_user("dora", ta._PW, roles=("analyst",), must_change=False)  # noqa: SLF001
+        self.assertNotIn("dora", self.auth.one_user_per_role_set())
+
+    def test_a_new_build_is_read_again(self) -> None:
+        engine = self.world.engine(self.auth)
+        answers = app_main.Answers(engine, None, None, max_records=10)
+        answers.attach_ai(self.ai)
+        done: set[str] = set()
+        self.assertTrue(answers.warm_readings(["ann", "carl"], done))
+        self.assertEqual(len(self.ai.warmed), 2)
+        self.assertTrue(answers.warm_readings(["ann", "carl"], done))
+        self.assertEqual(len(self.ai.warmed), 2, "an unchanged list is not read twice")
+        old = self.beginnings()[0]
+        self.assertIn("orders.ship_date", old)
+        with sqlite3.connect(self.world.db) as conn:
+            conn.execute("ALTER TABLE orders DROP COLUMN ship_date")
+        self.world.build()
+        new = self.beginnings()[0]
+        self.assertNotEqual(old, new)
+        self.assertNotIn("orders.ship_date", new)
+        later = app_main.Answers(self.world.engine(self.auth), None, None, max_records=10)
+        later.attach_ai(self.ai)
+        self.assertTrue(later.warm_readings(["ann"], done))
+        self.assertEqual(self.ai.warmed[-1], new)
+
+    def test_switch_off_keeps_the_old_text_and_reads_nothing_ahead(self) -> None:
+        self.settings["read_stable_beginning"] = "off"
+        engine = self.world.engine(self.auth)
+        self.assertEqual(engine._plan_way.beginnings("ann", self.ai), [])  # noqa: SLF001
+        engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
+        self.assertTrue(self.ai.systems)
+        for which, text in self.ai.systems:
+            key = "read_whole_prompt" if which == "direct" else "read_rewrite_prompt"
+            self.assertTrue(text.startswith(engine._service.load_prompt(key) + "\n"), which)  # noqa: SLF001
+
+    def test_way_1_reads_ahead_the_same_text_it_asks_with(self) -> None:
+        self.settings["read_whole_sentence"] = "off"
+        self.settings["read_words"] = "off"
+        engine = self.world.engine(self.auth)
+        ahead = engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
+        engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
+        self.assertEqual([text for _, text in self.ai.systems][:1], ahead)
+
+
+class AQuestionNeverWaits(unittest.TestCase):
+    def test_a_question_stops_the_advance_reading(self) -> None:
+        world, _auth = trm._ready(self)  # noqa: SLF001
+        started, seen = threading.Event(), []
+
+        class Slow:
+            def complete_json(self, question: str, keys: set[str], **more: Any) -> dict[str, Any]:
+                if more["schema_name"] != "warm":
+                    return {"parsed": {"operation": "sum"}}
+                started.set()
+                until = time.monotonic() + 10
+                while not more["cancel"].is_cancelled() and time.monotonic() < until:
+                    time.sleep(0.01)
+                seen.append(more["cancel"].is_cancelled())
+                return {"parsed": {}}
+
+        adapter = Slow()
+        runner = AiRunner(type("Models", (), {"get_adapter": lambda self: adapter})(), world.svc)
+        runner.enabled = lambda: True  # type: ignore[method-assign]
+        done: list[bool] = []
+        warming = threading.Thread(target=lambda: done.append(runner.warm("list", 30)))
+        warming.start()
+        self.assertTrue(started.wait(5))
+        form = runner.plan_form("q", "ann", system_prompt="list", schema={"required": ["operation"]}, think=False,
+                                seconds=5, max_tokens=8)
+        warming.join(5)
+        self.assertEqual((form, seen, done), ({"operation": "sum"}, [True], [False]))
+
+
+if __name__ == "__main__":
+    unittest.main()
