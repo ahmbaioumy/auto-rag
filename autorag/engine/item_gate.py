@@ -393,14 +393,19 @@ def gate_in(
     hidden_names: Collection[str],
     record: Mapping[str, Any] | None,
     column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+    item_names: Mapping[str, Collection[str]] | None = None,
 ) -> list[km.KnowledgeItem]:
     """The items as they may be stored: no hidden name or value at any level (see the module docstring). `column_lists`: per
     item id, content lists that the caller has proven to be columns of their own tables, none of them hidden there; they stay
-    (a name that is hidden only as a column of another table is a field name here)."""
+    (a name that is hidden only as a column of another table is a field name here). `item_names`: per item id, the hide list
+    that judges that item instead of `hidden_names` (the same rule applied to names, `knowledge_refresh._names_for_items`); the
+    withheld values (`record`) judge every item alike."""
     _require_rules()
     cleaner = _Cleaner(hidden_names, record)
     proven = column_lists or {}
-    return [_gate_one(item, source_id, n, cleaner, proven.get(item.item_id, {})) for n, item in enumerate(items, start=1)]
+    own = {ident: _Cleaner(names, record) for ident, names in (item_names or {}).items()}
+    return [_gate_one(item, source_id, n, own.get(item.item_id, cleaner), proven.get(item.item_id, {}))
+            for n, item in enumerate(items, start=1)]
 
 
 def gate_in_mark(

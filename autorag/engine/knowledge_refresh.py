@@ -91,7 +91,7 @@ def _structure_snapshots(raw: bytes | None) -> dict[str, discovery.Snapshot]:
 
 
 def _structure_columns(
-    snap: discovery.Snapshot, hidden_names: Collection[str], svc: ConfigService
+    snap: discovery.Snapshot, hidden_names: Collection[str], svc: ConfigService, declared: Collection[str] = ()
 ) -> tuple[dict[str, dict[str, str]], bool]:
     """Exactly one result per column of the structure (PM ruling 4): {"<schema>.<table>/<column>": {"tag", "why"}}.
 
@@ -101,6 +101,10 @@ def _structure_columns(
     blocking = {str(r) for r in svc.engine_setting("column_tags", "incomplete_blind_spots")}
     incomplete = any(b.reason_id in blocking for b in snap.blind_spots)
     hidden = {km.normalize_hidden_name(str(n)) for n in hidden_names}
+    # Hidden is a pair (table, column): a name the scan hid for a column of THIS structure is judged column by column
+    # (`c.sensitive` below), never by the bare name. A name hidden by declaration stays hidden everywhere.
+    hidden -= {km.normalize_hidden_name(c.name) for t in snap.tables for c in t.columns if c.sensitive} \
+        - {km.normalize_hidden_name(str(n)) for n in declared}
     out: dict[str, dict[str, str]] = {}
     for t in snap.tables:
         for c in t.columns:
@@ -566,6 +570,36 @@ def _relation_column_lists(
     return out
 
 
+def _names_for_items(
+    items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str],
+    declared: Collection[str],
+) -> dict[str, frozenset[str]]:
+    """item id -> the hide list that judges THIS item. Hidden is a pair (table, column), never a bare name across tables: a name
+    that the scan hid because of a column in ANOTHER table says nothing about a harmless column of the same name in the item's
+    own table(s). Only for the items the app itself makes from a structure (links and keys); every other item, and every name
+    `declared` by name, stays as it is. Values are judged apart from this and are never affected."""
+    if structure is None:
+        return {}
+    tables = {f"{t.schema_name}.{t.name}": t for t in structure.tables}
+    hidden = frozenset(km.normalize_hidden_name(n) for n in hidden_names)
+    kept = frozenset(km.normalize_hidden_name(n) for n in declared)
+    out: dict[str, frozenset[str]] = {}
+    for item in items:
+        if item.kind == km.SOURCE_KIND_RELATION:
+            own = [tables.get(str(item.content.get(side))) for side in ("from", "to")]
+        elif item.source is not None and item.source.kind in km.STRUCTURE_SOURCE_KINDS:
+            own = [tables.get(item.subject)]
+        else:
+            continue
+        if any(t is None for t in own):
+            continue  # not a table of this structure: the whole hide list
+        columns = [c for t in own for c in t.columns]
+        sensitive_here = {km.normalize_hidden_name(c.name) for c in columns if c.sensitive}
+        harmless = {km.normalize_hidden_name(c.name) for c in columns} | {km.normalize_hidden_name(t.name) for t in own}
+        out[item.item_id] = hidden - (harmless - sensitive_here - kept)
+    return out
+
+
 @contextmanager
 def source_operation_lock(store: ks.KnowledgeStore):
     """The one cross-process lock for builds, daily refresh publication, and source connection changes."""
@@ -574,7 +608,8 @@ def source_operation_lock(store: ks.KnowledgeStore):
 
 
 def _split_ready_items(
-    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None
+    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+    item_names: Mapping[str, Collection[str]] | None = None,
 ) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
     """Take the values of hidden fields out of ready-made items, wherever they sit (content, nested, scope).
 
@@ -590,7 +625,9 @@ def _split_ready_items(
     known = frozenset(km.normalize_hidden_name(n) for n in _source_fields(plain_items)[0])
     withheld: list[tuple[str, Any]] = []
     out: list[km.KnowledgeItem] = []
+    everywhere = hidden_names
     for item in items:
+        hidden_names = (item_names or {}).get(item.item_id, everywhere)  # `_names_for_items`
         proven = frozenset(km.normalize_hidden_name(n) for names in (column_lists or {}).get(item.item_id, {}).values() for n in names)
         if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, known | frozenset(item.grain.keys) | proven):
             raise item_gate.GateRefused(item_gate.MSG_REFUSED)
@@ -1194,7 +1231,9 @@ class RefreshCoordinator:
                 if structure is not None:
                     # Structure items carry names and keys only, never a value (ruling 2): the item side is clean; the
                     # per-column result is what G4 reads (read_column_tags). An incomplete scan publishes nothing as checked.
-                    structure_columns, incomplete = _structure_columns(structure, hidden_names, self._config_service)
+                    structure_columns, incomplete = _structure_columns(
+                        structure, hidden_names, self._config_service,
+                        self._hidden_names_loader(cfg, None) if self._hidden_names_loader is not None else ())
                     sampling = {"method": _BASIS_STRUCTURE}
                     if incomplete:
                         reason = "incomplete"
@@ -1380,6 +1419,9 @@ class RefreshCoordinator:
                 else:
                     new_snaps.pop(cap.source_id, None)
             hide_now = self._hide_list(cfg_now, read_active_file)
+            # the items of a Build are judged by its own scan's hidden names too, so the first Build is judged like every later one
+            judge = hide_now | {km.normalize_hidden_name(str(n)) for n in also_hidden}
+            declared = self._hidden_names_loader(cfg_now, None) if self._hidden_names_loader is not None else ()
             previous_structures = _structure_snapshots(read_active_file(_STRUCTURE_SNAPSHOTS_NAME))
             structures = {k: v.model_dump(mode="json") for k, v in previous_structures.items()}
             for cap in captures:
@@ -1416,14 +1458,18 @@ class RefreshCoordinator:
                 used = frozenset.intersection(*(n[0] for n in notes)) if notes else hide_now
                 selected = frozenset().union(*(n[1] for n in notes))
                 withheld = [pair for n in notes for pair in n[2]]
+                scanned = next((cap.structure for cap in mine), None)
+                names_for = _names_for_items(own, scanned, judge, declared)
                 if len(notes) < len(mine):  # ready-made items are split here, before storage
                     raw_fields, _ = _source_fields(own)
                     hidden_field_names[source_id] = [
                         name for name in raw_fields if km.normalize_hidden_name(name) in hide_now
                     ]
-                    scanned = next((cap.structure for cap in mine), None)
-                    column_lists[source_id] = _relation_column_lists(own, scanned, hide_now)
-                    own, ready_selected, ready_withheld = _split_ready_items(own, hide_now, column_lists[source_id])
+                    column_lists[source_id] = {
+                        ident: lists for item in own
+                        for ident, lists in _relation_column_lists([item], scanned, names_for.get(item.item_id, judge)).items()
+                    }
+                    own, ready_selected, ready_withheld = _split_ready_items(own, judge, column_lists[source_id], names_for)
                     used, selected, withheld = used & hide_now, selected | ready_selected, withheld + list(ready_withheld)
                 captured[source_id] = (used, selected, withheld)
                 # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
@@ -1433,8 +1479,8 @@ class RefreshCoordinator:
                 )
                 records[source_id] = record
                 judged_items.extend(own)
-                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=hide_now, record=record,
-                                                    column_lists=column_lists.get(source_id)))
+                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=judge, record=record,
+                                                    column_lists=column_lists.get(source_id), item_names=names_for))
             other_new = [i for i in new_items if item_owner(i, sql_now) not in updated_ids]
             safe_items.extend(item_gate.gate_in(other_new, source_id="", hidden_names=hide_now, record=None))
             judged_items.extend(other_new)
