@@ -54,6 +54,12 @@ def start(db: Path) -> tuple[World, object]:
     return world, auth
 
 
+def say_yes_to_name_cards(world: World) -> None:
+    """The admin's one Yes per card "show these names in answers?"."""
+    for card in [p for p in gm.list_proposals(world.model()) if p.kind == gm.P_NAMES and not p.decision]:
+        gm.confirm_one(world.store, world.model(), card.subject, gm.USE, by="admin")
+
+
 def confirm(world: World, *, everything: bool) -> None:
     """"Use the recommended choices"; `everything`: the admin then confirms each other column that is not personal for what it
     may be used for (amount: total, price or score: average, a product: total), one by one as on the page."""

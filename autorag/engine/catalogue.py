@@ -287,13 +287,14 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     def numbered_group(place: int, other: gm.Entry) -> str:
         """A thing without a name column: grouped by the number that points at it."""
         into = [k for k in catalogue.model.links if k.accepted and not k.private and k.parent_table == other.table]
-        direct = next((k for k in into if k.child_table == entry.table), into[0] if into else None)
-        key = known.get(f"{direct.child_table}.{direct.child_column}") if direct else None
+        # the key of the thing's own table: the planner finds the way there, or refuses when two ways could be meant
+        column = into[0].parent_column if into else ""
+        key = known.get(f"{other.table}.{column}")
         if key is None or other.table == entry.table:
             raise Refused(GROUP, name=other.name)
-        keys.append(mg.Dimension(f"gm_key_{place}", direct.child_table, direct.child_column, key.column_type))
+        keys.append(mg.Dimension(f"gm_key_{place}", other.table, column, key.column_type))
         numbered.append((place, other.one))
-        needed.append((direct.child_table, direct.child_column))
+        needed.append((other.table, column))
         return keys[-1].id
 
     def dimension(name: str) -> str:
@@ -350,6 +351,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         if table is None or table.kind != gm.TABLE or plan.per == entry.table or not into:
             raise Refused(GROUP, name=plan.per)
         direct = next((k for k in into if k.child_table == entry.table), None)
+        # the link's own column of this table; else the key of the asked table, reached the way the planner finds (or refuses)
         per = (entry.table, direct.child_column) if direct else (plan.per, into[0].parent_column)
         name = get_message("CAT-PER-NAME", operation=plan.operation, thing=table.one, name=entry.name)
         meaning = f"{name}. {entry.meaning}"

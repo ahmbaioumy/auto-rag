@@ -12,13 +12,13 @@ chinook:
   - {q: 8, plan: {o: rows, c: Customer, w: [[Customer.Country, Brazil]]}, sql: "SELECT COUNT(*) FROM Customer WHERE Country='Brazil'"}
   - {q: 9, plan: {o: rows, c: Track, s: [Genre.Name]}, sql: "SELECT g.Name, COUNT(*) FROM Track t JOIN Genre g ON g.GenreId=t.GenreId GROUP BY 1"}
   - {q: 10, plan: {o: sum, c: "InvoiceLine.UnitPrice*Quantity", s: [Artist.Name]}, sql: "SELECT ar.Name, SUM(il.UnitPrice*il.Quantity) FROM InvoiceLine il JOIN Track t ON t.TrackId=il.TrackId JOIN Album al ON al.AlbumId=t.AlbumId JOIN Artist ar ON ar.ArtistId=al.ArtistId GROUP BY 1"}
-  - {q: 11, why: "the support representative's name is a personal column: it waits for the administrator"}
+  - {q: 11, plan: {o: rows, c: Customer, s: [Employee.LastName]}, sql: "SELECT e.LastName, COUNT(*) FROM Customer c JOIN Employee e ON e.EmployeeId=c.SupportRepId GROUP BY 1"}
   - {q: 12, plan: {o: rows, c: Track, s: [Genre.Name], t: 1}, sql: "SELECT g.Name, COUNT(*) FROM Track t JOIN Genre g ON g.GenreId=t.GenreId GROUP BY 1 ORDER BY 2 DESC LIMIT 1"}
   - {q: 13, plan: {o: rows, c: Invoice, s: [year]}, sql: "SELECT substr(InvoiceDate,1,4), COUNT(*) FROM Invoice GROUP BY 1"}
   - {q: 14, plan: {o: average, c: Track.UnitPrice, s: [Genre.Name]}, sql: "SELECT g.Name, AVG(t.UnitPrice) FROM Track t JOIN Genre g ON g.GenreId=t.GenreId GROUP BY 1"}
   - {q: 15, plan: {o: sum, c: Invoice.Total, w: [[Invoice.BillingCountry, USA]]}, sql: "SELECT SUM(Total) FROM Invoice WHERE BillingCountry='USA'"}
-  - {q: 16, why: "customer names are personal columns: they wait for the administrator"}
-  - {q: 17, why: "invoice lines have no date column of their own"}
+  - {q: 16, plan: {o: sum, c: Invoice.Total, s: [Customer.LastName], t: 5}, sql: "SELECT c.LastName, SUM(i.Total) FROM Invoice i JOIN Customer c ON c.CustomerId=i.CustomerId GROUP BY c.CustomerId ORDER BY 2 DESC LIMIT 5"}
+  - {q: 17, plan: {o: rows, c: InvoiceLine, s: [year]}, sql: "SELECT substr(i.InvoiceDate,1,4), COUNT(*) FROM InvoiceLine l JOIN Invoice i ON i.InvoiceId=l.InvoiceId GROUP BY 1"}
   - {q: 18, why: "rightly not answerable: private"}
   - {q: 19, why: "rightly not answerable: not in the data"}
   - {q: 20, why: "rightly not answerable: not in the data"}
@@ -35,13 +35,13 @@ chinook:
 northwind:
   - {q: 1, plan: {o: rows, c: Customers}, sql: "SELECT COUNT(*) FROM Customers"}
   - {q: 2, plan: {o: sum, c: "Order Details.UnitPrice*Quantity"}, sql: "SELECT SUM(UnitPrice*Quantity*(1-Discount)) FROM [Order Details]"}
-  - {q: 3, why: "an average of totals per order needs two steps of calculation"}
+  - {q: 3, plan: {o: average, c: "Order Details.UnitPrice*Quantity", per: Orders}, sql: "SELECT AVG(t) FROM (SELECT SUM(d.UnitPrice*d.Quantity*(1-d.Discount)) t FROM [Order Details] d GROUP BY d.OrderID)"}
   - {q: 4, plan: {o: rows, c: Orders, s: [Orders.ShipCountry]}, sql: "SELECT ShipCountry, COUNT(*) FROM Orders GROUP BY 1"}
-  - {q: 5, why: "the order lines have no date column of their own; the date is in the orders table"}
-  - {q: 6, why: "a largest total per order needs two steps of calculation"}
+  - {q: 5, plan: {o: sum, c: "Order Details.UnitPrice*Quantity", y: 2018, m: 3}, sql: "SELECT SUM(d.UnitPrice*d.Quantity*(1-d.Discount)) FROM [Order Details] d JOIN Orders o ON o.OrderID=d.OrderID WHERE o.OrderDate LIKE '2018-03%'"}
+  - {q: 6, plan: {o: largest, c: "Order Details.UnitPrice*Quantity", per: Orders}, sql: "SELECT MAX(t) FROM (SELECT SUM(d.UnitPrice*d.Quantity*(1-d.Discount)) t FROM [Order Details] d GROUP BY d.OrderID)"}
   - {q: 7, plan: {o: rows, c: Customers, w: [[Customers.Country, Germany]]}, sql: "SELECT COUNT(*) FROM Customers WHERE Country='Germany'"}
   - {q: 8, plan: {o: rows, c: Products, s: [Categories.CategoryName]}, sql: "SELECT c.CategoryName, COUNT(*) FROM Products p JOIN Categories c ON c.CategoryID=p.CategoryID GROUP BY 1"}
-  - {q: 9, why: "employee names are personal columns: they wait for the administrator"}
+  - {q: 9, plan: {o: rows, c: Orders, s: [Employees.LastName]}, sql: "SELECT e.LastName, COUNT(*) FROM Orders o JOIN Employees e ON e.EmployeeID=o.EmployeeID GROUP BY 1"}
   - {q: 10, plan: {o: rows, c: Orders, s: [Shippers.CompanyName]}, sql: "SELECT s.CompanyName, COUNT(*) FROM Orders o JOIN Shippers s ON s.ShipperID=o.ShipVia GROUP BY 1"}
   - {q: 11, plan: {o: average, c: Products.UnitPrice, s: [Categories.CategoryName]}, sql: "SELECT c.CategoryName, AVG(p.UnitPrice) FROM Products p JOIN Categories c ON c.CategoryID=p.CategoryID GROUP BY 1"}
   - {q: 12, plan: {o: sum, c: "Order Details.Quantity", s: [Products.ProductName], t: 5}, sql: "SELECT p.ProductName, SUM(d.Quantity) FROM [Order Details] d JOIN Products p ON p.ProductID=d.ProductID GROUP BY p.ProductID ORDER BY 2 DESC LIMIT 5"}
@@ -69,14 +69,14 @@ sakila:
   - {q: 6, plan: {o: largest, c: payment.amount}, sql: "SELECT MAX(amount) FROM payment"}
   - {q: 7, plan: {o: rows, c: customer, w: [[country.country, Canada]]}, sql: "SELECT COUNT(*) FROM customer c JOIN address a ON a.address_id=c.address_id JOIN city ci ON ci.city_id=a.city_id JOIN country co ON co.country_id=ci.country_id WHERE co.country='Canada'"}
   - {q: 8, plan: {o: rows, c: film_category, s: [category.name]}, sql: "SELECT c.name, COUNT(*) FROM film_category fc JOIN category c ON c.category_id=fc.category_id GROUP BY 1"}
-  - {q: 9, why: "staff names are personal columns: they wait for the administrator"}
-  - {q: 10, why: "a store has no name: only its number, which is no group"}
-  - {q: 11, why: "films reach their category only through a link table: not joined, a film could count twice"}
+  - {q: 9, plan: {o: sum, c: payment.amount, s: [staff.last_name]}, sql: "SELECT s.last_name, SUM(p.amount) FROM payment p JOIN staff s ON s.staff_id=p.staff_id GROUP BY 1"}
+  - {q: 10, plan: {o: rows, c: rental, s: [store]}, sql: "SELECT 'Store ' || i.store_id, COUNT(*) FROM rental r JOIN inventory i ON i.inventory_id=r.inventory_id GROUP BY 1"}
+  - {q: 11, plan: {o: average, c: film.rental_rate, s: [category.name]}, sql: "SELECT c.name, AVG(f.rental_rate) FROM film f JOIN film_category fc ON fc.film_id=f.film_id JOIN category c ON c.category_id=fc.category_id GROUP BY 1"}
   - {q: 12, plan: {o: rows, c: rental, s: [film.title], t: 1}, sql: "SELECT f.title, COUNT(*) FROM rental r JOIN inventory i ON i.inventory_id=r.inventory_id JOIN film f ON f.film_id=i.film_id GROUP BY f.film_id ORDER BY 2 DESC LIMIT 1"}
   - {q: 13, plan: {o: rows, c: rental, s: [month]}, sql: "SELECT substr(rental_date,1,7), COUNT(*) FROM rental GROUP BY 1"}
   - {q: 14, plan: {o: sum, c: payment.amount, s: [country.country], t: 5}, sql: "SELECT co.country, SUM(p.amount) FROM payment p JOIN customer c ON c.customer_id=p.customer_id JOIN address a ON a.address_id=c.address_id JOIN city ci ON ci.city_id=a.city_id JOIN country co ON co.country_id=ci.country_id GROUP BY co.country_id ORDER BY 2 DESC LIMIT 5"}
-  - {q: 15, why: "a store has no name: only its number, which is no group"}
-  - {q: 16, why: "a customer is only a number or a personal name: no group"}
+  - {q: 15, plan: {o: different, c: inventory.film_id, s: [store]}, sql: "SELECT 'Store ' || store_id, COUNT(DISTINCT film_id) FROM inventory GROUP BY 1"}
+  - {q: 16, plan: {o: average, c: payment.amount, per: customer}, sql: "SELECT AVG(t) FROM (SELECT SUM(amount) t FROM payment GROUP BY customer_id)"}
   - {q: 17, plan: {o: rows, c: payment, y: 2005, m: 6}, sql: "SELECT COUNT(*) FROM payment WHERE payment_date >= '2005-06-01' AND payment_date < '2005-07-01'"}
   - {q: 18, why: "rightly not answerable: private"}
   - {q: 19, why: "rightly not answerable: not in the data"}
