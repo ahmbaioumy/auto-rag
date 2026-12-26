@@ -83,6 +83,25 @@ def replaced(question: str, spelling: Mapping[str, str]) -> str:
     return question
 
 
+def kept(question: str, rewrite: str, protected: Sequence[str]) -> bool:
+    """Whether every protected source phrase appears in the rewrite with the same whole-word count."""
+    def count(text: str, phrase: str) -> int:
+        if not phrase:
+            return 0
+        return len(re.findall(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", text, re.IGNORECASE))
+
+    return all(count(question, phrase) == count(rewrite, phrase) for phrase in protected if count(question, phrase))
+
+
+def rewritten(question: str, rewrite: str, protected: Sequence[str] = ()) -> str | None:
+    """Accept a rewrite only when digits and explicitly protected source phrases retain their multiplicity."""
+    if not isinstance(rewrite, str) or not rewrite.strip():
+        return None
+    if re.findall(r"\d+", question) != re.findall(r"\d+", rewrite) or not kept(question, rewrite, protected):
+        return None
+    return rewrite.strip()
+
+
 def choosable(entries: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """What a word may stand for: the things and figures the person sees. Never a key, never a personal column."""
     return [e for e in entries if e["kind"] == gm.TABLE or e["role"] not in (gm.R_ID, gm.R_PERSONAL)]
