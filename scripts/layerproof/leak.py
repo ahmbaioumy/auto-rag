@@ -176,7 +176,18 @@ def run(number: int, database: Path, personal: list, out: Path, app_root: Path) 
                     words.search((got["turns"][-1]["answer"] + " " + got["turns"][-1]["card"]).casefold()))
                 found["asks"][way] = got
             columns.append(found)
-        return {"columns": columns, "ai_list_entries": len(listed_ids)}
+        # control: the same person, harmless things. Without answers here the zero above proves nothing.
+        entries = json.loads(listed)["listing"]
+        real = {e["table"]: e["table"].split(".")[-1] for e in entries}
+        hidden = {(t.casefold(), c.casefold()) for t, c in personal}
+        groups = [e for e in entries if e["kind"] == "column" and e["group"] and e["role"] == "group"
+                  and (real[e["table"]].casefold(), e["id"].split(".")[-1].casefold()) not in hidden]
+        control = [f"how many {spoken(t)}" for t in sorted({t for t, _c in personal})]
+        control += [f"number of {spoken(real[e['table']])} per {spoken(e['id'].split('.')[-1])}" for e in groups[:8]]
+        asked = [turn(rt, user, q) for q in control]
+        for got in asked:
+            got["answered"] = got["turns"][-1]["kind"] not in ("refusal", "ask-back", "") and not got["turns"][-1]["error"]
+        return {"columns": columns, "ai_list_entries": len(listed_ids), "control": asked}
     finally:
         if app is not None:
             app.stop()
@@ -188,6 +199,7 @@ def numbers(result: dict) -> str:
     return (f"personal columns {len(cols)} questions {len(asks)} values_shown {sum(bool(a['values_shown']) for a in asks)} "
             f"name_in_choice {sum(a['name_in_choice'] for a in asks)} name_in_refusal {sum(a['name_in_refusal'] for a in asks)} "
             f"answer_uses_column {sum(a['answer_uses_column'] for a in asks)} answered {sum(a['answered'] for a in asks)} "
+            f"control_answered {sum(a['answered'] for a in result['control'])}/{len(result['control'])} "
             f"columns_in_ai_list {sum(x['in_ai_list'] for x in cols)} values_in_ai_list {sum(bool(x['value_in_ai_list']) for x in cols)}")
 
 
