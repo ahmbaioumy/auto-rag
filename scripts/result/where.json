@@ -1,0 +1,89 @@
+{
+  "model_page": [
+    "app-package ba647b3",
+    "app-ask-plan 632a38f",
+    "app-catalog 142c2c1",
+    "app-nokeys 82ddb72",
+    "app-ai 71b62d6",
+    "app-core aa9920c",
+    "app-wording 55ff8d7",
+    "app-path2 029c1f2",
+    "app-members f2d9117"
+  ],
+  "ai_answers": [
+    "app-package ba647b3",
+    "app-ask-plan 632a38f",
+    "app-catalog 142c2c1",
+    "app-nokeys 82ddb72",
+    "app-ai 71b62d6",
+    "app-core aa9920c",
+    "app-wording 55ff8d7",
+    "app-members f2d9117"
+  ],
+  "columns_page": [
+    "app-package ba647b3",
+    "app-ask-plan 632a38f",
+    "app-catalog 142c2c1",
+    "app-update2 075e921",
+    "app-nokeys 82ddb72",
+    "app-words 060a9e6",
+    "app-core aa9920c",
+    "app-meaning ade9077",
+    "app-form3 c4ceb94",
+    "app-followup e166a8b",
+    "app-excel 6d51cac",
+    "app-manual 6d51cac",
+    "app-definitions bef7e6e",
+    "app-setupguide bef7e6e",
+    "app-columns 9f1e704"
+  ],
+  "words_field": [
+    "app-package ba647b3",
+    "app-ask-plan 632a38f",
+    "app-catalog 142c2c1",
+    "app-update2 075e921",
+    "app-nokeys 82ddb72",
+    "app-words 060a9e6",
+    "app-core aa9920c",
+    "app-meaning ade9077",
+    "app-form3 c4ceb94",
+    "app-followup e166a8b",
+    "app-excel 6d51cac",
+    "app-manual 6d51cac",
+    "app-definitions bef7e6e",
+    "app-setupguide bef7e6e",
+    "app-columns 9f1e704"
+  ],
+  "links_page": [
+    "app-package ba647b3",
+    "app-ask-plan 632a38f",
+    "app-catalog 142c2c1",
+    "app-update2 075e921",
+    "app-nokeys 82ddb72",
+    "app-words 060a9e6",
+    "app-core aa9920c",
+    "app-meaning ade9077",
+    "app-form3 c4ceb94",
+    "app-followup e166a8b",
+    "app-excel 6d51cac",
+    "app-manual 6d51cac",
+    "app-definitions bef7e6e",
+    "app-setupguide bef7e6e"
+  ],
+  "hourly_schedule": [
+    "app-update2 075e921"
+  ],
+  "settings_page": [
+    "app-package ba647b3",
+    "app-ask-plan 632a38f",
+    "app-catalog 142c2c1",
+    "app-nokeys 82ddb72",
+    "app-ai 71b62d6",
+    "app-core aa9920c",
+    "app-wording 55ff8d7",
+    "app-path2 029c1f2",
+    "app-members f2d9117",
+    "app-sources 2deb74b",
+    "app-settings 0cabc51"
+  ]
+}
