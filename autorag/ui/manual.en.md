@@ -102,13 +102,16 @@ Open “Chat”. Type one clear question in English. Select “Ask”, or press 
 
 Name the figure and the period. Example: the total sales in March 2026. Use the names your team uses.
 
-- If the app is not sure, it shows “I need one more detail”. It may say “I read your question as” and how it read it. Press that button only if it is right. Otherwise select “None of these”. No number is shown before you press.
-- It may ask “Do you mean” and show your question in its words. Select “Yes”, “No, something else” or “None of these”.
+- If the app is not sure, it shows “I need one more detail”. It may ask “Do you mean” and show your question in its words. Select “Yes”, “No, something else” or “None of these”.
 - If the app corrected a typing mistake, it says so. Select “Change” if it read you wrongly.
 - “I did not answer” means the app could not safely give a number. It is not a zero. Read the reason below it.
 - Under an answer, open “Sources” and “How I got this”. Check the source and the period.
 
 Select “New conversation” to start again. Select “Sign out” when you finish.
+
+<!-- JOINER: askplan:start -->
+Coming later: when the app cannot read your question exactly, it shows how it read it. You confirm it with a click.
+<!-- JOINER: askplan:end -->
 
 ## Glossary
 
@@ -146,6 +149,7 @@ Find the message. Do what is written after it.
 - “An update is already running. Wait for it to finish.” Wait for it.
 - “Check the times (HH:MM), the hours (1 to 24) and choose at least one day, then try again.” Correct the schedule and select “Save”.
 - “The model did not pass the connection check.” Pick another model file and test again.
+- “This model file is not the one that passed the test: it changed, or it was never tested here. Choose it and press Test and use this AI.” Do as it says.
 - “Questions are currently supported in English only. Please rephrase your question in English.” Ask in English.
 - “You do not have permission to access the data required for this question.” Ask your administrator for the right.
 - “The question could not be sent. Check that the app is still running, then try again.” Start the app again if it was closed.
