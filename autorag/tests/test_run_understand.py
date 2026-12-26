@@ -9,11 +9,13 @@ every expected number comes from handwritten SQL on the same file.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import sqlite3
 import unittest
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import answer_engine as ae
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_guards as mg
 from autorag.tests import test_app3_rights as tr
@@ -35,6 +37,18 @@ def _db(path: Path) -> Path:
                          [(i, (i * 5) % 12 + 1, _TOWNS[i % 3]) for i in range(1, 61)])
         conn.execute("CREATE TABLE vendors (id INTEGER PRIMARY KEY, town TEXT NOT NULL)")  # no link to members
         conn.executemany("INSERT INTO vendors VALUES (?, ?)", [(i, _TOWNS[i % 3]) for i in range(1, 31)])
+        conn.execute("CREATE TABLE drivers (id INTEGER PRIMARY KEY, home_town TEXT NOT NULL)")
+        conn.execute("CREATE TABLE depots (id INTEGER PRIMARY KEY, town TEXT NOT NULL)")
+        conn.execute("CREATE TABLE suppliers (id INTEGER PRIMARY KEY, town TEXT NOT NULL)")
+        towns = [(i, "Lima" if i % 2 == 0 else "Quito") for i in range(1, 31)]
+        conn.executemany("INSERT INTO drivers VALUES (?, ?)", towns)
+        conn.executemany("INSERT INTO depots VALUES (?, ?)", towns)
+        conn.executemany("INSERT INTO suppliers VALUES (?, ?)", towns)
+        conn.execute("CREATE TABLE deliveries (id INTEGER PRIMARY KEY, driver_id INTEGER NOT NULL REFERENCES drivers(id), "
+                     "depot_id INTEGER NOT NULL REFERENCES depots(id), supplier_id INTEGER NOT NULL REFERENCES suppliers(id), "
+                     "town TEXT NOT NULL)")
+        conn.executemany("INSERT INTO deliveries VALUES (?, ?, ?, ?, ?)",
+                         [(i, i, i, i, "Lima" if i % 2 == 0 else "Quito") for i in range(1, 31)])
     return path
 
 
@@ -67,6 +81,75 @@ class ValueIsAFilter(unittest.TestCase):
         world, answer = _ask(self, "What is the number of members in Bergen?")
         self.assertEqual(trm._number(self, answer), world.sql("SELECT COUNT(*) FROM members WHERE town = 'Bergen'"))  # noqa: SLF001
         self.assertIn("members_town = Bergen", answer.scope)
+
+    def test_a_reachable_column_with_the_same_value_is_not_hidden_by_the_group_flag(self) -> None:
+        # Both members.town and halls.town contain Bergen. The own-column ruling selects members.town.
+        world, answer = _ask(self, "What is the number of members in Bergen?")
+        self.assertEqual(trm._number(self, answer), world.sql("SELECT COUNT(*) FROM members WHERE town = 'Bergen'"))  # noqa: SLF001
+        self.assertIn("members_town = Bergen", answer.scope)
+
+    def test_every_matching_town_column_is_available_before_own_column_priority(self) -> None:
+        world = _Halls(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        engine = world.engine(auth)
+        model = engine._catalogue.model  # noqa: SLF001
+        town_ids = {dimension.id for dimension in model.dimensions if dimension.column == "town"}
+        self.assertTrue({"members.town", "halls.town"} <= town_ids)
+        self.assertEqual(engine._value_places(town_ids, "members", "Bergen", "metric", ae._Call()),  # noqa: SLF001
+                         {"members.town"})
+
+    def test_four_exact_reachable_places_keep_the_counted_table_column_first(self) -> None:
+        world = _Halls(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        engine = world.engine(auth)
+        model = engine._catalogue.model  # noqa: SLF001
+        found = {dimension.id for dimension in model.dimensions
+                 if (dimension.table, dimension.column) in {
+                     ("deliveries", "town"), ("drivers", "home_town"), ("depots", "town"), ("suppliers", "town")}}
+        self.assertEqual(len(found), 4)
+        self.assertEqual(engine._value_places(found, "deliveries", "Lima", "metric", ae._Call()),  # noqa: SLF001
+                         {"deliveries.town"})
+
+    def test_two_or_more_non_own_exact_matches_remain_a_question(self) -> None:
+        world = _Halls(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        engine = world.engine(auth)
+        found = {dimension.id for dimension in engine._catalogue.model.dimensions  # noqa: SLF001
+                 if (dimension.table, dimension.column) in {
+                     ("drivers", "home_town"), ("depots", "town"), ("suppliers", "town")}}
+        self.assertEqual(len(found), 3)
+        ordered = sorted(found)
+        for count in (2, len(ordered)):
+            with self.assertRaises(ae._Stop) as caught:  # noqa: SLF001
+                engine._value_places(set(ordered[:count]), "deliveries", "Lima", "metric", ae._Call())  # noqa: SLF001
+            self.assertEqual(set(caught.exception.answer.labels), set(ordered[:count]))
+
+    def test_one_reachable_exact_match_is_the_only_non_own_filter(self) -> None:
+        world = _Halls(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        engine = world.engine(auth)
+        self.assertEqual(engine._value_places({"drivers.home_town"}, "deliveries", "Lima", "metric", ae._Call()),  # noqa: SLF001
+                         {"drivers.home_town"})
+
+    def test_follow_up_value_lookup_checks_every_matching_column(self) -> None:
+        world = _Halls(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        engine = world.engine(auth)
+        catalogue = engine.catalogue_now()
+        entries = engine._plan_way._listing(catalogue, "ann")  # noqa: SLF001
+        found = engine._plan_way._values(catalogue, entries, "and in Lima?", "ann")  # noqa: SLF001
+        self.assertTrue({"deliveries.town", "drivers.home_town", "depots.town", "suppliers.town"} <=
+                        {column for column, value in found if value == "Lima"})
 
 
 class SplitByAName(unittest.TestCase):

@@ -28,6 +28,7 @@ from autorag.engine import plan_list
 from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
 from autorag.engine import read_words
+from autorag.engine import value_store as vs
 from autorag.engine.config import get_engine_setting, get_message
 
 _LOG = logging.getLogger(__name__)
@@ -657,42 +658,68 @@ class PlanWay:
     def _values(self, catalogue: Any, entries: Sequence[Mapping[str, Any]], question: str,
                 principal_id: str) -> list[tuple[str, str]]:
         """(column id, stored value) of the values the question says, read with this person's rights and row rules."""
-        groups = {e["id"] for e in entries if e["group"]}
         columns = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
         lowered = question.lower()
-        found = [(columns[dim], value) for dim, value in self.engine._ask_back._members(principal_id)  # noqa: SLF001
-                 if columns.get(dim) in groups and value.casefold() in lowered.casefold()
-                 and language.may_stand(value, question, lowered) and _said(question, [value])]
+        marker = vs.QUESTION.set(question)
+        try:
+            members = self.engine._ask_back._members(principal_id)  # noqa: SLF001 - live exact lookup uses this sentence
+        finally:
+            vs.QUESTION.reset(marker)
+        found = [(columns.get(dim, dim), value) for dim, value in members
+                 if value.casefold() in lowered and language.may_stand(value, question, lowered)
+                 and _said(question, [value])]
         # a value inside a longer value said ("York" in "New York") is that longer value only
         return [(c, v) for c, v in found
                 if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)]
 
     def _placed(self, catalogue: Any, form: Mapping[str, Any], values: Sequence[tuple[str, str]],
-                known: Mapping[str, Mapping[str, Any]], principal_id: str) -> tuple[bool, list[tuple[str, dict[str, str]]]]:
-        """The rule of the filters for a reading. (False, why): the counted table holds a said value in its own column and
-        the reading filters another one. (True, notes): the reading may be shown; a note names an own column of the same name
-        that was not looked in."""
+                known: Mapping[str, Mapping[str, Any]], principal_id: str, kept: Sequence[str] = ()
+                ) -> tuple[list[dict[str, Any]], list[tuple[str, dict[str, str]]]]:
+        """The rule of the filters for a reading (`AnswerEngine.places_of`). No form, why: the reading may not be shown.
+        One form: it may. Several: a value stands in several places; one complete reading for each, nearest first, and the
+        person chooses. `kept`: columns of the confirmed reading a follow-up continues (chosen by the person before)."""
         e = self.engine
+        form = dict(form)
+        e._tls.catalogue = catalogue  # noqa: SLF001 - the links and columns the places are looked up over
         entry = known.get(form["column"])
         if entry is None or not form["filters"]:
-            return True, []
+            return [form], []
         counted = entry["table"]
-        layer = {d.id for d in catalogue.model.dimensions}
+        layer = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
         unlisted = [(dim, value) for dim, value in e._ask_back._members(principal_id) if dim not in layer]  # noqa: SLF001
         notes: list[tuple[str, dict[str, str]]] = []
-        for chosen in form["filters"]:
+        forms = [form]
+        for place, chosen in enumerate(form["filters"]):
             said = chosen["value"].casefold()
             listed = {c for c, v in values if v.casefold() == said}
             other = {dim for dim, v in unlisted if v.strip().casefold() == said}
-            own = {c for c in listed | other if c.rsplit(".", 1)[0] == counted}
-            if own and chosen["column"] not in own:
-                column = sorted(own)[0].rsplit(".", 1)[-1]
-                return False, [("PLAN-SAY-NOT-IN-LAYER", {"column": column})] if own <= other else []
-            name = chosen["column"].rsplit(".", 1)[-1]
-            if not own and e._own_closed(counted, {name.casefold()}, principal_id):  # noqa: SLF001
+            own, places = e.places_of(listed | other, counted)
+            if own and chosen["column"] not in places and len(places) == 1:
+                column = places[0].rsplit(".", 1)[-1]
+                return [], [("PLAN-SAY-NOT-IN-LAYER", {"column": column})] if set(places) <= other else []
+            if chosen["column"] in kept and chosen["column"] in places:
+                places = [chosen["column"]]
+            if not places or len(places) == 1 and chosen["column"] != places[0]:
+                return [], []
+            usable = [c for c in places if c in known]
+            if not usable:
+                return [], [("PLAN-SAY-NOT-IN-LAYER", {"column": places[0].rsplit(".", 1)[-1]})]
+            for left in places:
+                if left not in usable:
+                    notes.append(("PLAN-SAY-VALUE-ALSO", {"value": chosen["value"], "places": self._named(left, known)}))
+            forms = [{**f, "filters": [{**x, "column": c} if i == place else x for i, x in enumerate(f["filters"])]}
+                     for f in forms for c in usable]
+            name = usable[0].rsplit(".", 1)[-1]
+            if not own and len(places) == 1 and e._own_closed(counted, {name.casefold()}, principal_id):  # noqa: SLF001
                 table = known.get(counted, {}).get("name", counted)
                 notes.append(("PLAN-SAY-OWN-CLOSED", {"column": name, "table": table}))
-        return True, notes
+        return forms, notes
+
+    @staticmethod
+    def _named(column: str, known: Mapping[str, Mapping[str, Any]]) -> str:
+        table, _, name = column.rpartition(".")
+        return get_message("PLAN-SAY-OF", column=known.get(column, {}).get("name", name),
+                           table=known.get(table, {}).get("name", table))
 
     def _spelled(self, question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
                  values: Sequence[tuple[str, str]]) -> dict[str, str]:
@@ -970,6 +997,7 @@ class PlanWay:
             read = [(modelled.form, modelled.explained), *_as_well(modelled.form, modelled.also, entries)]
             plans = plan_rules.ordered(plans, read)
         selected_plans = plans if differing_readers else plans[: most * most]
+        which: list[str] = []  # a value of several places: what the question back says besides the buttons
         for place, (first, explained) in enumerate(selected_plans):
             # a count with two meanings is offered as both of them or not at all
             if rule is not None and first["column"] not in rule.allowed:
@@ -977,11 +1005,24 @@ class PlanWay:
             readings = plan_rules.pieces(question, first, entries, words)
             if len(readings) > 1 and any(plan_rules.counts_already(f, readings[0]["of"], entries) for f, _ in shown.values()):
                 readings = [first]  # the thing is offered already, counted from its own table: no second pair beside it
-            if not differing_readers and len(shown) + len(readings) > most:
+            spread, spread_notes = self._placed(catalogue, first, values, known, principal_id)
+            several = len(spread) > 1
+            if several:  # only the places are asked now: one complete reading for each, nearest first
+                if len(readings) > 1:
+                    why.append(("PLAN-SAY-WHICH-PLACE", {"value": ", ".join(f["value"] for f in first["filters"])}))
+                    break
+                shown.clear()
+                sentences.clear()
+                resources.clear()
+                readings = spread
+            elif not differing_readers and len(shown) + len(readings) > most:
                 if shown:
                     break
             ready: list[tuple[str, dict[str, Any], str, list[str]]] = []
             for form in readings:
+                if several and len(ready) >= most:  # more places than buttons: said, never cut silently
+                    which.append(get_message("PLAN-SAY-MORE-PLACES"))
+                    break
                 if whole_sentence and plan_rules.validate_reading(question, form, entries, values, words):
                     why.append((ASK, {}))
                     break
@@ -989,16 +1030,22 @@ class PlanWay:
                 if dropped:
                     why.append(("PLAN-SAY-WORD-LEFT", {"words": ", ".join(dropped)}))
                     break
-                may, not_looked = self._placed(catalogue, form, values, known, principal_id)
-                if not may:
-                    why.extend(not_looked)
-                    break
+                if several:
+                    not_looked = [n for n in spread_notes if n[0] != "PLAN-SAY-VALUE-ALSO"]
+                else:
+                    placed, not_looked = self._placed(catalogue, form, values, known, principal_id)
+                    if len(placed) != 1:
+                        why.extend(not_looked)
+                        break
                 try:
                     plan = cg.read_plan(form)
                     prepared = cg.prepare(catalogue, plan, operation_words=plan.operation)
                 except cg.Refused as refused:
                     if place == 0 and refused.fields.get("reason") == cg.CONFIRM:
                         core_said.append((refused.message_id, {**refused.fields, "reason": get_message(cg.CONFIRM)}))
+                    if several:
+                        which.extend(self._cannot_filter(first, form, known))
+                        continue
                     break
                 table = known[form["column"]]["table"]
                 dates = [e["name"] for e in entries if e["table"] == table and e["role"] == gm.R_DATE]
@@ -1013,6 +1060,9 @@ class PlanWay:
                 if refusal is not None:
                     if place == 0 and refusal.message_id in set(self._set("question_plan_core_reasons")):
                         core_said.append((refusal.message_id, {"": refusal.message}))
+                    if several:  # the place stands all the same: said, not left out
+                        which.extend(self._cannot_filter(first, form, known))
+                        continue
                     break  # a reading the core would refuse is no button
                 explained = tuple(x for x in explained if x not in spelling.values())
                 if explained:
@@ -1026,9 +1076,11 @@ class PlanWay:
                     value = f"{value} ({word}: {known[identifier]['name']})"
                 for word, right in spelling.items():
                     sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=right)
-                for _, fields in not_looked:
-                    sentence += " " + get_message("PLAN-SAY-OWN-CLOSED", **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
+                for message_id, fields in not_looked:
+                    sentence += " " + get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
                 if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden):
+                    if several:
+                        continue
                     break
                 used = [p + (f"/{column}" if column else "") for table, column in columns
                         for p in mb.table_paths((table,), catalogue.source_id)]
@@ -1037,13 +1089,18 @@ class PlanWay:
                 if by_date:
                     used += [f"{p}/{by_date}" for p in mb.table_paths((known[form["column"]]["table"],), catalogue.source_id)]
                 ready.append((value, form, sentence, used))
-            if len(ready) != len(readings):
+            if not several and len(ready) != len(readings):
                 continue
+            if several and ready:
+                said = ", ".join(dict.fromkeys(f["value"] for f in first["filters"]))
+                which.insert(0, get_message("PLAN-SAY-WHICH-PLACE", value=e._clean(said)))  # noqa: SLF001
+                which += [get_message(i, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
+                          for i, fields in spread_notes if i == "PLAN-SAY-VALUE-ALSO"]
             for value, form, sentence, used in ready:
                 shown[value] = (form, sentence)
                 sentences.append(sentence)
                 resources += used
-            if len(shown) >= most and not differing_readers:
+            if several and ready or len(shown) >= most and not differing_readers:
                 break
         key = (principal_id, conversation_id)
         self._pending.pop(key, None)
@@ -1068,6 +1125,8 @@ class PlanWay:
         text = (get_message("PLAN-SAY-READER-CHOICES", first=sentences[0], second=sentences[1])
                 if differing_readers and len(sentences) > 1 else
                 get_message("PLAN-SAY-ONE", sentence=sentences[0]) if len(sentences) == 1 else get_message(ASK))
+        if which:
+            text = " ".join(dict.fromkeys(which))
         return e._hidden_now_pass(Answer(  # noqa: SLF001
             ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
 
@@ -1113,6 +1172,14 @@ class PlanWay:
             return None
         said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
         return e._worded(Answer(ar.REFUSAL, message_id=message_id, message=said))  # noqa: SLF001
+
+    def _cannot_filter(self, first: Mapping[str, Any], form: Mapping[str, Any],
+                       known: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        """The sentence for a place of the value that no button can filter."""
+        e = self.engine
+        return [get_message("PLAN-SAY-VALUE-ALSO", value=e._clean(f["value"]),  # noqa: SLF001
+                            places=e._clean(self._named(f["column"], known)))  # noqa: SLF001
+                for f in form["filters"]]
 
     def _computes(self, form: Mapping[str, Any], principal_id: str) -> Any:
         """The guarded path up to the query (rights, links, formula), tried with nothing read, shown or recorded. None:
@@ -1260,11 +1327,32 @@ class PlanWay:
             message_id, fields = _blocked(rule)
             return said(message_id, get_message(message_id, **{k: e._clean(v) for k, v in fields.items()}))  # noqa: SLF001
         known = {x["id"]: x for x in entries}
-        may, not_looked = self._placed(catalogue, form, values, known, principal_id)
-        if not may or plan_rules.unexplained_verbs(question, form, entries):
+        forms, not_looked = self._placed(catalogue, form, values, known, principal_id,
+                                         kept=[f["column"] for f in last.form["filters"]])
+        if not forms or any(plan_rules.unexplained_verbs(question, f, entries) for f in forms):
             return said("FOLLOW-SAY-UNCLEAR", get_message("FOLLOW-SAY-UNCLEAR", words=question.strip(" ?.!")))
-        for _, fields in not_looked:
-            got = replace(got, said=f"{got.said} " + get_message("PLAN-SAY-OWN-CLOSED",
+        if len(forms) > 1:  # the value stands in several places: asked, like a first question
+            most = int(self._set("question_plan_choices"))
+            usable = [f for f in forms if self._computes(f, principal_id) is None]
+            offered = {qp.plan_words(f, entries): (f, qp.sentence(f, entries)) for f in usable[:most]}
+            value = ", ".join(dict.fromkeys(x["value"] for x in form["filters"]))
+            which = [get_message("PLAN-SAY-WHICH-PLACE", value=e._clean(value))]  # noqa: SLF001
+            which += [get_message(i, **{k: e._clean(v) for k, v in fields.items()}) for i, fields in not_looked]  # noqa: SLF001
+            for f in forms:
+                if f not in usable:
+                    which += self._cannot_filter(form, f, known)
+            if len(usable) > most:
+                which.append(get_message("PLAN-SAY-MORE-PLACES"))
+            if not offered:
+                return said("PLAN-SAY-WHICH-PLACE", " ".join(dict.fromkeys(which)))
+            self._pending[(principal_id, conversation_id)] = _Pending(offered, question, access, mark,
+                                                                     thought=True, follow=True)
+            none = get_message("PLAN-SAY-NONE")
+            return said(ASK, " ".join(dict.fromkeys(which)), route=ar.METRIC,
+                        choices=(*(ask_back.Choice(v, v) for v in offered), ask_back.Choice(none, none)))
+        form = forms[0]
+        for message_id, fields in not_looked:
+            got = replace(got, said=f"{got.said} " + get_message(message_id,
                                                                 **{k: e._clean(v) for k, v in fields.items()}))  # noqa: SLF001
         counted = known.get(form["column"], {}).get("table", "")
         near = e._hops(counted) if form["filters"] else {}  # noqa: SLF001

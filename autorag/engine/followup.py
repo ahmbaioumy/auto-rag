@@ -207,7 +207,9 @@ def _filters(text: _Text, form: dict[str, Any], values: Sequence[tuple[str, str]
     for said in text.take(list(stored.values())):
         candidates = columns[said.casefold()]
         filtered = [c for c in candidates if c in {f["column"] for f in form["filters"]}]
-        column = _one(filtered or candidates, known, home, said)
+        found = list(dict.fromkeys(filtered or candidates))
+        # several places: none is picked here; the rule of the filters (`PlanWay._placed`) asks with one button for each
+        column = ([c for c in found if known[c]["table"] == home] or found)[0]
         if column in used:
             raise _Unclear(said)  # two values of one column: the plan has no "either"
         used.append(column)

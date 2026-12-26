@@ -254,6 +254,8 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         if pg.lets_no_row(rows):
             continue
         entry = stored.get(vs.column_key(dim.table, dim.column)) if stored is not None else None
+        if entry is not None and entry.get("over"):
+            over_ids.add(dim.id)  # not kept: the typed words are looked up in it like in every column
         if dim.id in vs.GROUPED.get():
             entry = None  # a breakdown puts every spelling into its group: that column is read live
         if dim.id in searchable_ids:

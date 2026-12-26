@@ -1261,6 +1261,23 @@ class AnswerEngine:
         route = ar.Route(ar.METRIC, metrics=tuple(dict.fromkeys(metric_ids)))
         filters = tuple(filters)
         call.members = tuple(members) if members is not None else tuple(self._catalogue.members)
+        call.principal = principal_id
+        counted = self._home(route.metrics)
+        if filters and counted is not None:
+            listed = call.members
+            if self._catalogue.member_reader is not None:  # every column the value stands in, not only the caller's list
+                marker = vs.QUESTION.set(" ".join((question, *(f.value for f in filters))))
+                try:
+                    listed = tuple(self._catalogue.member_reader(principal_id))
+                except mg.MemberListLimitExceeded:
+                    raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED)) from None
+                finally:
+                    vs.QUESTION.reset(marker)
+            for chosen in filters:
+                matched = {dimension for dimension, value in listed
+                           if value.strip().casefold() == chosen.value.strip().casefold()}
+                if matched and self.places_of(matched, counted)[1] != [chosen.dimension]:
+                    raise _Stop(Answer(route.kind, message_id=MSG_VALUE_AMBIGUOUS))
         self._measure_rights(route, question, principal_id, filters, call.group_by, call)
         if len({f.dimension for f in filters}) != len(filters):  # O2: several members of one dimension are not added up here
             raise _Stop(Answer(route.kind, message_id=MSG_SEVERAL_MEMBERS))
@@ -1666,28 +1683,39 @@ class AnswerEngine:
                     edge.append(link.parent_table)
         return found
 
+    def places_of(self, found: set[str], counted: str) -> tuple[bool, list[str]]:
+        """THE rule of a value that stands in columns, for every way to a filter: (they are the counted table's own, the
+        columns it may mean). The counted table's own columns win; else every column of a table reachable over accepted
+        links, nearest first. One: it is taken and named. Several: the person is asked, never one picked."""
+        dims = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
+        tables = {i: (dims.get(i) or (i.rpartition(".")[0], ""))[0] for i in found}
+        own = sorted(i for i in found if tables[i] == counted)
+        if own:
+            return True, own
+        hops = self._hops(counted)
+        return False, sorted((i for i in found if tables[i] in hops), key=lambda i: (hops[tables[i]], i))
+
     def _value_places(self, found: set[str], counted: str, value: str, kind: str, call: _Call) -> set[str]:
-        """Where a value of the question is filtered: the counted table's own column; else the ONLY column holding it, when
-        accepted many-to-one links lead there from the counted table (it is then named in the answer). Anything else is
-        asked: a column far away is never taken for the one the person means."""
+        """`places_of` for an answer given at once: one place is filtered (and named when it is not the counted table's);
+        anything else is refused here and asked with buttons by the reading (`PlanWay._placed`)."""
         dims = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
         places = {i: dims.get(i) or (i.rpartition(".")[0], i.rpartition(".")[2]) for i in found}
-        own = {i for i, (table, _) in places.items() if table == counted}
+        own, ordered = self.places_of(found, counted)
         if own:
-            return own
-        if len(found) == 1:
-            table, column = next(iter(places.values()))
-            if table in self._hops(counted) and not self._own_closed(counted, {column.casefold()}, call.principal):
-                if next(iter(found)) in dims:
+            return set(ordered)
+        if len(ordered) == 1:
+            table, column = places[ordered[0]]
+            if not self._own_closed(counted, {column.casefold()}, call.principal):
+                if ordered[0] in dims:
                     entry = next((e for e in self._catalogue.entries if e.id == f"{table}.{column}"), None)
                     name = next((e.name for e in self._catalogue.entries if e.id == table), "") or table
                     call.probe_notes.append(AnswerNote("filter_elsewhere", (
                         ("column", self._clean(entry.name if entry is not None and entry.name else column)),
                         ("table", self._clean(name)), ("value", self._clean(value))), MSG_FILTER_ELSEWHERE))
-                return found
-        said = ", ".join(sorted(self._clean(get_message("PLAN-SAY-OF", column=column, table=table))
-                                for table, column in places.values()))
-        raise _Stop(Answer(kind, message_id=MSG_VALUE_AMBIGUOUS, labels=tuple(sorted(found)),
+                return set(ordered)
+        said = ", ".join(self._clean(get_message("PLAN-SAY-OF", column=places[i][1], table=places[i][0]))
+                         for i in (ordered or sorted(found)))
+        raise _Stop(Answer(kind, message_id=MSG_VALUE_AMBIGUOUS, labels=tuple(ordered or sorted(found)),
                            message=get_message(MSG_VALUE_AMBIGUOUS, value=self._clean(value), places=said)))
 
     def _own_closed(self, counted: str, names: set[str], principal_id: str) -> bool:
