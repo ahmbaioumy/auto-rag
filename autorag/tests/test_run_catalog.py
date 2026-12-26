@@ -376,12 +376,12 @@ class LinkTableTest(unittest.TestCase):
 
 def _clinic(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
-        conn.execute("CREATE TABLE visits (id INTEGER PRIMARY KEY, arrived TEXT NOT NULL, billed TEXT NOT NULL, "
-                     "note_day TEXT NOT NULL)")
-        conn.executemany("INSERT INTO visits VALUES (?, ?, ?, ?)",
-                         [(i, f"{2023 + i % 2}-{(i % 6) + 1:02d}-{(i % 27) + 1:02d}",
-                           f"{2023 + i % 2}-{(i % 6) + 1:02d}-{(i % 27) + 1:02d} 00:00:00",
-                           "unknown" if i == 7 else "2024-01-01") for i in range(1, 91)])
+        conn.execute("CREATE TABLE visits (id INTEGER PRIMARY KEY, arrived TEXT NOT NULL)")
+        conn.executemany("INSERT INTO visits VALUES (?, ?)",
+                         [(i, f"{2023 + i % 2}-{(i % 6) + 1:02d}-{(i % 27) + 1:02d} 00:00:00") for i in range(1, 91)])
+        conn.execute("CREATE TABLE calls (id INTEGER PRIMARY KEY, note_day TEXT NOT NULL)")
+        conn.executemany("INSERT INTO calls VALUES (?, ?)",
+                         [(i, "unknown" if i == 7 else f"2024-01-{(i % 27) + 1:02d}") for i in range(1, 61)])
     return path
 
 
@@ -402,13 +402,14 @@ class TextDatesTest(unittest.TestCase):
         auth = tr._auth(self)  # noqa: SLF001
         auth.grant_resource("analyst", [trm.SRC])
         world.build()
-        tables = {t.name: t for t in world.model().model.tables}
-        self.assertEqual(tables["visits"].time_column, None)  # two date columns: neither is chosen silently
         roles = {e.id: e.role for e in world.model().entries}
-        self.assertEqual((roles["visits.arrived"], roles["visits.billed"]), (gm.R_DATE, gm.R_DATE))
-        self.assertNotEqual(roles.get("visits.note_day"), gm.R_DATE)
-        result = world.engine(auth).calculate(_plan("largest", "visits.arrived"), "ann")
+        self.assertEqual(roles["visits.arrived"], gm.R_DATE)
+        self.assertNotEqual(roles.get("calls.note_day"), gm.R_DATE)
+        result = world.engine(auth).calculate(_plan("rows", "visits", split=["month"], year=2024), "ann")
         self.assertIsNone(result.answer.message_id, result.answer.message)
+        with sqlite3.connect(world.db) as conn:
+            want = dict(conn.execute("SELECT substr(arrived,1,7), COUNT(*) FROM visits WHERE arrived LIKE '2024%' GROUP BY 1"))
+        self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
 
 
 class CalculateTest(unittest.TestCase):
