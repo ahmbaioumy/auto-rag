@@ -318,6 +318,10 @@ class PlanWay:
 
         return cg.listing(catalogue, allowed)
 
+    def _everything(self, catalogue: Any) -> list[dict[str, Any]]:
+        """The whole catalogue: used only to hold back a substitute, never shown and never named."""
+        return cg.listing(catalogue, lambda table, column: True)
+
     def _values(self, catalogue: Any, entries: Sequence[Mapping[str, Any]], question: str,
                 principal_id: str) -> list[tuple[str, str]]:
         """(column id, stored value) of the values the question says, read with this person's rights and row rules."""
@@ -394,6 +398,10 @@ class PlanWay:
         hidden = e._hidden()  # noqa: SLF001
         core_said: list[tuple[str, dict[str, str]]] = []  # what the core says about the best reading it refuses
         plans = candidates(question, entries, values, words, why)
+        # the question names a figure this person may not see ("total units"): no other figure is offered in its place
+        best = candidates(question, self._everything(catalogue), values, words)
+        if best and best[0][0]["column"] not in {x["id"] for x in entries}:
+            return None
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         modelled = self._model_plan(question, principal_id, entries, words, planner, again) \
             if planner is not None and not why else None
@@ -464,8 +472,7 @@ class PlanWay:
         elif core_said and after in set(self._set("question_plan_reason_after")):
             message_id, fields = core_said[0]
         elif after in set(self._set("question_plan_nothing_after")):
-            unknown = [w for w in _nothing_called(question, entries, words) if e._clean(w) == w]  # noqa: SLF001
-            if not unknown:
+            if not _nothing_called(question, entries, words):  # a hidden name is as unknown as an invented one
                 return None
             message_id, fields = "PLAN-SAY-NOT-FOUND", {}  # the words are not repeated: they may be a hidden table's
         else:

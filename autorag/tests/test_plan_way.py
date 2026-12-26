@@ -105,6 +105,7 @@ class _Offer(unittest.TestCase):
         self.way = plan_way.PlanWay(engine)
         for target, name, value in ((self.way, "_listing", lambda c, p: self.entries),
                                     (self.way, "_computes", lambda f, p: None),
+                                    (self.way, "_everything", lambda c: self.entries),
                                     (plan_way.cg, "prepare", lambda *a, **k: SimpleNamespace(columns=()))):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
@@ -120,6 +121,12 @@ class TheOfferStaysTrue(_Offer):
         self.catalogue.entries = ("v2",)
         again = self.way.clicked(button, "ann", "c")
         self.assertEqual(again.message_id, plan_way.ASK)
+
+    def test_a_figure_without_the_right_is_not_replaced_by_another(self) -> None:
+        everything = list(self.entries)
+        self.way._everything = lambda catalogue: everything
+        self.entries = [e for e in everything if e["id"] != "Invoice.Total"]
+        self.assertIsNone(self.offer())
 
     def test_d_a_hidden_name_is_on_no_button(self) -> None:
         self.hidden = ("Total",)
