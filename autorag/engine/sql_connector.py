@@ -48,6 +48,17 @@ EXECUTE_PERM_SQL = (
 ENCRYPT_OPTION_SQL = "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_option;"
 
 
+class Unreadable(str):
+    """A stored text that is no UTF-8: it stands here with marks for the unreadable bytes, and is counted, never stopping."""
+
+
+def _text(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return Unreadable(raw.decode("utf-8", errors="replace"))
+
+
 class ConnectorSecurityError(PermissionError):
     """Raised when a connector violates read-only, least-privilege, or disabled-feature policy."""
 
@@ -604,7 +615,9 @@ class ReadOnlySqlConnector:
         ro_uri = f"{resolved.as_uri()}?mode=ro"
 
         def _connect_ro() -> sqlite3.Connection:
-            return sqlite3.connect(ro_uri, uri=True, timeout=timeout_sec)
+            conn = sqlite3.connect(ro_uri, uri=True, timeout=timeout_sec)
+            conn.text_factory = _text  # one value that is no UTF-8 never stops a reading
+            return conn
 
         engine = create_engine("sqlite://", creator=_connect_ro, poolclass=NullPool)
 

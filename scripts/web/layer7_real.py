@@ -116,6 +116,7 @@ def run(out: Path) -> None:
 
     def pdf_list(admin, body: str, when: str) -> None:
         listed = admin.locator("ul.u-docs li")
+        body += " ".join(listed.all_text_contents())  # one line per file; the rest is folded
         check(listed.count() == 3, f"{when}: three PDF files in a list of their own", str(listed.count()))
         for text in ("Ladder safety rules | Before climbing | Storage", "PDF file with 2 pages",
                      "No readable text: not used.", "Right needed: PDF files: "):
@@ -148,7 +149,7 @@ def run(out: Path) -> None:
             state = build(admin)
             check(state == "ready", "database and PDF files: Build ends ready", state)
             body = understood(admin, "1-database-and-pdf")
-            check("sales" in body, "the database table is on the page", body[:900])
+            check("sales" in body.lower(), "the database table is on the page", body[:900])
             pdf_list(admin, body, "database and PDF files")
             one(admin, "ul.u-docs", "1-pdf-list")
 

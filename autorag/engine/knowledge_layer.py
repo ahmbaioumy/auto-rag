@@ -466,7 +466,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning, personal)
         guessed = next((c["role"] for c in suggested.get(entry.id, ()) if c.get("role")), "")
         if guessed and entry.role == gm.R_UNKNOWN and state != CONFIRMED:  # it opens no calculation
-            why = f"{why} {say('LAYER-EV-AI-ROLE', role=guessed)}"
+            why = f"{why}. {say('LAYER-EV-AI-ROLE', role=guessed)}"
         ops = dict(entry.operations)
         money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
         currency = next((c.name for c in tables[entry.table].columns if money and gm._has(c.name, settings.currency_words)  # noqa: SLF001
@@ -484,15 +484,20 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
     def table(entry: Any) -> Any:
         info = tables[entry.table]
         meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning)
-        row, row_from = next(((c["one"], c.get("origin", AI)) for c in suggested.get(entry.id, ()) if c.get("one")),
+        short = int(config_service.engine_setting("understood", "row_words_max"))
+        row, row_from = next(((c["one"], c.get("origin", AI)) for c in suggested.get(entry.id, ())
+                              if c.get("one") and len(c["one"].split()) <= short and not set(".,;:") & set(c["one"])),
                              (entry.one, CODE))
+        if row_from in (AI, LEARNED):  # "a product": the sentences bring their own article
+            head, _, rest = row.partition(" ")
+            row = rest if rest and head.casefold() in ("a", "an", "the", "one") else row
         own_row = said_text.get((Q_ROW, entry.id))
         if own_row:
             row, row_from = own_row, ADMIN
         date = dated.get(entry.table, "")
         outgoing = any(k[0] == entry.table for k in links)
         small = info.row_count is not None and info.row_count < int(config_service.load().get("auto_build.min_value_check_rows"))
-        shape = "event" if date else ("list_of_values" if small and not outgoing else "thing")
+        shape = "event" if (getattr(info, "table_judgment", None) or {}).get("kind") == "event" or date else ("list_of_values" if small and not outgoing else "thing")
         key = ", ".join(info.primary_key)
         base = [(gm.spoken(info.name), DATABASE, SURE),
                 *((form, CODE, SURE) for form in gm.table_forms(info.name, settings))]

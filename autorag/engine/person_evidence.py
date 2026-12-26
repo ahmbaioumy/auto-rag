@@ -11,11 +11,15 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import EgressBlockedError
+from autorag.engine.sql_connector import Unreadable
 
 MAIL, WEB, PHONE, FREE_TEXT, PERSON_TABLE, FULL_NAME, NAME_LIKE, BIRTH, POSITION, COPIED = (
     "mail", "web", "phone", "free_text", "person_table", "full_name", "name_like", "birth", "position", "copied_name")
+UNREADABLE = "unreadable"  # too few values could be read to say it is not about a person
 NAME_PART = "name_part"  # certainly a part of a person's name: protected, never asked
 _LATITUDE, _LONGITUDE, _MONTH, _DAY = 90, 180, 12, 31  # what the numbers are, not a choice
 _SECTION = "generated_measures"
@@ -101,16 +105,6 @@ def _explicit(column: str, settings: Any) -> bool:
     return bool(gm._name_parts(column) & (settings.person_name_words - settings.name_words))  # noqa: SLF001
 
 
-def _own_name(table: str, column: str, settings: Any) -> bool:
-    """"name", "title", "school_name" of the table "school": the name of the thing one row is."""
-    words = set(_words(column))
-    said = set(_words(table))
-    said |= {form for word in said for form in gm._other_number(word, settings.plural_endings)}  # noqa: SLF001
-    if not words or _explicit(column, settings) or not words & (settings.name_words | said):
-        return False
-    return words - settings.name_words <= said
-
-
 def _year(value: Any) -> int | None:
     text = str(value)[:4]
     return int(text) if len(text) == 4 and text.isdigit() else None
@@ -182,62 +176,31 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
           service: ConfigService, read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]] | None = None) -> None:
     """Writes `ColumnInfo.person`, `.crowd`, `.cleared`, `.looks` and `TableInfo.persons`. `links`: ((schema, table, column),
     (schema, table, column)) child to parent, as the database declares them. `read(table, columns, top)`: rows of a table, only to
-    compare names at this Build; nothing of them is kept."""
+    compare names at this Build; nothing of them is kept. What one row is: `table_judgment` (`structure`, `linked`, `judge`); this
+    function collects the evidence and says which values of a column identify a person."""
+    from autorag.engine import table_judgment as tj  # late: it imports generated_measures
+
     rules, settings = _Rules(service), gm.Settings.read(service)
     at = {(t.schema_name, t.name): t for t in tables}
     keys = {(*place, c) for place, t in at.items() for c in t.primary_key}
     keys |= {side for link in links for side in link}
     kinds = {(*place, c.name): _kinds(values.get((*place, c.name), ()), rules) for place, t in at.items() for c in t.columns}
-    persons: set[tuple[str, str]] = set()
-    things: dict[tuple[str, str], set[str]] = {}  # a thing or a place: the columns that are a responsible person's
-    for place, t in at.items():
-        rows = t.row_count or 0
-        own = {c.name: kinds[(*place, c.name)] for c in t.columns}
-        by_name = (gm.about_persons(t.name, settings)
-                   or bool(t.comment and gm.names_one_of(re.sub(r"\W+", "_", t.comment), settings.person_tables, settings)))
-        born = any(_born(c, rules) for c in t.columns)
-        distinct = {c.name: (c.distinct_count or 0) >= rules.distinct * rows and rows >= rules.few for c in t.columns}
-        titles = {c.name for c in t.columns if distinct[c.name] and _own_name(t.name, c.name, settings)}
-        single = [c.name for c in t.columns if NAME_LIKE in own[c.name] and distinct[c.name] and c.name not in titles]
-        pair = [c.name for c in t.columns if _explicit(c.name, settings)]
-        stemmed = [c.name for c in t.columns if NAME_LIKE in own[c.name] and c.name not in titles and (c.distinct_count or 0) >= rules.few]
-        stemmed = [n for n in stemmed if any(set(_words(n)) & set(_words(m)) for m in stemmed if m != n)]  # keeper_a, keeper_b
-        pair = pair if len(pair) >= 2 else stemmed if len(stemmed) >= 2 else single if len(single) >= 2 else []
-        looks_named = any(own[name] & {FULL_NAME, NAME_LIKE} for name in titles)
-        lookup = gm.names_one_of(t.name, settings.lookup_words, settings) and not born \
-            and not any(k & {MAIL, PHONE} for k in own.values()) and len(pair) < 2
-        if not by_name and (lookup or (titles and (pair or not (looks_named or born)))):
-            stems = {w for name in pair for w in _words(name)} - settings.name_words - settings.person_name_words - {""}
-            stems = {w for w in stems if len(w) > 1}
-            held = set(pair) | {c.name for c in t.columns if c.name not in titles
-                                and (_explicit(c.name, settings) or set(_words(c.name)) & stems
-                                     or (pair and FULL_NAME in own[c.name]))}
-            near = {i + step for i, c in enumerate(t.columns) if c.name in pair for step in (-1, 1)}
-            held |= {c.name for i, c in enumerate(t.columns)
-                     if i in near and c.name not in titles and (own[c.name] & {MAIL, PHONE, FULL_NAME}
-                                                               or (NAME_LIKE in own[c.name] and distinct[c.name]))}
-            things[place] = held
-            continue
-        named = [k for k in own.values() if k & {FULL_NAME, NAME_LIKE}]
-        # one column such as a mail beside codes makes no person: a name, a birthday or a second such column is needed
-        identity = sum(bool(gm._name_parts(c.name) & (settings.identity_words - settings.address_words)) for c in t.columns)  # noqa: SLF001
-        if (by_name or (identity and (named or born or identity >= 2))
-                or (named and any(k & {MAIL, PHONE} for k in own.values())) or (named and born) or len(single) >= 2):
-            persons.add(place)
-    by_name = {place for place, t in at.items() if gm.about_persons(t.name, settings)}
-    for a, b in links:
-        child = at.get(a[:2])
-        if (child is not None and a[:2] in persons and a[:2] not in by_name and b[:2] in persons and a[:2] != b[:2]
-                and child.primary_key != (a[2],) and not any(_born(c, rules) for c in child.columns)
-                and sum(_explicit(c.name, settings) for c in child.columns) < 2):
-            persons.discard(a[:2])
-    one_to_one = [(a[:2], b[:2]) for a, b in links
-                  if a[:2] in at and b[:2] in at and at[a[:2]].primary_key == (a[2],)]
-    while True:  # a table that shares its key with a person table is one too
-        more = {x for a, b in one_to_one for x, y in ((a, b), (b, a)) if y in persons and x not in persons and x not in things}
-        if not more:
-            break
-        persons |= more
+    def collect(place: tuple[str, str]) -> dict[str, Any]:
+        t = at[place]
+        positions = {n for one, two in zip(t.columns, t.columns[1:]) if _position(one, two, rules) for n in (one.name, two.name)}
+        return tj.collect_facts(
+            t, [_edge(a, b) for a, b in links], settings=settings,
+            value_kinds={c.name: kinds[(*place, c.name)] for c in t.columns},
+            birth_columns={c.name for c in t.columns if _born(c, rules)}, position_columns=positions,
+            min_value_check_rows=int(service.load().get("auto_build.min_value_check_rows")),
+            rules={"few": rules.few, "distinct": rules.distinct, "list_max": rules.list_max})
+
+    facts = {place: collect(place) for place in at}
+    verdicts = {place: tj.structure(found, settings=settings) for place, found in facts.items()}
+    verdicts = tj.linked(verdicts, facts, {place: t.primary_key for place, t in at.items()}, links, settings=settings)
+    persons = {place for place, (shape, _) in verdicts.items() if shape == "persons"}
+    things = {place: set(held) for place, (shape, held) in verdicts.items() if shape == "thing"}
+    homes = {b[:2] for a, b in links if a[:2] in persons}  # what a person table points to may say where persons live
     for place, t in at.items():
         rows = t.row_count or 0
         used = max((at[a[:2]].row_count or 0 for a, b in links if b[:2] == place and a[:2] in at), default=0)
@@ -265,11 +228,13 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             why = next((k for k in (MAIL, PHONE) if k in found), "") or (WEB if WEB in found and not thing else "")
             if not why and c.name in parts:
                 why = POSITION if not (_year(c.min_value) or gm._name_parts(c.name)) else BIRTH  # noqa: SLF001
+            # a postal code, a fax or a street of persons, or of what a person table points to, is contact data: never lifted
+            contact = bool(gm._name_parts(c.name) & settings.identity_words)  # noqa: SLF001
             if not why and thing:
                 if c.name in things[place]:
                     why = NAME_PART
                 else:
-                    c.cleared = True  # only the responsible person's columns: the rest is about the thing
+                    c.cleared = not (contact and place in homes)  # only the responsible person's columns: the rest is about the thing
                     if text and FREE_TEXT in found:
                         why, c.cleared = FREE_TEXT, False
             elif not why and person:
@@ -285,21 +250,34 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                     why = NAME_PART
                 elif text and FREE_TEXT in found:
                     why = FREE_TEXT
-                elif repeats and not beside_names and not gm._has(c.name, settings.personal_words):  # noqa: SLF001 - a place, category, status
+                elif repeats and not contact and not beside_names and not gm._has(c.name, settings.personal_words):  # noqa: SLF001 - a place, category, status
                     c.crowd = c.cleared = True
                 elif text and not code and not small:
                     why = PERSON_TABLE
             elif not why and text and not code and not small:
                 if FREE_TEXT in found:
                     why = FREE_TEXT
-                elif FULL_NAME in found and not _own_name(t.name, c.name, settings):
+                elif FULL_NAME in found and not tj._own_name(t.name, c.name, settings):
                     why = FULL_NAME
-                elif NAME_LIKE in found and not category and not _own_name(t.name, c.name, settings) \
+                elif NAME_LIKE in found and not category and not tj._own_name(t.name, c.name, settings) \
                         and (distinct_count or 0) >= rules.distinct * rows and rows >= rules.few:
                     why = NAME_LIKE
+            if not why and c.bad_values and c.bad_values > (1 - rules.share) * (c.bad_values + len(values.get(key, ()))):
+                why, c.cleared, c.crowd = UNREADABLE, False, False
             c.person = why
     if read is not None:
         _copied(at, persons, things, values, keys, settings, rules, read)
+    for place, t in at.items():  # judged on everything measured; it names exactly what `is_personal` refuses every reader
+        t.table_facts = collect(place)
+        t.table_judgment = tj.judge(t.table_facts, settings=settings, verdict=verdicts[place])
+        t.table_judgment["protect_columns"] = sorted(
+            c.name for c in t.columns if gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared))
+
+
+def _edge(child: tuple[str, str, str], parent: tuple[str, str, str]) -> dict[str, Any]:
+    return {"from_schema": child[0], "from_table": child[1], "from_cols": (child[2],), "to_schema": parent[0],
+            "to_table": parent[1], "to_cols": (parent[2],), "trust_level": "declared", "cardinality": "many_to_one",
+            "accepted": None, "rel_id": ".".join(child) + ">" + ".".join(parent)}
 
 
 def _tokens(text: str) -> list[str]:
@@ -312,6 +290,7 @@ def _copied(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], th
     """A person's shown name copied into another table: its values are the names of a person table. Only counted, never kept."""
     whole: set[str] = set()
     words: set[str] = set()
+    blind = False
     for place in persons | set(things):
         t = at[place]
         held = [c.name for c in t.columns if c.person and (_explicit(c.name, settings) or (
@@ -321,11 +300,18 @@ def _copied(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], th
         held = [n for n in held if not next(c for c in t.columns if c.name == n).crowd]
         if not held:
             continue
-        for row in read(t, held, rules.compare):
-            said = [str(row[n]).strip() for n in held if isinstance(row.get(n), str) and str(row[n]).strip()]
+        try:
+            found = list(read(t, held, rules.compare))
+        except (EgressBlockedError, discovery._BudgetExhausted):  # noqa: SLF001
+            raise
+        except Exception:  # noqa: BLE001 - names that cannot be compared: what reads like a name elsewhere is protected
+            blind, found = True, []
+        for row in found:
+            said = [str(row[n]).strip() for n in held
+                    if isinstance(row.get(n), str) and not isinstance(row[n], Unreadable) and str(row[n]).strip()]
             whole |= {s.casefold() for s in said}
             words |= {w for s in said for w in _tokens(s) if len(w) > 1}
-    if not whole:
+    if not whole and not blind:
         return
     for place, t in at.items():
         if place in persons:
@@ -339,5 +325,6 @@ def _copied(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], th
                 parts = _tokens(text)
                 long = [w for w in parts if len(w) > 1]
                 hits += text.casefold() in whole or (len(parts) > 1 and bool(long) and all(w in words for w in long))
-            if hits >= rules.share * len(texts):
+            looks_named = blind and _kinds(texts, rules) & {FULL_NAME, NAME_LIKE}
+            if hits >= rules.share * len(texts) or looks_named:
                 c.person, c.cleared, c.crowd = COPIED, False, False
