@@ -187,6 +187,7 @@ class AiRunner:
         self._turn = threading.Condition()
         self._line: collections.deque[object] = collections.deque()  # tickets in arrival order; the first one runs
         self._tokens: dict[str, set[CancelToken]] = {}
+        self._wording: dict[str, set[CancelToken]] = {}  # the tokens of result texts still being written
         self._why_stopped: dict[int, str] = {}
         self._pending: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}  # the loop's own question back, per conversation
         self._pending_lock = threading.Lock()
@@ -238,6 +239,49 @@ class AiRunner:
         for token in tokens:
             token.cancel()
         return len(tokens)
+
+    def end_wording(self, principal_id: str) -> None:
+        """The next question of this user ends a result text that is not finished."""
+        with self._turn:
+            tokens = tuple(self._wording.get(principal_id, ()))
+            self._turn.notify_all()
+        for token in tokens:
+            token.cancel()
+
+    def words_on(self) -> bool:
+        """The switch for result texts, read now."""
+        return admin_choice(self._service, "words_results") is True
+
+    def word(self, principal_id: str, write: Callable[[Any], Any]) -> Any:
+        """Runs `write(adapter)` in this model's line, one at a time; None when there is no model, no turn or it was ended."""
+        adapter = self.ready_adapter()
+        if adapter is None:
+            return None
+        token, ticket = CancelToken(), object()
+        with self._turn:
+            if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
+                return None
+            self._line.append(ticket)
+            self._tokens.setdefault(principal_id, set()).add(token)
+            self._wording.setdefault(principal_id, set()).add(token)
+        try:
+            self._wait_turn(ticket, token)
+            result = write(_CancelProxy(adapter, token))
+            return None if token.is_cancelled() else result
+        except (AiStopped, _TooLong):
+            return None
+        finally:
+            with self._turn:
+                if ticket in self._line:
+                    self._line.remove(ticket)
+                for held in (self._tokens, self._wording):
+                    owned = held.get(principal_id)
+                    if owned is not None:
+                        owned.discard(token)
+                        if not owned:
+                            held.pop(principal_id, None)
+                self._why_stopped.pop(id(token), None)
+                self._turn.notify_all()
 
     # ---- the loop's own question back -------------------------------------------------------------------------------------
 

@@ -81,6 +81,14 @@ class TradesTest(unittest.TestCase):
         found = _judge(_table("tbl_chf", {"code": ("INTEGER", list(range(40))), "lib": ("TEXT", _FULL)}, key="code"))
         self.assert_protected(found, "tbl_chf.lib")
 
+    def test_a_title_is_a_name_part_only_when_few_short_and_repeating_beside_a_name_pair(self) -> None:
+        found = _judge(_table("staff", {"anr": ("TEXT", [("Hr.", "Fr.", "Dr.")[i % 3] for i in range(40)]),
+                                        "first_name": ("TEXT", _FIRST), "last_name": ("TEXT", _LAST),
+                                        "job": ("TEXT", [("Senior Planner", "Fleet Driver")[i % 2] for i in range(40)]),
+                                        "dep": ("TEXT", [("N1", "S2")[i % 2] for i in range(40)])}))
+        self.assertTrue(found["staff.anr"])
+        self.assertEqual((found["staff.job"], found["staff.dep"]), ("", ""))  # long, or not beside a pair
+
     def test_a_drivers_list_of_single_names(self) -> None:
         found = _judge(_table("faher", {"nr": ("INTEGER", list(range(40))), "ruf": ("TEXT", _FIRST)}, key="nr"))
         self.assert_protected(found, "faher.ruf")

@@ -19,6 +19,7 @@ _SURE = ("sure", "confirmed")
 _LEARNED = ("ai", "learned", "admin")  # names somebody taught, beside the ones made from the column's own name
 _SECOND = (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)  # taken over the totals of a parent thing
 _ADDED = ("amount", "quantity")  # roles that are added up line by line
+_WRITTEN = ("operation", "column")  # every other field of a reply may be left out when empty
 
 
 def stems(text: str) -> tuple[str, ...]:
@@ -87,6 +88,11 @@ def operations_of(entry: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str,
     return tuple(entry["operations"]), (), tuple(entry["waiting"])
 
 
+def filled(form: Mapping[str, Any]) -> dict[str, Any]:
+    """The model leaves empty fields out; they are written here, so every check reads the same whole form as before."""
+    return {"per": cg.NONE, "filters": [], "split": [], "year": 0, "month": 0, "top": 0, "bindings": [], **form}
+
+
 def name_column(entries: Sequence[Mapping[str, Any]], table: str) -> str:
     """The id of the one column that names a row of `table` and may be shown; "" when there is none or more than one (a
     person with a first and a last name)."""
@@ -128,7 +134,7 @@ def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, An
                   "per": {"type": "string", "enum": [cg.NONE, *per]},  # two steps: added up for each of these first
                   "split": {"type": "array", "maxItems": limits["most_splits"] if splits else 0,
                             "items": {"type": "string", "enum": splits or [cg.NONE]}}, **common}
-        return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+        return {"type": "object", "properties": fields, "required": list(_WRITTEN), "additionalProperties": False}
 
     branches = []
     for table in dict.fromkeys(e["table"] for e in usable):
@@ -156,8 +162,7 @@ def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, An
                 if added & set(columns) and set(operations) & set(_SECOND) else []
             branches.append(branch(operations, columns, groups, units, steps))
     none = branch(list(gm.OPERATIONS), [cg.NONE], [], [])
-    required = list(none["properties"])
-    return {"anyOf": [*branches, none], "required": required}
+    return {"anyOf": [*branches, none], "required": list(_WRITTEN)}
 
 
 def _line(entry: Mapping[str, Any]) -> str:

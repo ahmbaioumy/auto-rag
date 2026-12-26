@@ -17,6 +17,11 @@ from autorag.tests.test_question_plan import ENTRIES
 WORDS = qp.words_of_the_app()
 
 
+def _listed(identifier: str) -> SimpleNamespace:
+    """One entry of the whole catalogue as the engine holds it."""
+    return SimpleNamespace(id=identifier, name=identifier, role="amount", names=())
+
+
 def _plans(question: str, entries=ENTRIES, values=()):
     return [form for form, _ in plan_way.candidates(question, entries, list(values), WORDS)]
 
@@ -192,14 +197,15 @@ class WordsAlone(unittest.TestCase):
 class _Offer(unittest.TestCase):
     def setUp(self) -> None:
         self.entries = [dict(e) for e in ENTRIES]
-        self.catalogue = SimpleNamespace(entries=("v1",), source_id="s", model_fingerprint="m1",
+        self.catalogue = SimpleNamespace(entries=(_listed("v1"),), source_id="s", model_fingerprint="m1",
                                          model=SimpleNamespace(tables=(), measures=(), dimensions=()))
         self.access = ("role", 1)
         self.hidden: tuple = ()
         engine = SimpleNamespace(
             _tls=SimpleNamespace(), catalogue_now=lambda: self.catalogue, _wall=lambda: _dt.datetime(2026, 1, 15),
             _service=SimpleNamespace(engine_setting=lambda section, key: {
-                "question_plan_choices": 3, "release_records_max": 10}.get(key, WORDS)),
+                "question_plan_choices": 3, "release_records_max": 10,
+                "missing_right_reason": False}.get(key, WORDS)),
             _ask_back=SimpleNamespace(_access=lambda pid: self.access, _members=lambda pid: ()),
             _gate=SimpleNamespace(check=lambda pid, paths: SimpleNamespace(allowed=True)),
             _hidden=lambda: self.hidden, _hidden_now_pass=lambda out: out, _worded=lambda out: out,
@@ -221,7 +227,7 @@ class _Offer(unittest.TestCase):
 class TheOfferStaysTrue(_Offer):
     def test_c_a_changed_catalogue_offers_again_and_gives_no_number(self) -> None:
         button = self.offer().choices[0].value
-        self.catalogue.entries = ("v2",)
+        self.catalogue.entries = (_listed("v2"),)
         again = self.way.clicked(button, "ann", "c")
         self.assertEqual(again.message_id, plan_way.ASK)
 

@@ -32,6 +32,24 @@ class SourcesViewTests(unittest.TestCase):
         self.assertEqual(html.count('name="password"'), 1)
         self.assertIn("UI-SOURCE-ONE-DATABASE", html)
 
+    def test_excel_confirmation_shows_file_name_preview_and_explicit_total_choice(self) -> None:
+        html = build_page([], [], (), {"excel_preview": {"pending_id": "p1", "file_name": "sales.xlsx",
+            "tables": [{"name": "Orders", "sheet": "Orders", "header_row": 1, "total_candidate": 3,
+                        "columns": [{"name": "Amount", "type": "text", "reason": "UI-SOURCE-EXCEL-MIXED-TYPES"}],
+                        "preview_first": [["A", 12]], "preview_last": [["Total", 12]]}]}},
+                          lambda key, **values: key)
+        self.assertIn("sales.xlsx", html)
+        self.assertIn("UI-SOURCE-EXCEL-MIXED-TYPES", html)
+        self.assertIn("UI-SOURCE-EXCEL-EXCLUDE-TOTAL", html)
+        self.assertIn('class="excel-preview"', html)
+        upload = build_page([], [], (), {}, lambda key, **values: key)
+        self.assertIn('enctype="application/x-www-form-urlencoded"', upload)
+        self.assertIn('name="workbook_data"', upload)
+        self.assertIn('name="workbook_path"', upload)
+        self.assertIn("UI-SOURCE-EXCEL-ONE-TIME", upload)
+        self.assertIn("UI-SOURCE-EXCEL-CHOOSE-WINDOW", upload)
+        self.assertNotIn("C:\\private\\", html)
+
     def test_one_database_page_has_no_activation_or_legacy_save_routes(self) -> None:
         html = build_page([{"id": "sales", "name": "Sales", "active": True}], [], (), {},
                           lambda key, **values: key, active_id="sales")
@@ -59,6 +77,27 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn('type="checkbox"', html)
         self.assertIn('method="get" action="/admin/sources"', html)
         self.assertIn("/admin/sources/choice", html)
+
+    def test_pdf_folder_picker_lists_checkbox_choices_and_csrf_protected_save(self) -> None:
+        html = build_page(
+            [], [], (), {}, lambda key, **values: key, csrf_token="token",
+            pdf_folder="C:/docs", pdf_files=[{"name": "guide.pdf", "size_bytes": 120}],
+            pdf_selected=("guide.pdf",),
+        )
+        self.assertIn('name="pdf_folder"', html)
+        self.assertIn("guide.pdf", html)
+        self.assertIn('name="pdf_chosen:guide.pdf"', html)
+        self.assertIn('action="/admin/sources/pdfs"', html)
+        self.assertIn('name="csrf_token" value="token"', html)
+
+    def test_saved_pdf_selection_can_start_build_and_progress_escapes_warnings(self) -> None:
+        html = build_page([], [], (), {"state": "ready", "pdf_files": ["guide.pdf"],
+                                     "pdf_indexed": ["guide.pdf"], "pdf_warnings": ["<scan.pdf> has no readable text"]},
+                          lambda key, **values: key)
+        self.assertIn('action="/admin/sources/build"', html)
+        self.assertIn("guide.pdf", html)
+        self.assertIn("&lt;scan.pdf&gt; has no readable text", html)
+        self.assertNotIn("<scan.pdf>", html)
 
     def test_successful_save_shows_saved_without_showing_the_secret(self) -> None:
         html = build_page([], [], (), {"saved": True}, lambda key, **values: key)
@@ -160,6 +199,152 @@ class SourcesViewTests(unittest.TestCase):
 
 
 class SourcesControllerTests(unittest.TestCase):
+    def test_pdf_folder_preview_lists_only_pdfs_and_saved_choice_is_bound_to_that_folder(self) -> None:
+        from pathlib import Path
+        from autorag.ui.sources_pages import SourcesController
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "guide.pdf").write_bytes(b"pdf")
+            (root / "notes.txt").write_text("skip", encoding="utf-8")
+            service = Mock()
+            service._path_allow_rules = None
+            service.engine_setting.side_effect = lambda _group, key: (
+                {"office_extensions": [".docx", ".pdf", ".xlsx"], "pdf_extension": ".pdf"}.get(key, 10)
+            )
+            controller = SourcesController(service)
+            preview = controller.preview_pdf_folder(str(root))
+            self.assertEqual([item["name"] for item in preview["files"]], ["guide.pdf"])
+            self.assertEqual(preview["selected"], [])
+            controller.save_pdf_selection(str(root), ["guide.pdf"])
+            saved = controller.preview_pdf_folder(str(root))
+            self.assertEqual(saved["selected"], ["guide.pdf"])
+            with self.assertRaises(ValueError):
+                controller.save_pdf_selection(str(root), ["notes.txt"])
+
+    def test_one_time_upload_rejects_formats_outside_xlsx_and_csv(self) -> None:
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
+
+        service = Mock()
+        service.engine_setting.return_value = 1024
+        controller = SourcesController(service)
+        with self.assertRaisesRegex(SourceOperationError, "UI-SOURCE-EXCEL-FORMAT-UNSUPPORTED"):
+            controller.preview_excel("admin", "workbook.xlsm", b"content")
+
+    def test_native_picker_timeout_keeps_the_single_window_lock_until_cancelled(self) -> None:
+        import threading
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
+
+        release_picker = threading.Event()
+        service = Mock()
+        service.engine_setting.side_effect = lambda _group, key: {
+            "excel_picker_timeout_seconds": 0, "excel_picker_buffer_chars": 32768,
+        }[key]
+
+        def blocked_picker() -> None:
+            release_picker.wait()
+            return None
+
+        controller = SourcesController(service, open_file_dialog=blocked_picker)
+        try:
+            with self.assertRaisesRegex(SourceOperationError, "UI-SOURCE-EXCEL-PICKER-TIMEOUT"):
+                controller.choose_excel_file("admin")
+            with self.assertRaisesRegex(SourceOperationError, "UI-SOURCE-EXCEL-PICKER-BUSY"):
+                controller.choose_excel_file("other-admin")
+        finally:
+            release_picker.set()
+
+    def test_native_picker_path_is_previewed_and_cancel_leaves_state_untouched(self) -> None:
+        import contextlib
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from autorag.ui.sources_pages import SourcesController
+
+        current = {"sources.sql_connections": [], "sources.selected_tables": []}
+        service = Mock()
+        service._path_allow_rules = None
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: current.get(key, [])
+        service.load.return_value = loaded
+        service.engine_setting.side_effect = lambda group, key: {
+            "excel_max_file_bytes": 1024 * 1024, "excel_max_rows": 1000, "excel_max_columns": 20,
+            "excel_preview_rows": 3, "excel_managed_folder": "excel_sources", "connection_limit": 1,
+            "excel_picker_timeout_seconds": 2, "excel_picker_buffer_chars": 32768,
+        }[key]
+        service.save.side_effect = lambda updates: current.update({
+            "sources.sql_connections": updates["sources"]["sql_connections"],
+            "sources.selected_tables": updates["sources"]["selected_tables"],
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "selected.csv"
+            source.write_text("name,amount\nA,12\n", encoding="utf-8")
+            controller = SourcesController(service, probe=Mock(return_value={"ok": True, "error_code": ""}),
+                data_root=Path(folder), open_file_dialog=Mock(return_value=str(source)))
+            quoted = controller.preview_excel_path("admin", '"{}"'.format(source))
+            self.assertEqual(quoted["file_name"], "selected.csv")
+            preview = controller.choose_excel_file("admin")
+            self.assertEqual(preview["file_name"], "selected.csv")
+            self.assertEqual(controller._excel_pending[preview["pending_id"]]["original_path"], str(source.resolve()))
+            before = controller.state()
+            controller.open_file_dialog = Mock(return_value=None)
+            self.assertIsNone(controller.choose_excel_file("admin"))
+            self.assertEqual(controller.state(), before)
+            saved = controller.confirm_excel("admin", {"pending_id": preview["pending_id"], "include_0": "1",
+                "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
+            from autorag.engine.app_sources import managed_workbook_status
+            from autorag.ui.sources_pages import SourceOperationError
+            metadata = managed_workbook_status(Path(saved["database"]))
+            self.assertEqual(metadata["original_path"], str(source.resolve()))
+            self.assertNotIn(str(source), str(controller.state()))
+            source.write_text("name,amount\nA,18\n", encoding="utf-8")
+            changed = controller.preview_excel_path("admin", str(source))
+            refreshed = controller.confirm_excel("admin", {"pending_id": changed["pending_id"], "include_0": "1",
+                "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
+            self.assertEqual(refreshed["database"], saved["database"])
+            with contextlib.closing(sqlite3.connect(refreshed["database"])) as db:
+                self.assertEqual(db.execute('SELECT SUM("amount") FROM "selected"').fetchone()[0], 18.0)
+            controller._picker_lock.acquire()
+            try:
+                with self.assertRaisesRegex(SourceOperationError, "UI-SOURCE-EXCEL-PICKER-BUSY"):
+                    controller.choose_excel_file("admin")
+            finally:
+                controller._picker_lock.release()
+
+    def test_excel_upload_confirm_publishes_managed_sqlite_without_showing_its_path(self) -> None:
+        import contextlib
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from autorag.ui.sources_pages import SourcesController
+
+        current = {"sources.sql_connections": [], "sources.selected_tables": []}
+        service = Mock()
+        service._path_allow_rules = None
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: current.get(key, [])
+        service.load.return_value = loaded
+        service.engine_setting.side_effect = lambda group, key: {
+            "excel_max_file_bytes": 1024 * 1024, "excel_max_rows": 1000, "excel_max_columns": 20,
+            "excel_preview_rows": 3, "excel_managed_folder": "excel_sources", "connection_limit": 1,
+        }[key]
+        service.save.side_effect = lambda updates: current.update({
+            "sources.sql_connections": updates["sources"]["sql_connections"],
+            "sources.selected_tables": updates["sources"]["selected_tables"],
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            controller = SourcesController(service, probe=Mock(return_value={"ok": True, "error_code": ""}),
+                                           data_root=root)
+            proposal = controller.preview_excel("admin", "sales.csv", b"name,amount\nA,12\n")
+            saved = controller.confirm_excel("admin", {"pending_id": proposal["pending_id"], "include_0": "1",
+                "header_0": "1", "table_name_0": "sales", "type_0_0": "text", "type_0_1": "number"})
+            database = Path(saved["database"])
+            self.assertTrue(database.is_file())
+            self.assertNotIn(str(root), str(controller.state()))
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute('SELECT "amount" FROM "sales"').fetchone()[0], 12.0)
+
     def test_refusal_codes_are_specific_and_failure_logging_has_no_connection_values(self) -> None:
         from autorag.ui.sources_pages import SourceOperationError, safe_failure_log_record
 
@@ -460,6 +645,25 @@ class SourcesAdminRouteTests(unittest.TestCase):
 
         return escape(_text(self.world.app.svc, key))
 
+    def test_urlencoded_excel_upload_and_confirmation_keep_the_local_path_private(self) -> None:
+        import base64
+        from autorag.tests.test_app8_admin_users import _POST
+
+        admin = self.world.signed_in("ada")
+        payload = base64.b64encode(b"name,amount\nA,12\n").decode("ascii")
+        preview = self.world.post(admin, "/admin/sources/excel/preview",
+                                  {"workbook_name": "sales.csv", "workbook_data": payload}, _POST)
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("sales.csv", preview.text)
+        self.assertNotIn(str(self.controller.data_root), preview.text)
+        pending_id = self.controller.state()["excel_preview"]["pending_id"]
+        saved = self.world.post(admin, "/admin/sources/excel/confirm", {"pending_id": pending_id,
+            "include_0": "1", "header_0": "1", "table_name_0": "sales",
+            "type_0_0": "text", "type_0_1": "number"}, _POST)
+        self.assertEqual(saved.status_code, 303)
+        page = admin.get("/admin/sources", headers=_POST)
+        self.assertNotIn(str(self.controller.data_root), page.text)
+
     def test_every_sources_route_uses_the_admin_and_origin_guard(self) -> None:
         from autorag.tests.test_app8_admin_users import _EVIL, _HOST
 
@@ -540,6 +744,10 @@ class SourcesAdminRouteTests(unittest.TestCase):
         self.assertNotIn("/admin/sources/test", route_paths)
         self.assertNotIn("/admin/sources/save", route_paths)
         self.assertIn("/admin/sources/state", route_paths)
+        self.assertIn("/admin/sources/excel/preview", route_paths)
+        self.assertIn("/admin/sources/excel/confirm", route_paths)
+        self.assertIn("/admin/sources/excel/path-preview", route_paths)
+        self.assertIn("/admin/sources/excel/pick", route_paths)
 
 
 if __name__ == "__main__":

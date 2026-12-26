@@ -530,7 +530,7 @@ class CalculateTest(unittest.TestCase):
     def test_refusals_carry_the_true_reason(self) -> None:
         for plan, message in (
                 (_plan("sum", "order_lines.unit_price"), "CAT-REFUSE-NEVER-SUM"),
-                (_plan("rows", "order_lines", split=["customers.first_name"]), "CAT-REFUSE-GROUP"),
+                (_plan("rows", "order_lines", split=["customers.first_name"]), "CAT-REFUSE-PROTECTED"),
                 (_plan("rows", "order_lines", filters=[{"column": "order_lines.status", "value": "lost"}]), "CAT-REFUSE-VALUE"),
                 (_plan("rows", "nothing"), "CAT-REFUSE-UNKNOWN")):
             with self.subTest(message=message):

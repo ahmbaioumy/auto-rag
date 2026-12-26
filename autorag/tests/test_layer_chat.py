@@ -139,9 +139,10 @@ class TheFormOfTheReply(unittest.TestCase):
 class _Way(unittest.TestCase):
     def setUp(self) -> None:
         self.entries = _shop()
-        catalogue = SimpleNamespace(entries=("v1",), source_id="s", model_fingerprint="m1",
+        catalogue = SimpleNamespace(entries=(SimpleNamespace(id="v1", name="v1", role="amount", names=()),), source_id="s", model_fingerprint="m1",
                                     model=SimpleNamespace(tables=(), measures=(), dimensions=()))
         settings = {"question_plan_choices": 3, "release_records_max": 10, "question_plan_limits": LIMITS,
+                    "missing_right_reason": False,
                     "question_plan_thinking": "off", "question_plan_list_tokens": 5000, "question_plan_ai_tokens": 400,
                     "question_plan_think_tokens": 1, "question_plan_ai_seconds": 1, "question_plan_think_seconds": 1,
                     "question_plan_reason_after": [], "question_plan_no_split_after": [], "question_plan_nothing_after": []}

@@ -103,7 +103,7 @@ class NothingBeforeTheAdmin(unittest.TestCase):
         by_zone = engine.answer("What is the total amount in parcels by zone?", "ann")
         self.assertIsNone(by_zone.message_id, by_zone)
         by_weight = engine.answer("What is the total amount in parcels by weight?", "ann")
-        self.assertEqual(by_weight.message_id, "MSG-KNW-04", by_weight)  # "not confirmed", never an unknown word
+        self.assertEqual(by_weight.message_id, "CAT-REFUSE-PROTECTED", by_weight)  # it may be a person's: protected, not asked
         _choose(world, "parcels.weight", gm.USE)
         out = world.engine(auth).answer("What is the total amount in parcels by weight?", "ann")
         self.assertIsNone(out.message_id, out)

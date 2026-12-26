@@ -348,6 +348,8 @@ class AppModelService:
                 adapter = self._active_adapter
                 proc = getattr(process, "proc", None)
                 crashed = proc is not None and proc.poll() is not None
+                if crashed:
+                    _LOG.warning("model_not_answering where=process_ended code=%s", proc.poll())
                 should_check = (adapter is not None and time.monotonic() - self._healthy_at >=
                                 float(self._setting("health_check_every_sec")))
                 if should_check and getattr(adapter, "busy", False):  # a request is running: working, not dead
@@ -377,7 +379,8 @@ class AppModelService:
                             self._healthy_at = time.monotonic()
                             self._state = "ready"
                             self._reason_id = _RESTARTED if self._reason_id == _RESTARTED else None
-                except Exception:
+                except Exception as exc:
+                    _LOG.warning("model_not_answering where=health_check error_type=%s", type(exc).__name__)
                     with self._lock:
                         if self._active_adapter is adapter:
                             self._healthy_at = time.monotonic()
@@ -454,6 +457,7 @@ class AppModelService:
         return datetime.now().astimezone().isoformat(sep=" ", timespec="seconds")
 
     def _mark_not_answering(self) -> None:
+        _LOG.warning("model_not_answering where=answer_path")
         with self._lock:
             self._healthy_at = time.monotonic()
             self._state, self._reason_id = "failed", _NOT_ANSWERING
