@@ -142,6 +142,53 @@ answer:
     range: [2, 6]
     topic: "Answers"
     advanced: true
+  read_words:
+    name: "Read unknown words of a question"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "Spelling is repaired and the AI says which table or figure an unknown word stands for. Always confirmed by a click."
+  read_words_asks:
+    name: "Times the AI is asked about an unknown word"
+    default: 2
+    recommended: 2
+    range: [1, 2]
+    topic: "Answers"
+    advanced: true
+    help: "Two different answers are shown as two buttons."
+  read_words_most:
+    name: "Most unknown words read in one question"
+    default: 3
+    recommended: 3
+    range: [1, 6]
+    topic: "Answers"
+    advanced: true
+    help: "With more, the words are not read."
+  read_words_seconds:
+    name: "Longest wait for one word (seconds)"
+    default: 180
+    recommended: 180
+    range: [5, 600]
+    topic: "Answers"
+    advanced: true
+    help: "The first word after a start is slow."
+  read_words_tokens:
+    name: "Longest reply of the AI for one word"
+    default: 16
+    recommended: 16
+    range: [8, 64]
+    topic: "Answers"
+    advanced: true
+    help: "The reply is one number."
+  read_words_spelling_letters:
+    name: "Letters of a mistyped word that is repaired"
+    default: 4
+    recommended: 4
+    range: [3, 8]
+    topic: "Answers"
+    advanced: true
+    help: "Shorter words are not repaired this way."
   ask_back_obvious_typo:
     name: "Obvious typing mistakes"
     default: "answer_and_say"

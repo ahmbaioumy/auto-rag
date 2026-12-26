@@ -9,6 +9,7 @@ from __future__ import annotations
 import collections
 import datetime as _dt
 import hashlib
+import itertools
 import logging
 import re
 import time
@@ -26,6 +27,7 @@ from autorag.engine import metric_builder as mb
 from autorag.engine import plan_list
 from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
+from autorag.engine import read_words
 from autorag.engine.config import get_engine_setting, get_message
 
 _LOG = logging.getLogger(__name__)
@@ -362,10 +364,11 @@ def _other_thing(question: str, form: Mapping[str, Any], entries: Sequence[Mappi
 
 
 def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
-               words: Mapping[str, Any], why: list[tuple[str, dict[str, str]]] | None = None
+               words: Mapping[str, Any], why: list[tuple[str, dict[str, str]]] | None = None, read: Sequence[str] = ()
                ) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
     """Plans written by code for this question, best first, each with the words understood by the column's meaning. Only
-    plans no check speaks against are returned. `values`: (column id, stored value) the person may see and the question says."""
+    plans no check speaks against are returned. `values`: (column id, stored value) the person may see and the question says.
+    `read`: words bound to an entry by the word step."""
     usable = qp.listed(entries)
     tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
     text = question.casefold()
@@ -513,7 +516,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                     if by_group:
                         explained = (*explained, *_said(text, words["rank_by_group"]))
                     split_names = tuple(w for i in (*split, *(f["column"] for f in chosen)) for w in taught.get(i, ()))
-                    if qp.unused(question, form, entries, words, (*explained, *split_names, *_related(question, form))):
+                    if qp.unused(question, form, entries, words, (*explained, *split_names, *read, *_related(question, form))):
                         continue
                     # "unused" is judged above, with the words the meaning explains; "operation" below
                     checked = {**form, "top": form["top"] or 1} if by_group else form
@@ -615,6 +618,38 @@ class PlanWay:
         return [(c, v) for c, v in found
                 if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)]
 
+    def _spelled(self, question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
+                 values: Sequence[tuple[str, str]]) -> dict[str, str]:
+        left = read_words.unknown(question, entries, [v for _, v in values], words)
+        if not left:
+            return {}
+        return read_words.spelled(question, left, entries, words,
+                                  (*self._set("ask_back_never_correct_words"), *self._set("condition_words")),
+                                  float(self._set("ask_back_similarity")), int(self._set("read_words_spelling_letters")))
+
+    def _read_words(self, question: str, principal_id: str, catalogue: Any, entries: Sequence[Mapping[str, Any]],
+                    words: Mapping[str, Any], values: Sequence[tuple[str, str]], planner: Any
+                    ) -> tuple[list[dict[str, str]], list[str], list[str]] | None:
+        """The unknown words, each read by the model against this person's visible entries. None: nothing to read, too many,
+        a word the model is never asked about, or no usable answer - the other readers then stand as before."""
+        e = self.engine
+        left = read_words.unknown(question, entries, [v for _, v in values], words)
+        if not left or len(left) > int(self._set("read_words_most")):
+            return None
+        never = (*self._set("ask_back_never_correct_words"), *self._set("condition_words"))
+        if any(read_words.guarded(w, question, never) for w in left):
+            return None
+        hidden = e._hidden()  # noqa: SLF001
+        if word_reason(question, entries, catalogue.entries, [v for _, v in values], words, False)[0] == "protected":
+            return None
+        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
+        began = time.monotonic()
+        answers = read_words.read(question, left, seen, planner, principal_id,
+                                  e._service.load_prompt("read_words_prompt"), int(self._set("read_words_asks")),  # noqa: SLF001
+                                  float(self._set("read_words_seconds")), int(self._set("read_words_tokens")))
+        _LOG.warning("READ-WORDS words=%d seconds=%.1f answered=%s", len(left), time.monotonic() - began, answers is not None)
+        return None if answers is None else read_words.readings(answers)
+
     def model_leads(self, ai: Any) -> bool:
         """The chosen local model is the plan maker: switched on, ready, and the catalogue of a Build is there."""
         if self._set("question_plan_ai") != "plan" or not hasattr(ai, "plan_form") or not ai.enabled() \
@@ -689,6 +724,11 @@ class PlanWay:
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
         typed, question = question, dated(question, e._wall().date(), first=True)  # noqa: SLF001
         values = self._values(catalogue, entries, question, principal_id)
+        reads = str(self._set("read_words")) == "on"
+        spelling = self._spelled(question, entries, words, values) if reads else {}
+        if spelling:  # letters repaired for the reading; the person reads each repair before the click
+            question = read_words.replaced(question, spelling)
+            values = self._values(catalogue, entries, question, principal_id)
         said_values = " ".join(value for _, value in values).casefold()
         if [w for w in _said(question, words["personal"]) if w not in said_values] or _cannot(question, words) \
                 or plan_rules.undefined(question, entries, [v for _, v in values]):
@@ -710,8 +750,28 @@ class PlanWay:
         rule = plan_rules.no_substitute(question, everything, entries, words)  # no other figure takes a blocked one's place
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
-        modelled = self._model_plan(question, principal_id, entries, words, planner, again) \
-            if planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held else ModelRead()
+        free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held
+        meant: tuple[list[dict[str, str]], list[str], list[str]] | None = None  # readings, conditions, words for nothing
+        if reads and free and (rule is None or rule.allowed):
+            meant = self._read_words(question, principal_id, catalogue, entries, words, values, planner)
+        if meant is not None and meant[1]:  # a condition is never dropped: asked about, or refused with the word
+            said = get_message("PLAN-SAY-NO-DEFINITION", words=e._clean(", ".join(meant[1])))  # noqa: SLF001
+            self._pending.pop((principal_id, conversation_id), None)
+            return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-NO-DEFINITION", message=said))  # noqa: SLF001
+        read_as: dict[int, dict[str, str]] = {}  # per plan: the words bound to entries
+        if meant is not None:  # the word step stands for the model's plan: the AI never writes a plan here
+            modelled = ModelRead(left=tuple(meant[2]))
+            found = []
+            for reading in meant[0]:
+                mine = [(form, tuple(x for x in explained if x not in reading))
+                        for form, explained in candidates(question, read_words.bound(entries, reading), values, words, why,
+                                                          read=tuple(reading))
+                        if read_words.uses(form, reading)]
+                read_as.update({id(form): reading for form, _ in mine})
+                found.append(mine)
+            plans = [p for row in itertools.zip_longest(*found) for p in row if p is not None]
+        else:
+            modelled = self._model_plan(question, principal_id, entries, words, planner, again) if free else ModelRead()
         # two steps code can not write alone go to the model; its reason stands only when nothing is offered
         only_model: tuple[tuple[str, str], ...] = ()
         if modelled.form is not None:
@@ -751,12 +811,18 @@ class PlanWay:
                     if place == 0 and refusal.message_id in set(self._set("question_plan_core_reasons")):
                         core_said.append((refusal.message_id, {"": refusal.message}))
                     break  # a reading the core would refuse is no button
+                explained = tuple(x for x in explained if x not in spelling.values())
                 if explained:
                     took = get_message("PLAN-SAY-TOOK", words=", ".join(explained), column=known[form["column"]]["name"])
                     sentence, value = f"{sentence} {took}", f"{value} ({', '.join(explained)})"
                 if first is modelled.form:  # words only the model ties to an entry are said as that
                     for said_as, identifier in only_model:
                         sentence += " " + get_message("PLAN-SAY-TOOK", words=said_as, column=known[identifier]["name"])
+                for word, identifier in read_as.get(id(first), {}).items():
+                    sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=known[identifier]["name"])
+                    value = f"{value} ({word}: {known[identifier]['name']})"
+                for word, right in spelling.items():
+                    sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=right)
                 if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden):
                     break
                 used = [p + (f"/{column}" if column else "") for table, column in columns
