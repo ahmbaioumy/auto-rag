@@ -525,6 +525,22 @@ answer:
   # Topic: answers. Plain name: "Openings before the words for the data as a whole". Default and recommended: in the, of the,
   # from the. Range: short openings. Editable list.
   whole_store_openings: ["in the", "of the", "from the"]
+  # Topic: answers. Plain name: "Words that stand for a part of a calculation". A word of a question counts as used only when
+  # the plan has that part. Editable lists.
+  question_plan_words:
+    operations:
+      rows: ["how many", "number of", "count"]
+      different: ["different", "distinct", "unique"]
+      sum: ["total", "sum", "how much", "overall"]
+      average: ["average", "mean", "avg"]
+      smallest: ["smallest", "lowest", "minimum", "cheapest", "earliest"]
+      largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
+      last: ["latest", "newest", "current", "last"]
+      share: ["share", "percentage", "percent", "proportion"]
+    split: ["each", "per", "by", "broken down"]
+    rank: ["most", "top", "least", "best", "worst"]
+    time: ["year", "years", "month", "months", "monthly", "yearly"]
+    numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
@@ -1008,6 +1024,71 @@ generated_measures:
     default: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
     recommended: [salary, salaries, wage, wages, pay, payroll, bonus, commission, income, compensation, age, birth, birthday, birthdate, dob, weight, height]
     range: "words"
+    topic: measures
+  identity_words:
+    default: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    recommended: [firstname, lastname, middlename, maidenname, surname, forename, givenname, fullname, contactname, fname, lname, shipname, address, street, strabr, postalcode, postcode, postal, zip, fax, birth, birthdate, birthday, gender, email]
+    range: words
+    topic: measures
+  person_tables:
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    range: words
+    topic: measures
+  person_columns:
+    default: [name, notes, note, photo, photopath, extension, nickname]
+    recommended: [name, notes, note, photo, photopath, extension, nickname]
+    range: words
+    topic: measures
+  score_words:
+    default: [score, rating, rank, grade]
+    recommended: [score, rating, rank, grade]
+    range: words
+    topic: measures
+  quantity_words:
+    default: [qty, quantity, units]
+    recommended: [qty, quantity, units]
+    range: words
+    topic: measures
+  price_words:
+    default: [price]
+    recommended: [price]
+    range: words
+    topic: measures
+  discount_words:
+    default: [discount]
+    recommended: [discount]
+    range: words
+    topic: measures
+  bookkeeping_date_words:
+    default: [update, updated, modified, created, create, inserted, changed]
+    recommended: [update, updated, modified, created, create, inserted, changed]
+    range: words
+    topic: measures
+  yesno_types:
+    default: [bit, bool, boolean]
+    recommended: [bit, bool, boolean]
+    range: words
+    topic: measures
+  integer_types_without_fraction:
+    default: [int, integer, bigint, smallint, tinyint]
+    recommended: [int, integer, bigint, smallint, tinyint]
+    range: words
+    topic: measures
+  address_value_pattern:
+    default: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    recommended: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
+    range: text
+    topic: measures
+  address_value_share:
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: measures
+  max_time_parts:
+    default: 120
+    recommended: 120
+    range: [1, 1200]
     topic: measures
   table_prefixes:
     default: [dim, fact, tbl, t, vw, v, stg]
