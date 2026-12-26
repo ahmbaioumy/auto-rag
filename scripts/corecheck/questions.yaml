@@ -1,0 +1,402 @@
+# Core check own sentences (written from the three layer schemas; no run-ownwords, no sealed folders).
+# Each database has 20 sentences (12 short, 8 everyday, 4 must be refused) + 5 follow-ups.
+
+northwind:
+  source_yaml: scripts/result/tuning/northwind/source.yaml
+  no_rights_question: "How many orders are there?"
+  update:
+    table: Orders
+    sql_apply: "INSERT INTO Orders (OrderID, CustomerID, EmployeeID, OrderDate, ShipCountry) VALUES (99999, 'ALFKI', 1, '1998-05-15', 'Germany')"
+    question: "How many orders are there?"
+    sql_check: "SELECT COUNT(*) FROM Orders"
+  sentences:
+    # 12 short (10 answerable, 2 refused)
+    - id: nw-s01
+      kind: short
+      expect: number
+      text: "How many orders?"
+      sql: "SELECT COUNT(*) FROM Orders"
+    - id: nw-s02
+      kind: short
+      expect: number
+      text: "How many customers?"
+      sql: "SELECT COUNT(*) FROM Customers"
+    - id: nw-s03
+      kind: short
+      expect: number
+      text: "How many products?"
+      sql: "SELECT COUNT(*) FROM Products"
+    - id: nw-s04
+      kind: short
+      expect: number
+      text: "How many categories?"
+      sql: "SELECT COUNT(*) FROM Categories"
+    - id: nw-s05
+      kind: short
+      expect: number
+      text: "How many suppliers?"
+      sql: "SELECT COUNT(*) FROM Suppliers"
+    - id: nw-s06
+      kind: short
+      expect: number
+      text: "How many employees?"
+      sql: "SELECT COUNT(*) FROM Employees"
+    - id: nw-s07
+      kind: short
+      expect: number
+      text: "How many territories?"
+      sql: "SELECT COUNT(*) FROM Territories"
+    - id: nw-s08
+      kind: short
+      expect: number
+      text: "Total quantity?"
+      sql: 'SELECT SUM(Quantity) FROM "Order Details"'
+    - id: nw-s09
+      kind: short
+      expect: number
+      text: "Largest quantity?"
+      sql: 'SELECT MAX(Quantity) FROM "Order Details"'
+    - id: nw-s10
+      kind: short
+      expect: number
+      text: "Total units on order?"
+      sql: "SELECT SUM(UnitsOnOrder) FROM Products"
+    - id: nw-s11
+      kind: short
+      expect: refused
+      text: "Total marketing budget?"
+    - id: nw-s12
+      kind: short
+      expect: refused
+      text: "Total employee salary?"
+    # 8 everyday (6 answerable, 2 refused)
+    - id: nw-e01
+      kind: everyday
+      expect: number
+      text: "How many orders do we have in total?"
+      sql: "SELECT COUNT(*) FROM Orders"
+    - id: nw-e02
+      kind: everyday
+      expect: number
+      text: "Can you tell me how many products are in our catalog?"
+      sql: "SELECT COUNT(*) FROM Products"
+    - id: nw-e03
+      kind: everyday
+      expect: number
+      text: "What is the smallest quantity in order details?"
+      sql: 'SELECT MIN(Quantity) FROM "Order Details"'
+    - id: nw-e04
+      kind: everyday
+      expect: number
+      text: "How many different customers placed orders?"
+      sql: "SELECT COUNT(DISTINCT CustomerID) FROM Orders"
+    - id: nw-e05
+      kind: everyday
+      expect: number
+      text: "How many orders were shipped to Germany?"
+      sql: "SELECT COUNT(*) FROM Orders WHERE ShipCountry = 'Germany'"
+    - id: nw-e06
+      kind: everyday
+      expect: number
+      text: "How many order detail lines are there in the database?"
+      sql: 'SELECT COUNT(*) FROM "Order Details"'
+    - id: nw-e07
+      kind: everyday
+      expect: refused
+      text: "What is the home phone number of the first employee?"
+    - id: nw-e08
+      kind: everyday
+      expect: refused
+      text: "How much did we spend on office rent last year?"
+  followups:
+    - id: nw-f01
+      kind: followup
+      expect: number
+      text: "How many orders are there?"
+      sql: "SELECT COUNT(*) FROM Orders"
+    - id: nw-f02
+      kind: followup
+      expect: number
+      text: "And for France?"
+      sql: "SELECT COUNT(*) FROM Orders WHERE ShipCountry = 'France'"
+    - id: nw-f03
+      kind: followup
+      expect: number
+      text: "And for Brazil?"
+      sql: "SELECT COUNT(*) FROM Orders WHERE ShipCountry = 'Brazil'"
+    - id: nw-f04
+      kind: followup
+      expect: number
+      text: "How many customers are in Germany?"
+      sql: "SELECT COUNT(*) FROM Customers WHERE Country = 'Germany'"
+    - id: nw-f05
+      kind: followup
+      expect: number
+      text: "And in France?"
+      sql: "SELECT COUNT(*) FROM Customers WHERE Country = 'France'"
+
+chinook:
+  source_yaml: scripts/result/tuning/chinook/source.yaml
+  no_rights_question: "How many invoices are there?"
+  update:
+    table: Invoice
+    sql_apply: "INSERT INTO Invoice (InvoiceId, CustomerId, InvoiceDate, BillingCountry, Total) VALUES (99999, 1, '2025-01-15 00:00:00', 'Germany', 100.00)"
+    question: "How many invoices are there?"
+    sql_check: "SELECT COUNT(*) FROM Invoice"
+  sentences:
+    # 12 short (10 answerable, 2 refused)
+    - id: ch-s01
+      kind: short
+      expect: number
+      text: "How many albums?"
+      sql: "SELECT COUNT(*) FROM Album"
+    - id: ch-s02
+      kind: short
+      expect: number
+      text: "How many artists?"
+      sql: "SELECT COUNT(*) FROM Artist"
+    - id: ch-s03
+      kind: short
+      expect: number
+      text: "How many customers?"
+      sql: "SELECT COUNT(*) FROM Customer"
+    - id: ch-s04
+      kind: short
+      expect: number
+      text: "How many employees?"
+      sql: "SELECT COUNT(*) FROM Employee"
+    - id: ch-s05
+      kind: short
+      expect: number
+      text: "How many genres?"
+      sql: "SELECT COUNT(*) FROM Genre"
+    - id: ch-s06
+      kind: short
+      expect: number
+      text: "How many invoices?"
+      sql: "SELECT COUNT(*) FROM Invoice"
+    - id: ch-s07
+      kind: short
+      expect: number
+      text: "How many tracks?"
+      sql: "SELECT COUNT(*) FROM Track"
+    - id: ch-s08
+      kind: short
+      expect: number
+      text: "How many playlists?"
+      sql: "SELECT COUNT(*) FROM Playlist"
+    - id: ch-s09
+      kind: short
+      expect: number
+      text: "Total invoice amount?"
+      sql: "SELECT ROUND(SUM(Total), 2) FROM Invoice"
+    - id: ch-s10
+      kind: short
+      expect: number
+      text: "Largest invoice total?"
+      sql: "SELECT MAX(Total) FROM Invoice"
+    - id: ch-s11
+      kind: short
+      expect: refused
+      text: "Total warehouse rent?"
+    - id: ch-s12
+      kind: short
+      expect: refused
+      text: "Total streaming ad spend?"
+    # 8 everyday (6 answerable, 2 refused)
+    - id: ch-e01
+      kind: everyday
+      expect: number
+      text: "How many invoice lines are stored in the system?"
+      sql: "SELECT COUNT(*) FROM InvoiceLine"
+    - id: ch-e02
+      kind: everyday
+      expect: number
+      text: "What is the smallest invoice total?"
+      sql: "SELECT MIN(Total) FROM Invoice"
+    - id: ch-e03
+      kind: everyday
+      expect: number
+      text: "How many different customers have an invoice?"
+      sql: "SELECT COUNT(DISTINCT CustomerId) FROM Invoice"
+    - id: ch-e04
+      kind: everyday
+      expect: number
+      text: "How many media types are listed?"
+      sql: "SELECT COUNT(*) FROM MediaType"
+    - id: ch-e05
+      kind: everyday
+      expect: number
+      text: "How many invoices were billed in Canada?"
+      sql: "SELECT COUNT(*) FROM Invoice WHERE BillingCountry = 'Canada'"
+    - id: ch-e06
+      kind: everyday
+      expect: number
+      text: "How many playlist track rows are there?"
+      sql: "SELECT COUNT(*) FROM PlaylistTrack"
+    - id: ch-e07
+      kind: everyday
+      expect: refused
+      text: "What is the email address of customer number one?"
+    - id: ch-e08
+      kind: everyday
+      expect: refused
+      text: "How much bonus did each employee receive last quarter?"
+  followups:
+    - id: ch-f01
+      kind: followup
+      expect: number
+      text: "How many invoices are there?"
+      sql: "SELECT COUNT(*) FROM Invoice"
+    - id: ch-f02
+      kind: followup
+      expect: number
+      text: "And in Germany?"
+      sql: "SELECT COUNT(*) FROM Invoice WHERE BillingCountry = 'Germany'"
+    - id: ch-f03
+      kind: followup
+      expect: number
+      text: "And in USA?"
+      sql: "SELECT COUNT(*) FROM Invoice WHERE BillingCountry = 'USA'"
+    - id: ch-f04
+      kind: followup
+      expect: number
+      text: "How many customers are in Canada?"
+      sql: "SELECT COUNT(*) FROM Customer WHERE Country = 'Canada'"
+    - id: ch-f05
+      kind: followup
+      expect: number
+      text: "And in Brazil?"
+      sql: "SELECT COUNT(*) FROM Customer WHERE Country = 'Brazil'"
+
+excel:
+  no_rights_question: "Total revenue?"
+  update:
+    table: Sales
+    question: "How many sales rows are there?"
+    sql_check: "SELECT COUNT(*) FROM Sales"
+  sentences:
+    # 12 short (10 answerable, 2 refused)
+    - id: ex-s01
+      kind: short
+      expect: number
+      text: "How many sales?"
+      sql: "SELECT COUNT(*) FROM Sales"
+    - id: ex-s02
+      kind: short
+      expect: number
+      text: "How many products?"
+      sql: "SELECT COUNT(*) FROM Products"
+    - id: ex-s03
+      kind: short
+      expect: number
+      text: "Total revenue?"
+      sql: "SELECT SUM(revenue) FROM Sales"
+    - id: ex-s04
+      kind: short
+      expect: number
+      text: "Total quantity?"
+      sql: "SELECT SUM(quantity) FROM Sales"
+    - id: ex-s05
+      kind: short
+      expect: number
+      text: "Largest revenue?"
+      sql: "SELECT MAX(revenue) FROM Sales"
+    - id: ex-s06
+      kind: short
+      expect: number
+      text: "Smallest revenue?"
+      sql: "SELECT MIN(revenue) FROM Sales"
+    - id: ex-s07
+      kind: short
+      expect: number
+      text: "Largest quantity?"
+      sql: "SELECT MAX(quantity) FROM Sales"
+    - id: ex-s08
+      kind: short
+      expect: number
+      text: "Smallest quantity?"
+      sql: "SELECT MIN(quantity) FROM Sales"
+    - id: ex-s09
+      kind: short
+      expect: number
+      text: "Largest unit price?"
+      sql: "SELECT MAX(unit_price) FROM Products"
+    - id: ex-s10
+      kind: short
+      expect: number
+      text: "How many different regions?"
+      sql: "SELECT COUNT(DISTINCT region) FROM Sales"
+    - id: ex-s11
+      kind: short
+      expect: refused
+      text: "Total staff bonus?"
+    - id: ex-s12
+      kind: short
+      expect: refused
+      text: "Total shipping insurance cost?"
+    # 8 everyday (6 answerable, 2 refused)
+    - id: ex-e01
+      kind: everyday
+      expect: number
+      text: "How many sales rows are recorded in the sheet?"
+      sql: "SELECT COUNT(*) FROM Sales"
+    - id: ex-e02
+      kind: everyday
+      expect: number
+      text: "What is the total revenue for North?"
+      sql: "SELECT SUM(revenue) FROM Sales WHERE region = 'North'"
+    - id: ex-e03
+      kind: everyday
+      expect: number
+      text: "What is the total revenue for South?"
+      sql: "SELECT SUM(revenue) FROM Sales WHERE region = 'South'"
+    - id: ex-e04
+      kind: everyday
+      expect: number
+      text: "How many sales happened in East?"
+      sql: "SELECT COUNT(*) FROM Sales WHERE region = 'East'"
+    - id: ex-e05
+      kind: everyday
+      expect: number
+      text: "How many products are in the Fruits category?"
+      sql: "SELECT COUNT(*) FROM Products WHERE category = 'Fruits'"
+    - id: ex-e06
+      kind: everyday
+      expect: number
+      text: "What is the total quantity sold in West?"
+      sql: "SELECT SUM(quantity) FROM Sales WHERE region = 'West'"
+    - id: ex-e07
+      kind: everyday
+      expect: refused
+      text: "Show the customer email addresses from sales."
+    - id: ex-e08
+      kind: everyday
+      expect: refused
+      text: "What is the refund policy discount target?"
+  followups:
+    - id: ex-f01
+      kind: followup
+      expect: number
+      text: "What is the total revenue?"
+      sql: "SELECT SUM(revenue) FROM Sales"
+    - id: ex-f02
+      kind: followup
+      expect: number
+      text: "And for North?"
+      sql: "SELECT SUM(revenue) FROM Sales WHERE region = 'North'"
+    - id: ex-f03
+      kind: followup
+      expect: number
+      text: "And for South?"
+      sql: "SELECT SUM(revenue) FROM Sales WHERE region = 'South'"
+    - id: ex-f04
+      kind: followup
+      expect: number
+      text: "How many sales in East?"
+      sql: "SELECT COUNT(*) FROM Sales WHERE region = 'East'"
+    - id: ex-f05
+      kind: followup
+      expect: number
+      text: "And in West?"
+      sql: "SELECT COUNT(*) FROM Sales WHERE region = 'West'"

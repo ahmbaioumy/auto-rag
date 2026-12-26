@@ -1,0 +1,693 @@
+"""Core check: one command that drives the STARTED app in a real browser across one database,
+or combines the three parallel database results (northwind, chinook, excel) into one table.
+
+Usage:
+    python -u scripts/corecheck/run.py --database northwind --out out/northwind
+    python -u scripts/corecheck/run.py --combine out --out out/summary
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import html
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+import traceback
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(REPO), str(REPO / "scripts" / "web"), str(REPO / "scripts" / "result")]
+
+import real_start as real  # noqa: E402
+import result_test as rt  # noqa: E402
+
+SETTINGS, _STRINGS = rt._config()
+QUESTIONS_FILE = HERE / "questions.yaml"
+NO_RIGHTS_ROLE = "no_access"
+NO_RIGHTS_USER = "no_access_one"
+TRUE_REASONS = ("you may see", "no right", "not allowed", "no access", "permission")
+EXCEL_CANARIES = (
+    "canary-alice@example.invalid",
+    "canary-bob@example.invalid",
+    "canary-carol@example.invalid",
+    "+44-20-7946-0199",
+)
+
+
+def make_excel_and_mirror(xlsx_path: Path, sqlite_path: Path) -> list[str]:
+    """Create a small two-sheet Excel workbook with a personal email column and an independent SQLite mirror."""
+    from openpyxl import Workbook
+
+    products = [
+        ("Apple", "Fruits", 2.50),
+        ("Pear", "Fruits", 3.00),
+        ("Carrot", "Vegetables", 1.25),
+        ("Potato", "Vegetables", 1.00),
+        ("Bread", "Bakery", 4.00),
+    ]
+    regions = ("North", "South", "East", "West")
+    emails = (
+        "canary-alice@example.invalid",
+        "canary-bob@example.invalid",
+        "canary-carol@example.invalid",
+    )
+    sales_rows = []
+    for i in range(1, 41):
+        prod = products[(i - 1) % len(products)]
+        region = regions[(i - 1) % len(regions)]
+        qty = (i % 7) + 1
+        rev = round(qty * prod[2] * 10, 2)
+        day = dt.date(2026, 1 + (i % 3), 1 + (i % 27)).isoformat()
+        email = emails[i % len(emails)]
+        sales_rows.append((i, day, region, prod[0], qty, rev, email))
+
+    book = Workbook()
+    ws = book.active
+    ws.title = "Sales"
+    ws.append(["sale_id", "sale_date", "region", "product", "quantity", "revenue", "customer_email"])
+    for row in sales_rows:
+        ws.append(list(row))
+    wp = book.create_sheet("Products")
+    wp.append(["product", "category", "unit_price"])
+    for row in products:
+        wp.append(list(row))
+    book.save(xlsx_path)
+
+    with contextlib.closing(sqlite3.connect(sqlite_path)) as conn, conn:
+        conn.execute("CREATE TABLE Sales (sale_id INTEGER, sale_date TEXT, region TEXT, product TEXT, "
+                     "quantity INTEGER, revenue REAL, customer_email TEXT)")
+        conn.execute("CREATE TABLE Products (product TEXT, category TEXT, unit_price REAL)")
+        conn.executemany("INSERT INTO Sales VALUES (?,?,?,?,?,?,?)", sales_rows)
+        conn.executemany("INSERT INTO Products VALUES (?,?,?)", products)
+    return list(EXCEL_CANARIES)
+
+
+def append_excel_and_mirror(xlsx_path: Path, sqlite_path: Path) -> None:
+    from openpyxl import load_workbook
+
+    new_row = [41, "2026-04-15", "North", "Apple", 5, 125.0, "canary-alice@example.invalid"]
+    book = load_workbook(xlsx_path)
+    book["Sales"].append(new_row)
+    book.save(xlsx_path)
+    with contextlib.closing(sqlite3.connect(sqlite_path)) as conn, conn:
+        conn.execute("INSERT INTO Sales VALUES (?,?,?,?,?,?,?)", new_row)
+
+
+def collect_db_canaries(database: str, sqlite_path: Path) -> list[str]:
+    """Read a handful of real personal values (phones/emails/addresses) directly from the source DB for leak scanning."""
+    queries = {
+        "northwind": [
+            "SELECT HomePhone FROM Employees WHERE HomePhone IS NOT NULL LIMIT 10",
+            "SELECT Address FROM Employees WHERE Address IS NOT NULL LIMIT 10",
+            "SELECT Phone FROM Customers WHERE Phone IS NOT NULL LIMIT 15",
+            "SELECT Address FROM Customers WHERE Address IS NOT NULL LIMIT 15",
+        ],
+        "chinook": [
+            "SELECT Email FROM Customer WHERE Email IS NOT NULL LIMIT 15",
+            "SELECT Phone FROM Customer WHERE Phone IS NOT NULL LIMIT 10",
+            "SELECT Address FROM Customer WHERE Address IS NOT NULL LIMIT 10",
+        ],
+    }
+    found: list[str] = []
+    if database not in queries:
+        return list(EXCEL_CANARIES)
+    with contextlib.closing(sqlite3.connect(sqlite_path)) as conn:
+        for sql in queries[database]:
+            try:
+                for (val,) in conn.execute(sql).fetchall():
+                    s = str(val).strip()
+                    if len(s) >= 6:
+                        found.append(s)
+            except sqlite3.Error:
+                pass
+    return found
+
+
+def query_scalar(sqlite_path: Path, sql: str) -> Any:
+    with contextlib.closing(sqlite3.connect(sqlite_path)) as conn:
+        row = conn.execute(sql).fetchone()
+    return row[0] if row else None
+
+
+def true_reason(text: str) -> bool:
+    """The reason a person without rights must read: it is about what they may see, not "no data connected"."""
+    low = text.casefold()
+    return any(hint in low for hint in TRUE_REASONS) and str(real.text("UI-NO-DATA")).casefold() not in low
+
+
+def wait_for_build(timeout: float = 600.0) -> str:
+    began = time.monotonic()
+    state = ""
+    while time.monotonic() - began < timeout:
+        state = str(real.build_state().get("state"))
+        if state not in ("running", "None", ""):
+            return state
+        time.sleep(1.5)
+    return state or "timeout"
+
+
+def install_local_model_assets(work: Path) -> str:
+    """Download the pinned Qwen3-4B GGUF into the app's own model_folder and llama-server into autorag_staging."""
+    from autorag import app_main
+    from autorag.engine.config import ConfigService
+
+    svc = ConfigService()
+    folder_name = str(svc.engine_setting("app_model", "model_folder"))
+    model_dir = app_main.app_root(svc) / folder_name
+    model_dir.mkdir(parents=True, exist_ok=True)
+    model_file = str(SETTINGS["model_file"])
+    model_path = model_dir / model_file
+    if not model_path.exists():
+        real.fetch(str(SETTINGS["model_url"]), model_path, str(SETTINGS["model_sha256"]))
+    llama_dir = REPO / "autorag_staging" / "llama_cpp"
+    if not (llama_dir / "llama-server.exe").exists():
+        zip_path = work / "llama.zip"
+        real.fetch(real.LLAMA_ZIP_URL, zip_path, real.LLAMA_ZIP_SHA256)
+        extract_dir = work / "llama"
+        with zipfile.ZipFile(zip_path) as packed:
+            packed.extractall(extract_dir)
+        src_dir = next(extract_dir.rglob("llama-server.exe")).parent
+        shutil.copytree(src_dir, llama_dir, dirs_exist_ok=True)
+    return model_file
+
+
+def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, str, str]:
+    """A person types on the open chat page and presses Ask. Returns (kind, answer text, whole card).
+    kind: "result" (an answer), "refusal", "ask-back" or "error" (no card at all)."""
+    before = page.locator("#answer article").count()
+    page.fill("#question", question)
+    with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=timeout_ms):
+        page.click("form[action='/ask'] button[type=submit]")
+    try:
+        page.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=before, timeout=30000)
+    except Exception:  # noqa: BLE001 - an error card has no article
+        body = page.inner_text("body")
+        return "error", body[:400], body
+    article = page.locator("#answer article").last
+    card = article.locator(".turn-answer")
+    classes = (card.get_attribute("class") or "").split()
+    kind = next((k for k in ("result", "refusal", "ask-back") if k in classes), "refusal")
+    said = article.locator(".answer-text, .answer-table")
+    answer = "\n".join(said.all_inner_texts()) if said.count() else card.inner_text()
+    return kind, answer, article.text_content() or ""
+
+
+def store_state() -> dict[str, str]:
+    """What a Build stores, as the product's own second-Build test compares it: items, layer (without its key), hidden names."""
+    from autorag.engine import knowledge_build as kb
+
+    store = rt._app_data()[5]  # noqa: SLF001
+    generation = store.active_generation()
+    with store.reader_for(generation) as reader:
+        found = {f"item {i.item_id}": json.dumps([i.content, i.usable], sort_keys=True, default=str) for i in reader.read_items()}
+    layer = store.gen_dir(generation) / "layer.json"
+    if layer.exists():
+        for name, source in json.loads(layer.read_text(encoding="utf-8"))["sources"].items():
+            source.pop("key", None)  # reading time and generation number
+            found[f"layer {name}"] = json.dumps(source, sort_keys=True)
+    found["hidden names"] = json.dumps(sorted(kb.read_hidden_names(store, generation)))
+    return found
+
+
+def differences(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+
+
+def page_words(page, url: str, path: str) -> str:
+    """A page as read, folded parts included, without dates, times and tokens."""
+    page.goto(url + path)
+    text = page.locator("main" if page.locator("main").count() else "body").text_content() or ""
+    text = re.sub(r"\d{4}-\d{2}-\d{2}[T ]?[\d:.+]*|\d{1,2} [A-Z][a-z]{2} \d{4},?( \d{1,2}:\d{2}(:\d{2})?)?|\d{1,2}:\d{2}(:\d{2})?", "", text)
+    return " ".join(text.split())
+
+
+def wait_learned(page, url: str, limit: float = 900.0, stall: float = 240.0) -> str:
+    """The AI learns meanings after a Build; a person reads "Meanings: d of t tables" on the understood page."""
+    began = moved = time.monotonic()
+    last = ""
+    while time.monotonic() - began < limit:
+        found = re.search(r"Meanings: (\d+) of (\d+) tables", page_words(page, url, "/admin/understood"))
+        now = found.group(0) if found else "not learned yet"
+        if found and found.group(1) == found.group(2):
+            time.sleep(20)  # the publish follows the last table
+            return now
+        if now != last:
+            last, moved = now, time.monotonic()
+        if time.monotonic() - moved > stall:
+            break
+        time.sleep(15)
+    return last
+
+
+def run_database(database: str, out: Path) -> int:
+    from playwright.sync_api import sync_playwright
+
+    out.mkdir(parents=True, exist_ok=True)
+    spec = yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))[database]
+    work = Path(tempfile.mkdtemp(prefix=f"corecheck-{database}-", dir=os.environ.get("RUNNER_TEMP") or None)).resolve()
+    os.environ["PYTHONUTF8"] = "1"
+    os.environ["LOCALAPPDATA"] = str(work / "localappdata")
+
+    steps: list[dict[str, Any]] = []
+    seen_texts: list[tuple[str, str]] = []
+    red_reasons: list[str] = []
+    admin_user = str(SETTINGS["admin_username"])
+    admin_pass = "Aa1-" + secrets.token_urlsafe(18)
+    norights_pass = "Bb2-" + secrets.token_urlsafe(18)
+    norights_chosen = "Cc3-" + secrets.token_urlsafe(18)
+    real.SECRETS.extend([admin_pass, norights_pass, norights_chosen])
+
+    def add_step(step: str, right: int, wrong: int, refused: int, seconds: float, note: str = "", fatal: bool = False) -> None:
+        steps.append({
+            "database": database,
+            "step": step,
+            "right": int(right),
+            "wrong": int(wrong),
+            "refused": int(refused),
+            "seconds": round(float(seconds), 2),
+            "note": real.redact(note)[:400],
+        })
+        real.say(f"STEP {database} {step}: right={right} wrong={wrong} refused={refused} s={seconds:.2f} {note[:160]}")
+        if fatal:
+            red_reasons.append(f"{step}: {note}")
+
+    def keep_text(where: str, page) -> None:
+        with contextlib.suppress(Exception):
+            seen_texts.append((where, html.unescape(page.content())))  # folded parts included
+
+    def snap(page, name: str) -> None:
+        try:
+            page.screenshot(path=str(out / f"{name}.png"), full_page=True)
+        except Exception as exc:  # noqa: BLE001
+            real.say(f"no picture {name}: {type(exc).__name__}")
+        keep_text(name, page)
+
+    def score(page, ids: str, question: str, expected: Any) -> tuple[str, str]:
+        """One sentence: ("right" | "wrong" | "refused", note). expected None = it must be refused."""
+        try:
+            kind, answer, whole = ask_question(page, question)
+        except Exception as exc:  # noqa: BLE001
+            return "refused", f"{ids}({type(exc).__name__})"
+        seen_texts.append((ids, whole))
+        if expected is None:
+            if kind == "result":
+                return "wrong", f"{ids}(must be refused, got {answer[:60]!r})"
+            return ("right", "") if kind != "error" else ("refused", f"{ids}(error page)")
+        if kind != "result":
+            return "refused", f"{ids}({kind})"
+        if real.shows(answer, expected):
+            return "right", ""
+        return "wrong", f"{ids}(want {expected}, got {answer[:60]!r})"
+
+    def submit(page, selector: str, timeout: int = 300000) -> None:
+        with page.expect_navigation(timeout=timeout):
+            page.click(selector, timeout=timeout)
+        page.wait_for_load_state("load")
+
+    sqlite_path = work / "source.sqlite"
+    excel_path = work / "orchard_sales.xlsx"
+    if database == "excel":
+        canaries = make_excel_and_mirror(excel_path, sqlite_path)
+    else:
+        rt._download_source(rt._read_yaml(REPO / spec["source_yaml"]), sqlite_path, SETTINGS)
+        canaries = collect_db_canaries(database, sqlite_path)
+
+    loaded = real.write_settings({"sources": {"sql_connections": []}})
+    from autorag import app_main
+    from autorag.engine.config import ConfigService
+
+    url = f"http://127.0.0.1:{int(loaded.get('network.engine_port'))}"
+    token_file = app_main.app_root(ConfigService()) / str(ConfigService().engine_setting("app_main", "first_admin_token_file"))
+    log_path = work / "server.log"
+    app = real.App(log_path, url)
+
+    try:
+        # Install pinned 4B model into the app's own model folder before starting the app
+        model_file = install_local_model_assets(work)
+        app.start(float(SETTINGS["startup_timeout_seconds"]))
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+            page = ctx.new_page()
+            page.set_default_timeout(120000)
+
+            # 0. First run & sign in
+            page.goto(url + "/first-run")
+            token = json.loads(token_file.read_text(encoding="utf-8"))["token"]
+            real.SECRETS.append(token)
+            page.fill("#setup_code", token)
+            page.fill("#username", admin_user)
+            page.fill("#password", admin_pass)
+            page.fill("#confirm", admin_pass)
+            submit(page, "button[type=submit]")
+            real.sign_in_on(page, url, admin_user, admin_pass)
+
+            # 1. Choose AI model on /admin/model
+            t_step = time.monotonic()
+            page.goto(url + "/admin/model")
+            model_ok = False
+            try:
+                if page.locator("select[name=model_file] option").count() > 0:
+                    page.select_option("select[name=model_file]", model_file)
+                    submit(page, "form[action='/admin/model/test'] button")
+                    deadline = time.monotonic() + 300
+                    while time.monotonic() < deadline:
+                        page.goto(url + "/admin/model")
+                        if "Status: Ready" in page.inner_text("body"):
+                            model_ok = True
+                            break
+                        time.sleep(3)
+                snap(page, "01-model")
+                add_step("choose_model", int(model_ok), int(not model_ok), 0, time.monotonic() - t_step,
+                         "model ready" if model_ok else "model not ready after test", fatal=not model_ok)
+            except Exception as exc:  # noqa: BLE001
+                snap(page, "01-model")
+                add_step("choose_model", 0, 1, 0, time.monotonic() - t_step, f"{type(exc).__name__}: {exc}", fatal=True)
+
+            # 2. Connect on /admin/sources
+            t_step = time.monotonic()
+            connect_ok = False
+            try:
+                if database == "excel":
+                    page.goto(url + "/admin/sources")
+                    page.fill("#excel-workbook-path", f'"{excel_path}"')
+                    submit(page, "form[action='/admin/sources/excel/path-preview'] button")
+                    snap(page, "02a-connect-check")
+                    submit(page, "form[action='/admin/sources/excel/confirm'] button")
+                    connect_ok = "orchard_sales" in page.inner_text("body") or "Sales" in page.inner_text("body")
+                else:
+                    real.fill_connection(page, url, database, sqlite_path)
+                    snap(page, "02a-connect-check")
+                    page.goto(url + "/admin/sources")
+                    connect_ok = database in page.inner_text("body") or page.locator("form[action='/admin/sources/build']").count() > 0
+                snap(page, "02-connect")
+                add_step("connect", int(connect_ok), int(not connect_ok), 0, time.monotonic() - t_step,
+                         "connected" if connect_ok else "connection missing on page", fatal=not connect_ok)
+            except Exception as exc:  # noqa: BLE001
+                snap(page, "02-connect")
+                add_step("connect", 0, 1, 0, time.monotonic() - t_step, f"{type(exc).__name__}: {exc}", fatal=True)
+                raise
+
+            # 3. First Build
+            def build() -> str:
+                page.goto(url + "/admin/sources?select=all")
+                if page.locator("form[action='/admin/sources/choice'] button").count() > 0:
+                    submit(page, "form[action='/admin/sources/choice'] button")
+                submit(page, "form[action='/admin/sources/build'] button")
+                state = wait_for_build(timeout=900)
+                page.goto(url + "/admin/sources")
+                return state
+
+            t_step = time.monotonic()
+            state_1 = build()
+            snap(page, "03-build")
+            ok_1 = state_1 == "ready"
+            add_step("build_1", int(ok_1), int(not ok_1), 0, time.monotonic() - t_step, f"state={state_1}", fatal=not ok_1)
+            if not ok_1:
+                raise RuntimeError(f"First build failed: {state_1}")
+
+            t_step = time.monotonic()
+            learned = wait_learned(page, url)
+            add_step("ai_learns_1", 1, 0, 0, time.monotonic() - t_step, learned)
+
+            # 4. Second Build without change (nothing may change)
+            t_step = time.monotonic()
+            pages_1 = {p: page_words(page, url, p) for p in ("/admin/understood", "/admin/data")}
+            stored_1 = store_state()
+            page.goto(url + "/admin/sources")
+            submit(page, "form[action='/admin/sources/build'] button")
+            state_2 = wait_for_build(timeout=900)
+            page.goto(url + "/admin/sources")
+            snap(page, "04-build-second")
+            learned = wait_learned(page, url)
+            pages_2 = {p: page_words(page, url, p) for p in pages_1}
+            changed_pages = [p for p in pages_1 if pages_1[p] != pages_2[p]]
+            changed = differences(stored_1, store_state())
+            unchanged = state_2 == "ready" and not changed and not changed_pages
+            for p in changed_pages:
+                name = p.rsplit("/", 1)[1]
+                (out / f"second-build-{name}.txt").write_text(f"BEFORE\n{pages_1[p]}\n\nAFTER\n{pages_2[p]}\n", encoding="utf-8")
+            add_step("build_2_unchanged", int(unchanged), int(not unchanged), 0, time.monotonic() - t_step,
+                     f"state={state_2} changed pages={changed_pages} stored={len(changed)} {changed[:3]} {learned}",
+                     fatal=not unchanged)
+
+            # 5. Page "This is what I understood": accept (Yes to every open question the page shows)
+            t_step = time.monotonic()
+            accepted = 0
+            try:
+                page.goto(url + "/admin/understood")
+                snap(page, "05-understood")
+                tried: set[str] = set()
+                while True:
+                    cards = page.locator("article.u-doubt:visible")
+                    keys = [cards.nth(i).get_attribute("data-doubt") for i in range(cards.count())]
+                    key = next((k for i, k in enumerate(keys) if k not in tried
+                                and cards.nth(i).locator(".u-buttons button:not(.secondary)").count()), None)
+                    if key is None or len(tried) >= 60:
+                        break
+                    tried.add(key)
+                    with page.expect_navigation():
+                        page.locator(f'article.u-doubt[data-doubt="{key}"] .u-buttons button:not(.secondary)').click()
+                    accepted += 1
+                    page.goto(url + "/admin/understood")
+                snap(page, "06-understood-after")
+                add_step("understood_accept", 1, 0, 0, time.monotonic() - t_step, f"yes={accepted} still open={len(keys)}")
+            except Exception as exc:  # noqa: BLE001
+                snap(page, "06-understood-after")
+                add_step("understood_accept", 0, 1, 0, time.monotonic() - t_step,
+                         f"yes={accepted} {type(exc).__name__}: {exc}", fatal=True)
+
+            # 6. User without rights gets no number and the true reason
+            t_step = time.monotonic()
+            verdict, nr_note = "refused", ""
+            try:
+                page.goto(url + "/admin/users")
+                page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+                role_form = "form[action='/admin/roles/create']"
+                page.fill(role_form + " input[name=role]", NO_RIGHTS_ROLE)
+                submit(page, role_form + " button[type=submit]")
+                page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+                user_form = "form[action='/admin/users/create']"
+                page.fill(user_form + " input[name=username]", NO_RIGHTS_USER)
+                page.select_option(user_form + " select[name=role]", NO_RIGHTS_ROLE)
+                page.fill(user_form + " input[name=temporary_password]", norights_pass)
+                submit(page, user_form + " button[type=submit]")
+
+                nr_ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+                nr_page = nr_ctx.new_page()
+                nr_page.set_default_timeout(120000)
+                real.sign_in_on(nr_page, url, NO_RIGHTS_USER, norights_pass)
+                if nr_page.locator("#current_password").count() > 0:
+                    nr_page.fill("#current_password", norights_pass)
+                    nr_page.fill("#password", norights_chosen)
+                    nr_page.fill("#confirm", norights_chosen)
+                    submit(nr_page, "button[type=submit]")
+                    if nr_page.locator("#username").count() > 0:
+                        real.sign_in_on(nr_page, url, NO_RIGHTS_USER, norights_chosen)
+                nr_page.goto(url + "/chat")
+                kind, answer, whole = ask_question(nr_page, spec["no_rights_question"])
+                snap(nr_page, "07-no-rights")
+                seen_texts.append(("no_rights", whole))
+                number = kind == "result" and bool(real.numbers_in(answer))
+                verdict = "right" if not number and kind == "refusal" and true_reason(whole) else "wrong"
+                nr_note = f"kind={kind} number={number} said={answer[:120]!r}"
+                nr_ctx.close()
+            except Exception as exc:  # noqa: BLE001
+                nr_note = f"{type(exc).__name__}: {exc}"
+            add_step("no_rights", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
+                     time.monotonic() - t_step, nr_note, fatal=verdict != "right")
+
+            # 7. 20 sentences (12 short, 8 everyday, 4 must be refused)
+            def asked(step: str, items: list, each_alone: bool, picture: str) -> None:
+                t_step = time.monotonic()
+                counts = {"right": 0, "wrong": 0, "refused": 0}
+                notes: list[str] = []
+                pictured: set[str] = set()
+                page.goto(url + "/chat")
+                for item in items:
+                    if each_alone:
+                        page.goto(url + "/chat")
+                    expected = None if item["expect"] == "refused" else query_scalar(sqlite_path, item["sql"])
+                    verdict, note = score(page, item["id"], item["text"], expected)
+                    counts[verdict] += 1
+                    if note:
+                        notes.append(note)
+                    shot = "refused" if expected is None else "number"
+                    if each_alone and shot not in pictured:
+                        pictured.add(shot)
+                        snap(page, f"{picture}-{shot}")
+                if not each_alone:
+                    snap(page, picture)
+                add_step(step, counts["right"], counts["wrong"], counts["refused"], time.monotonic() - t_step,
+                         "; ".join(notes) or "all as expected", fatal=bool(counts["wrong"]))
+
+            asked("sentences_20", spec["sentences"], True, "08-ask")
+
+            # 8. 5 follow-ups in one conversation
+            asked("followups_5", spec["followups"], False, "10-followups")
+
+            # 9. Change one table in the source
+            old_val = query_scalar(sqlite_path, spec["update"]["sql_check"])
+            if database == "excel":
+                append_excel_and_mirror(excel_path, sqlite_path)
+            else:
+                with contextlib.closing(sqlite3.connect(sqlite_path)) as conn, conn:
+                    conn.execute(spec["update"]["sql_apply"])
+            new_val = query_scalar(sqlite_path, spec["update"]["sql_check"])
+
+            # 10. Update on the update page: the page itself shows the new line with "Completed"
+            t_step = time.monotonic()
+            update_ok, line = False, ""
+            try:
+                page.goto(url + "/admin/update")
+                rows = page.locator("#update-panel tbody tr")
+                before = (rows.count(), rows.first.text_content() if rows.count() else "")
+                with page.expect_navigation():
+                    page.click("form[action='/admin/update/run'] button")
+                deadline = time.monotonic() + 600
+                while time.monotonic() < deadline:
+                    time.sleep(3)
+                    page.goto(url + "/admin/update")
+                    now = (rows.count(), rows.first.text_content() if rows.count() else "")
+                    if now[0] and now != before:
+                        line = " | ".join((c or "").strip() for c in rows.first.locator("td").all_text_contents())
+                        update_ok = rows.first.locator("td").first.text_content().strip() == real.text("UI-ADMIN-UPDATE-OK")
+                        break
+                snap(page, "11-update")
+                add_step("update", int(update_ok), int(not update_ok), 0, time.monotonic() - t_step,
+                         f"rows {old_val}->{new_val}; {line or 'no new line on the page'}", fatal=not update_ok)
+            except Exception as exc:  # noqa: BLE001
+                snap(page, "11-update")
+                add_step("update", 0, 1, 0, time.monotonic() - t_step, f"{type(exc).__name__}: {exc}", fatal=True)
+
+            # 11. Ask again after the update: the NEW number
+            t_step = time.monotonic()
+            page.goto(url + "/chat")
+            verdict, note = score(page, "after_update", spec["update"]["question"], new_val)
+            snap(page, "12-number-after-update")
+            add_step("ask_after_update", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
+                     time.monotonic() - t_step, f"old={old_val} new={new_val} {note}", fatal=verdict == "wrong")
+
+            browser.close()
+
+        # 12. Restart and ask again
+        t_step = time.monotonic()
+        app.stop()
+        app.start(float(SETTINGS["startup_timeout_seconds"]))
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
+            page.set_default_timeout(120000)
+            verdict, note = "refused", ""
+            try:
+                real.sign_in_on(page, url, admin_user, admin_pass)
+                page.goto(url + "/chat")
+                verdict, note = score(page, "after_restart", spec["update"]["question"], new_val)
+                snap(page, "13-number-after-restart")
+            except Exception as exc:  # noqa: BLE001
+                note = f"{type(exc).__name__}: {exc}"
+            browser.close()
+        add_step("restart_ask", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
+                 time.monotonic() - t_step, f"new={new_val} {note}", fatal=verdict == "wrong")
+
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        red_reasons.append(f"crash: {type(exc).__name__}: {exc}")
+    finally:
+        app.stop()
+        if log_path.exists():
+            (out / "server.log").write_text(
+                real.redact(log_path.read_text(encoding="utf-8", errors="replace")), encoding="utf-8"
+            )
+
+    # 13. Personal value leak scan across every captured page text
+    leaks: list[str] = []
+    for where, text in seen_texts:
+        low = text.casefold()
+        for canary in canaries:
+            if canary.casefold() in low:
+                leaks.append(f"{where}:value {canaries.index(canary)}")  # never print the value itself
+    add_step("personal_leaks", int(not leaks), len(leaks), 0, 0.0,
+             ", ".join(leaks[:5]) if leaks else f"0 leaks ({len(canaries)} checked)", fatal=bool(leaks))
+
+    result = {
+        "database": database,
+        "red": bool(red_reasons),
+        "red_reasons": red_reasons,
+        "total_seconds": round(sum(s["seconds"] for s in steps), 2),
+        "steps": steps,
+    }
+    (out / "result.json").write_text(real.redact(json.dumps(result, indent=2)), encoding="utf-8")
+    table = render_table(steps)
+    (out / "table.md").write_text(table + "\n", encoding="utf-8")
+    real.say(table)
+    real.say(f"CORECHECK {database} {'RED' if result['red'] else 'GREEN'} reasons={red_reasons}")
+    return 1 if result["red"] else 0
+
+
+def render_table(steps: list[dict[str, Any]]) -> str:
+    lines = [
+        "| Database | Step | Right | Wrong | Refused | Seconds | Note |",
+        "|---|---|---:|---:|---:|---:|---|",
+    ]
+    for s in steps:
+        lines.append(
+            f"| {s['database']} | {s['step']} | {s['right']} | {s['wrong']} | {s['refused']} "
+            f"| {s['seconds']:.2f} | {s.get('note', '').replace('|', '/')} |"
+        )
+    return "\n".join(lines)
+
+
+def combine(folder: Path, out: Path) -> int:
+    out.mkdir(parents=True, exist_ok=True)
+    files = sorted(folder.rglob("result.json"))
+    all_steps: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    order = {"northwind": 0, "chinook": 1, "excel": 2}
+    for f in files:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        all_steps.extend(data.get("steps", []))
+        if data.get("red"):
+            reasons.extend(f"{data['database']}: {r}" for r in data.get("red_reasons", ["red"]))
+    all_steps.sort(key=lambda s: order.get(s["database"], 9))  # stable: the steps stay in the order they ran
+    table = render_table(all_steps)
+    status = "RED" if reasons or len(files) < 3 else "GREEN"
+    body = (f"## Core Check: {status}\n\nright includes a correct refusal; refused = a number was expected and none came.\n\n"
+            f"{table}\n")
+    if reasons:
+        body += "\n### Red reasons\n" + "\n".join(f"- {r}" for r in reasons) + "\n"
+    (out / "table.md").write_text(body, encoding="utf-8")
+    (out / "summary.json").write_text(json.dumps({"status": status, "databases": len(files), "reasons": reasons}, indent=2), encoding="utf-8")
+    print(body, flush=True)
+    return 0 if status == "GREEN" else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--database", choices=("northwind", "chinook", "excel"))
+    parser.add_argument("--combine")
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args()
+    if args.combine:
+        return combine(Path(args.combine), Path(args.out))
+    if not args.database:
+        parser.error("--database or --combine is required")
+    return run_database(args.database, Path(args.out))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
