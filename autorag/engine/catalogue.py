@@ -43,6 +43,7 @@ BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REF
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
+TWO_WAYS = "CAT-REFUSE-TWO-WAYS"  # {table_a} {table_b}: several ways in use; the admin chooses the usual one
 GROUP, VALUE, PERIOD = "CAT-REFUSE-GROUP", "CAT-REFUSE-VALUE", "CAT-REFUSE-PERIOD"
 SHARE, TOP, TOO_MANY, NO_DATE = "CAT-REFUSE-SHARE", "CAT-REFUSE-TOP", "CAT-REFUSE-TOO-MANY", "CAT-REFUSE-NO-DATE"
 

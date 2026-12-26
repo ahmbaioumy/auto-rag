@@ -276,6 +276,43 @@ class DeclaredLinksTest(unittest.TestCase):
         self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
 
 
+class TwoWaysTest(unittest.TestCase):
+    """F: two ways of the same length are a choice for the admin, never "confirm the link", and no internal name is shown."""
+
+    def test_the_refusal_names_the_tables_and_asks_for_a_choice(self) -> None:
+        world = _Depots(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        am.accept_recommended(world.store, world.model, by="admin")
+        result = world.engine(auth).calculate(_plan("rows", "runs", split=["depots"]), "ann")
+        self.assertEqual((result.answer.message_id, result.rows), ("CAT-REFUSE-TWO-WAYS", ()))
+        self.assertNotIn("gm_", result.answer.message)
+
+
+def _depots(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE depots (depot_id INTEGER PRIMARY KEY, city TEXT NOT NULL)")
+        conn.executemany("INSERT INTO depots VALUES (?, ?)", [(i, f"city {chr(64 + i)}") for i in range(1, 31)])
+        for name in ("vans", "drivers"):
+            conn.execute(f"CREATE TABLE {name} ({name[:-1]}_id INTEGER PRIMARY KEY, "
+                         "depot_id INTEGER NOT NULL REFERENCES depots(depot_id))")
+            conn.executemany(f"INSERT INTO {name} VALUES (?, ?)", [(i, i % 30 + 1) for i in range(1, 61)])
+        conn.execute("CREATE TABLE runs (run_id INTEGER PRIMARY KEY, van_id INTEGER NOT NULL REFERENCES vans(van_id), "
+                     "driver_id INTEGER NOT NULL REFERENCES drivers(driver_id))")
+        conn.executemany("INSERT INTO runs VALUES (?, ?, ?)", [(i, i % 60 + 1, (i * 7) % 60 + 1) for i in range(1, 201)])
+    return path
+
+
+class _Depots(trm._World):  # noqa: SLF001
+    def __init__(self, case: unittest.TestCase) -> None:
+        super().__init__(case)
+        self.db = _depots(self.root / "depots.sqlite")
+        self.svc = trm._service(self.db)  # noqa: SLF001
+        self.cfg = self.svc.load()
+        self.hidden = ()
+
+
 class SmallLookupTest(unittest.TestCase):
     """Item 1 / P6: a place name in a lookup table of two rows is a group; the same in a table about persons stays hidden."""
 
