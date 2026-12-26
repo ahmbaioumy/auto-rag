@@ -73,7 +73,7 @@ jobs:
         with:
           name: bench-sqlite
           path: bench-sqlite
-      - uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9 # v4.0.2
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: .bench-models
           key: bench-model-b13269-${{ needs.setup.outputs.model }}
