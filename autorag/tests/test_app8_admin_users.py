@@ -33,6 +33,8 @@ POST_ROUTES = {
     "/admin/users/import": {"csv": "username,role,temporary_password\nzed,user," + _TEMP},
 }
 
+_TABLES = {f"{SRC}/invoice", f"{SRC}/refund", f"{SRC}/sale"}
+
 
 class AdminWorld:
     def __init__(self, case: unittest.TestCase, *, confirmed: bool = True, extra_sql: tuple[str, ...] = (), pack: dict | None = None) -> None:
@@ -169,18 +171,19 @@ class UsersAndRights(unittest.TestCase):
     def test_source_button_grants_exactly_the_tables_of_this_source(self) -> None:
         result = self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
         self.assertEqual(result.status_code, 303)
-        self.assertEqual(self._allowed(), {f"{SRC}/sale", f"{SRC}/refund"})
+        self.assertEqual(self._allowed(), _TABLES)
         self.assertEqual(self.world.signed_in("ann").get("/admin/users", headers=_HOST).status_code, 403)
 
     def test_an_older_right_on_the_whole_source_becomes_rights_on_its_tables(self) -> None:
         self.world.app.auth.grant_resource("clerk", [SRC])
         page = self.admin.get("/admin/users", headers=_HOST).text
         fieldset = page.split("<legend>clerk</legend>", 1)[1].split("</fieldset>", 1)[0]
-        self.assertEqual(fieldset.count(" checked"), 2)
-        self.world.post(self.admin, "/admin/rights", {"role": "clerk", f"r:{SRC}/sale": "on", f"r:{SRC}/refund": "on"})
-        self.assertEqual(self._allowed(), {f"{SRC}/sale", f"{SRC}/refund"})
+        self.assertEqual(fieldset.count(" checked"), len(_TABLES))
+        self.world.post(self.admin, "/admin/rights", {"role": "clerk", **{f"r:{path}": "on" for path in _TABLES}})
+        self.assertEqual(self._allowed(), _TABLES)
 
     def test_a_table_that_comes_with_an_update_gets_no_right_and_is_named(self) -> None:
+        self.world.app.auth.revoke_resource("analyst", [SRC])  # a right on the whole source would include the new table
         self.assertNotIn("new table", self.admin.get("/admin/users", headers=_HOST).text)
         self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
         self.assertNotIn("new table", self.admin.get("/admin/users", headers=_HOST).text)

@@ -86,17 +86,6 @@ class OneStatePerLink(unittest.TestCase):
         self.assertEqual(ready.admin.choose_link(row["reference"], am.ACCEPT, generation), "UI-LINKS-CHANGED")
         self.assertEqual(ready.row("places", "lands")["state"], "rejected")
 
-    def test_probably_right_is_first_and_bulk_accept_names_the_visible_links(self) -> None:
-        ready = _Ready(self)
-        data = ready.data()
-        svc = ready.world.svc
-        from autorag.ui.server import _text
-
-        html = links_view.links_section(data, lambda key, **values: _text(svc, key, **values), "")
-        self.assertLess(html.index("Probably right"), html.index("Please decide"))
-        self.assertIn("Accept all of these", html)
-        self.assertIn(str(sum(1 for row in data["links"] if row["clear"])), html)
-        self.assertIn("<ul>", html.split("Accept all of these", 1)[0])
     def test_the_page_says_every_state_in_words(self) -> None:
         ready = _Ready(self)
         svc = ready.world.svc
@@ -141,6 +130,12 @@ class Groups(unittest.TestCase):
 
     def test_please_decide_holds_only_what_needs_a_person(self) -> None:
         self.assertEqual(self.references("UI-LINKS-DECIDE"), ["doubt", "search"])
+
+    def test_probably_right_is_first_and_lists_its_links_above_its_button(self) -> None:
+        page = self.html()
+        self.assertLess(page.index("UI-LINKS-PROBABLE"), page.index("UI-LINKS-DECIDE"))
+        self.assertEqual(self.references("UI-LINKS-PROBABLE"), ["clear"])
+        self.assertIn('action="/admin/data/links/recommended"', self.group("UI-LINKS-PROBABLE"))
 
     def test_links_in_use_have_their_own_folded_group_and_can_be_switched_off(self) -> None:
         self.assertEqual(self.references("UI-LINKS-IN-USE"), ["yes", "declared"])
