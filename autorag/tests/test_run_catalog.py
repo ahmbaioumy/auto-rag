@@ -316,6 +316,64 @@ class NameCardTest(unittest.TestCase):
         self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
 
 
+def _school(path: Path) -> Path:
+    """courses: each has one topic (through a link table) and several rooms (through another)."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE topics (topic_id INTEGER PRIMARY KEY, topic TEXT NOT NULL)")
+        conn.executemany("INSERT INTO topics VALUES (?, ?)", [(i, f"topic {chr(64 + i)}") for i in range(1, 9)])
+        conn.execute("CREATE TABLE rooms (room_id INTEGER PRIMARY KEY, room_name TEXT NOT NULL)")
+        conn.executemany("INSERT INTO rooms VALUES (?, ?)", [(i, f"room {chr(64 + i)}") for i in range(1, 9)])
+        conn.execute("CREATE TABLE courses (course_id INTEGER PRIMARY KEY, fee INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO courses VALUES (?, ?)", [(i, i % 30 + 10) for i in range(1, 101)])
+        conn.execute("CREATE TABLE course_topic (course_id INTEGER NOT NULL REFERENCES courses(course_id), "
+                     "topic_id INTEGER NOT NULL REFERENCES topics(topic_id), PRIMARY KEY (course_id, topic_id))")
+        conn.executemany("INSERT INTO course_topic VALUES (?, ?)", [(i, (i * 3) % 8 + 1) for i in range(1, 101)])
+        conn.execute("CREATE TABLE course_room (course_id INTEGER NOT NULL REFERENCES courses(course_id), "
+                     "room_id INTEGER NOT NULL REFERENCES rooms(room_id), PRIMARY KEY (course_id, room_id))")
+        conn.executemany("INSERT INTO course_room VALUES (?, ?)",
+                         [(i, (i + k) % 8 + 1) for i in range(1, 101) for k in range(i % 3 + 1)])
+    return path
+
+
+class _School(trm._World):  # noqa: SLF001
+    def __init__(self, case: unittest.TestCase) -> None:
+        super().__init__(case)
+        self.db = _school(self.root / "school.sqlite")
+        self.svc = trm._service(self.db)  # noqa: SLF001
+        self.cfg = self.svc.load()
+        self.hidden = ()
+
+
+class LinkTableTest(unittest.TestCase):
+    """P4: through a pure link table; several parents count each thing once per group and say so."""
+
+    def setUp(self) -> None:
+        self.world = _School(self)
+        self.auth = tr._auth(self)  # noqa: SLF001
+        self.auth.grant_resource("analyst", [trm.SRC])
+        self.world.build()
+        am.accept_recommended(self.world.store, self.world.model, by="admin")
+
+    def _got(self, plan: dict[str, Any], query: str) -> Any:
+        result = self.world.engine(self.auth).calculate(plan, "ann")
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        with sqlite3.connect(self.world.db) as conn:
+            want = {str(k): int(v) for k, v in conn.execute(query)}
+        self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
+        return result.answer
+
+    def test_one_parent_counts_and_sums_and_several_parents_count_once_per_group(self) -> None:
+        self._got(_plan("sum", "courses.fee", split=["topics.topic"]),
+                  "SELECT t.topic, SUM(c.fee) FROM courses c JOIN course_topic l USING (course_id) JOIN topics t USING (topic_id) "
+                  "GROUP BY 1")
+        answer = self._got(_plan("rows", "courses", split=["rooms.room_name"]),
+                           "SELECT r.room_name, COUNT(DISTINCT l.course_id) FROM course_room l JOIN rooms r USING (room_id) "
+                           "GROUP BY 1")
+        self.assertIn("CAT-NOTE-OVERLAP", [n.message_id for n in answer.answer_notes])
+        self.assertEqual(self.world.engine(self.auth).calculate(_plan("sum", "courses.fee", split=["rooms.room_name"]),
+                                                               "ann").rows, ())
+
+
 class CalculateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.world = _Shop(self)

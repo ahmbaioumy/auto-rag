@@ -144,6 +144,7 @@ class Prepared:
     per: tuple[str, ...] = ()  # (table, column, declared type) the first step sums by
     numbered: tuple[tuple[int, str], ...] = ()  # (place among the groups, what one is called): groups named by number
     extra: tuple[mg.Dimension, ...] = ()  # the key dimensions of those groups
+    overlap: bool = False  # a thing may be in several groups: each counts it once
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
 
@@ -181,6 +182,24 @@ class Prepared:
         tables = tuple(self.dated if self.dated and t.name == self.dated.name else t for t in catalogue.model.tables)
         model = replace(catalogue.model, tables=tables, measures=(*catalogue.model.measures, *self.measures), dimensions=dimensions)
         return replace(catalogue, metrics=(*catalogue.metrics, self.spec), model=model)
+
+
+def _several_parents(catalogue: Any, table: str, groups: Sequence[str]) -> tuple[str, str, str] | None:
+    """A grouping that would multiply the rows of `table`, through a pure link table: (link table, its column that points at
+    `table`, its column that points at the group's table)."""
+    world = mg._World(catalogue.model)  # noqa: SLF001
+    goal = next((g for g in groups if g != table and world.route(table, g)[0] in ("down", "none", "unconfirmed")), None)
+    if goal is None:
+        return None
+    plain = {e.table for e in catalogue.entries if e.kind == gm.COLUMN and e.role not in (gm.R_ID, gm.R_DATE)}
+    found = []
+    for name in sorted({k.child_table for k in catalogue.model.links} - plain):
+        own = [k for k in catalogue.model.links if k.accepted and not k.private and k.child_table == name]
+        ours = [k for k in own if k.parent_table == table]
+        theirs = [k for k in own if k.parent_table == goal]
+        if len(ours) == 1 and len(theirs) == 1:
+            found.append((name, ours[0].child_column, theirs[0].child_column))
+    return found[0] if len(found) == 1 else None
 
 
 def _parent_date(catalogue: Any, table: mg.Table) -> mg.Table | None:
@@ -287,8 +306,13 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     groups = tuple(numbered_group(place, known[name]) if known[name].numbered else dimension(name)
                    for place, name in enumerate(plan.groups))
     filters = tuple((dimension(name), value) for name, value in plan.filters)
+    fact, over = entry.table, None
+    if entry.kind == gm.TABLE and operation == gm.ROWS and plan.groups:
+        over = _several_parents(catalogue, entry.table, [known[name].table for name in plan.groups])
+        if over is not None:
+            fact, operation = over[0], gm.DIFFERENT
     tables = {t.name: t for t in catalogue.model.tables}
-    own = tables.get(entry.table)
+    own = tables.get(fact)
     time_column = (own.time_column or "") if own is not None else ""
     dated = None
     if not time_column and (plan.year or plan.time_split) and own is not None:
@@ -299,10 +323,16 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         raise Refused(NO_DATE, name=entry.name)
 
     types = {m.column: m.column_type for m in catalogue.model.measures if m.table == entry.table}
+    if over is not None:
+        columns = tuple(dict.fromkeys((*columns, (fact, over[1]), (fact, over[2]))))
     additivity = "additive" if operation in _ADDING or operation == gm.ROWS else "non_additive"
     if entry.kind == gm.PRODUCT:
         measures = tuple(gm.product_measures(entry, "additive"))
         inner = gm.product_formula([m.id for m in measures])
+    elif over is not None:  # each thing once per group, counted on the rows of the link table
+        measures = (mg.Measure(_PLAN_MEASURE, fact, over[1], additivity=additivity, column_type=known[f"{fact}.{over[1]}"].column_type,
+                               generated=True),)
+        inner = _PLAN_MEASURE
     else:
         if entry.kind == gm.TABLE:
             column, column_type = entry.parts[0]
@@ -338,5 +368,5 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                          built_by_app=True)
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), extra=tuple(keys),
+                    numbered=tuple(numbered), extra=tuple(keys), overlap=over is not None,
                     automatic=operation in entry.automatic, dated=dated)

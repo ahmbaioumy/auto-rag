@@ -346,6 +346,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     links, joined = _links(items, names, usable, keys, chosen, evidence, admin_items, found_links,
                            wait=found_needs_confirmation(config_service), service=config_service, states=link_states,
                            join_only=_join_only(names, classes, hidden_names, kept))
+    links = [*links, *_through_link_tables(links, names, settings)]
     current = proof_current_tables(proof, snapshot, pack) if proof is not None else frozenset()
     entries = proof.bound if proof is not None else ()
     proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in entries if dict(p.evidence).get("table") in current}
@@ -534,6 +535,26 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         if id(link) in kept_open:  # a second target for the same column is a doubt: never confirmed with the clear ones
             states.append(dataclasses.replace(state, clear=state.clear and rivals[(link.child_table, link.child_column)] == 1))
     return out, joined
+
+
+def _through_link_tables(links: Sequence[mg.Link], names: Mapping[str, tuple[str, discovery.TableInfo]],
+                         settings: Any) -> list[mg.Link]:
+    """A pure link table (two links, else only dates of bookkeeping) whose column of one side has a row at most once: from
+    that side the other is reached through it. The planner checks the single row again at every query, as for a measured key."""
+    out = []
+    for plan, info in names.values():
+        own = [k for k in links if k.accepted and not k.private and k.child_table == plan and k.parent_table != plan]
+        columns = {k.child_column for k in own}
+        if len(own) != 2 or len(columns) != 2 or info.row_count is None or any(
+                c.name not in columns and mg._base_type(c.type_name) not in settings.time_types for c in info.columns):  # noqa: SLF001
+            continue
+        for link in own:
+            column = next(c for c in info.columns if c.name == link.child_column)
+            if column.distinct_count == info.row_count:
+                out.append(mg.Link(link.parent_table, link.parent_column, plan, link.child_column, accepted=True, coverage=True,
+                                   evidenced=True, parent_key_origin="measured",
+                                   rel_id=km.sha256_hex(f"link-table:{plan}.{link.child_column}")))
+    return out
 
 
 def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
