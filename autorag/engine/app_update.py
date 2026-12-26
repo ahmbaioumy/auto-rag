@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping
 
+from autorag.engine import answer_model as am
 from autorag.engine import discovery
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kr
 from autorag.engine import source_review as sr
@@ -21,6 +23,7 @@ from autorag.engine.refresh_scheduler import (SCHEDULE_DAILY, RefreshRun, Refres
 
 _LOG = logging.getLogger(__name__)
 _MSG_REF_04 = "MSG-REF-04"
+_SEEN_FILE = "update_changes_seen.json"  # in the store folder: the notices the admin has opened
 SCHEDULE_KEYS = ("schedule_kind", "daily_time", "every_hours", "window_from", "window_to", "weekdays")
 
 
@@ -69,6 +72,60 @@ def classify_update_action(kind: str) -> str:
         "stopped": "UI-ADMIN-UPDATE-ACTION-STOPPED",
     }
     return actions.get(kind, "UI-ADMIN-UPDATE-ACTION-UNKNOWN")
+
+
+@dataclass(frozen=True)
+class LostDecision:
+    """Something the admin confirmed that no longer fits the data. The record stays stored (it applies again when the column or
+    link comes back); it is not used meanwhile."""
+
+    place: str  # "table.column", or "table > table" of a link
+    why: str  # "gone" | "changed" (another kind of column now)
+
+
+def _link_names(store: KnowledgeStore, source_id: str, subject: str, pack: Mapping[str, Any] | None,
+                config_service: ConfigService) -> str:
+    """The two tables of a link that is gone now, from the newest earlier version that still had it; "" = none has."""
+    for generation in sorted(store.generation_ids(), reverse=True):
+        try:
+            build = gm.current_build(store, source_id, config_service=config_service, pack=pack, generation=generation)
+            state = next((s for s in (build.link_states if build is not None else ()) if s.subject == subject), None)
+        except Exception as exc:  # noqa: BLE001 - an old version that can not be read names nothing
+            _LOG.warning("link_name_not_read err=%s", type(exc).__name__)
+            continue
+        if state is not None:
+            return "{} > {}".format(state.child, state.parent)
+    return ""
+
+
+def lost_decisions(store: KnowledgeStore, source_id: str, pack: Mapping[str, Any] | None,
+                   config_service: ConfigService) -> tuple[LostDecision, ...]:
+    """Every confirmed figure, kept-hidden column and link of the active generation's records that does not fit its data."""
+    generation = store.active_generation()
+    snapshot = kb.read_structure(store, generation, source_id) if generation is not None else None
+    if snapshot is None:
+        return ()
+    with store.reader_for(generation) as reader:
+        decisions = kb.confirmations_from_items(reader.read_items())
+    kinds = {"{}.{}".format(am.physical_name(snapshot.dialect, t.schema_name, t.name), c.name): gm.base_type(c.type_name)
+             for t in snapshot.tables for c in t.columns}
+    lost = []
+    links = [c for c in decisions if c.kind == am.Q_LINK and c.choice == am.ACCEPT]
+    for decision in decisions:
+        if decision.kind != gm.Q_MEASURE or decision.choice == gm.WITHDRAWN:
+            continue
+        if decision.subject not in kinds:
+            lost.append(LostDecision(decision.subject, "gone"))
+        elif decision.column_kind and decision.column_kind != kinds[decision.subject]:
+            lost.append(LostDecision(decision.subject, "changed"))
+    if links:
+        build = gm.current_build(store, source_id, config_service=config_service, pack=pack)
+        present = {s.subject for s in build.link_states}
+        for decision in links:
+            if decision.subject not in present:
+                lost.append(LostDecision(_link_names(store, source_id, decision.subject, pack, config_service)
+                                         or decision.subject, "gone"))
+    return tuple(sorted(set(lost), key=lambda item: (item.place, item.why)))
 
 
 class UpdateSupervisor:
@@ -308,6 +365,7 @@ class AppUpdateService:
         self.runner, self.config_service, self.audit, self.pack = runner, config_service, audit, pack
         self._pending: tuple[Any, Any] | None = None
         self._pending_guard = threading.Lock()
+        self._lost: tuple[int, tuple[LostDecision, ...]] | None = None  # (generation, found): looked up once per version
         schedule = Schedule.from_config(config_service.load())
         self.supervisor = UpdateSupervisor(self._run, daily_time=schedule.daily_time, schedule=schedule,
                                            poll_seconds=float(config_service.engine_setting("update", "poll_wait_seconds")),
@@ -346,6 +404,36 @@ class AppUpdateService:
         except (OSError, ValueError, KeyError) as exc:
             _LOG.error("new_columns_not_counted err=%s", type(exc).__name__)
             return 0
+
+    def lost(self, generation: int | None) -> tuple[LostDecision, ...]:
+        """`lost_decisions` of the version in use, hidden names never named."""
+        if generation is None or self.source is None:
+            return ()
+        if self._lost is None or self._lost[0] != generation:
+            try:
+                found = lost_decisions(self.store, self.source.source_id, self._pack_now(), self.config_service)
+                hidden = kb.read_hidden_names(self.store, generation)
+                found = tuple(item for item in found
+                              if not any(sr.redacted(part, hidden) for part in item.place.replace(" > ", ".").split(".")))
+            except Exception as exc:  # noqa: BLE001 - the page must open; the next look tries again
+                _LOG.error("lost_decisions_not_listed err=%s", type(exc).__name__)
+                return ()
+            self._lost = (generation, found)
+        return self._lost[1]
+
+    def changes(self) -> tuple[LostDecision, ...]:
+        """What the admin still has to look at: the confirmed choices that no longer fit and were not seen yet."""
+        found = self.lost(self.store.active_generation())
+        try:
+            seen = json.loads((self.store.root / _SEEN_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            seen = []
+        return tuple(item for item in found if [item.place, item.why] not in seen)
+
+    def changes_seen(self) -> None:
+        """The admin pressed the button. Only the notice goes; the confirmations stay as they are."""
+        found = self.lost(self.store.active_generation())
+        (self.store.root / _SEEN_FILE).write_text(json.dumps([[item.place, item.why] for item in found]), encoding="utf-8")
 
     def _record_unhandled_failure(self, trigger: str, exc: BaseException) -> RefreshRun | bool:
         source = self.source
@@ -505,7 +593,7 @@ class AppUpdateService:
         return {"daily_time": schedule.daily_time, "schedule": schedule, "next_run": next_due(now, schedule).isoformat(),
                 "runs": runs, "failed": failure, "active_data": active_data,
                 "daily_time_default": default_daily_time(self.config_service),
-                "new_columns": self._new_column_count(generation),
+                "new_columns": self._new_column_count(generation), "changes": self.changes(),
                 "running_since": running_since.isoformat() if running_since is not None else None}
 
 

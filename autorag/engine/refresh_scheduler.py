@@ -70,6 +70,7 @@ class RefreshRun:
     failure_kind: str = ""
     retryable: bool = False
     changed_items: tuple[str, ...] = ()
+    table_rows: tuple[tuple[str, int | None, int | None], ...] = ()  # (table, rows before, rows now); None: not counted
 
 
 SCHEDULE_DAILY = "daily"
@@ -144,6 +145,16 @@ def _snapshot_table_names(snapshot: Any) -> tuple[str, ...]:
     if snapshot is None:
         return ()
     return tuple(sorted("{}.{}".format(table.schema_name, table.name) for table in snapshot.tables))
+
+
+def _table_rows(previous: Any, current: Any) -> tuple[tuple[str, int | None, int | None], ...]:
+    def counts(snapshot: Any) -> dict[str, int | None]:
+        if snapshot is None:
+            return {}
+        return {"{}.{}".format(table.schema_name, table.name): table.row_count for table in snapshot.tables}
+
+    before, now = counts(previous), counts(current)
+    return tuple((name, before.get(name), now[name]) for name in sorted(now))
 
 
 def _changed_table_names(previous: Any, current: Any) -> tuple[str, ...]:
@@ -247,29 +258,33 @@ class RefreshScheduler:
                 "result TEXT NOT NULL, message_id TEXT, tables_read TEXT NOT NULL, tables_changed TEXT NOT NULL, "
                 "failure_kind TEXT NOT NULL DEFAULT '', retryable INTEGER NOT NULL DEFAULT 0, changed_items TEXT NOT NULL DEFAULT '[]')"
             )
+            if "table_rows" not in {row[1] for row in conn.execute("PRAGMA table_info(update_runs)")}:
+                conn.execute("ALTER TABLE update_runs ADD COLUMN table_rows TEXT NOT NULL DEFAULT '[]'")
             conn.execute("COMMIT")
 
     @staticmethod
     def run_record(started_at: str, ended_at: str, trigger: str, source_id: str, result: str,
                    message_id: str | None, tables_read: tuple[str, ...], tables_changed: tuple[str, ...],
                    failure_kind: str = "", retryable: bool = False,
-                   changed_items: tuple[str, ...] = ()) -> RefreshRun:
+                   changed_items: tuple[str, ...] = (), table_rows: tuple[Any, ...] = ()) -> RefreshRun:
         return RefreshRun(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed,
-                          failure_kind, retryable, changed_items)
+                          failure_kind, retryable, changed_items, table_rows)
 
     def record_run(self, *, started_at: str, ended_at: str, trigger: str, source_id: str, result: str,
                    message_id: str | None, tables_read: tuple[str, ...], tables_changed: tuple[str, ...],
-                   failure_kind: str = "", retryable: bool = False, changed_items: tuple[str, ...] = ()) -> RefreshRun:
+                   failure_kind: str = "", retryable: bool = False, changed_items: tuple[str, ...] = (),
+                   table_rows: tuple[Any, ...] = ()) -> RefreshRun:
         row = self.run_record(started_at, ended_at, trigger, source_id, result, message_id,
                               tuple(dict.fromkeys(tables_read)), tuple(dict.fromkeys(tables_changed)),
-                              failure_kind, retryable, tuple(dict.fromkeys(changed_items)))
+                              failure_kind, retryable, tuple(dict.fromkeys(changed_items)), tuple(table_rows))
         with self._lock, closing(self._conn()) as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("INSERT INTO update_runs(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            conn.execute("INSERT INTO update_runs(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items, table_rows) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (row.started_at, row.ended_at, row.trigger, row.source_id, row.result, row.message_id,
                           json.dumps(row.tables_read, ensure_ascii=False), json.dumps(row.tables_changed, ensure_ascii=False),
-                          row.failure_kind, int(row.retryable), json.dumps(row.changed_items, ensure_ascii=False)))
+                          row.failure_kind, int(row.retryable), json.dumps(row.changed_items, ensure_ascii=False),
+                          json.dumps(row.table_rows, ensure_ascii=False)))
             conn.execute("DELETE FROM update_runs WHERE run_sequence NOT IN "
                          "(SELECT run_sequence FROM update_runs ORDER BY run_sequence DESC LIMIT ?)", (self._history_limit,))
             conn.execute("COMMIT")
@@ -277,14 +292,15 @@ class RefreshScheduler:
 
     def list_runs(self) -> tuple[RefreshRun, ...]:
         with self._lock, closing(self._conn()) as conn:
-            rows = conn.execute("SELECT started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items "
+            rows = conn.execute("SELECT started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items, table_rows "
                                 "FROM update_runs ORDER BY run_sequence DESC LIMIT ?", (self._history_limit,)).fetchall()
         return tuple(self.run_record(str(start), str(end), str(trigger), str(source), str(result),
                                      str(message) if message is not None else None,
                                      tuple(str(item) for item in json.loads(read)),
                                      tuple(str(item) for item in json.loads(changed)), str(kind), bool(retryable),
-                                     tuple(str(item) for item in json.loads(details)))
-                     for start, end, trigger, source, result, message, read, changed, kind, retryable, details in rows)
+                                     tuple(str(item) for item in json.loads(details)),
+                                     tuple((str(t), b, n) for t, b, n in json.loads(counted)))
+                     for start, end, trigger, source, result, message, read, changed, kind, retryable, details, counted in rows)
 
     def record_failure(self, source_id: str, *, trigger: str, daily_time: str, exc: BaseException,
                        schedule: Schedule | None = None) -> RefreshRun:
@@ -351,7 +367,8 @@ class RefreshScheduler:
         row = self.record_run(started_at=started.isoformat(), ended_at=ended.isoformat(), trigger=trigger,
                               source_id=source_id, result=result, message_id=message_id,
                               tables_read=table_names, tables_changed=changed_tables, failure_kind=failure_kind,
-                              retryable=(failure_kind == "database_unreachable"), changed_items=changed_items)
+                              retryable=(failure_kind == "database_unreachable"), changed_items=changed_items,
+                              table_rows=_table_rows(previous, captured[0].structure) if published and captured else ())
         due = next_due(ended, schedule or Schedule(SCHEDULE_DAILY, daily_time))
         self.register_schedule(source_id, next_due_at=due, status=_STATUS_OK if published else _STATUS_STALE)
         with self._lock, closing(self._conn()) as conn:

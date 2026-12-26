@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from html import unescape
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -17,6 +18,11 @@ from autorag.ui.server import _error_response, _escape, _text, _ui_setting
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:
     return _escape(_text(ctx.config, key, **values))
+
+
+def _plain_time(ctx: AdminContext, raw: str) -> str:
+    """`_date_time` before escaping, to be put into a text."""
+    return unescape(_date_time(ctx, raw))
 
 
 def _date_time(ctx: AdminContext, raw: str) -> str:
@@ -72,16 +78,49 @@ def _line(ctx: AdminContext, label: str, value: str) -> str:
     return "<p><strong>{}</strong> {}</p>".format(_t(ctx, label), value)
 
 
-def _details(ctx: AdminContext, run: Any) -> str:
+def _row_counts(ctx: AdminContext, run: Any, admin: str) -> str:
+    """Rows of each table now and before, only of tables this person may see. The counts say nothing about changed values:
+    values are read at each question."""
+    lines = []
+    for table, before, now in getattr(run, "table_rows", ()):
+        if ctx.knowledge is None or not ctx.knowledge.may_see_any(admin, ["", "/".join((run.source_id, *table.split(".", 1)))]):
+            continue
+        if now is None:
+            key = "UI-ADMIN-UPDATE-ROWS-NOT-COUNTED"
+        elif before is None:
+            key = "UI-ADMIN-UPDATE-ROWS-NEW"
+        else:
+            key = "UI-ADMIN-UPDATE-ROWS-SAME" if before == now else "UI-ADMIN-UPDATE-ROWS-CHANGED"
+        lines.append("<li>{}</li>".format(_t(ctx, key, table=table, now=now, before=before)))
+    if not lines:
+        return ""
+    return "<p><strong>{}</strong></p><ul>{}</ul>".format(
+        _t(ctx, "UI-ADMIN-UPDATE-ROWS", at=_plain_time(ctx, run.ended_at)), "".join(lines))
+
+
+def changes_notice(ctx: AdminContext, request: Request, changes: tuple[Any, ...]) -> str:
+    """What changed in the data under confirmed choices, and the one button that leads to what can be done."""
+    if not changes:
+        return ""
+    lines = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-UPDATE-LOST-" + item.why.upper(), place=item.place))
+                    for item in changes)
+    return ('<div class="error-card"><p>{}</p><ul>{}</ul><form method="post" action="/admin/update/changes">'
+            '<input type="hidden" name="csrf_token" value="{}"><button>{}</button></form></div>').format(
+        _t(ctx, "UI-ADMIN-UPDATE-LOST"), lines, _escape(request.cookies.get("csrf", "")),
+        _t(ctx, "UI-ADMIN-UPDATE-LOST-BUTTON"))
+
+
+def _details(ctx: AdminContext, run: Any, admin: str = "") -> str:
     changed = "UI-ADMIN-UPDATE-NOTHING-CHANGED" if run.result == "ok" else "UI-ADMIN-UPDATE-NOT-READ"
     lines = (_line(ctx, "UI-ADMIN-UPDATE-LENGTH", _duration(ctx, run.started_at, run.ended_at))
              + _line(ctx, "UI-ADMIN-UPDATE-SOURCE", _source(ctx, run.source_id))
              + _line(ctx, "UI-ADMIN-UPDATE-TABLES-READ", _names(ctx, run.tables_read, "UI-ADMIN-UPDATE-NOT-READ"))
+             + _row_counts(ctx, run, admin)
              + _line(ctx, "UI-ADMIN-UPDATE-TABLES-CHANGED", _names(ctx, run.tables_changed, changed)))
     return "<details><summary>{}</summary>{}</details>".format(_t(ctx, "UI-ADMIN-UPDATE-DETAILS"), lines)
 
 
-def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
+def _rows(ctx: AdminContext, runs: tuple[Any, ...], admin: str = "") -> str:
     if not runs:
         return "<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-NO-RUNS"))
     rows = []
@@ -90,7 +129,7 @@ def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
     for run in runs:
         trigger_key = trigger_keys.get(run.trigger, "UI-ADMIN-UPDATE-TRIGGER-OTHER")
         rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
-            _result(ctx, run), _date_time(ctx, run.started_at), _t(ctx, trigger_key), _details(ctx, run)))
+            _result(ctx, run), _date_time(ctx, run.started_at), _t(ctx, trigger_key), _details(ctx, run, admin)))
     headers = ("UI-ADMIN-UPDATE-RESULT", "UI-ADMIN-UPDATE-START", "UI-ADMIN-UPDATE-TRIGGER", "UI-ADMIN-UPDATE-DETAILS")
     head = "".join("<th>{}</th>".format(_t(ctx, key)) for key in headers)
     return '<div class="table-scroll" tabindex="0"><table class="run-table"><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
@@ -148,7 +187,7 @@ def _schedule_values(data: dict[str, str]) -> dict[str, Any] | None:
     return values
 
 
-async def update_body(ctx: AdminContext, request: Request) -> str:
+async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> str:
     if ctx.update is None or ctx.update.source is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)
@@ -181,7 +220,7 @@ async def update_body(ctx: AdminContext, request: Request) -> str:
     poll = ctx.config.engine_setting("update", "poll_wait_seconds")
     attrs = _text(ctx.config, "UI-ADMIN-UPDATE-POLL-ATTRIBUTE", seconds=poll)
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
-        attrs, running, failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"]), active_text)
+        attrs, running, changes_notice(ctx, request, snapshot.get("changes") or ()) + failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"], admin), active_text)
     waiting = snapshot.get("new_columns") or 0
     new_columns = '<p class="notice"><a href="/admin/data">{}</a></p>'.format(
         _t(ctx, "UI-ADMIN-UPDATE-NEW-COLUMNS", count=waiting)) if waiting else ""
@@ -199,8 +238,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
-        _principal, token, _data = checked
-        result = ctx.page(await update_body(ctx, request), 200)
+        principal, token, _data = checked
+        result = ctx.page(await update_body(ctx, request, principal), 200)
         ctx.keep_session(result, token)
         return result
 
@@ -209,8 +248,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
-        _principal, token, _data = checked
-        result = Response(await update_body(ctx, request), media_type="text/html")
+        principal, token, _data = checked
+        result = Response(await update_body(ctx, request, principal), media_type="text/html")
         ctx.keep_session(result, token)
         return result
 
@@ -234,6 +273,17 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return result
         ctx.auth.audit_admin_action(admin, "refresh_schedule", "refresh.schedule")
         return done(ctx, token, "/admin/update")
+
+    @app.post("/admin/update/changes")
+    async def update_changes(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data = checked
+        if ctx.update is not None:
+            await run_in_threadpool(ctx.update.changes_seen)
+            ctx.auth.audit_admin_action(admin, "refresh_changes_seen", "configured_source")
+        return done(ctx, token, "/admin/data")
 
     @app.post("/admin/update/run")
     async def update_now(request: Request) -> Response:

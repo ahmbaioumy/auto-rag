@@ -259,6 +259,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                                error_id=failed.message_id or "MSG-REF-04")
                 body += '<p class="error-card"><a href="/admin/update">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
                        reason=reason, next_step=action))
+            from autorag.ui.update_pages import changes_notice  # late import: that module imports this one
+
+            body += changes_notice(ctx, request, snapshot.get("changes") or ())
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result
