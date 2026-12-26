@@ -85,7 +85,6 @@ class Settings:
     personal_words: frozenset[str]
     table_prefixes: frozenset[str]
     plural_endings: tuple[tuple[str, str], ...]
-    irregular_words: tuple[tuple[str, str], ...]
     time_types: frozenset[str]
     group_types: frozenset[str]
     identity_words: frozenset[str] = frozenset()
@@ -120,7 +119,7 @@ class Settings:
                    words("amount_words"), words("no_measure_words"), words("status_words"), words("address_words"),
                    words("region_words"), words("doubtful_words"),
                    words("average_words"), words("money_words"), words("currency_words"), words("personal_words"),
-                   words("table_prefixes"), endings, wording.words(service)[1],  # type: ignore[arg-type]
+                   words("table_prefixes"), endings,  # type: ignore[arg-type]
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")),
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "dimension_types")),
                    words("identity_words"), words("person_tables"), words("person_columns"),

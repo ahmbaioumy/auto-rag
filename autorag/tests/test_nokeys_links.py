@@ -69,6 +69,11 @@ class NoDeclaredKeys(unittest.TestCase):
         self.assertNotEqual(self.world.engine(self.auth).answer(question, "ann").kind, "result")
         app_main.confirm_source_review(self.world.svc, store=self.world.store, source_id=trm.SRC)  # the page's Confirm button
         self.admin.recommended(by="ada")  # the one click never takes a link that only the values show
+        # in the layer tree the label of a table of persons waits for its own Yes too
+        labels = [e["proposal"] for _, entries in self.admin.columns("ada")["tables"] for e in entries
+                  if e["proposal"].column == "client_label"]
+        for p in labels:
+            self.assertEqual(self.admin.choose(p.subject, "use", by="ada", name=p.name, words=(), time_column=""), "saved")
         row = self._row("orders", "cust_ref", "clients")
         self.assertEqual(row["state"], "waiting")
         self.assertEqual(self.admin.choose_link(row["reference"], am.ACCEPT, str(self.admin.links()["generation"])), "saved")
@@ -91,6 +96,15 @@ def _same_names(path: Path) -> Path:
         conn.execute("CREATE TABLE Track (TrackId INTEGER NOT NULL, Name TEXT NOT NULL, GenreId INTEGER NOT NULL)")
         conn.executemany("INSERT INTO Genre VALUES (?,?)", [(1 + i, f"{_NAMES[i % 12]} {_THINGS[i // 12]}") for i in range(24)])
         conn.executemany("INSERT INTO Track VALUES (?,?,?)", [(1 + i, f"song {i}", 1 + (i * i + i) % 24) for i in range(300)])
+    return path
+
+
+def _repeated_parent(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE Genre (GenreId INTEGER NOT NULL, Name TEXT NOT NULL)")
+        conn.execute("CREATE TABLE Track (TrackId INTEGER NOT NULL, GenreId INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO Genre VALUES (?,?)", [(i % 4, _NAMES[i % 12]) for i in range(24)])
+        conn.executemany("INSERT INTO Track VALUES (?,?)", [(i, i % 4) for i in range(120)])
     return path
 
 
