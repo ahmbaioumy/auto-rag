@@ -537,14 +537,20 @@ class DefaultFreshnessPolicy:
 _SCOPE_NAME_KEYS = ("field", "column", "measure", "dimension")
 _SCOPE_JOIN_KEY = "source_id"
 _LINK_SOURCES = frozenset({"declared_fk", "inference", "view_sql"})  # join_evidence's own labels
+_LINK_FLAGS = frozenset({
+    "after_confirmation", "canonical_digit_comparison", "competing_path", "dense_key_overlap", "empty_column",
+    "empty_table", "hidden_column", "hidden_link_only", "identical_key", "identical_key_reverse",
+    "incompatible_type", "multiple_plausible_parents", "no_qualifying_parent", "not_asked_no_name_evidence",
+    "not_checked", "open_alternative", "orphans_tolerated", "parent_not_unique", "role_playing",
+    "route_search_stopped", "same_key_home_table", "second_role_column", "self_reference", "undecided_pointer",
+    "unreadable_column", "digit_run", "too_few_values",
+})
 
 
 def _relation_column_lists(
     items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str]
 ) -> dict[str, dict[str, list[str]]]:
-    """The column lists of each relationship item whose names are all columns of their own table in `structure`. A name on the
-    hide list is accepted there only when its hiding comes from a sensitive column of ANOTHER table; a column that is
-    sensitive in its own table, or hidden by name alone, is refused (MSG-PRV-01)."""
+    """Exact metadata-list paths proven to be safe row-shape labels; every unproven path stays under the full gate."""
     if structure is None:
         return {}
     tables = {f"{t.schema_name}.{t.name}": {c.name: c.sensitive for c in t.columns} for t in structure.tables}
@@ -554,49 +560,38 @@ def _relation_column_lists(
     for item in items:
         if item.kind != km.SOURCE_KIND_RELATION:
             continue
+        edge = item.content.get("edge")
+        if not isinstance(edge, Mapping):
+            continue
+        checked: dict[str, list[str]] = {}
         for side, key in (("from", "from_cols"), ("to", "to_cols")):
             columns = tables.get(str(item.content.get(side)), {})
             names = item.content.get(key)
             if not isinstance(names, (list, tuple)) or not all(isinstance(n, str) and n in columns for n in names):
-                continue  # not proven column names: the usual rules judge the item
+                break
+            nested_names = edge.get(key)
+            if not isinstance(nested_names, (list, tuple)) or list(nested_names) != list(names):
+                break
             for name in names:
                 low = km.normalize_hidden_name(name)
                 if columns[name] or (low in hidden and low not in sensitive_names):
                     raise item_gate.GateRefused(item_gate.MSG_REFUSED)
-            out.setdefault(item.item_id, {})[key] = list(names)
-        sources = item.content.get("sources")  # how the link was found: the app's own words, a flat list beside the column lists
-        if item.item_id in out and isinstance(sources, list) and all(s in _LINK_SOURCES for s in sources):
-            out[item.item_id]["sources"] = list(sources)
-    return out
-
-
-def _names_for_items(
-    items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str],
-    declared: Collection[str],
-) -> dict[str, frozenset[str]]:
-    """item id -> the hide list that judges THIS item. Hidden is a pair (table, column), never a bare name across tables: a name
-    that the scan hid because of a column in ANOTHER table says nothing about a harmless column of the same name in the item's
-    own table(s). Only for the items the app itself makes from a structure (links and keys); every other item, and every name
-    `declared` by name, stays as it is. Values are judged apart from this and are never affected."""
-    if structure is None:
-        return {}
-    tables = {f"{t.schema_name}.{t.name}": t for t in structure.tables}
-    hidden = frozenset(km.normalize_hidden_name(n) for n in hidden_names)
-    kept = frozenset(km.normalize_hidden_name(n) for n in declared)
-    out: dict[str, frozenset[str]] = {}
-    for item in items:
-        if item.kind == km.SOURCE_KIND_RELATION:
-            own = [tables.get(str(item.content.get(side))) for side in ("from", "to")]
-        elif item.source is not None and item.source.kind in km.STRUCTURE_SOURCE_KINDS:
-            own = [tables.get(item.subject)]
+            checked[key] = list(names)
         else:
+            out[item.item_id] = {**checked, **{f"edge.{key}": value for key, value in checked.items()}}
+        if item.item_id not in out:
             continue
-        if any(t is None for t in own):
-            continue  # not a table of this structure: the whole hide list
-        columns = [c for t in own for c in t.columns]
-        sensitive_here = {km.normalize_hidden_name(c.name) for c in columns if c.sensitive}
-        harmless = {km.normalize_hidden_name(c.name) for c in columns} | {km.normalize_hidden_name(t.name) for t in own}
-        out[item.item_id] = hidden - (harmless - sensitive_here - kept)
+        sources = item.content.get("sources")
+        nested_sources = edge.get("sources")
+        if (not isinstance(sources, list) or not all(s in _LINK_SOURCES for s in sources)
+                or not isinstance(nested_sources, list) or nested_sources != sources):
+            continue
+        flags = edge.get("corroboration_flags")
+        if not isinstance(flags, list) or not all(flag in _LINK_FLAGS for flag in flags):
+            continue
+        out[item.item_id]["sources"] = list(sources)
+        out[item.item_id]["edge.sources"] = list(nested_sources)
+        out[item.item_id]["edge.corroboration_flags"] = list(flags)
     return out
 
 
@@ -609,7 +604,6 @@ def source_operation_lock(store: ks.KnowledgeStore):
 
 def _split_ready_items(
     items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
-    item_names: Mapping[str, Collection[str]] | None = None,
 ) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
     """Take the values of hidden fields out of ready-made items, wherever they sit (content, nested, scope).
 
@@ -625,11 +619,13 @@ def _split_ready_items(
     known = frozenset(km.normalize_hidden_name(n) for n in _source_fields(plain_items)[0])
     withheld: list[tuple[str, Any]] = []
     out: list[km.KnowledgeItem] = []
-    everywhere = hidden_names
     for item in items:
-        hidden_names = (item_names or {}).get(item.item_id, everywhere)  # `_names_for_items`
-        proven = frozenset(km.normalize_hidden_name(n) for names in (column_lists or {}).get(item.item_id, {}).values() for n in names)
-        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, known | frozenset(item.grain.keys) | proven):
+        paths = (column_lists or {}).get(item.item_id, {})
+        proven = frozenset(km.normalize_hidden_name(n) for path, names in paths.items()
+                           if path in {"from_cols", "to_cols", "edge.from_cols", "edge.to_cols"} for n in names)
+        excluded = frozenset(tuple(path.split(".")) for path in paths)
+        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names,
+                                           known | frozenset(item.grain.keys) | proven, excluded):
             raise item_gate.GateRefused(item_gate.MSG_REFUSED)
         about = sensitive.about_hidden_field(item.content, item.scope, hidden_names)
         keep_text = sensitive.is_definition_source(item.source)
@@ -1459,7 +1455,6 @@ class RefreshCoordinator:
                 selected = frozenset().union(*(n[1] for n in notes))
                 withheld = [pair for n in notes for pair in n[2]]
                 scanned = next((cap.structure for cap in mine), None)
-                names_for = _names_for_items(own, scanned, judge, declared)
                 if len(notes) < len(mine):  # ready-made items are split here, before storage
                     raw_fields, _ = _source_fields(own)
                     hidden_field_names[source_id] = [
@@ -1467,9 +1462,9 @@ class RefreshCoordinator:
                     ]
                     column_lists[source_id] = {
                         ident: lists for item in own
-                        for ident, lists in _relation_column_lists([item], scanned, names_for.get(item.item_id, judge)).items()
+                        for ident, lists in _relation_column_lists([item], scanned, judge).items()
                     }
-                    own, ready_selected, ready_withheld = _split_ready_items(own, judge, column_lists[source_id], names_for)
+                    own, ready_selected, ready_withheld = _split_ready_items(own, judge, column_lists[source_id])
                     used, selected, withheld = used & hide_now, selected | ready_selected, withheld + list(ready_withheld)
                 captured[source_id] = (used, selected, withheld)
                 # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
@@ -1480,7 +1475,7 @@ class RefreshCoordinator:
                 records[source_id] = record
                 judged_items.extend(own)
                 safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=judge, record=record,
-                                                    column_lists=column_lists.get(source_id), item_names=names_for))
+                                                    column_lists=column_lists.get(source_id)))
             other_new = [i for i in new_items if item_owner(i, sql_now) not in updated_ids]
             safe_items.extend(item_gate.gate_in(other_new, source_id="", hidden_names=hide_now, record=None))
             judged_items.extend(other_new)

@@ -17,6 +17,7 @@ from unittest.mock import patch
 from autorag.engine import item_gate, sensitive
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
+from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine.app_update import create_update_service
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
@@ -148,40 +149,96 @@ class UpdateAndReopenAreReady(_Case):
 
 
 class TheGateStaysClosed(_Case):
-    """Counter-test: the pair rule frees only a name that is harmless in the item's own tables; a real leak is still refused."""
+    """Only exact, validated metadata paths can avoid row-shape detection; all other places keep the full gate."""
 
-    def test_a_name_hidden_in_its_own_table_and_a_name_declared_are_still_refused(self) -> None:
-        world = self.world(_same_name)
+    def _link(self, world: Any) -> Any:
         result = world.build()
-        structure = result.snapshot
         with world.store.reader_for(result.generation) as reader:
-            link = next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("to") == "main.doors")
-        hidden = {"badge"}
-        free = kref._names_for_items([link], structure, hidden, ())  # noqa: SLF001
-        self.assertEqual(free[link.item_id], frozenset())  # harmless in passes and doors
+            return next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("to") == "main.doors")
+
+    def test_only_checked_endpoint_and_label_paths_are_trusted(self) -> None:
+        world = self.world(_same_name)
+        link = self._link(world)
+        paths = kref._relation_column_lists([link], world.build().snapshot, {"badge"})[link.item_id]  # noqa: SLF001
+        self.assertEqual(set(paths), {"from_cols", "to_cols", "sources", "edge.from_cols", "edge.to_cols",
+                                      "edge.sources", "edge.corroboration_flags"})
         leak = link.model_copy(update={"content": {**link.content, "from": "main.visitors", "from_cols": ["badge"]}})
-        names = kref._names_for_items([leak], structure, hidden, ())[leak.item_id]  # noqa: SLF001
-        self.assertEqual(names, frozenset(hidden))  # visitors.badge is the hidden pair
         with self.assertRaises(item_gate.GateRefused):
-            kref._relation_column_lists([leak], structure, names)  # noqa: SLF001
-        self.assertEqual(kref._names_for_items([link], structure, hidden, ("badge",))[link.item_id],  # noqa: SLF001
-                         frozenset(hidden))  # a name hidden by declaration stays hidden everywhere
-        public, _ = kref._structure_columns(structure, hidden, world.svc)  # noqa: SLF001
-        self.assertNotEqual(public["main.visitors/badge"]["tag"], kref.TAG_PUBLIC)
-        self.assertEqual(public["main.doors/badge"]["tag"], kref.TAG_PUBLIC)
-        kept, _ = kref._structure_columns(structure, hidden, world.svc, declared=("badge",))  # noqa: SLF001
-        self.assertEqual(kept["main.doors/badge"]["why"], "hidden")
+            kref._relation_column_lists([leak], world.build().snapshot, {"badge"})  # noqa: SLF001
 
-    def test_a_withheld_value_is_cut_from_an_item_however_its_names_are_judged(self) -> None:
+    def test_injected_names_in_untrusted_shapes_are_refused(self) -> None:
+        world = self.world(_same_name)
+        link = self._link(world)
+        snapshot = world.build().snapshot
+        paths = kref._relation_column_lists([link], snapshot, {"badge"})[link.item_id]  # noqa: SLF001
+        cases = (
+            {**link.content, "unknown": ["badge"], "payload": ["private-value"]},
+            {**link.content, "rows": [["badge", "private-value"]]},
+        )
+        for content in cases:
+            with self.subTest(content=content), self.assertRaises(item_gate.GateRefused):
+                item_gate.gate_in([link.model_copy(update={"content": content})], source_id=rm.SRC,
+                                  hidden_names={"badge"}, record=None, column_lists={link.item_id: paths})
+        scoped = link.model_copy(update={"scope": {"fields": ["badge", "private-value"]}})
+        cleaned = item_gate.gate_in([scoped], source_id=rm.SRC, hidden_names={"badge"}, record=None,
+                                    column_lists={link.item_id: paths})[0]
+        self.assertNotIn("badge", json.dumps(cleaned.scope))
+        unknown_label = link.model_copy(update={"content": {**link.content, "sources": ["badge"]}})
+        unknown_paths = kref._relation_column_lists([unknown_label], snapshot, {"badge"})[link.item_id]  # noqa: SLF001
+        cleaned = item_gate.gate_in([unknown_label], source_id=rm.SRC, hidden_names={"badge"}, record=None,
+                                    column_lists={link.item_id: unknown_paths})[0]
+        self.assertNotIn("badge", json.dumps(cleaned.content["sources"]))
+
+    def test_injected_hidden_values_are_cleaned_at_all_depths(self) -> None:
+        world = self.world(_same_name)
+        link = self._link(world)
+        value = "lee7@example.org"
+        record = sensitive.hidden_value_record([value], "salt", min_length=3)
+        cases = (
+            {**link.content, "parallel": [value]},
+            {**link.content, "rows": [[value]]},
+            {**link.content, "unknown": value},
+            {**link.content, "sources": [value]},
+        )
+        for content in cases:
+            item = link.model_copy(update={"content": content})
+            try:
+                clean = item_gate.gate_in([item], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+            except item_gate.GateRefused:
+                continue
+            self.assertNotIn(value, json.dumps(clean.content))
+        scoped = link.model_copy(update={"scope": {"note": value}})
+        clean = item_gate.gate_in([scoped], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+        self.assertNotIn(value, json.dumps(clean.scope))
+
+    def test_structure_items_keep_the_full_name_and_value_gate(self) -> None:
         world = self.world(_same_name)
         result = world.build()
         with world.store.reader_for(result.generation) as reader:
-            link = next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("to") == "main.doors")
-        leak = link.model_copy(update={"content": {**link.content, "note": "ask lee7@example.org"}})
-        record = sensitive.hidden_value_record(["lee7@example.org"], "salt", min_length=3)
-        cleaned = item_gate.gate_in([leak], source_id=rm.SRC, hidden_names={"badge"}, record=record,
-                                    item_names={leak.item_id: frozenset()})
-        self.assertNotIn("lee7@example.org", json.dumps(cleaned[0].content))
+            structure_item = next(i for i in reader.read_items()
+                                  if i.source is not None and i.source.kind in km.STRUCTURE_SOURCE_KINDS)
+        payload = {**structure_item.content, "unknown": ["badge"], "parallel": ["private-value"]}
+        with self.assertRaises(item_gate.GateRefused):
+            item_gate.gate_in([structure_item.model_copy(update={"content": payload})], source_id=rm.SRC,
+                              hidden_names={"badge"}, record=None)
+        value = "lee8@example.org"
+        record = sensitive.hidden_value_record([value], "salt", min_length=3)
+        cases = (
+            {**structure_item.content, "parallel": [value]},
+            {**structure_item.content, "rows": [[value]]},
+            {**structure_item.content, "unknown": value},
+            {**structure_item.content, "sources": [value]},
+        )
+        for content in cases:
+            injected = structure_item.model_copy(update={"content": content})
+            try:
+                clean = item_gate.gate_in([injected], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+            except item_gate.GateRefused:
+                continue
+            self.assertNotIn(value, json.dumps(clean.content))
+        injected = structure_item.model_copy(update={"scope": {"note": value}})
+        clean = item_gate.gate_in([injected], source_id=rm.SRC, hidden_names={"badge"}, record=record)[0]
+        self.assertNotIn(value, json.dumps(clean.scope))
 
 
 if __name__ == "__main__":

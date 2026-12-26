@@ -344,8 +344,12 @@ def _refused_item(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner:
 def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner,
               columns: Mapping[str, Sequence[str]]) -> km.KnowledgeItem:
     _check_app_formats(item, cleaner)
-    field_names = [*item.grain.keys, *(name for names in columns.values() for name in names)]
-    if sensitive.has_hidden_table_form(item.content, item.scope, cleaner.names, field_names):
+    field_names = [*item.grain.keys, *(name for path, names in columns.items()
+                                      if path in {"from_cols", "to_cols", "edge.from_cols", "edge.to_cols"}
+                                      for name in names)]
+    excluded = frozenset(tuple(path.split(".")) for path, names in columns.items()
+                         if path in {"from_cols", "to_cols", "edge.from_cols", "edge.to_cols"} and names)
+    if sensitive.has_hidden_table_form(item.content, item.scope, cleaner.names, field_names, excluded):
         raise GateRefused(MSG_REFUSED)
     about = sensitive.about_hidden_field(item.content, item.scope, cleaner.names)
     keep_text = sensitive.is_definition_source(item.source)
@@ -374,7 +378,18 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
     }
     cleaner.emptied = False
     update["content"] = cleaner.mapping(item.content, about=about, keep_about_text=keep_text)
-    update["content"].update({key: list(names) for key, names in columns.items()})  # checked column names, not data
+    for path, names in columns.items():
+        if path not in {"from_cols", "to_cols", "edge.from_cols", "edge.to_cols"}:
+            continue
+        target = update["content"]
+        parts = path.split(".")
+        for part in parts[:-1]:
+            child = target.get(part)
+            if not isinstance(child, dict):
+                child = {}
+                target[part] = child
+            target = child
+        target[parts[-1]] = list(names)  # checked column labels, not data
     if cleaner.emptied and _has_text(item.content.get("text")) and not _has_text(update["content"].get("text")):
         # Nothing is left of the answer text after cleaning: the item is marked so that no answer is built from it (refused at release).
         update["usable"] = False
@@ -393,18 +408,15 @@ def gate_in(
     hidden_names: Collection[str],
     record: Mapping[str, Any] | None,
     column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
-    item_names: Mapping[str, Collection[str]] | None = None,
 ) -> list[km.KnowledgeItem]:
     """The items as they may be stored: no hidden name or value at any level (see the module docstring). `column_lists`: per
     item id, content lists that the caller has proven to be columns of their own tables, none of them hidden there; they stay
-    (a name that is hidden only as a column of another table is a field name here). `item_names`: per item id, the hide list
-    that judges that item instead of `hidden_names` (the same rule applied to names, `knowledge_refresh._names_for_items`); the
-    withheld values (`record`) judge every item alike."""
+    (a name that is hidden only as a column of another table is a field name here). `column_lists` also carries exact metadata
+    paths proven by the caller; only those paths are omitted from row-shape detection. Values still use the common cleaner."""
     _require_rules()
     cleaner = _Cleaner(hidden_names, record)
     proven = column_lists or {}
-    own = {ident: _Cleaner(names, record) for ident, names in (item_names or {}).items()}
-    return [_gate_one(item, source_id, n, own.get(item.item_id, cleaner), proven.get(item.item_id, {}))
+    return [_gate_one(item, source_id, n, cleaner, proven.get(item.item_id, {}))
             for n, item in enumerate(items, start=1)]
 
 
