@@ -128,8 +128,11 @@ def shown(mode: str, result: dict) -> dict:
 def main(name: str) -> int:
     db = database(name)
     items = read("plans.yaml")[name]
+    started = time.monotonic()
     world, auth = w.start(db)
-    report: dict = {"database": name, "made": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
+    built = round(time.monotonic() - started, 1)
+    report: dict = {"database": name, "made": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+                    "build_seconds": built}
     for mode in MODES:  # the recommended choices; then the name cards; then every other figure one by one
         if mode == "cards":
             w.say_yes_to_name_cards(world)
@@ -161,6 +164,7 @@ def main(name: str) -> int:
     print("groups removed", report["groups_removed"])
     print("groups added", report["groups_added"])
     print("products", report["products"])
+    print("build seconds", report["build_seconds"])
     return 1 if bad else 0
 
 
