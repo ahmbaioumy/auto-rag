@@ -9,6 +9,82 @@ from urllib.parse import quote_plus
 from autorag.engine.app_sources import NO_TABLES_SELECTED
 
 _KINDS = ("sql_server", "sqlite")
+_NUMBER_FORMAT_LABELS = {
+    "period_decimal": "UI-SOURCE-EXCEL-NUMBER-FORMAT-period_decimal",
+    "comma_decimal": "UI-SOURCE-EXCEL-NUMBER-FORMAT-comma_decimal",
+}
+
+
+
+def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str]) -> str:
+    proposal = state.get("excel_preview")
+    if not isinstance(proposal, Mapping):
+        return ('<form id="excel-upload-form" method="post" action="/admin/sources/excel/preview" '
+                'enctype="application/x-www-form-urlencoded" data-read-error="{}">{}'
+                '<label for="excel-workbook">{}</label><input id="excel-workbook" type="file" '
+                'accept=".xlsx,.csv" required><input type="hidden" name="workbook_name">'
+                '<input type="hidden" name="workbook_data"><p id="excel-upload-status" role="status"></p>'
+                '<button>{}</button></form><p>{}</p>'
+                '<form method="post" action="/admin/sources/excel/path-preview">{}'
+                '<label for="excel-workbook-path">{}</label><input id="excel-workbook-path" name="workbook_path" '
+                'type="text" autocomplete="off"><p>{}</p><button>{}</button></form>'
+                '<form method="post" action="/admin/sources/excel/pick">{}<button>{}</button></form>'
+                '<script src="/static/excel_upload.js" defer></script>').format(
+                    t("UI-SOURCE-EXCEL-READ-FAILED"), csrf, t("UI-SOURCE-EXCEL-ONE-TIME"), t("UI-SOURCE-EXCEL-PREVIEW"),
+                    t("UI-SOURCE-EXCEL-ONE-TIME"), csrf, t("UI-SOURCE-EXCEL-PATH-LABEL"),
+                    t("UI-SOURCE-EXCEL-PATH-HELP"), t("UI-SOURCE-EXCEL-READ-PATH"), csrf,
+                    t("UI-SOURCE-EXCEL-CHOOSE-WINDOW"))
+    parts = ['<section aria-labelledby="excel-confirm-heading"><h3 id="excel-confirm-heading">{}</h3>'.format(
+        t("UI-SOURCE-EXCEL-CONFIRM")), '<p>{}</p>'.format(escape(str(proposal.get("file_name") or ""))),
+        '<form method="post" action="/admin/sources/excel/confirm">{}<input type="hidden" name="pending_id" value="{}">'.format(
+            csrf, escape(str(proposal.get("pending_id") or "")))]
+    for table_index, table in enumerate(proposal.get("tables", ())):
+        parts.append('<fieldset><legend>{}</legend>'.format(escape(str(table.get("sheet") or table.get("name") or ""))))
+        parts.append('<label for="excel-table-name-{}">{}</label><input id="excel-table-name-{}" name="table_name_{}" value="{}">'.format(
+            table_index, t("UI-SOURCE-EXCEL-TABLE-NAME"), table_index, table_index, escape(str(table.get("name") or ""))))
+        parts.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-TABLE-RANGE", table_range=table.get("range") or "")))
+        if table.get("delimiter"):
+            parts.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-CSV-SETTINGS", delimiter=table["delimiter"], encoding=table["encoding"])))
+        parts.append('<label><input type="checkbox" name="include_{}" value="1" checked>{}</label>'.format(
+            table_index, t("UI-SOURCE-EXCEL-INCLUDE-SHEET")))
+        parts.append('<label for="excel-header-{}">{}</label><input id="excel-header-{}" name="header_{}" type="number" value="{}">'.format(
+            table_index, t("UI-SOURCE-EXCEL-HEADER-ROW"), table_index, table_index, escape(str(table.get("header_row") or ""))))
+        candidate = table.get("total_candidate")
+        parts.append('<label for="excel-total-{}">{}</label><input id="excel-total-{}" name="total_row_{}" type="number" value="{}">'.format(
+            table_index, t("UI-SOURCE-EXCEL-TOTAL-ROW"), table_index, table_index,
+            escape(str(candidate or ""))))
+        parts.append('<label><input type="checkbox" name="total_{}" value="1">{}</label>'.format(
+            table_index, t("UI-SOURCE-EXCEL-EXCLUDE-TOTAL")))
+        for column_index, column in enumerate(table.get("columns", ())):
+            field = "type_{}_{}".format(table_index, column_index)
+            kind_labels = {"text": "UI-SOURCE-EXCEL-TYPE-text", "number": "UI-SOURCE-EXCEL-TYPE-number",
+                           "date": "UI-SOURCE-EXCEL-TYPE-date"}
+            options = "".join('<option value="{}"{}>{}</option>'.format(
+                kind, " selected" if kind == str(column.get("type") or "text") else "", t(kind_labels[kind]))
+                for kind in ("text", "number", "date"))
+            parts.append('<label for="{}">{}: {}</label><select id="{}" name="{}">{}</select>'.format(
+                field, escape(str(column.get("name") or "")), t("UI-SOURCE-EXCEL-COLUMN-TYPE"), field, field, options))
+            if column.get("reason"):
+                parts.append('<p role="status">{}</p>'.format(t(str(column["reason"]))))
+            if column.get("format_review"):
+                format_field = "format_{}_{}".format(table_index, column_index)
+                format_options = "".join('<option value="{}">{}</option>'.format(
+                    format_name, t(_NUMBER_FORMAT_LABELS[format_name]))
+                    for format_name in ("period_decimal", "comma_decimal"))
+                parts.append('<label for="{}">{}</label><select id="{}" name="{}"><option value="">{}</option>{}</select>'.format(
+                    format_field, t("UI-SOURCE-EXCEL-NUMBER-FORMAT-CHOOSE"), format_field, format_field,
+                    t("UI-SOURCE-EXCEL-NUMBER-FORMAT-UNCLEAR"), format_options))
+        for label, rows in (("UI-SOURCE-EXCEL-FIRST-ROWS", table.get("preview_first", ())),
+                            ("UI-SOURCE-EXCEL-LAST-ROWS", table.get("preview_last", ()))):
+            parts.append('<h4>{}</h4><pre class="excel-preview">{}</pre>'.format(t(label), escape("\n".join(" | ".join(
+                "" if value is None else str(value) for value in row) for row in rows))))
+        parts.append('</fieldset>')
+    excluded = [*proposal.get("excluded_sheets", ()), *proposal.get("excluded_rows", ()),
+                *proposal.get("excluded_columns", ())]
+    if excluded:
+        parts.append('<p>{}: {}</p>'.format(t("UI-SOURCE-EXCEL-EXCLUDED"), escape(", ".join(map(str, excluded)))))
+    parts.append('<button>{}</button></form></section>'.format(t("UI-SOURCE-EXCEL-PUBLISH")))
+    return "".join(parts)
 
 
 def connection_result(result: Mapping[str, Any]) -> str:
@@ -90,13 +166,19 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         card = ['<article><h3>{}</h3><p>{}</p>'.format(escape(name), t(str(item.get("status_text") or "UI-SOURCE-NOT-TESTED")))]
         if item.get("active"):
             card.append('<p>{}</p>'.format(t("UI-SOURCE-ACTIVE")))
+        if item.get("excel_file_name"):
+            card.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-SOURCE", file_name=item["excel_file_name"])))
+            card.append('<p>{}</p>'.format(t(str(item.get("excel_status_text") or "UI-SOURCE-EXCEL-UNAVAILABLE"))))
+            if item.get("excel_read_at"):
+                card.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-READ-AT", read_at=item["excel_read_at"])))
         if item.get("last_reading"):
             card.append('<p>{}</p>'.format(t("UI-SOURCE-LAST-READ", last_reading=str(item["last_reading"]))))
         elif item.get("last_tested"):
             card.append('<p>{}</p>'.format(t("UI-SOURCE-LAST-TESTED", last_tested=str(item["last_tested"]))))
         if item.get("needs_password_again"):
             card.append('<p role="status">{}</p>'.format(t("UI-SOURCE-REENTER-PW")))
-        card.append('<p><a href="/admin/sources?edit={}#connect">{}</a></p>'.format(escape(ident), t("UI-SOURCE-CHANGE")))
+        if not item.get("excel_file_name"):
+            card.append('<p><a href="/admin/sources?edit={}#connect">{}</a></p>'.format(escape(ident), t("UI-SOURCE-CHANGE")))
         card.append('<form method="post" action="/admin/sources/test-saved">{}<input type="hidden" name="id" value="{}"><button>{}</button></form>'.format(
             csrf, escape(ident), t("UI-SOURCE-TEST-AGAIN")))
         pack = str(state.get("pack_name") or "")
@@ -174,13 +256,13 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     return (
         '<div class="admin-forms"><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p>'
-        '<section><h2>{} {}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div></section>'
+        '<section><h2>{} {}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div>{}</section>'
         '<section><h2>{} {}</h2>{}</section><section><h2>{} {}</h2><p>{}</p>{}<div>{}</div>{}</section>'
         '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
     ).format(
         t("UI-ADMIN-BACK"), t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
         t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
-        str(state.get("notice") or "") + step_messages, "".join(cards), connect,
+        str(state.get("notice") or "") + step_messages, "".join(cards), connect, _excel_panel(state, csrf, t),
         t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), choose,
         t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
         progress + ('<script src="/static/refresh.js" defer></script>' if running else ""), build_actions,
