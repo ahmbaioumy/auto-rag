@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-catalog-layer-2 (from app-layer-l1 2dbac28350729e3586f16e4aa79d9616da1cd089)
+ALL
