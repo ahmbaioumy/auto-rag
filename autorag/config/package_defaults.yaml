@@ -15,8 +15,8 @@ package:
     range: relative folder
     topic: package
   server_folder:
-    default: llama_cpp
-    recommended: llama_cpp
+    default: autorag_staging/llama_cpp
+    recommended: autorag_staging/llama_cpp
     range: relative folder
     topic: package
   application_folder:
@@ -38,6 +38,21 @@ package:
     default: domain/packs
     recommended: domain/packs
     range: relative folder
+    topic: package
+  meaning_model_folder:
+    default: models/embedding
+    recommended: models/embedding
+    range: relative folder
+    topic: package
+  parts_file:
+    default: PARTS-LICENCES.tsv
+    recommended: PARTS-LICENCES.tsv
+    range: file name
+    topic: package
+  runtime_left_out:
+    default: ["Scripts", "*.pdb"]
+    recommended: ["Scripts", "*.pdb"]
+    range: names not needed to run
     topic: package
   python_executable:
     default: python.exe
@@ -81,8 +96,8 @@ package:
     topic: package
 launcher:
   start_wait_seconds:
-    default: 60
-    recommended: 60
+    default: 180
+    recommended: 180
     range: [1, 300]
     topic: launch
   poll_interval_seconds:
@@ -120,6 +135,11 @@ launcher:
     recommended: 0
     range: [0, 0]
     topic: launch
+  python_flags:
+    default: ["-E", "-s", "-X", "utf8"]
+    recommended: ["-E", "-s", "-X", "utf8"]
+    range: options of the packaged Python
+    topic: launch
   application_module:
     default: autorag.app_main
     recommended: autorag.app_main
@@ -151,7 +171,8 @@ strings:
       @echo off
       setlocal
       cd /d "%~dp0"
-      "%~dp0{runtime_folder}\{python_executable}" -m {launcher_module} start
+      "%~dp0{runtime_folder}\{python_executable}" -E -s -X utf8 -m {launcher_module} start
+      if errorlevel 1 pause
     recommended: same as default
     range: command template
     topic: launch
@@ -160,22 +181,23 @@ strings:
       @echo off
       setlocal
       cd /d "%~dp0"
-      "%~dp0{runtime_folder}\{python_executable}" -m {launcher_module} stop
+      "%~dp0{runtime_folder}\{python_executable}" -E -s -X utf8 -m {launcher_module} stop
+      if errorlevel 1 pause
     recommended: same as default
     range: command template
     topic: launch
   read_me_lines:
     default:
-      - "Extract this folder anywhere, including a path with spaces."
-      - "Double-click Start Auto-RAG.cmd."
-      - "On first start, create the first administrator account in the browser."
-      - 'This build has no in-app model-file chooser.'
-      - 'The model file is not included in the package.'
-      - "Your settings and knowledge stay in your Windows user data folder."
-      - "Start Auto-RAG.cmd again to reopen the running app."
-      - "Use Stop Auto-RAG.cmd to close Auto-RAG."
-      - "Keep the whole extracted folder together when you move it."
-      - 'Read the licence files in autorag/manifests/LICENCES.'
+      - '1. Extract the zip into a folder of your own, for example in Documents. No administrator rights, no internet needed.'
+      - '2. Double-click Start Auto-RAG.cmd. The page opens in your browser.'
+      - '3. First time: create the first administrator. The page says in which file the one-time setup code is.'
+      - '4. Sign in, open Admin, then Sources: connect your database, choose the tables, press Build.'
+      - '5. The AI model is not in this package (about 2.5 GB). Copy your .gguf file into %LOCALAPPDATA%\AutoRAG\models'
+      - '6. Then open Admin, AI model: choose the file and test it. Without a model, answers are calculated without AI.'
+      - '7. Start Auto-RAG.cmd again opens the running app. Stop Auto-RAG.cmd closes it.'
+      - '8. Your data and settings are in %LOCALAPPDATA%\AutoRAG, not in this folder.'
+      - '9. New version: press Stop, extract it into a new folder, start it there. Data and settings stay.'
+      - '10. Parts and licences: PARTS-LICENCES.tsv and the folder autorag\manifests\LICENCES.'
     recommended: same as default
     range: ten plain lines
     topic: package

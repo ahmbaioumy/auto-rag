@@ -751,8 +751,13 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         # no database yet: said before any question, with the way to fix it
         notice = ('<section class="card">{}</section>'.format(_no_data_html(config_service, is_admin))
                   if not transcript and not getattr(answers, "connected", True) else "")
+        model_notice = ""  # no AI model chosen yet: said to the admin on the first page, with the page where it is chosen
+        model_state = getattr(answers, "model_state", None)
+        if is_admin and not transcript and callable(model_state) and model_state()[0] == "not_chosen":
+            model_notice = '<section class="card"><p>{}</p><p><a href="/admin/model">{}</a></p></section>'.format(
+                t("UI-NO-MODEL"), t("UI-NO-MODEL-CHOOSE"))
         return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + sidebar +
-                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + notice + '<div id="answer">' + "".join(transcript) +
+                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + notice + model_notice + '<div id="answer">' + "".join(transcript) +
                 '</div>' + ('' if notice else '<p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>') + composer + '</section></div>' + script)
 
     def thinking_select() -> str:

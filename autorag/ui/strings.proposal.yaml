@@ -430,6 +430,8 @@ UI-SOURCE-PROGRESS-FIGURES: "Figures checked against the data: {figures}."
 UI-NO-DATA: "No data connected yet."
 UI-NO-DATA-CONNECT: "Connect a database"
 UI-NO-DATA-ASK: "Please ask your administrator."
+UI-NO-MODEL: "No AI model is chosen yet. Answers are calculated without AI."
+UI-NO-MODEL-CHOOSE: "Choose an AI model"
 # run-measures: names, other words, definitions and reasons of the measures the Build makes itself
 MEA-NAME-ROWS: "number of {table}"
 MEA-ALIAS-ROWS: "how many {table}"

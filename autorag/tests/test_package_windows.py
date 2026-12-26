@@ -47,8 +47,9 @@ class PackageWindowsTests(unittest.TestCase):
             (stage / "python" / "python.exe").write_bytes(b"runtime")
             (stage / "python" / "__pycache__").mkdir()
             (stage / "python" / "__pycache__" / "unused.pyc").write_bytes(b"cache")
-            (stage / "llama_cpp").mkdir()
-            (stage / "llama_cpp" / "llama-server.exe").write_bytes(b"runner")
+            (stage / "autorag_staging" / "llama_cpp").mkdir(parents=True)
+            (stage / "models" / "embedding").mkdir(parents=True)
+            (stage / "autorag_staging" / "llama_cpp" / "llama-server.exe").write_bytes(b"runner")
 
             archive = build_release(checkout, stage, output)
 
@@ -59,7 +60,7 @@ class PackageWindowsTests(unittest.TestCase):
                 start_command = package.read("Auto-RAG/Start Auto-RAG.cmd").decode("utf-8")
                 stop_command = package.read("Auto-RAG/Stop Auto-RAG.cmd").decode("utf-8")
             self.assertIn("Auto-RAG/python/python.exe", names)
-            self.assertIn("Auto-RAG/llama_cpp/llama-server.exe", names)
+            self.assertIn("Auto-RAG/autorag_staging/llama_cpp/llama-server.exe", names)
             self.assertIn("Auto-RAG/autorag/ui/__init__.py", names)
             self.assertIn("Auto-RAG/Start Auto-RAG.cmd", names)
             self.assertIn("Auto-RAG/Stop Auto-RAG.cmd", names)
@@ -95,8 +96,9 @@ class PackageWindowsTests(unittest.TestCase):
             (stage / "python").mkdir(parents=True)
             (stage / "python" / "python.exe").write_bytes(b"runtime")
             (stage / "python" / "pyvenv.cfg").write_text(f"home = {stage}\n", encoding="utf-8")
-            (stage / "llama_cpp").mkdir()
-            (stage / "llama_cpp" / "llama-server.exe").write_bytes(b"runner")
+            (stage / "autorag_staging" / "llama_cpp").mkdir(parents=True)
+            (stage / "models" / "embedding").mkdir(parents=True)
+            (stage / "autorag_staging" / "llama_cpp" / "llama-server.exe").write_bytes(b"runner")
             with self.assertRaisesRegex(ValueError, "build-machine path"):
                 build_release(checkout, stage, output)
             self.assertFalse((output / "Auto-RAG.zip").exists())

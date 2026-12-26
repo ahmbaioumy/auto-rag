@@ -48,7 +48,7 @@ def _message(defaults: dict, key: str, **values: str) -> str:
 
 def _python_module_command(package: Path, defaults: dict, module: str) -> list[str]:
     executable = package / defaults["package"]["runtime_folder"] / defaults["package"]["python_executable"]
-    return [str(executable), "-m", module]
+    return [str(executable), *defaults["launcher"]["python_flags"], "-m", module]
 
 
 def packaged_command(package: Path, defaults: dict, action: str) -> list[str]:
@@ -83,7 +83,8 @@ def _owned_process(state: dict | None, package: Path, defaults: dict) -> psutil.
 def _open_running(host: str, port: int, defaults: dict) -> bool:
     url = f"http://{host}:{port}{defaults['launcher']['health_path']}"
     try:
-        with urllib.request.urlopen(url, timeout=defaults["launcher"]["poll_interval_seconds"]):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # own page on this PC: never through a proxy
+        with opener.open(url, timeout=defaults["launcher"]["poll_interval_seconds"]):
             webbrowser.open(url)
             return True
     except (OSError, urllib.error.URLError, ValueError):
@@ -110,10 +111,10 @@ def start() -> int:
         return 0
     if process is not None:
         raise RuntimeError(_message(defaults, "startup_unresponsive"))
-    if _open_running(host, port, defaults):
-        raise RuntimeError(_message(defaults, "unrecorded_port_busy"))
     port = _available_port(host, port, defaults, config_service)
     state_path.unlink(missing_ok=True)
+    model_folder = data_root / str(ConfigService().engine_setting("app_model", "model_folder"))
+    model_folder.mkdir(exist_ok=True)  # where READ ME FIRST tells the admin to put the model file
     log_path = data_root / defaults["launcher"]["log_file"]
     environment = os.environ.copy()
     environment["LOCALAPPDATA"] = str(data_root.parent)
@@ -125,7 +126,7 @@ def start() -> int:
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     state_path.write_text(json.dumps({"pid": child.pid, "created": psutil.Process(child.pid).create_time(), "port": port}), encoding="utf-8")
     deadline = time.monotonic() + defaults["launcher"]["start_wait_seconds"]
@@ -138,6 +139,19 @@ def start() -> int:
     raise RuntimeError(_message(defaults, "startup_timeout", log_path=str(log_path)))
 
 
+# Windows sends Ctrl+Break only inside one console: a helper without a window joins the app's hidden console and sends it there
+_BREAK = ("import ctypes,sys;k=ctypes.windll.kernel32;k.FreeConsole();p=int(sys.argv[1]);"
+          "sys.exit(0 if k.AttachConsole(p) and k.GenerateConsoleCtrlEvent(1,p) else 1)")
+
+
+def _ask_to_close(process: psutil.Process) -> None:
+    if os.name == "nt":
+        subprocess.run([sys.executable, "-E", "-s", "-c", _BREAK, str(process.pid)], check=False,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        process.send_signal(signal.SIGINT)
+
+
 def stop() -> int:
     package, data_root, defaults, _host, _port, _config_service = _runtime()
     state_path = _state_path(data_root, defaults)
@@ -146,7 +160,7 @@ def stop() -> int:
         state_path.unlink(missing_ok=True)
         return 0
     try:
-        process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        _ask_to_close(process)
         process.wait(timeout=defaults["launcher"]["stop_wait_seconds"])
     except psutil.TimeoutExpired as exc:
         raise RuntimeError(_message(defaults, "stop_timeout")) from exc

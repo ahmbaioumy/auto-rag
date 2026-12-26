@@ -1,0 +1,146 @@
+name: Windows package
+
+on:
+  push:
+    branches: ['ci/package-**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Build tools and named tests
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m unittest autorag.tests.test_package_windows autorag.tests.test_web_ui
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+      - name: htmx asset (pinned SHA-384)
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: Stage Python, pinned packages, model server and meaning model (all pinned by SHA-256)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Get-Pinned($url, $target, $sha) {
+            New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+            curl.exe -fsSL --retry 3 --retry-all-errors -o $target $url
+            if ($LASTEXITCODE -ne 0) { throw "download failed: $url" }
+            if ((Get-FileHash $target -Algorithm SHA256).Hash.ToLower() -ne $sha.ToLower()) { throw "SHA-256 mismatch: $url" }
+          }
+          $stage = Join-Path $env:RUNNER_TEMP "stage"
+          $dl = Join-Path $env:RUNNER_TEMP "downloads"
+          Get-Pinned "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.12.16%2B20261211-x86_64-pc-windows-msvc-install_only.tar.gz" "$dl\python.tar.gz" "f9dad5bbd14035202bf9598e2032ac15d3036b6ab3e1acaaa13d3f9986168b82"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          tar -xzf "$dl\python.tar.gz" -C $stage
+          $py = "$stage\python\python.exe"
+          & $py -m pip install --no-compile --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          & $py -m pip install --no-compile --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          Get-Pinned "https://github.com/ggml-org/llama.cpp/releases/download/b13269/llama-b13269-bin-win-cpu-x64.zip" "$dl\llama.zip" "a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a"
+          Expand-Archive "$dl\llama.zip" -DestinationPath "$dl\llama"
+          $exe = Get-ChildItem "$dl\llama" -Recurse -Filter llama-server.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force "$stage\autorag_staging" | Out-Null
+          Copy-Item $exe.DirectoryName "$stage\autorag_staging\llama_cpp" -Recurse
+          $pins = Get-Content PROJECT_HQ/WORK_ORDERS/G6-DEP-EVIDENCE/g6_wheel_manifest.json -Raw | ConvertFrom-Json
+          foreach ($f in $pins.model_files) {
+            Get-Pinned "https://huggingface.co/$($f.name)/resolve/$($f.snapshot)/$($f.file)" "$stage\models\embedding\$($f.file)" $f.sha256
+          }
+      - name: Build the zip
+        shell: pwsh
+        run: |
+          python -m autorag.proofs.prove_windows_package build --staging "$env:RUNNER_TEMP\stage" --output "$env:RUNNER_TEMP\out"
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Auto-RAG-package
+          path: ${{ runner.temp }}/out/Auto-RAG.zip
+          compression-level: 0
+          retention-days: 7
+
+  prove:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [no-model, small-model]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: The proof driver's own tools and browser
+        shell: pwsh
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: C:\pw-browsers
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m playwright install chromium
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Auto-RAG-package
+          path: C:\pkgtest\zip
+      - name: Small real model (pinned)
+        if: matrix.kind == 'small-model'
+        shell: pwsh
+        run: |
+          $m = (Get-Content autorag/manifests/offline_manifest.json -Raw | ConvertFrom-Json).assets | Where-Object category -eq "gguf_model"
+          $name = Split-Path $m.local_path -Leaf
+          New-Item -ItemType Directory -Force C:\pkgtest\model | Out-Null
+          curl.exe -fsSL --retry 3 --retry-all-errors -o "C:\pkgtest\model\$name" "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/$($m.version)/$name"
+          if ((Get-FileHash "C:\pkgtest\model\$name" -Algorithm SHA256).Hash -ne $m.sha256) { throw "model SHA-256 mismatch" }
+      - name: Run the proof as a new standard user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $password = "Aa1!" + [guid]::NewGuid().ToString("N")
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name pkguser -Password $secure -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Users -Member pkguser
+          foreach ($d in "C:\pkgtest\work", "C:\pkgtest\out", "C:\pkgtest\profile", "C:\pkgtest\tmp") { New-Item -ItemType Directory -Force $d | Out-Null }
+          icacls C:\pkgtest /grant "pkguser:(OI)(CI)F" /T /Q | Out-Null
+          icacls $env:GITHUB_WORKSPACE /grant "pkguser:(OI)(CI)RX" /T /Q | Out-Null
+          $python = (Get-Command python).Source
+          $model = ""
+          if ("${{ matrix.kind }}" -eq "small-model") { $model = "--model `"$((Get-ChildItem C:\pkgtest\model\*.gguf).FullName)`"" }
+          @(
+            "@echo off",
+            "set LOCALAPPDATA=C:\pkgtest\profile",
+            "set TEMP=C:\pkgtest\tmp",
+            "set TMP=C:\pkgtest\tmp",
+            "set PLAYWRIGHT_BROWSERS_PATH=C:\pw-browsers",
+            "set PYTHONDONTWRITEBYTECODE=1",
+            "set PYTHONUNBUFFERED=1",
+            "cd /d `"$env:GITHUB_WORKSPACE`"",
+            "`"$python`" -X utf8 -m autorag.proofs.prove_windows_package prove --zip C:\pkgtest\zip\Auto-RAG.zip --work C:\pkgtest\work --out C:\pkgtest\out $model > C:\pkgtest\out\proof.log 2>&1",
+            "echo %ERRORLEVEL% > C:\pkgtest\out\exit.txt"
+          ) | Set-Content C:\pkgtest\run.cmd -Encoding ascii
+          $credential = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\pkguser", $secure)
+          $p = Start-Process cmd.exe -ArgumentList "/c", "C:\pkgtest\run.cmd" -Credential $credential -LoadUserProfile -WorkingDirectory C:\pkgtest -PassThru
+          if (-not $p.WaitForExit(1500000)) { Get-Content C:\pkgtest\out\proof.log -ErrorAction SilentlyContinue; throw "the proof did not end in time" }
+          Get-Content C:\pkgtest\out\proof.log
+          if ((Get-Content C:\pkgtest\out\exit.txt).Trim() -ne "0") { throw "package proof failed" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: package-proof-${{ matrix.kind }}
+          path: C:\pkgtest\out
+          retention-days: 7

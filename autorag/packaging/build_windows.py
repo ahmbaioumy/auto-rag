@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import email
 import shutil
 import sys
 import tempfile
@@ -17,17 +18,42 @@ def _settings(checkout: Path) -> dict:
     return {group: {name: item["default"] for name, item in values.items()} for group, values in document.items()}
 
 
-def _copy_tree(source: Path, destination: Path, *, ignore_tests: bool = False) -> None:
+def _copy_tree(source: Path, destination: Path, *, ignore_tests: bool = False, left_out: tuple[str, ...] = ()) -> None:
     if not source.is_dir():
         raise FileNotFoundError(source)
 
     def ignored(folder: str, names: list[str]) -> set[str]:
         excluded = {name for name in names if name == "__pycache__" or name.endswith(".pyc")}
+        excluded |= {name for name in names if any(Path(name).match(pattern) for pattern in left_out)}
         if ignore_tests and Path(folder) == source and "tests" in names:
             excluded.add("tests")
         return excluded
 
     shutil.copytree(source, destination, ignore=ignored)
+
+
+def _wheel_licence(metadata: email.message.Message) -> str:
+    stated = metadata.get("License-Expression") or ""
+    if not stated:
+        classed = [value.split("::")[-1].strip() for value in metadata.get_all("Classifier", []) if value.startswith("License ::")]
+        first = (metadata.get("License") or "").strip().splitlines()
+        stated = ", ".join(classed) or (first[0][:120] if first else "")
+    return stated or "see the licence files in its dist-info folder"
+
+
+def _write_parts(work: Path, package_settings: dict) -> None:
+    """One line per part: name, version, licence."""
+    rows = ["part\tversion\tlicence",
+            "Auto-RAG (this program)\t-\tno project licence file in the checkout",
+            "Python (python-build-standalone)\tsee autorag/manifests/offline_manifest.json\tPSF-2.0 / MPL-2.0",
+            "llama.cpp server\tsee autorag/manifests/offline_manifest.json\tMIT / Apache-2.0, LLVM OpenMP notice",
+            "Meaning model paraphrase-multilingual-MiniLM-L12-v2 (ONNX, Qdrant)\tpinned revision\tApache-2.0",
+            "htmx\tpinned by scripts/web/fetch_htmx.ps1\t0BSD"]
+    packages = work / package_settings["runtime_folder"] / "Lib" / "site-packages"
+    for info in sorted(packages.glob("*.dist-info"), key=lambda item: item.name.casefold()):
+        metadata = email.message_from_bytes((info / "METADATA").read_bytes())
+        rows.append(f"{metadata['Name']}\t{metadata['Version']}\t{_wheel_licence(metadata)}")
+    (work / package_settings["parts_file"]).write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
 def _write_licence_inventory(work: Path, folder_name: str, package_settings: dict) -> None:
@@ -47,6 +73,8 @@ def _write_licence_inventory(work: Path, folder_name: str, package_settings: dic
             licence = "PSF-2.0 / MPL-2.0; see autorag/manifests/LICENCES/python-build-standalone.LICENSE.txt"
         elif relative.startswith(server_folder):
             licence = "MIT / Apache-2.0; see autorag/manifests/LICENCES/llama.cpp notices"
+        elif relative.startswith(package_settings["meaning_model_folder"] + "/"):
+            licence = "Apache-2.0 (meaning model, see the parts list)"
         elif relative.startswith(app_folder + "manifests/LICENCES/"):
             licence = "Licence or notice text identified by this file's name"
         elif relative.startswith(app_folder) or relative.startswith(package_settings["support_folder"] + "/"):
@@ -61,10 +89,11 @@ def _write_licence_inventory(work: Path, folder_name: str, package_settings: dic
 
 
 def _reject_build_paths(work: Path, roots: tuple[Path, ...]) -> None:
-    markers = tuple(str(root).encode() for root in roots)
-    for path in work.rglob("*"):
-        if path.is_file() and any(marker and marker in path.read_bytes() for marker in markers):
-            raise ValueError(f"Packaged file contains a build-machine path: {path.relative_to(work)}")
+    markers = {text.lower().encode() for root in roots for text in (str(root), root.as_posix(), str(root).replace("\\", "\\\\"))}
+    found = [path.relative_to(work).as_posix() for path in sorted(work.rglob("*"))
+             if path.is_file() and any(marker in path.read_bytes().lower() for marker in markers)]
+    if found:
+        raise ValueError(f"Packaged files contain a build-machine path: {', '.join(found[:40])}")
 
 
 def build_release(checkout: Path, staging: Path, output: Path) -> Path:
@@ -77,7 +106,8 @@ def build_release(checkout: Path, staging: Path, output: Path) -> Path:
     strings = defaults["strings"]
     support_config = defaults["package"]["support_config_folder"]
     support_packs = defaults["package"]["support_packs_folder"]
-    for required in (runtime / defaults["package"]["python_executable"], server / defaults["package"]["server_executable"], app / "app_main.py", app / "ui", support / support_config, support / support_packs):
+    meaning = staging / defaults["package"]["meaning_model_folder"]
+    for required in (meaning, runtime / defaults["package"]["python_executable"], server / defaults["package"]["server_executable"], app / "app_main.py", app / "ui", support / support_config, support / support_packs):
         if not required.exists():
             raise FileNotFoundError(required)
     output.mkdir(parents=True, exist_ok=True)
@@ -85,7 +115,8 @@ def build_release(checkout: Path, staging: Path, output: Path) -> Path:
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         work = Path(temporary) / defaults["package"]["folder_name"]
         work.mkdir()
-        _copy_tree(runtime, work / defaults["package"]["runtime_folder"])
+        _copy_tree(runtime, work / defaults["package"]["runtime_folder"], left_out=tuple(defaults["package"]["runtime_left_out"]))
+        _copy_tree(meaning, work / defaults["package"]["meaning_model_folder"])
         _copy_tree(server, work / defaults["package"]["server_folder"])
         _copy_tree(app, work / defaults["package"]["application_folder"], ignore_tests=True)
         _copy_tree(support / support_config, work / defaults["package"]["support_folder"] / support_config)
@@ -94,6 +125,7 @@ def build_release(checkout: Path, staging: Path, output: Path) -> Path:
         (work / defaults["package"]["start_file"]).write_text(strings["start_command"].format(**command_values) + "\n", encoding="utf-8")
         (work / defaults["package"]["stop_file"]).write_text(strings["stop_command"].format(**command_values) + "\n", encoding="utf-8")
         (work / defaults["package"]["readme_file"]).write_text("\n".join(strings["read_me_lines"]) + "\n", encoding="utf-8")
+        _write_parts(work, defaults["package"])
         _write_licence_inventory(work, defaults["package"]["folder_name"], defaults["package"])
         _reject_build_paths(work, (checkout, staging))
         archive_temp = Path(temporary) / defaults["package"]["artifact_name"]
