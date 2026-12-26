@@ -66,6 +66,7 @@ class Plan:
     split: tuple[str, ...] = ()
     year: int = 0
     month: int = 0
+    date_column: str = ""
     top: int = 0
     per: str = ""  # two steps: first the sum for each row of this table, then the operation over those sums
 
@@ -99,9 +100,14 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if any(not isinstance(s, str) for s in split):
         raise Refused(BAD_FORM)
     per = raw.get("per", "")
+    date_column = raw.get("date", "")
+    if not isinstance(date_column, str):
+        raise Refused(BAD_FORM)
+    date_column = "" if date_column == NONE else date_column
     if not isinstance(per, str) or (per not in ("", NONE) and operation not in _SECOND_STEPS):
         raise Refused(BAD_FORM)
-    plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), number("top"),
+    plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
+                number("top"),
                 "" if per == NONE else per)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
             or (plan.month and plan.time_split) or plan.year > _dt.date.max.year - 1
@@ -155,7 +161,8 @@ class Prepared:
 
     @property
     def key(self) -> str:
-        return json.dumps([self.operation, self.plan.column, self.filters, self.groups, self.plan.per, self.plan.operation],
+        return json.dumps([self.operation, self.plan.column, self.filters, self.groups, self.plan.per, self.plan.operation,
+                           self.plan.date_column],
                           ensure_ascii=False)
 
     @property
@@ -274,7 +281,7 @@ def layer(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
 def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     """(table, column) of every catalogue entry the plan names ("" = the table itself). A name that is not listed is refused."""
     known = entries_by_id(catalogue)
-    names = [plan.column, *(c for c, _ in plan.filters), *plan.groups]
+    names = [plan.column, *(c for c, _ in plan.filters), *plan.groups, *([plan.date_column] if plan.date_column else [])]
     out: list[tuple[str, str]] = []
     for name in names:
         entry = known.get(name)
@@ -347,6 +354,22 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     own = tables.get(fact)
     time_column = (own.time_column or "") if own is not None else ""
     dated = None
+    selected = known.get(plan.date_column) if plan.date_column else None
+    if plan.date_column and (selected is None or selected.role != gm.R_DATE or own is None):
+        raise Refused(NO_DATE, name=entry.name)
+    if selected is not None and selected.table == fact:
+        if selected.column != time_column:  # the calculation and the check of the figures read THIS date
+            dated = replace(own, time_column=selected.column, time_unit=own.time_unit or catalogue.model.time_units[0],
+                            date_via=None)
+            time_column = selected.column
+    elif selected is not None:
+        links = [link for link in catalogue.model.links if link.accepted and not link.private
+                 and link.child_table == fact and link.parent_table == selected.table]
+        if len(links) != 1:
+            raise Refused(NO_DATE, name=entry.name)
+        dated = replace(own, time_column=mg.ROW_DATE, time_unit=own.time_unit or catalogue.model.time_units[0],
+                        date_via=(links[0].child_column, selected.table, links[0].parent_column, selected.column))
+        time_column = mg.ROW_DATE
     if not time_column and (plan.year or plan.time_split) and own is not None:
         dated = _parent_date(catalogue, own)
         if dated is not None:

@@ -81,7 +81,7 @@ def _by_id(entries: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]
 
 
 def _named(form: Mapping[str, Any]) -> list[str]:
-    return [i for i in (form["column"], *(f["column"] for f in form["filters"]), *form["split"])
+    return [i for i in (form["column"], *(f["column"] for f in form["filters"]), *form["split"], form.get("date", ""))
             if i not in (cg.NONE, cg.YEAR, cg.MONTH)]
 
 
@@ -147,6 +147,11 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     if any(not re.search(rf"(?<![\w-]){re.escape(f['value'].casefold())}(?![\w-])", text)
            for f in form["filters"]):
         found.append("value")
+    selected_date = known.get(form.get("date", ""))
+    counted = known.get(form["column"])
+    if form.get("date") and (selected_date is None or counted is None or selected_date["role"] != gm.R_DATE
+                              or selected_date["table"] not in (counted["table"], *counted.get("parents", ()))):
+        found.append("date")
     if said(words["split"]) and not form["split"]:
         found.append("split")
     if said(words["rank"]) and not form["top"] and form["operation"] not in (gm.OP_MIN, gm.OP_MAX):
@@ -192,10 +197,11 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
         parts.append(get_message("PLAN-SAY-IN-YEAR", year=form["year"]))
     else:
         parts.append(get_message("PLAN-SAY-ALL-DATES"))
-    dated = entry.get("date", "")
+    selected_date = known.get(form.get("date", ""), {})
+    dated = selected_date.get("id", "").rsplit(".", 1)[-1] if selected_date else entry.get("date", "")
     if dated:  # the core counts rows up to today only, by this one date column
-        if len([e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]) > 1:
-            parts.append(get_message("PLAN-SAY-DATE-BY", column=known.get(f"{table}.{dated}", {}).get("name", dated)))
+        if form.get("date") or len([e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]) > 1:
+            parts.append(get_message("PLAN-SAY-DATE-BY", column=selected_date.get("name", dated)))
         if not form["year"] or form["year"] >= _dt.date.today().year:
             parts.append(get_message("PLAN-SAY-UP-TO-TODAY"))
     if form["top"]:

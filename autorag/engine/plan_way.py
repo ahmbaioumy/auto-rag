@@ -81,22 +81,26 @@ def _mark(catalogue: Any) -> str:
     return hashlib.sha256(seen.encode("utf-8")).hexdigest()
 
 
-def _other_date(question: str, entries: Sequence[Mapping[str, Any]]) -> tuple[str, str, str]:
-    """(table, date used, date asked) when a verb of the question ("shipped") fits another date column than the one the
-    table is counted by. Else ("", "", "")."""
-    def stems(column: str) -> set[str]:
-        return {_stem(t) for t in _tokens(" ".join(gm.words_of(column)))}
-
-    verbs = {_stem(t) for w in re.findall(r"[^\W\d_]+", question) if w.casefold().endswith(("ed", "ing")) for t in _tokens(w)}
-    names = {e["id"]: e["name"] for e in entries}
-    for other in entries:
-        table, column = other["table"], other["id"].split(".")[-1]
-        if other["role"] != gm.R_DATE or not other["date"] or column == other["date"]:
+def _event_keys(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """Foreign-key columns that count distinct named parent things with a stated event ("members who borrowed")."""
+    if {op for op, group in words["operations"].items() if _said(question, group)} - {gm.ROWS, gm.DIFFERENT}:
+        return {}  # "how much did members pay" is a sum, never a count of members
+    tables = [entry for entry in entries if entry["kind"] == gm.TABLE]
+    out: dict[str, tuple[str, ...]] = {}
+    for family in plan_rules.verb_families().values():
+        said = tuple(_said(question, family["verbs"]))
+        if not said:
             continue
-        common = stems(table) | stems(other["date"]) | {_stem(w) for w in ("date", "time", "day", "at", "on")}
-        if (stems(column) - common) & verbs:
-            return names.get(table, table), names.get(f"{table}.{other['date']}", other["date"]), other["name"]
-    return "", "", ""
+        for event in tables:
+            if not plan_rules._table_of(event, family) or plan_list.found(question, event["name"]):  # noqa: SLF001
+                continue
+            for parent, identifier in event.get("many", {}).items():
+                target = next((e for e in tables if e["id"] == parent and plan_list.found(question, e["name"])), None)
+                key = next((e for e in entries if e["id"] == identifier and e["role"] == gm.R_ID
+                            and gm.DIFFERENT in (*e["operations"], *e["waiting"])), None)
+                if target is not None and key is not None:
+                    out[identifier] = tuple(dict.fromkeys((*out.get(identifier, ()), *said)))
+    return out
 
 
 def _per(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> str:
@@ -216,7 +220,8 @@ def _cannot(question: str, words: Mapping[str, Any]) -> str:
 def _letter_for_letter(question: str, last: Mapping[str, Any], form: Mapping[str, Any],
                        entries: Sequence[Mapping[str, Any]]) -> bool:
     """One thing changed, and it stands in the sentence as it is written: a year, a month, a stored value, a column name."""
-    changed = [k for k in ("operation", "column", "filters", "split", "year", "month", "top") if last[k] != form[k]]
+    changed = [k for k in ("operation", "column", "date", "filters", "split", "year", "month", "top")
+               if last.get(k, "") != form.get(k, "")]
     if len(changed) != 1:
         return False
     names = {e["id"]: e["name"] for e in entries}
@@ -236,6 +241,8 @@ def _letter_for_letter(question: str, last: Mapping[str, Any], form: Mapping[str
         return len(new) == 1 and len(form["filters"]) >= len(last["filters"]) and bool(_said(question, [new[0]["value"]]))
     if key == "split":
         return len(form["split"]) == 1 and bool(named(form["split"][0]))
+    if key == "date":
+        return bool(form.get("date")) and bool(named(form["date"]))
     return key == "column" and bool(named(form["column"]))
 
 
@@ -312,7 +319,12 @@ def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
             return None
         form["per"] = per
         explained = (*explained, *_per_words(question, per, entries, words))
-    if qp.unused(question, form, entries, words, (*explained, *bound, *_related(question, form))):
+    event_words = _event_keys(question, entries, words).get(form.get("column", ""), ())
+    rule_words = plan_rules.explained_verbs(question, form, entries)
+    if qp.unused(question, form, entries, words,
+                 (*explained, *bound, *event_words, *rule_words, *_related(question, form))):
+        return None
+    if plan_rules.unexplained_verbs(question, form, entries) or plan_rules.date_problem(question, form, entries):
         return None
     checked = {**form, "split": form["split"] or [per]} if per else form
     against = [c for c in qp.checks(question, checked, entries, words) if c not in ("unused", "operation")]
@@ -320,7 +332,8 @@ def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
         return None
     asked = [op for op, group in words["operations"].items() if _said(question.casefold(), group)]
     ranking = bool(_said(question.casefold(), words["rank"]))
-    if asked and form["operation"] not in asked and not (form["operation"] == gm.ROWS and ranking):
+    if asked and form["operation"] not in asked and not (form["operation"] == gm.ROWS and ranking) \
+            and not (form["operation"] == gm.DIFFERENT and event_words):
         return None
     return explained
 
@@ -415,11 +428,6 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         top = 0
 
     # a question the core would answer with another figure: no reading at all, and the reason
-    table, used, other = _other_date(question, entries) if years or months or _said(text, words["time"]) else ("", "", "")
-    if other:
-        if why is not None:
-            why.append(("PLAN-SAY-OTHER-DATE", {"table": table, "used": used, "asked": other}))
-        return []
     per = _per(question, entries, words)
     if per:  # "per order" names the two steps, not a split
         noun = set(_tokens(" ".join(gm.words_of(tables.get(per, per)))))
@@ -441,6 +449,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         asked = [op for op in asked if op != gm.OP_SUM]  # "the highest invoice total": Total is the column's name
     deductions = set(words["deduction_words"]) - asked_words
     ranked = []
+    event_keys = _event_keys(question, entries, words)
     for e in usable:
         if per:  # the totals of a parent thing: only what is added up per line below it
             if per not in e.get("parents", ()) or e["role"] not in _ADDED or \
@@ -460,7 +469,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             mine = {_stem(w) for w in own - of_table}  # one shared word of a long name ("order") names nothing
             named_itself = len(mine & asked_stems) * 2 > len(mine)
             # "units on order", "units in stock": a state, never what a word like "sold" means by itself
-            if not named_itself and not only and not taught[e["id"]] and (not explained or {"on", "in"} & own):
+            if e["id"] not in event_keys and not named_itself and not only \
+                    and not taught[e["id"]] and (not explained or {"on", "in"} & own):
                 continue
         score = _score(asked_words, e, tables.get(e["table"], e["table"]), explained)
         if taught[e["id"]]:
@@ -481,6 +491,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
 
     out: list[tuple[float, dict[str, Any], tuple[str, ...]]] = []
     seen: list[dict[str, Any]] = []
+    blocked_verbs: list[str] = []
     for score, entry, explained in ranked:
         allowed = (*entry["operations"], *entry["waiting"])
         if per:
@@ -489,6 +500,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             own = bool(named) and entry["table"] == named[0][1].rsplit(".", 1)[0]
             operations = [gm.ROWS] if entry["kind"] == gm.TABLE else \
                 [gm.OP_MAX] if own and gm.OP_MAX in allowed else [gm.OP_SUM] if gm.OP_SUM in allowed else []
+        elif entry["id"] in event_keys:
+            operations = [gm.DIFFERENT]
         elif entry["kind"] == gm.TABLE:
             if asked == [gm.SHARE]:  # the share of the records
                 operations = [gm.SHARE] if gm.SHARE in allowed else []
@@ -517,26 +530,45 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                     continue  # a split the question asks for and no column for it
             for split in splits:
                 for chosen in filters:
+                    date_column, two_dates = plan_rules.date_choice(question, entries, entry["id"])
+                    if two_dates:
+                        if why is not None and not why:
+                            names = [e["name"] for e in entries if e["role"] == gm.R_DATE
+                                     and e["table"] in (entry["table"], *entry.get("parents", ()))]
+                            why.append(("PLAN-SAY-WHICH-DATE", {"dates": ", ".join(names)}))
+                        continue
                     form = {"operation": operation, "column": entry["id"], "filters": chosen, "split": split,
                             "year": years[0] if years else 0, "month": months[0] if months and years else 0,
                             "top": top if split else 0, "words_not_understood": [], "sure": "no",
-                            **({"per": per} if per else {})}
+                            **({"date": date_column} if date_column else {}), **({"per": per} if per else {})}
                     if operation == gm.SHARE and not (split or chosen):
                         continue  # a share is of a group or of a condition
                     if form in seen or any(f["column"] == entry["id"] for f in chosen):
+                        continue
+                    unexplained = plan_rules.unexplained_verbs(question, form, entries)
+                    if unexplained:
+                        blocked_verbs.extend(unexplained)
+                        continue
+                    if plan_rules.date_problem(question, form, entries):
                         continue
                     seen.append(form)
                     if by_group:
                         explained = (*explained, *_said(text, words["rank_by_group"]))
                     split_names = tuple(w for i in (*split, *(f["column"] for f in chosen)) for w in taught.get(i, ()))
-                    if qp.unused(question, form, entries, words, (*explained, *split_names, *read, *_related(question, form))):
+                    event_words = event_keys.get(form["column"], ())
+                    rule_words = plan_rules.explained_verbs(question, form, entries)
+                    if qp.unused(question, form, entries, words,
+                                 (*explained, *split_names, *(w for w in read if not w.casefold().endswith("ed")),
+                                  *event_words, *rule_words,
+                                  *_related(question, form))):
                         continue
                     # "unused" is judged above, with the words the meaning explains; "operation" below
                     checked = {**form, "top": form["top"] or 1} if by_group else form
                     checked = {**checked, "split": [per]} if per else checked  # "per order" is in the two steps
                     if [c for c in qp.checks(question, checked, entries, words) if c not in ("unused", "operation")]:
                         continue
-                    if asked and operation not in asked and not (operation == gm.ROWS and ranking) and not by_group:
+                    if asked and operation not in asked and not (operation == gm.ROWS and ranking) \
+                            and not (operation == gm.DIFFERENT and event_words) and not by_group:
                         continue
                     weight = score + 0.1 * sum(f["column"].rsplit(".", 1)[0] == entry["table"] for f in chosen)
                     out.append((weight, form, (*explained, *split_names)))
@@ -552,6 +584,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                 out.append((0.0, form, ()))
     if not out and per and why is not None:
         why.append(("PLAN-SAY-PER-WHOLE", {"table": tables.get(per, per)}))
+    if not out and blocked_verbs and why is not None and not why:
+        why.append(("PLAN-SAY-WORD-LEFT", {"words": ", ".join(dict.fromkeys(blocked_verbs))}))
     # "payment amount": where the question names the table of a reading, a column of another table that only the meaning of a
     # word reached ("replacement cost" of films) is no second reading
     def in_named(form: Mapping[str, Any]) -> bool:
@@ -724,8 +758,9 @@ class PlanWay:
         list_limit = self._set("whole_sentence_list_tokens") if whole_sentence else self._set("question_plan_list_tokens")
         budget_prompt = ("\n".join((prompt, e._service.load_prompt("read_rewrite_prompt")))
                          if whole_sentence else "")  # noqa: SLF001
+        event_required = tuple(_event_keys(question, seen, words))
         fitted = plan_list.fit(question, seen, planner.count_tokens, int(list_limit), values=values if whole_sentence else (),
-                               prompt=budget_prompt, include_examples=whole_sentence)
+                               required=event_required, prompt=budget_prompt, include_examples=whole_sentence)
         _LOG.warning("PLAN-MODEL time list_seconds=%.2f", time.monotonic() - began)
         if fitted is None:
             return ModelRead(too_big=True)
@@ -949,6 +984,10 @@ class PlanWay:
             for form in readings:
                 if whole_sentence and plan_rules.validate_reading(question, form, entries, values, words):
                     why.append((ASK, {}))
+                    break
+                dropped = plan_rules.unexplained_verbs(question, form, entries)  # both ways, also after "None of these"
+                if dropped:
+                    why.append(("PLAN-SAY-WORD-LEFT", {"words": ", ".join(dropped)}))
                     break
                 may, not_looked = self._placed(catalogue, form, values, known, principal_id)
                 if not may:
@@ -1222,7 +1261,7 @@ class PlanWay:
             return said(message_id, get_message(message_id, **{k: e._clean(v) for k, v in fields.items()}))  # noqa: SLF001
         known = {x["id"]: x for x in entries}
         may, not_looked = self._placed(catalogue, form, values, known, principal_id)
-        if not may:
+        if not may or plan_rules.unexplained_verbs(question, form, entries):
             return said("FOLLOW-SAY-UNCLEAR", get_message("FOLLOW-SAY-UNCLEAR", words=question.strip(" ?.!")))
         for _, fields in not_looked:
             got = replace(got, said=f"{got.said} " + get_message("PLAN-SAY-OWN-CLOSED",

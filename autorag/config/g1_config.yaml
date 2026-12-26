@@ -733,7 +733,7 @@ answer:
   # Such a word counts only when it stands in the name of a figure or in a stored value: a reading by meaning never explains
   # it away, and a typing mistake is never guessed from it or into it. Editable list.
   condition_words: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
-    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "only", "my", "mine", "our", "other",
+    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "our", "other",
     "than", "over", "under", "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this",
     "next", "previous", "active", "inactive", "new", "old"]
   # Topic: answers. Plain name: "Words that open a question". Default and recommended: this list. Range: any words. Used with
@@ -897,6 +897,23 @@ answer:
   # answered with the word that has no definition. Editable list.
   state_words: ["late", "unpaid", "paid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
     "approved", "failed", "overdue", "active", "inactive"]
+  # Topic: answers. Plain name: "Business events: verbs and their nouns". Default and recommended: these families; range:
+  # editable word lists. A verb of a family must be used by the reading (a table, date or value of the family), else no number.
+  verb_families:
+    pay: {verbs: [pay, pays, paid, paying], nouns: [payment]}
+    buy: {verbs: [buy, buys, bought, buying, purchased, purchasing], nouns: [purchase, order, sale, transaction]}
+    sell: {verbs: [sell, sells, sold, selling], nouns: [sale, order, transaction, invoice]}
+    order: {verbs: [ordered, ordering], nouns: [order]}
+    ship: {verbs: [ship, ships, shipped, shipping, delivered, delivering], nouns: [shipment, delivery]}
+    send: {verbs: [send, sends, sent, sending], nouns: [shipment, message]}
+    return: {verbs: [returned, returning], nouns: [return]}
+    borrow: {verbs: [borrow, borrows, borrowed, borrowing], nouns: [loan]}
+    rent: {verbs: [rent, rents, rented, renting], nouns: [rental]}
+    review: {verbs: [reviewed, reviewing, rated], nouns: [review, rating]}
+  # Topic: answers. Plain name: "Verbs that only say two tables belong together". Default and recommended: have, be, belong,
+  # work, live, contain, come and their forms. Range: editable word list. With two tables named, both must be linked and used.
+  pure_relationship_verbs: [have, has, had, be, belong, belongs, work, works, working, live, lives, living, contain,
+    contains, come, comes]
   # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 256, recommended 256, range 64-4096.
   question_plan_think_tokens: 256
   # Topic: answers. Plain name: "Longest wait for a reading with thinking (seconds)". Default 60, recommended 60, range 5-600.

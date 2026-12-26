@@ -370,6 +370,9 @@ def bound(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str,
             continue
         wanted = stems(said)
         names = every_name(by_id[identifier])
+        # a verb ("borrowed") is never read away by a binding: only a name of the entry, or the verb rule, explains it
+        if any(w.endswith("ed") for w in said.casefold().split()) and not any(stems(name) == wanted for name, _ in names):
+            continue
         known = any(stems(name) == wanted and state in _SURE for name, state in names)
         if not any(stems(name) == wanted for name, _ in names):
             at = question.find(said)

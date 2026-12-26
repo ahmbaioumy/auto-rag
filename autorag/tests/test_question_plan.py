@@ -36,6 +36,24 @@ WRONG = {
 
 
 class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
+    def test_date_column_is_a_checked_optional_plan_field(self) -> None:
+        from autorag.engine import catalogue as cg, generated_measures as gm
+
+        chosen = cg.read_plan({"operation": "rows", "column": "loans", "date": "loans.returned_on"})
+        self.assertEqual(chosen.date_column, "loans.returned_on")
+        self.assertEqual(cg.read_plan({"operation": "rows", "column": "loans"}).date_column, "")
+        entries = [{"id": "loans", "name": "Loans", "table": "loans", "kind": gm.TABLE, "role": gm.R_UNKNOWN,
+                    "date": "created_on", "operations": [gm.ROWS], "waiting": [], "parents": []},
+                   {"id": "loans.created_on", "name": "Created on", "table": "loans", "kind": gm.COLUMN,
+                    "role": gm.R_DATE, "date": "created_on", "operations": [gm.OP_LAST], "waiting": [], "parents": []},
+                   {"id": "loans.returned_on", "name": "Returned on", "table": "loans", "kind": gm.COLUMN,
+                    "role": gm.R_DATE, "date": "created_on", "operations": [gm.OP_LAST], "waiting": [], "parents": []}]
+        dated = {"operation": gm.ROWS, "column": "loans", "filters": [], "split": [], "year": 2025,
+                 "month": 0, "top": 0, "date": "loans.returned_on"}
+        self.assertIn("Returned on", qp.plan_words(dated, entries))
+        with self.assertRaises(cg.Refused):
+            cg.read_plan({"operation": "rows", "column": "loans", "date": 4})
+
     def test_ten_wrong_plans_are_each_visible_as_wrong(self) -> None:
         right = qp.sentence(RIGHT, ENTRIES)
         for part in ("Total", "Canada", "Country", "March 2012"):

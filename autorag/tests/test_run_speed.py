@@ -113,6 +113,14 @@ def _ready(case: unittest.TestCase) -> tuple[_World, Any]:
 
 
 class PreparedStore(unittest.TestCase):
+    def test_reader_over_limit_looks_up_the_exact_typed_value(self) -> None:
+        world, auth = _ready(self)
+        engine = world.engine(auth)
+        catalogue = engine._catalogue_for(world.store.active_generation())  # noqa: SLF001
+        found = af.list_members(engine._connector, catalogue.model, gate=engine._gate, principal_id="ann", source_id=SRC,
+                                max_members=1, question="Sacramento", service=world.svc)  # noqa: SLF001
+        self.assertIn(("city", "Sacramento"), found)
+
     def test_values_are_prepared_and_no_column_is_read_at_a_question(self) -> None:
         world, auth = _ready(self)
         engine = world.engine(auth)
@@ -128,7 +136,7 @@ class PreparedStore(unittest.TestCase):
         found = af.list_members(engine._connector, model, gate=engine._gate, principal_id="ann", source_id=SRC,
                                 stored=stored, value_columns=(("customers", "city"),), question="Sacramento",
                                 service=world.svc)  # noqa: SLF001
-        self.assertIn(("customers.city", "Sacramento"), found)
+        self.assertIn(("city", "Sacramento"), found)
 
     def test_value_lookup_checks_unlisted_columns_live_when_the_store_is_unavailable(self) -> None:
         world, auth = _ready(self)
@@ -138,7 +146,7 @@ class PreparedStore(unittest.TestCase):
         found = af.list_members(engine._connector, model, gate=engine._gate, principal_id="ann", source_id=SRC,
                                 stored=None, value_columns=(("customers", "city"),), question="Sacramento",
                                 service=world.svc)  # noqa: SLF001
-        self.assertIn(("customers.city", "Sacramento"), found)
+        self.assertIn(("city", "Sacramento"), found)
 
     def test_value_lookup_outside_the_layer_still_checks_column_rights(self) -> None:
         world, auth = _ready(self)

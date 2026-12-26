@@ -27,6 +27,54 @@ def _plans(question: str, entries=ENTRIES, values=()):
 
 
 class PlansByWords(unittest.TestCase):
+    def test_a_verb_is_never_dropped(self) -> None:
+        from autorag.engine import plan_rules
+
+        def form(column: str, **more):
+            return {"operation": "rows", "column": column, "filters": [], "split": [], "year": 0, "month": 0, "top": 0, **more}
+
+        # members who borrowed: the loans must be used, whatever the period; a second event is judged on its own
+        self.assertEqual(plan_rules.unexplained_verbs("members borrowed in 2025", form("members", year=2025), LIBRARY),
+                         ["borrowed"])
+        self.assertEqual(plan_rules.unexplained_verbs("loans borrowed", form("loans"), LIBRARY), [])
+        self.assertEqual(plan_rules.unexplained_verbs("loans borrowed and returned", form("loans"), LIBRARY), ["returned"])
+        self.assertTrue(qp.unused("loans never borrowed", form("loans"), LIBRARY, WORDS))
+        # a family with no table, date or value in the layer: the word is refused
+        self.assertEqual(plan_rules.unexplained_verbs("members rented", form("members"), LIBRARY), ["rented"])
+        self.assertEqual(plan_rules.undefined("members paid", LIBRARY, []), ["paid"])
+        # two unrelated tables fit the family: ask
+        two = [*LIBRARY, _entry("orders", "unknown", ["rows"], kind="table", date=""),
+               _entry("sales", "unknown", ["rows"], kind="table", date="")]
+        self.assertEqual(plan_rules.unexplained_verbs("orders bought", form("orders"), two), ["bought"])
+
+    def test_counting_members_with_an_event_counts_the_event_keys(self) -> None:
+        for question in ("How many members borrowed in 2025?", "How many members borrowed?"):
+            found = plan_way.candidates(question, LIBRARY, [], WORDS)
+            self.assertEqual([(f["operation"], f["column"]) for f, _ in found], [("different", "loans.member_id")], question)
+        self.assertEqual(plan_way.candidates("How many members never borrowed?", LIBRARY, [], WORDS), [])
+
+    def test_a_pure_verb_needs_both_linked_tables_when_both_are_named(self) -> None:
+        from autorag.engine import plan_rules
+
+        one = {"column": "loans", "filters": [], "split": []}
+        self.assertEqual(plan_rules.unexplained_verbs("members have loans", one, LIBRARY), ["have"])
+        both = {**one, "filters": [{"column": "members.card_type", "value": "Basic"}]}
+        self.assertEqual(plan_rules.unexplained_verbs("members have loans", both, LIBRARY), [])
+        self.assertIn("have", plan_rules.explained_verbs("members have loans", both, LIBRARY))
+
+    def test_a_date_word_chooses_the_date_and_needs_a_period(self) -> None:
+        from autorag.engine import plan_rules
+
+        self.assertEqual(plan_rules.date_choice("loans returned in 2025", LIBRARY, "loans"), ("loans.returned_on", False))
+        self.assertEqual(plan_rules.date_choice("loans in 2025", LIBRARY, "loans"), ("", False))
+        self.assertEqual(plan_rules.date_choice("members borrowed", LIBRARY, "members"), ("", False))
+        dated = {"operation": "rows", "column": "loans", "filters": [], "split": [], "year": 2025, "month": 0,
+                 "date": "loans.returned_on"}
+        self.assertFalse(plan_rules.date_problem("loans returned in 2025", dated, LIBRARY))
+        self.assertEqual(plan_rules.unexplained_verbs("loans returned in 2025", dated, LIBRARY), [])
+        self.assertTrue(plan_rules.date_problem("loans returned", {**dated, "year": 0}, LIBRARY))
+        self.assertTrue(plan_rules.date_problem("loans returned in 2025", {**dated, "date": ""}, LIBRARY))
+
     def test_a_question_said_another_way_is_read(self) -> None:
         first = _plans("What is the total invoice sales amount?")[0]
         self.assertEqual((first["operation"], first["column"]), ("sum", "Invoice.Total"))
@@ -150,11 +198,12 @@ class TheReviewRulings(unittest.TestCase):
         self.assertIn("OrderDate", qp.sentence(form, SHOP))
         self.assertIn("up to today", qp.sentence({**form, "year": 0}, SHOP))
 
-    def test_a_a_verb_of_another_date_gives_no_reading_and_says_why(self) -> None:
+    def test_a_date_verb_selects_that_column_in_the_plan(self) -> None:
         why: list = []
         found = plan_way.candidates("How many orders were shipped in 2017?", SHOP, [], WORDS, why)
-        self.assertEqual(found, [])
-        self.assertEqual(why[0][0], "PLAN-SAY-OTHER-DATE")
+        self.assertTrue(found)
+        self.assertEqual(found[0][0]["date"], "orders.ShippedDate")
+        self.assertIn("ShippedDate", qp.sentence(found[0][0], SHOP))
 
     def test_b_a_line_amount_says_so_and_is_never_offered_as_the_order(self) -> None:
         form = {"operation": "average", "column": "lines.Price", "filters": [], "split": [], "year": 0, "month": 0,
@@ -162,6 +211,15 @@ class TheReviewRulings(unittest.TestCase):
         self.assertIn("single", qp.sentence(form, SHOP))
         first = _plans("What is the average order value?", SHOP)[0]  # never the line figure: the two steps
         self.assertEqual((first["column"], first["per"]), ("lines.Price", "orders"))
+
+
+LIBRARY = [_entry("members", "unknown", ["rows"], kind="table", date=""),
+           {**_entry("loans", "unknown", ["rows"], kind="table", date="loaned_on"),
+            "parents": ("members",), "many": {"members": "loans.member_id"}},
+           {**_entry("loans.member_id", "id", ["different"], date="loaned_on"), "parents": ("members",)},
+           _entry("loans.loaned_on", "date", ["last"], date="loaned_on"),
+           _entry("loans.returned_on", "date", ["last"], date="loaned_on"),
+           _entry("members.card_type", "group", ["different"], group=True, date="")]
 
 
 def _group(i):

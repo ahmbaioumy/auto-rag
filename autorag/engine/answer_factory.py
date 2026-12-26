@@ -235,6 +235,8 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
     dimensions = list(model.dimensions)
     dimension_columns = {(dim.table, dim.column) for dim in dimensions}
     searchable_ids: set[str] = set()
+    over_limit = False
+    over_ids: set[str] = set()
     # The generation value store covers source text columns that did not make the answer layer too. Keep those values
     # available for disambiguation, but never let their synthetic ids turn into executable layer filters.
     for table, column in value_columns:
@@ -265,13 +267,22 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
             prepared.append((dim, rows, values))
             found += [(dim.id, value) for value in values]
             continue
+        if over_limit:  # no list any more: only the typed words are looked up in this column
+            over_ids.add(dim.id)
+            prepared.append((dim, rows, ()))
+            continue
         count_query = _member_count_query(dim.table, dim.column, connector.dialect, rows)
         count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
         count_rows = connector.execute_query(count_plan.sql(connector.dialect))
         member_count = int(count_rows[0][_MEMBER_COUNT_ALIAS]) if count_rows else 0
         visible_total += member_count
         if visible_total > limit:
-            raise mg.MemberListLimitExceeded
+            if not question:
+                raise mg.MemberListLimitExceeded
+            over_limit = True
+            over_ids.add(dim.id)
+            prepared.append((dim, rows, ()))
+            continue
         query = _member_query(dim.table, dim.column, connector.dialect, rows)
         plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
         raw = connector.execute_query(plan.sql(connector.dialect))
@@ -286,7 +297,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         named = tuple(dict.fromkeys(_named([value for _, value in found], question)))
         most = vs.setting(service, "lookup_max_columns")
         for index, (dim, rows, values) in enumerate(prepared):
-            terms = tuple(dict.fromkeys((*named, *(phrases if index < most or dim.id in searchable_ids else ()))))
+            terms = tuple(dict.fromkeys((*named, *(phrases if index < most or dim.id in searchable_ids or dim.id in over_ids else ()))))
             if not terms:
                 continue
             # a hidden name is dropped HERE, so a question with one takes the same path as one with an invented word
