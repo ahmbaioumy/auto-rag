@@ -2017,8 +2017,8 @@ class AnswerEngine:
         source = cat.source_id
         # R3: rights on EVERY table each asked measure refers to (measures, saved filter, the question's filters, the tables on
         # the connection paths between them), for all measures before any is planned: a planner refusal may then only name
-        # tables this user may read. Without them: the missing right is said (MSG-ACL-01), or, with
-        # `answer.missing_right_reason` off, the reply to an unknown measure (T7); never a table, column or measure name.
+        # tables this user may read. Without them: the reply to an unknown measure (T7), or, with
+        # `answer.missing_right_reason` on, the missing right is said (MSG-ACL-01); never a table, column or measure name.
         referenced: set[str] = set()
         for spec in specs:
             tables = set(self._dependencies(spec, filters, route.kind, group_by=call.group_by))

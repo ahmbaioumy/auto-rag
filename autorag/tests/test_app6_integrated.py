@@ -312,7 +312,7 @@ class IntegratedApp(unittest.TestCase):
         self.assertIn(self.app.total("sale", "amount"), _numbers(allowed), allowed)
         other = _last_answer(_ask(self, self.client, _REFUND_Q))
         self.assertNotIn(self.app.total("refund", "refund_amount"), _numbers(other), other)
-        self.assertIn("MSG-ACL-01", other)  # the missing right is said; the refusal shows its id
+        self.assertIn("MSG-SEM-31", other)  # T7: forbidden reads like a figure that does not exist; the refusal shows its id
         self.assertIn('class="message-id"', other)
 
     def test_text_question_gets_a_clear_message_not_an_error(self) -> None:
@@ -490,7 +490,7 @@ class PlanningRefusals(unittest.TestCase):
 
     def test_a_measure_reading_a_table_without_rights_gets_the_general_denial(self) -> None:
         out = self.answers.ask("cid", "c", _CROSS_Q)  # cid has the sale table only; the saved filter reads the refund table
-        self.assertIn(out.message_id, (pg.MSG_DENIED, "MSG-SEM-31", "MSG-ACL-01"), out)  # B2/T7: the coordinator may refuse first (all tables)
+        self.assertIn(out.message_id, (pg.MSG_DENIED, "MSG-SEM-31"), out)  # B2/T7: the coordinator may refuse first (all tables)
         shown = " ".join((out.text, out.message, out.scope, *(str(v) for v in out.refused_words))).lower()
         for name in ("refund", "refund_zone", "refund_amount", "total refund"):
             self.assertNotIn(name, shown)

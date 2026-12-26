@@ -530,10 +530,10 @@ answer:
   second_question_openings: ["how", "what", "which", "who", "when", "where", "why", "show", "give", "list", "tell", "count"]
   # Topic: answers. Plain name: "Words that join a second question". Default and recommended: and, also, then, plus.
   second_question_joiners: ["and", "also", "then", "plus"]
-  # Topic: answers. Plain name: "Say when a right is missing". Default true, recommended true, range true or false. True: a
-  # person without the right to the data a question needs is told so, without any name. False: the same reply as for a figure
-  # that does not exist.
-  missing_right_reason: true
+  # Topic: answers. Plain name: "Say when a right is missing". Default false, recommended false, range true or false. True: a
+  # person without the right to the data a question needs is told so, without any name; this lets that person tell a hidden
+  # figure name from an invented word. False: the same reply as for a figure that does not exist.
+  missing_right_reason: false
   # Topic: answers. Plain name: "Words for the data as a whole". Default and recommended: database, data, system. Range: nouns
   # that mean the whole connected database. After one of the openings below (with or without the connection name) they change
   # no number. Editable list.

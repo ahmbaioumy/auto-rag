@@ -293,7 +293,7 @@ class EndToEndTests(unittest.TestCase):
         world = World(self)  # ann may read the table, but not one column the measure needs
         world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
         out = world.ask("What is AHT?")
-        self.assertEqual((out.text, out.message_id), ("", ae._MSG_ACL_DENIED))  # the missing right is said, nothing is read
+        self.assertEqual((out.text, out.message_id), ("", ae.MSG_NOTHING_FOUND))  # T7: a forbidden measure looks like an unknown one
         self.assertEqual(world.sql, [])  # refused before reading, not only withheld afterwards
 
     def test_n9_8_rights_come_before_every_extra_query_and_an_empty_forbidden_table_answers_the_same(self) -> None:
@@ -314,7 +314,7 @@ class EndToEndTests(unittest.TestCase):
             out = world.engine.answer("What is the latest AHT?", "eve")
             answers.append((out.text, out.message_id))
             self.assertEqual((world.sql, readers), ([], []), empty)
-        self.assertEqual(answers, [("", ae._MSG_ACL_DENIED), ("", ae._MSG_ACL_DENIED)])
+        self.assertEqual(answers, [("", ae.MSG_NOTHING_FOUND), ("", ae.MSG_NOTHING_FOUND)])
 
     def test_a_long_list_of_names_in_a_note_is_cut(self) -> None:
         names = tuple(f"Team{i:02d}" for i in range(30))
@@ -332,7 +332,7 @@ class EndToEndTests(unittest.TestCase):
         # (MSG-SEM-08), so a forbidden measure could be told apart from one that does not exist
         world = World(self, kind="moneyish")
         denied = world.engine.answer("What is AHT?", "eve")
-        self.assertEqual((denied.text, denied.message_id, world.sql), ("", ae._MSG_ACL_DENIED, []))
+        self.assertEqual((denied.text, denied.message_id, world.sql), ("", ae.MSG_NOTHING_FOUND, []))
         self.assertEqual(world.ask("What is AHT?").message_id, "MSG-SEM-08")  # a user with rights still gets the planner's reason
 
     def test_n10_h_a_waiting_measure_is_named_only_to_a_user_with_rights_on_its_tables(self) -> None:
