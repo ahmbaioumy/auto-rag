@@ -31,6 +31,7 @@
 
   document.addEventListener("htmx:beforeRequest", (event) => {
     const form = event.detail.elt;
+    if (!form.closest || !form.closest('form[action="/ask"]')) return; /* "Answer without AI" must not end the waiting state */
     const xhr = event.detail.xhr;
     const typed = form.classList.contains("ask-form");
     byId("notice").replaceChildren();

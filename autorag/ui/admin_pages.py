@@ -45,6 +45,7 @@ class AdminContext:
     knowledge: Any = None  # app_main.AdminKnowledge, or None when no source is configured
     update: Any = None  # app_update.AppUpdateService, or None when no source is configured
     sources: Any = None  # sources_pages.SourcesController
+    model: Any = None  # app_model.AppModelService
 
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:
@@ -244,9 +245,10 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return checked
         _principal, token, _ = checked
         body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li>' \
-               '<li><a href="/admin/sources">{}</a></li><li><a href="/admin/update">{}</a></li></ul>'.format(
+               '<li><a href="/admin/sources">{}</a></li><li><a href="/admin/update">{}</a></li>' \
+               '<li><a href="/admin/model">{}</a></li></ul>'.format(
             _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES-PAGE"),
-            _t(ctx, "UI-ADMIN-UPDATE"))
+            _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-MODEL"))
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")

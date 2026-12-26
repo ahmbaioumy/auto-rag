@@ -231,6 +231,9 @@ class AskBack:
                 return shared, call, {**audit, "asked_back": True}
             state.in_row = 0
             return out, call, audit
+        if out.choices or getattr(out, "ai_steps", 0):  # ai-wire W2: the AI led (or asked itself): ask back never asks as well
+            state.in_row = 0
+            return out, call, audit
         text_instead = None
         if out.message_id is None and self._maybe_mistyped(question, out):  # a document quote for a mistyped figure name
             text_instead, out = out, self._list_reply(principal_id, question)

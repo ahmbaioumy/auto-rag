@@ -45,6 +45,9 @@ from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.app_update import create_update_service
+from autorag.engine.app_model import AppModelService
+from autorag.engine import ai_reasons
+from autorag.engine.ai_path import AiRunner
 from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
@@ -82,6 +85,7 @@ class AppParts:
     entrypoint: Any = None
     data_root: Path | None = None
     update_service: Any = None
+    model_service: Any = None
 
 
 ServerFactory = Callable[[AppParts], Server]
@@ -201,15 +205,54 @@ class Answers:
         self._fixed: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()
         self._retired_connectors: dict[int, Any] = {}
         self._active_answer_uses: dict[int, int] = {}
+        self._ai: Any = None  # ai-wire: the app's AiRunner (None = the calculated path only, as before)
 
-    def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
+    def attach_ai(self, runner: Any) -> None:
+        """ai-wire W1: the AI loop leads on whichever engine answers (a swapped engine included: the loop is built per question
+        on the engine taken under the lock, never on an old one)."""
+        self._ai = runner
+
+    def cancel_ai(self, principal_id: str, *, without_ai: bool = False) -> int:
+        """ai-wire W4: leaving the page or signing out stops this user's AI work (nothing of it is shown); "Answer without AI"
+        (`without_ai`) stops it too and the same question is then answered by the calculated path."""
+        runner = self._ai
+        if runner is None:
+            return 0
+        return int(runner.cancel(principal_id, ai_reasons.WHY_WITHOUT if without_ai else ""))
+
+    def ai_status(self) -> str:
+        """"" when the AI leads questions now, else the id of the reason it would not (for the page's waiting line)."""
+        runner = self._ai
+        try:
+            return str(runner.status()) if runner is not None else ai_reasons.WHY_OFF
+        except Exception:
+            return ai_reasons.WHY_NO_MODEL
+
+    def model_state(self) -> tuple[str, str, bool]:
+        """(model state id, model name, the switch "AI answers questions"), for the status page."""
+        runner = self._ai
+        if runner is None:
+            return "", "", False
+        return (*runner.model_state(), bool(runner.enabled()))
+
+    def thinking_choice(self) -> tuple[bool, str, str]:
+        """(users may choose, admin level, highest level), read fresh (W3)."""
+        runner = self._ai
+        if runner is None:
+            return False, "", ""
+        settings = runner.thinking()
+        return settings.may_choose, settings.policy.admin_level, settings.policy.max_level
+
+    def ask(self, principal_id: str, conversation_id: str, question: str, *, without_ai: bool = False,
+            thinking: str | None = None) -> ae.Answer:
         with self._lock:
-            engine, entrypoint, refusal = self._engine, self._entry, self._refusal
+            engine, entrypoint, refusal, ai = self._engine, self._entry, self._refusal, self._ai
             if engine is not None:
                 key = id(engine)
                 self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
         try:
-            return self._ask_locked(principal_id, conversation_id, question, engine, entrypoint, refusal)
+            return self._ask_locked(principal_id, conversation_id, question, engine, entrypoint, refusal,
+                                    ai=ai, without_ai=without_ai, thinking=thinking)
         finally:
             if engine is not None:
                 connector = None
@@ -224,7 +267,8 @@ class Answers:
                 self._close_connector(connector)
 
     def _ask_locked(self, principal_id: str, conversation_id: str, question: str, engine: Any,
-                    entrypoint: Any, refusal: str | None) -> ae.Answer:
+                    entrypoint: Any, refusal: str | None, *, ai: Any = None, without_ai: bool = False,
+                    thinking: str | None = None) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
         try:
@@ -235,7 +279,10 @@ class Answers:
             out = ae.Answer("refused", message_id=refusal)
         else:
             # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
-            more = {"conversation_id": conversation_id} if "conversation_id" in inspect.signature(engine.answer).parameters else {}
+            takes = inspect.signature(engine.answer).parameters
+            more: dict[str, Any] = {"conversation_id": conversation_id} if "conversation_id" in takes else {}
+            if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
+                more.update(ai=ai, without_ai=without_ai, thinking=thinking)
             out = engine.answer(question, principal_id, **more)
         handoff = getattr(out, "handoff", None)
         columns: str | None = None
@@ -670,8 +717,18 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
 class AppStatus:
     """The status page: engine and answer service state, and per source the last reading time of the active generation."""
 
-    def __init__(self, store: KnowledgeStore, source: kb.KnowledgeSource | None, text: Callable[[str], str]) -> None:
+    def __init__(self, store: KnowledgeStore, source: kb.KnowledgeSource | None, text: Callable[..., str],
+                 model: Callable[[], tuple[str, str, bool]] | None = None) -> None:
         self._store, self._source, self._text = store, source, text
+        self._model = model
+
+    def _model_text(self) -> str:
+        """The true state of the model now (never a fixed "connected")."""
+        state, name, switched_on = self._model() if self._model is not None else ("", "", False)
+        # the model service's own state ids
+        key = {"ready": "UI-MODEL-AI-READY" if switched_on else "UI-MODEL-AI-OFF", "starting": "UI-MODEL-AI-STARTING",
+               "failed": "UI-MODEL-AI-FAILED"}.get(state, "UI-MODEL-AI-NOT-CHOSEN")
+        return self._text(key, model=name or self._text("UI-ADMIN-MODEL-COMPANY"))
 
     def set_source(self, source: kb.KnowledgeSource | None) -> None:
         self._source = source
@@ -689,7 +746,7 @@ class AppStatus:
             sources.append({"source": sid, "health": self._text("UI-ENGINE-READY") if sid in read_times else unknown,
                             "last_reading_time": read_times.get(sid, unknown)})
         return {"engine": self._text("UI-ENGINE-READY") if generation is not None else unknown,
-                "model": self._text("UI-MODEL-READY"), "sources": sources}
+                "model": self._model_text(), "sources": sources}
 
 
 class WebServer:
@@ -699,7 +756,9 @@ class WebServer:
         from autorag.ui import server as web  # late import: app_main itself needs no web framework
 
         self._web, self._parts = web, parts
-        status = AppStatus(parts.store, parts.source, lambda key: web._text(parts.config_service, key))  # noqa: SLF001
+        status = AppStatus(parts.store, parts.source,
+                           lambda key, **values: web._text(parts.config_service, key, **values),  # noqa: SLF001
+                           parts.answers.model_state)
         from autorag.ui.sources_pages import SourcesController
 
         def source_ready(source: kb.KnowledgeSource) -> None:
@@ -738,7 +797,8 @@ class WebServer:
         self._source_controller = source_controller
         self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
                                   bootstrap=parts.bootstrap if parts.first_run else None, admin=parts.admin,
-                                   sources=source_controller, update_service=parts.update_service)
+                                   sources=source_controller, update_service=parts.update_service,
+                                  model_service=parts.model_service)
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)
 
@@ -748,6 +808,8 @@ class WebServer:
     def shutdown(self) -> None:
         if self._parts.update_service is not None:
             self._parts.update_service.stop()
+        if self._parts.model_service is not None:
+            self._parts.model_service.stop()
         self._listener.close()  # uvicorn stops on Ctrl+C and returns from serve()
         wait_seconds = float(self._parts.config_service.engine_setting("app_main", "build_shutdown_wait_seconds"))
         self._source_controller.stop_and_wait(wait_seconds)
@@ -994,14 +1056,19 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                               max_records=int(svc.engine_setting(_APP, "release_records_max")))
             update_service = create_update_service(store=store, source=source, pack=pack or None,
                                                    config_service=svc, audit=audit)
+            model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
+                                            vault=keys, data_dir=root)
+            answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path
             stack.callback(answers.close_engines)
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
-                             pack, gate, entrypoint, root, update_service)
+                             pack, gate, entrypoint, root, update_service, model_service)
             server = server_factory(parts)
             stack.callback(server.shutdown)
             if update_service is not None:
                 stack.callback(update_service.stop)
                 update_service.start()
+            stack.callback(model_service.stop)
+            model_service.start()
             step_done(step)
         except Exception as exc:
             _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)

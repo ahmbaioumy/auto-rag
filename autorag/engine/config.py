@@ -449,7 +449,7 @@ class ConfigService:
         *,
         proof_override_path: Path | str | None = None,
     ) -> None:
-        g1_paths = load_proof_config(_G1_PATHS_CONFIG).get("paths", {})
+        g1_paths = shared_proof_config(_G1_PATHS_CONFIG).get("paths", {})  # read only
         self.schema_path = _resolve_repo_path(schema_path or g1_paths["schema_path"])
         self.defaults_path = _resolve_repo_path(defaults_path or g1_paths["defaults_path"])
         self.strings_path = _resolve_repo_path(strings_path or g1_paths["strings_path"])
@@ -888,6 +888,10 @@ class ConfigService:
         if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             return val
         return None
+
+    def settings_file(self) -> Path | None:
+        """The admin's settings file (read only; None without one), for readers of files kept next to it (ai options)."""
+        return self.user_config_path
 
     def save(
         self,

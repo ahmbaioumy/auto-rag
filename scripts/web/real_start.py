@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import json
 import os
 import random
 import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -29,6 +31,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import zipfile
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -228,7 +231,7 @@ class Run:
 
     def write(self) -> None:
         body = {"steps": self.steps, "faults": self.faults, "questions": self.questions, "seconds": self.timing,
-                "requests_to_other_hosts": sorted(set(self.external)), "language_model_in_answers": "no (app_main builds none)"}
+                "requests_to_other_hosts": sorted(set(self.external)), "language_model_in_answers": "no (the model is chosen and started; answers do not use it yet)"}
         (self.out / "results.json").write_text(redact(json.dumps(body, indent=2)), encoding="utf-8")
 
 
@@ -375,7 +378,185 @@ def measure(run: Run, work: Path, url: str, password: str) -> None:
     (run.out / "timing.json").write_text(redact(json.dumps(results, indent=1)), encoding="utf-8")
 
 
+# ---- the AI model on its page, with a real model ---------------------------------------------------------------------------------
+
+LLAMA_ZIP_URL = "https://github.com/ggml-org/llama.cpp/releases/download/b13269/llama-b13269-bin-win-cpu-x64.zip"
+LLAMA_ZIP_SHA256 = "a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a"  # same pin as the loop-real workflow
+MODEL_REPO = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"  # the smallest model of the pinned list; size and SHA-256 come from that list
+
+
+def fetch(url: str, target: Path, sha256: str) -> None:
+    """Pinned download on the runner; a wrong checksum stops the run."""
+    digest = hashlib.sha256()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(url, timeout=600) as source, target.open("wb") as out:  # noqa: S310 - fixed https address
+        while chunk := source.read(1 << 20):
+            digest.update(chunk)
+            out.write(chunk)
+    if digest.hexdigest().lower() != sha256.lower():
+        raise RuntimeError(f"checksum of {target.name} does not match")
+
+
+def stage_model(work: Path, models: Path) -> str:
+    listed = json.loads((REPO / "autorag" / "manifests" / "offline_manifest.json").read_text(encoding="utf-8"))["assets"]
+    model = next(a for a in listed if a["category"] == "gguf_model")
+    name = Path(model["local_path"]).name
+    fetch(f"https://huggingface.co/{MODEL_REPO}/resolve/{model['version']}/{name}", models / name, model["sha256"])
+    archive = work / "llama.zip"
+    fetch(LLAMA_ZIP_URL, archive, LLAMA_ZIP_SHA256)
+    with zipfile.ZipFile(archive) as packed:
+        packed.extractall(work / "llama")
+    found = next((work / "llama").rglob("llama-server.exe"))
+    shutil.copytree(found.parent, REPO / "autorag_staging" / "llama_cpp", dirs_exist_ok=True)
+    return name
+
+
+def servers() -> list:
+    import psutil
+
+    found = []
+    for proc in psutil.process_iter(["name"]):
+        if (proc.info["name"] or "").lower() == "llama-server.exe":
+            found.append(proc)
+    return found
+
+
+def gone(limit: float = 20.0) -> bool:
+    began = time.monotonic()
+    while servers() and time.monotonic() - began < limit:
+        time.sleep(0.5)
+    return not servers()
+
+
+def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwords: dict[str, str]) -> None:
+    from playwright.sync_api import sync_playwright
+
+    from autorag import app_main
+    from autorag.engine.config import ConfigService
+
+    svc = ConfigService()
+    root = app_main.app_root(svc)
+    models = root / str(svc.engine_setting("app_model", "model_folder"))
+    name = stage_model(work, models)
+    (models / "broken.gguf").write_bytes(b"this is not a model file" * 100)
+    question, statement = QUESTIONS[0][2], QUESTIONS[0][3]
+    with contextlib.closing(sqlite3.connect(database)) as conn:
+        own = conn.execute(statement).fetchone()[0]
+
+    app.start()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        admin = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
+        user = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
+
+        def sign_in_both() -> None:
+            sign_in_on(admin, url, ADMIN_USER, passwords["admin"])
+            sign_in_on(user, url, PLAIN_USER, passwords["chosen"])
+
+        def page_text() -> str:
+            admin.goto(url + "/admin/model")
+            return admin.inner_text("body")
+
+        def status() -> str:
+            found = re.search(r"Status: ([^\n]+)", page_text())
+            return found.group(1).strip() if found else ""
+
+        def wait_status(want: str, limit: float, not_pid: int | None = None) -> str:
+            began, seen = time.monotonic(), ""
+            while time.monotonic() - began < limit:
+                seen = status()
+                if seen == want and (not_pid is None or any(s.pid != not_pid for s in servers())):
+                    break
+                time.sleep(1)
+            return seen
+
+        def number(label: str) -> None:
+            user.goto(url + "/chat")
+            user.fill("#question", question)
+            user.click("form[action='/ask'] button[type=submit]")
+            article = user.locator("#answer article").last
+            article.wait_for(timeout=60000)
+            run.step(label, shows(article.inner_text(), own), article.inner_text()[:200])
+
+        def choose(file: str) -> float:
+            admin.goto(url + "/admin/model")
+            admin.select_option("select[name=model_file]", file)
+            began = time.monotonic()
+            with admin.expect_navigation(timeout=300000):
+                admin.click("form[action='/admin/model/test'] button", timeout=300000)
+            return round(time.monotonic() - began, 2)
+
+        sign_in_both()
+        admin.goto(url + "/admin")
+        with admin.expect_navigation():
+            admin.click("a[href='/admin/model']")
+        body = admin.inner_text("body")
+        pictures(run, admin, "M1-model-not-chosen")
+        run.step("model page: reached by a click, nothing chosen", "Status: Not chosen" in body, body[:300])
+        run.step("model page: company server locked, said plainly, no form",
+                 text("UI-ADMIN-MODEL-COMPANY-LOCKED") in body and admin.locator("input[name=api_key], input[name=endpoint]").count() == 0)
+        run.step("no model chosen: no model server runs", not servers())
+        number("no model chosen: the number answer is right")
+
+        run.timing["model_test"] = choose(name)
+        body = page_text()
+        pictures(run, admin, "M2-model-ready")
+        run.step("choose and Test: the model is ready", "Status: Ready" in body and name in body, body[body.find("Status:"):][:600])
+        running = servers()
+        addresses = sorted({c.laddr.ip for s in running for c in s.net_connections(kind="inet")})
+        run.step("one model server, its address is only 127.0.0.1", len(running) == 1 and addresses == ["127.0.0.1"],
+                 f"processes={len(running)} addresses={addresses}")
+        number("with the model ready the number answer is right")
+
+        app.close(60)
+        run.step("closing the app ends the model server", gone())
+        app.start()
+        sign_in_both()
+        seen = wait_status("Ready", 180)
+        pictures(run, admin, "M3-ready-after-restart")
+        run.step("after a restart the model starts by itself", seen == "Ready" and len(servers()) == 1, seen)
+
+        before = [s.pid for s in servers()]
+        choose("broken.gguf")
+        body = admin.inner_text("body")
+        pictures(run, admin, "M4-broken-file")
+        run.step("a broken file: the model used before keeps running",
+                 text("UI-ADMIN-MODEL-OLD-KEPT") in body and "Status: Ready" in body
+                 and [s.pid for s in servers()] == before, f"before={before} now={[s.pid for s in servers()]} {body[:400]}")
+
+        for attempt in (1, 2):
+            old = servers()[0]
+            old.kill()
+            old.wait(20)
+            seen = wait_status("Ready", 180, not_pid=old.pid)
+            run.step(f"model server killed ({attempt}): started again", seen == "Ready" and len(servers()) == 1, seen)
+        servers()[0].kill()
+        seen = wait_status("Failed", 60)
+        time.sleep(5)
+        body = page_text()
+        pictures(run, admin, "M5-failed-after-kills")
+        run.step("killed once more: failed with a plain reason, no further restart",
+                 "Status: Failed" in body and text("UI-ADMIN-MODEL-CRASHED") in body and not servers(), body[:600])
+        number("with the model failed the number answer is right")
+
+        choose(name)
+        run.step("choosing again makes the model ready", status() == "Ready" and len(servers()) == 1)
+        app.kill()
+        run.step("closing the app hard leaves no model server", gone(), str([s.pid for s in servers()]))
+        log = root / str(svc.engine_setting("app_model", "log_file_name"))
+        said = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+        limit = int(svc.engine_setting("app_model", "log_limit_bytes"))
+        run.step("the model server log is limited and holds no question",
+                 bool(said) and log.stat().st_size <= limit and question not in said, f"{len(said)} characters")
+        (run.out / "model-server.log").write_text(redact(said[-20000:]), encoding="utf-8")
+        browser.close()
+
+
+JOB_SECONDS = 18 * 60  # this test script only: the workflow stops the job after 20 minutes
+
+
 def main(out_dir: str) -> int:
+    began = time.monotonic()
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run = Run(out)
@@ -430,7 +611,8 @@ def main(out_dir: str) -> int:
             measure(run, work, url, passwords["chosen"])
         except Exception as exc:  # noqa: BLE001
             say(f"MEASURE failed: {type(exc).__name__}: {str(exc)[:300]}")
-        for part, call in (("remove the connection", lambda: remove_connection(run, app, url, passwords)),
+        for part, call in (("AI model", lambda: model_steps(run, app, url, database, work, passwords)),
+                           ("remove the connection", lambda: remove_connection(run, app, url, passwords)),
                            ("kill during the first build", lambda: kill_first_build(run, app, url, database, work, settings))):
             try:
                 call()
@@ -438,6 +620,12 @@ def main(out_dir: str) -> int:
                 run.crashed(part, exc)
             finally:
                 app.stop()
+        # aijoin: the real small model answers the demo questions; last, with the time that is left of the job
+        left = JOB_SECONDS - (time.monotonic() - began)
+        proved = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "ai-model"),
+                                 "ai-model"], cwd=REPO, timeout=left,
+                                env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1", AI_PROOF_SECONDS=str(int(left - 60))))
+        run.step("the real model, switch Off and On: no wrong number", proved.returncode == 0)
     except Exception as exc:  # noqa: BLE001 - every fault is listed, none hidden
         run.crashed("run", exc)
     finally:
