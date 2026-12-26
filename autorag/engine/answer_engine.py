@@ -1067,6 +1067,9 @@ class AnswerEngine:
         allowed = self._gate.check(principal_id, tables or stand_in).allowed  # always read, even without a waiting word
         if not found or not tables or not allowed:
             return None
+        # The ordinary unknown-word path builds the visible-measure suggestions before returning. Do the same work
+        # before a named waiting field returns its distinct reply, so rights-read counts do not reveal that it waits.
+        self._visible_measure_names(principal_id, question)
         call.resources = tuple(tables)
         shown = language.load().show_words([self._clean(found[0][1])], lambda text: text)
         return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown), resources=tuple(tables))

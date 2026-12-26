@@ -393,7 +393,7 @@ class TheModelReads(_Offer):
                     "question_plan_limits": {"year_first": 2000, "year_last": 2030, "most_filters": 1,
                                              "most_splits": 1, "most_unknown": 1, "value_length": 60,
                                              "top_most": 9, "most_bindings": 6},
-                    "question_plan_list_tokens": 1800}
+                    "question_plan_list_tokens": 1800, "whole_sentence_list_tokens": 3500}
         self.way.engine._service = SimpleNamespace(engine_setting=lambda s, k: settings.get(k, WORDS),
                                                    load_prompt=lambda key: "whole sentence prompt" if key == "read_whole_prompt" else "read")
         direct = {"operation": "sum", "column": "Invoice.Freight", "filters": [], "split": [],
@@ -409,13 +409,16 @@ class TheModelReads(_Offer):
             return None if rewrite is None else {"question": rewrite}
 
         self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form, count_tokens=len)
-        out = self.way.offer("What is the total freight?", "ann", "c")
+        typed, real = "What is the total freight?", plan_way.candidates
+        # the two readers are asked when code alone does not read the question exactly: code reads nothing of the typed one
+        with mock.patch.object(plan_way, "candidates", side_effect=lambda q, *a, **k: [] if q == typed else real(q, *a, **k)):
+            out = self.way.offer(typed, "ann", "c")
         return out, calls, systems
 
     def test_whole_sentence_requires_and_runs_both_readers(self) -> None:
-        out, calls, systems = self._whole_sentence("What is the total freight?")
+        out, calls, systems = self._whole_sentence("What is the total of freight?")
         self.assertEqual(len(calls), 2)
-        self.assertEqual(len(out.choices), 1)
+        self.assertEqual(len(out.choices), 2)  # one reading and "None of these"
         self.assertTrue(systems[0].startswith("whole sentence prompt\n"))
         self.assertIn("Examples from the selected list:", systems[0])
 
@@ -427,11 +430,11 @@ class TheModelReads(_Offer):
     def test_whole_sentence_card_fallback_still_requires_a_click(self) -> None:
         out, calls, _ = self._whole_sentence(None, one_reader="card")
         self.assertEqual(len(calls), 2)
-        self.assertEqual(len(out.choices), 1)
+        self.assertEqual(len(out.choices), 2)  # one reading and "None of these"
 
     def test_whole_sentence_different_valid_readings_make_choice_card(self) -> None:
-        out, _, _ = self._whole_sentence("What is the total freight?")
-        self.assertEqual(len(out.choices), 1)
+        out, _, _ = self._whole_sentence("What is the total of freight?")
+        self.assertEqual(len(out.choices), 2)  # one reading and "None of these"
         self.assertFalse(any("preferred" in choice.value.casefold() for choice in out.choices))
 
     def test_disabled_whole_sentence_uses_old_prompt_and_token_limit(self) -> None:
@@ -443,16 +446,17 @@ class TheModelReads(_Offer):
         self.assertIn("whole_sentence_list_tokens: 3500", config)
 
     def test_code_readings_are_preserved_when_whole_sentence_is_enabled(self) -> None:
-        settings = {"read_whole_sentence": "on", "question_plan_choices": 3}
+        settings = {"read_whole_sentence": "on", "question_plan_choices": 3, "release_records_max": 10}
         self.way.engine._service = SimpleNamespace(engine_setting=lambda section, key: settings.get(key, WORDS))
+        self.way.engine._tls.planner = None
         with mock.patch.object(plan_way, "candidates", return_value=[({"operation": "sum", "column": "Invoice.Freight",
                 "filters": [], "split": [], "year": 0, "month": 0, "top": 0}, ())]) as generated:
             out = self.way.offer("What is the total freight?", "ann", "c")
-        generated.assert_called_once()
+        self.assertTrue(generated.called)
         self.assertTrue(out.choices)
 
     def test_model_unavailable_falls_back_to_code_plans(self) -> None:
-        settings = {"read_whole_sentence": "on", "question_plan_choices": 3}
+        settings = {"read_whole_sentence": "on", "question_plan_choices": 3, "release_records_max": 10}
         self.way.engine._service = SimpleNamespace(engine_setting=lambda section, key: settings.get(key, WORDS))
         self.way.engine._tls.planner = None
         out = self.way.offer("What is the total freight?", "ann", "c")

@@ -897,6 +897,10 @@ class PlanWay:
             run_rewrite = str(self._set("second_reading")) == "always" or bool(exact_unknown)
             rewrites = self._rewrite_candidates(question, principal_id, words, values, planner, direct, deadline) \
                 if run_rewrite else None
+            if rewrites:
+                rewrites = [form for index, form in enumerate(rewrites)
+                            if not any(plan_rules.same_to_read(form, earlier, entries)
+                                       for earlier in rewrites[:index])]
             agreed = bool(direct.form and rewrites is not None and len(rewrites) == 1
                           and plan_rules.same_to_read(direct.form, rewrites[0], direct.shown))
             single_card = str(self._set("one_reader")) == "card" and direct.form is not None \

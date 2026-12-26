@@ -245,6 +245,8 @@ def fit(question: str, entries: Sequence[Mapping[str, Any]], count: Callable[[st
                 elif identifier in needed:
                     return None
             if len(kept) == len(chosen):
+                if not kept:  # not even the header fits: asked back, never tried again for ever
+                    return None
                 kept = kept[:-1]
                 if len(kept) < len(needed):
                     return None
