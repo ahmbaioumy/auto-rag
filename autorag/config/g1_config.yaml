@@ -22,6 +22,12 @@ paths:
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
   # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
+  layer_words_prompt:
+    name: "Instructions for learning meanings and everyday names"
+    default: "autorag/config/prompts/layer_words.md"
+    recommended: "autorag/config/prompts/layer_words.md"
+    range: "a text file; the model gets the structure of one table with it, never a row"
+    topic: "answers"
   question_plan_prompt:
     default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
@@ -1576,3 +1582,21 @@ value_store:
   # Topic: answers. Plain name: "Most columns searched in the source for a new word". Default 100, recommended 100,
   # range 0-500. 0 = only the kept copy is searched.
   lookup_max_columns: 100
+
+# run-layer L3: meanings and everyday names learned by the model after a Build (autorag/engine/layer_learn.py).
+layer_learn:
+  check_seconds: 30      # how often the app looks for a table that is not learned yet
+  think: false           # the model's thinking while it learns
+  seconds: 900           # longest time for one table
+  tokens_base: 600
+  tokens_per_column: 110
+  tokens_max: 6000
+  max_words: 3           # of one name
+  max_length: 40         # characters of one name
+  max_meaning: 240       # characters of one sentence
+  max_table_names: 8
+  max_column_names: 4
+  max_verbs: 4
+  filler_words: ["table", "list", "record", "records", "data", "database", "info", "information", "details", "detail", "log",
+    "directory", "entry", "entries", "tracking", "link", "mapping", "find", "check", "view", "look", "up", "search"]
+  role_choices: ["amount", "quantity", "price_or_rate", "score", "stock", "date", "group", "yes_no", "id"]

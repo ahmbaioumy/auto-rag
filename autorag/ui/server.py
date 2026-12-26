@@ -26,6 +26,7 @@ import uvicorn
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from autorag.engine import layer_learn
 from autorag.engine.ai_path import AiStopped
 from autorag.engine.ai_path import setting as ai_setting
 from autorag.engine.ai_reasons import THOUGHTS_NOT_CHECKED
@@ -894,6 +895,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         set_session_response, from_this_computer, admin, sources=sources, update=update_service, model=model_service)
     app.state.admin_context = admin_context
     admin_pages.register(app, admin_context)
+    if model_service is not None and getattr(answers, "_ai", None) is not None:
+        # run-layer L3: meanings and everyday names in the background; the layer page uses app.state.layer_learner
+        app.state.layer_learner = layer_learn.Learner(lambda: admin_context.knowledge, answers._ai, config_service)  # noqa: SLF001
+        app.state.layer_learner.start()
     from autorag.ui import model_pages
     model_pages.register(app, admin_context)
     from autorag.ui import understood_pages

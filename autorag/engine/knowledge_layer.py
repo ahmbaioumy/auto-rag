@@ -246,7 +246,7 @@ def askable(share: float | None, *, evidenced: bool, keyed: bool, chance: bool, 
 
 
 def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI,
-                    personal: bool = False) -> Any:
+                    personal: bool = False, role: str = "", learned_from: str = "") -> Any:
     """An AI suggestion or learned name about one entry (`subject` = its id; "table.column=value" for a value). It is stored as
     an item of the generation and is never more than doubtful."""
     if origin not in (AI, LEARNED):
@@ -255,6 +255,7 @@ def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "
                "origin": origin}
     if personal:  # an AI may only raise protection, never lower it
         content["personal"] = True
+    content.update({k: v for k, v in (("role", role), ("learned_from", learned_from)) if v})  # role: only ever shown
     key = km.sha256_hex(km.canonical_json([subject, origin]))[:16]
     return km.build_item(item_id=f"layer-{key}", kind=SUGGESTION_KIND, subject=subject, scope={SUGGESTION_KIND: origin},
                          effective_from=None, effective_to=None, grain=km.Grain(), additivity=None, authority="model_draft",
@@ -382,6 +383,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                        "facts": "LAYER-EV-DECIMALS"}.get(
                 entry.basis, "LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME"), column=entry.column)
         meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning, personal)
+        guessed = next((c["role"] for c in suggested.get(entry.id, ()) if c.get("role")), "")
+        if guessed and entry.role == gm.R_UNKNOWN and state != CONFIRMED:  # it opens no calculation
+            why = f"{why} {say('LAYER-EV-AI-ROLE', role=guessed)}"
         ops = dict(entry.operations)
         money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
         currency = next((c.name for c in tables[entry.table].columns if money and gm._has(c.name, settings.currency_words)  # noqa: SLF001

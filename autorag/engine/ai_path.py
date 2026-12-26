@@ -280,11 +280,23 @@ class AiRunner:
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
 
+    def idle(self) -> bool:
+        """Nobody is waiting for the model."""
+        with self._turn:
+            return not self._line
+
+    def learn_form(self, text: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool, seconds: float,
+                   max_tokens: int) -> dict[str, Any] | None:
+        """run-layer L3: one call of the background learning, in the same line; also while the AI answers no questions."""
+        return self.plan_form(text, "", system_prompt=system_prompt, schema=schema, think=think, seconds=seconds,
+                              max_tokens=max_tokens, schema_name="table_words", answering=False)
+
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
-                  seconds: float, max_tokens: int) -> dict[str, Any] | None:
+                  seconds: float, max_tokens: int, schema_name: str = "query_form",
+                  answering: bool = True) -> dict[str, Any] | None:
         """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
         questions and stopped by the same buttons. None: no usable form in time (the plans written by code stand in)."""
-        adapter = self.ready_adapter() if self.enabled() else None
+        adapter = self.ready_adapter() if not answering or self.enabled() else None
         if adapter is None:
             return None
         token, ticket = CancelToken(), object()
@@ -296,7 +308,7 @@ class AiRunner:
         try:
             self._wait_turn(ticket, token)
             reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
-                                         schema_name="query_form", schema=schema, deadline=time.monotonic() + seconds,
+                                         schema_name=schema_name, schema=schema, deadline=time.monotonic() + seconds,
                                          cancel=token, call_timeout_sec=seconds, retry_limit=0, max_tokens=max_tokens,
                                          template_args={"enable_thinking": think})
             return None if token.is_cancelled() else reply["parsed"]
