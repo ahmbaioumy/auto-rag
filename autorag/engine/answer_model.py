@@ -813,17 +813,25 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
            settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any], measure_settings: gm.Settings,
            source_confirmation: Confirmation | None = None, *, stock_tables: Collection[str] = ()) -> mg.Table:
     """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). Exactly one
-    usable date column is the time column; several wait for the admin's choice, so a period question is refused until then."""
-    dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types  # noqa: SLF001
-             and not usable[(name, c.name)].person]  # a birthday never dates the rows
+    judged usual date is the time column; unresolved candidates wait for the admin's choice."""
+    table_facts = getattr(info, "table_facts", None) or {}
+    table_judgment = getattr(info, "table_judgment", None) or {}
+    if table_facts and table_judgment:
+        from autorag.engine import table_judgment as tj
+
+        date_projection = tj.derive_columns(table_judgment, table_facts, settings=measure_settings)
+    else:
+        date_projection = {}
+    dated = [c.name for c in info.columns if (name, c.name) in usable
+             and (date_projection.get(c.name, {}).get("usual_date") is True
+                  or date_projection.get(c.name, {}).get("named_date") is True)]
     pick = chosen.get((Q_TIME, name))
-    time = pick.column if pick is not None and pick.column in dated else gm.clear_date(info.name, dated, measure_settings)
+    time = pick.column if pick is not None and pick.column in dated else next(
+        (c for c, projected in date_projection.items() if projected.get("usual_date")), None
+    )
     if time is None and len(dated) > 1:
         admin_items.append(AdminRecord(Q_TIME, name, R_SEVERAL_DATES, choices=tuple(dated)))
     via, unit = None, settings.time_units[0] if time else None
-    months = [] if dated else [c for c in info.columns if (name, c.name) in usable and c.date_form in gm.MONTH_FORMS]
-    if len(months) == 1:  # no date column, one column of months: the table is dated by it, month by month
-        time, via, unit = mg.ROW_DATE, (months[0].name, "", "", months[0].date_form), settings.time_units[-1]
     grain = keys.get(name, [()])[0]
     confirmation = chosen.get((Q_COMPLETENESS, name))
     if confirmation and confirmation.choice in ("complete", "sample"):

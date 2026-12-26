@@ -391,12 +391,19 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
 
     def table(entry: Any) -> Any:
         info = tables[entry.table]
+        from autorag.engine import table_judgment as tj
+
+        facts = getattr(info, "table_facts", None) or {}
+        judgment = getattr(info, "table_judgment", None) or {}
+        projection = tj.derive_columns(judgment, facts, settings=settings) if facts and judgment else {}
+        usual = judgment.get("usual_date") if projection else None
+        named_dates = [column for column, detail in projection.items() if detail.get("named_date")]
+        date = usual or (named_dates[0] if len(named_dates) == 1 else "")
         meaning, _ = meaning_of(entry.id, info.comment, entry.meaning)
         row = next((c["one"] for c in suggested.get(entry.id, ()) if c.get("one")), "") or entry.one
-        date = dated.get(entry.table, "")
         outgoing = any(k[0] == entry.table for k in links)
         small = info.row_count is not None and info.row_count < int(config_service.load().get("auto_build.min_value_check_rows"))
-        shape = "event" if date else ("list_of_values" if small and not outgoing else "thing")
+        shape = "event" if judgment.get("kind") == "event" else ("list_of_values" if small and not outgoing else "thing")
         key = ", ".join(info.primary_key)
         base = [(gm.spoken(info.name), DATABASE, SURE),
                 *((form, CODE, SURE) for form in gm.table_forms(info.name, settings))]

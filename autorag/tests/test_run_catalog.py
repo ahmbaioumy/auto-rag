@@ -79,14 +79,6 @@ class CompanyNameTest(unittest.TestCase):
         self.assertTrue(gm.is_personal("name", settings, "drivers"))
 
 
-class ClearDateTest(unittest.TestCase):
-    def test_a_date_column_is_chosen_only_when_it_is_clear(self) -> None:
-        settings = gm.Settings.read(ConfigService())
-        self.assertEqual(gm.clear_date("orders", ["order_date"], settings), "order_date")
-        self.assertEqual(gm.clear_date("orders", ["order_date", "ship_date"], settings), "order_date")
-        self.assertIsNone(gm.clear_date("shipments", ["order_date", "due_date"], settings))
-
-
 class ReadableNamesTest(unittest.TestCase):
     def test_counts_of_link_columns_and_totals_are_named_by_rule(self) -> None:
         world = _Shop(self)

@@ -1,0 +1,739 @@
+"""Pure, conservative table evidence collection, judgment, and column projection.
+
+No database queries and no AI calls live here. Word evidence comes exclusively
+from the existing ``generated_measures.Settings`` lists in config.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Collection, Iterable, Mapping
+from typing import Any
+
+from autorag.engine import generated_measures as gm
+from autorag.engine import metric_guards as mg
+
+_KIND_VALUES = frozenset({"persons", "organisation", "thing", "event", "place", "list", "link_table", "unknown"})
+_TEMPORAL_VALUES = frozenset({"transaction", "snapshot", "cumulative_candidate", "unknown"})
+_MONEY_TYPES = frozenset({"money", "smallmoney"})
+_VALUE_PERSON_KINDS = frozenset({"mail", "phone"})
+_NAME_VALUE_KINDS = frozenset({"full_name", "name_like"})
+_NON_PERSON_KINDS = frozenset({"organisation", "thing", "place", "list", "link_table"})
+VERSION = "table-judgment-2"
+
+
+def _get(value: Any, key: str, default: Any = None) -> Any:
+    if isinstance(value, Mapping):
+        return value.get(key, default)
+    return getattr(value, key, default)
+
+
+def _settings_of(settings: Any = None) -> Any:
+    if settings is not None:
+        return settings
+    from autorag.engine.config import ConfigService
+
+    return gm.Settings.read(ConfigService())
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _as_bool_or_none(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _envelope(items: list[Any] | None, *, complete: bool | None = None) -> dict[str, Any]:
+    """Return a checked/total/complete envelope; unavailable measurements stay null."""
+    if items is None:
+        return {"checked": None, "total": None, "complete": None}
+    count = len(items)
+    return {
+        "checked": count,
+        "total": count if complete is True else None,
+        "complete": complete,
+        "items": items,
+    }
+
+
+def _own_name(table: str, column: str, settings: Any) -> bool:
+    """Whether ``column`` names the row's own entity (e.g. ``title``, ``depot_name``)."""
+    words = {w.casefold().rstrip("0123456789") for w in gm.words_of(column) if w}
+    if not words:
+        return False
+    if gm._name_parts(column) & (settings.person_name_words - settings.name_words):  # noqa: SLF001
+        return False
+    table_words = {w.casefold().rstrip("0123456789") for w in gm.words_of(table) if w}
+    table_words |= {form for word in table_words for form in gm._other_number(word, settings.plural_endings)}  # noqa: SLF001
+    return bool(words & (settings.name_words | table_words)) and (words - settings.name_words <= table_words)
+
+
+def _explicit_person_name(column: str, settings: Any) -> bool:
+    """A column whose name explicitly holds a person's name (not a bare ``name`` or ``title``)."""
+    return bool(gm._name_parts(column) & (settings.person_name_words - settings.name_words))  # noqa: SLF001
+
+
+def _has_currency_or_unit(columns: Mapping[str, Mapping[str, Any]], settings: Any) -> bool:
+    """Whether the table carries a currency or unit text column that could mix units across rows."""
+    for name, item in columns.items():
+        if not isinstance(item, Mapping):
+            continue
+        if gm._has(name, settings.currency_words):  # noqa: SLF001
+            return True
+        words = [w.casefold() for w in gm.words_of(name)]
+        type_name = item.get("type") or ""
+        if words and "per" not in words and bool({words[0], words[-1]} & settings.unit_words) and not mg.is_numeric_type(type_name):
+            return True
+    return False
+
+
+def _role_for_column(name: str, item: Mapping[str, Any], settings: Any, *,
+                     protected: bool, is_key: bool, is_fk: bool) -> str:
+    """Derive a column's semantic role from its evidence and ``settings`` word lists."""
+    if protected:
+        return gm.R_PERSONAL
+    type_name = str(item.get("type") or "")
+    base = gm.base_type(type_name)
+    if base in settings.yesno_types:
+        return gm.R_YESNO
+    is_date = item.get("date_candidate") is True or bool(item.get("date_form"))
+    if is_date:
+        return gm.R_DATE  # A date that is part of a key stays a date.
+    is_number = mg.is_numeric_type(type_name)
+    if is_fk or item.get("looks") == "code" or (is_key and is_number) or (is_number and gm.is_coded(name, settings)):
+        return gm.R_ID
+    if is_key and not is_number:
+        return gm.R_ID
+    if item.get("looks") == "number_text":
+        return gm.R_UNKNOWN  # Numbers stored as text never sum automatically.
+    if not is_number:
+        if item.get("looks") == "text":
+            return gm.R_TEXT
+        return gm.R_NAME if gm._has(name, settings.name_words) else gm.R_GROUP  # noqa: SLF001
+    if gm._has(name, settings.score_words):  # noqa: SLF001
+        return gm.R_SCORE
+    if gm._has(name, (*settings.rate_words, *settings.price_words)):  # noqa: SLF001
+        return gm.R_PRICE
+    if gm._has(name, settings.stock_words):  # noqa: SLF001
+        return gm.R_STOCK
+    if gm._has(name, settings.quantity_words):  # noqa: SLF001
+        return gm.R_QUANTITY
+    if (gm._has(name, settings.amount_words) or gm._has(name, settings.money_words)  # noqa: SLF001
+            or base in _MONEY_TYPES):
+        return gm.R_AMOUNT
+    if base not in settings.integer_discount_types:
+        return gm.R_AMOUNT  # Decimals without a known word: facts only, never automatic.
+    return gm.R_UNKNOWN
+
+
+def _basis_for_column(name: str, item: Mapping[str, Any], settings: Any, role: str,
+                      rows: int | None, min_rows: int | None) -> str:
+    """What an ``amount`` or ``quantity`` role rests on: ``declared``, ``both``, ``name``, or ``facts``."""
+    if role not in (gm.R_AMOUNT, gm.R_QUANTITY):
+        return ""
+    type_name = str(item.get("type") or "")
+    base = gm.base_type(type_name)
+    if base in _MONEY_TYPES:
+        return "declared"
+    words = settings.quantity_words if role == gm.R_QUANTITY else (*settings.amount_words, *settings.money_words)
+    if not gm._has(name, words):  # noqa: SLF001
+        return "facts"
+    whole = base in settings.integer_discount_types
+    distinct = item.get("distinct_count")
+    missing = (
+        min_rows is None or not rows or rows < min_rows
+        or (role != gm.R_QUANTITY and _is_int(distinct) and distinct < 2)
+        or (whole and item.get("negative") is True)
+        or (whole and item.get("running") is True)
+    )
+    return "name" if missing else "both"
+
+
+def collect_facts(
+    table: Any,
+    links: Iterable[Any] | None,
+    *,
+    settings: Any = None,
+    value_kinds: Mapping[str, Collection[str]] | None = None,
+    birth_columns: Collection[str] | None = None,
+    position_columns: Collection[str] | None = None,
+    cumulative_columns: Collection[str] | None = None,
+    links_complete: bool | None = None,
+    min_value_check_rows: int | None = None,
+) -> dict[str, Any]:
+    """Collect safe schema and aggregate facts from a TableInfo-like object and JoinEdges.
+
+    Never persists raw values, samples, or min/max bounds. Missing evidence is ``None``.
+    """
+    cfg = _settings_of(settings)
+    schema, name = _get(table, "schema_name"), _get(table, "name")
+    columns = list(_get(table, "columns", ()) or ())
+    row_count = _get(table, "row_count")
+    rows = row_count if _is_int(row_count) else None
+    birth_set = set(birth_columns or ())
+    pos_set = set(position_columns or ())
+    cum_set = set(cumulative_columns or ())
+    kinds_map = value_kinds or {}
+
+    column_facts: dict[str, dict[str, Any]] = {}
+    date_candidates: list[str] = []
+    month_candidates: list[str] = []
+    running_columns: list[str] = []
+    cumulative_candidates: list[str] = []
+    date_maxima: dict[str, Any] = {}
+    checked_columns = 0
+
+    for column in columns:
+        col_name = _get(column, "name")
+        if not isinstance(col_name, str):
+            continue
+        type_name = _get(column, "type_name")
+        type_str = type_name if isinstance(type_name, str) else None
+        base = gm.base_type(type_str) if type_str else None
+        date_form = _get(column, "date_form") or None
+        is_month = bool(date_form and date_form in gm.MONTH_FORMS)
+        is_date = (base in cfg.time_types) if base else None
+        if is_month:
+            month_candidates.append(col_name)
+        if is_date is True or is_month:
+            date_candidates.append(col_name)
+            maximum = _get(column, "max_value")
+            if maximum is not None:
+                date_maxima[col_name] = maximum
+        distinct_raw = _get(column, "distinct_count")
+        distinct = distinct_raw if _is_int(distinct_raw) else None
+        distinct_share = (round(distinct / rows, 4) if (distinct is not None and rows and rows > 0) else None)
+        checked = _as_bool_or_none(_get(column, "checked"))
+        if checked is True:
+            checked_columns += 1
+        bad_raw = _get(column, "bad_values")
+        bad_values = bad_raw if _is_int(bad_raw) else None
+        raw_kinds = kinds_map.get(col_name)
+        safe_kinds = sorted(str(k) for k in raw_kinds) if raw_kinds is not None else None
+        running = True if _get(column, "running") is True else (False if _get(column, "running") is False else None)
+        if running is True:
+            running_columns.append(col_name)
+        cum = True if col_name in cum_set else (None if cumulative_columns is None else False)
+        if cum is True:
+            cumulative_candidates.append(col_name)
+        shares_raw = _get(column, "type_inference_shares")
+        shares = dict(shares_raw) if isinstance(shares_raw, Mapping) and shares_raw else None
+        sensitive = True if (_get(column, "sensitive") is True or _get(column, "address_values") is True) else None
+        person_ev = _get(column, "person") or None
+        fill_raw = _get(column, "fill_rate")
+        fill_rate = float(fill_raw) if isinstance(fill_raw, (int, float)) and not isinstance(fill_raw, bool) else None
+        neg_raw = _get(column, "negative")
+        negative = neg_raw if isinstance(neg_raw, bool) else None
+
+        column_facts[col_name] = {
+            "type": type_str,
+            "base_type": base,
+            "date_candidate": True if (is_date is True or is_month) else is_date,
+            "date_form": date_form,
+            "comment": _get(column, "comment") if isinstance(_get(column, "comment"), str) else None,
+            "person_evidence": person_ev,
+            "sensitive": sensitive,
+            "value_kinds": safe_kinds,
+            "birth_like": True if col_name in birth_set else (False if birth_columns is not None else None),
+            "position_pair": True if col_name in pos_set else (False if position_columns is not None else None),
+            "looks": _get(column, "looks") or None,
+            "crowd": True if _get(column, "crowd") is True else None,
+            "cleared": True if _get(column, "cleared") is True else None,
+            "fill_rate": fill_rate,
+            "distinct_count": distinct,
+            "distinct_share": distinct_share,
+            "negative": negative,
+            "running": running,
+            "cumulative_nondecreasing": cum,
+            "bad_values": bad_values,
+            "type_inferred": _as_bool_or_none(_get(column, "type_inferred")),
+            "type_inference_mixed": _as_bool_or_none(_get(column, "type_inference_mixed")),
+            "type_inference_shares": shares,
+            "not_comparable": _as_bool_or_none(_get(column, "not_comparable")),
+            "nullable": _as_bool_or_none(_get(column, "nullable")),
+            "checked": checked,
+        }
+
+    keys: list[list[str]] = []
+    primary = tuple(_get(table, "primary_key", ()) or ())
+    unique = list(_get(table, "unique_keys", ()) or ())
+    for key in ([primary] if primary else []) + unique:
+        normalized = [part for part in key if isinstance(part, str) and part in column_facts]
+        if normalized and normalized not in keys:
+            keys.append(normalized)
+
+    if links is None:
+        outgoing_env: dict[str, Any] = _envelope(None, complete=None)
+        incoming_env: dict[str, Any] = _envelope(None, complete=None)
+    else:
+        outgoing: list[dict[str, Any]] = []
+        incoming: list[dict[str, Any]] = []
+        for edge in links:
+            from_table, to_table = _get(edge, "from_table"), _get(edge, "to_table")
+            from_schema, to_schema = _get(edge, "from_schema"), _get(edge, "to_schema")
+            sources = _get(edge, "sources") or ()
+            declared = _get(edge, "trust_level") == "declared" or ("declared" in sources)
+            accepted_raw = _get(edge, "accepted")
+            common = {
+                "columns": list(_get(edge, "from_cols", ()) or ()),
+                "target_columns": list(_get(edge, "to_cols", ()) or ()),
+                "declared": bool(declared),
+                "accepted": accepted_raw if isinstance(accepted_raw, bool) else None,
+                "cardinality": _get(edge, "cardinality"),
+                "rel_id": _get(edge, "rel_id"),
+            }
+            if from_table == name and (from_schema is None or schema is None or from_schema == schema):
+                outgoing.append(common)
+            if to_table == name and (to_schema is None or schema is None or to_schema == schema):
+                incoming.append({
+                    **common,
+                    "columns": list(_get(edge, "to_cols", ()) or ()),
+                    "target_columns": list(_get(edge, "from_cols", ()) or ()),
+                })
+        outgoing_env = _envelope(outgoing, complete=links_complete)
+        incoming_env = _envelope(incoming, complete=links_complete)
+
+    total_cols = len(column_facts) if column_facts else None
+    cov_complete = (checked_columns == len(column_facts)) if column_facts else None
+    later_than_dates: set[str] = set()
+    for col_name, maximum in date_maxima.items():
+        others = [other for other_name, other in date_maxima.items() if other_name != col_name]
+        if others:
+            try:
+                if all(maximum > other for other in others):
+                    later_than_dates.add(col_name)
+            except TypeError:
+                pass
+    for col_name in date_candidates:
+        item = column_facts.get(col_name)
+        if isinstance(item, dict):
+            item["record_change"] = bool(
+                len(date_candidates) > 1
+                and (item.get("distinct_count") == 1 or col_name in later_than_dates)
+            )
+    desc = _get(table, "comment")
+    return {
+        "table": name,
+        "schema": schema,
+        "description": desc if isinstance(desc, str) and desc.strip() else None,
+        "rows": rows,
+        "min_value_check_rows": min_value_check_rows if _is_int(min_value_check_rows) else None,
+        "coverage": {"checked": checked_columns if column_facts else None, "total": total_cols, "complete": cov_complete},
+        "keys": keys,
+        "outgoing": outgoing_env,
+        "incoming": incoming_env,
+        "columns": column_facts,
+        "temporal": {
+            "checked": len(column_facts) if column_facts else None,
+            "total": total_cols,
+            "complete": cov_complete if cumulative_columns is not None else None,
+            "running_columns": running_columns,
+            "cumulative_columns": cumulative_candidates,
+            "date_candidates": date_candidates,
+            "month_candidates": month_candidates,
+        },
+    }
+
+
+def _judge_usual_date(
+    table_name: str,
+    date_candidates: list[str],
+    settings: Any,
+    *,
+    decision: Mapping[str, Any] | None,
+    columns: Mapping[str, Any],
+    description: str,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Pick a date only when one candidate has unique semantic evidence."""
+    if not date_candidates:
+        return None, None
+    if decision and decision.get("state") == "confirmed":
+        picked = decision.get("usual_date")
+        if picked in date_candidates:
+            return picked, {"column": picked, "sure": True}
+    table_words = {w.casefold() for w in gm.words_of(table_name)}
+    table_words |= {form for word in table_words for form in gm._other_number(word, settings.plural_endings)}  # noqa: SLF001
+    evidence: dict[str, set[str]] = {}
+    for col in date_candidates:
+        item = columns.get(col, {})
+        if (not isinstance(item, Mapping) or item.get("birth_like") is True
+                or (len(date_candidates) > 1 and item.get("record_change") is True)):
+            continue
+        words = {w.casefold() for w in gm.words_of(col)}
+        sources: set[str] = set()
+        if table_words & words and not item.get("date_form"):
+            sources.add("table-name")
+        column_comment = item.get("comment")
+        named_in_description = col.casefold().replace("_", " ") in description.casefold()
+        if (isinstance(column_comment, str) and column_comment.strip()) or named_in_description:
+            if not item.get("date_form"):
+                sources.add("description")
+        if not gm._name_parts(col) & settings.bookkeeping_words:  # noqa: SLF001
+            evidence[col] = sources
+    scored = {col: len(sources) for col, sources in evidence.items() if sources}
+    if scored:
+        strongest = max(scored.values())
+        winners = [col for col, score in scored.items() if score == strongest]
+        if len(winners) == 1:
+            picked = winners[0]
+            return picked, {"column": picked, "columns": [picked], "sure": True}
+        return None, {"column": None, "columns": winners, "sure": False}
+    fits = [
+        col for col in date_candidates
+        if isinstance(columns.get(col), Mapping)
+        and columns[col].get("birth_like") is not True
+        and not columns[col].get("date_form")
+        and not (len(date_candidates) > 1 and columns[col].get("record_change") is True)
+        and not gm._name_parts(col) & settings.bookkeeping_words  # noqa: SLF001
+    ]
+    if len(date_candidates) > 1 and len(fits) == 1:
+        picked = fits[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+    named = [col for col in date_candidates if isinstance(columns.get(col), Mapping)
+             and columns[col].get("birth_like") is not True]
+    if not named:
+        named = list(date_candidates)
+    detail = {"column": named[0], "columns": named, "sure": False} if len(named) == 1 else {
+        "column": None, "columns": named, "sure": False
+    }
+    return None, detail
+
+
+def judge(
+    facts: Mapping[str, Any],
+    decision: Mapping[str, Any] | None = None,
+    suggestion: Mapping[str, Any] | None = None,
+    *,
+    settings: Any = None,
+) -> dict[str, Any]:
+    """Judge table meaning once from structure, measured facts, settings words, and optional descriptions."""
+    cfg = _settings_of(settings)
+    table_name = str(facts.get("table") or "")
+    description = facts.get("description") if isinstance(facts.get("description"), str) else ""
+    columns = facts.get("columns") if isinstance(facts.get("columns"), Mapping) else {}
+    rows = facts.get("rows") if _is_int(facts.get("rows")) else None
+    keys = [list(key) for key in (facts.get("keys") or ()) if key]
+    grain = list(keys[0]) if keys else []
+    outgoing_items = list((facts.get("outgoing") or {}).get("items") or ()) if isinstance(facts.get("outgoing"), Mapping) else []
+    incoming_items = list((facts.get("incoming") or {}).get("items") or ()) if isinstance(facts.get("incoming"), Mapping) else []
+    fk_columns = {col for edge in outgoing_items for col in (edge.get("columns") or ())}
+    incoming_columns = {col for edge in incoming_items for col in (edge.get("columns") or ())}
+
+    # Evidence collectors (from settings word lists + structure + measured facts; no hardcoded word sets).
+    table_is_person_word = (
+        gm.about_persons(table_name, cfg)
+        or (bool(description) and gm.names_one_of(description.replace(" ", "_"), cfg.person_tables, cfg))
+    )
+    table_is_lookup_word = (
+        gm.names_one_of(table_name, cfg.lookup_words, cfg)
+        or (bool(description) and gm.names_one_of(description.replace(" ", "_"), cfg.lookup_words, cfg))
+    )
+    table_is_thing_word = (
+        gm.names_one_of(table_name, cfg.thing_words, cfg)
+        or (bool(description) and gm.names_one_of(description.replace(" ", "_"), cfg.thing_words, cfg))
+    )
+    table_is_place_word = (
+        gm.names_one_of(table_name, cfg.address_words | cfg.region_words, cfg)
+        or (bool(description) and gm.names_one_of(description.replace(" ", "_"), cfg.address_words | cfg.region_words, cfg))
+    )
+
+    contact_columns: set[str] = set()
+    direct_sensitive: set[str] = set()
+    person_value_columns: set[str] = set()
+    name_like_columns: set[str] = set()
+    explicit_person_cols: set[str] = set()
+    own_title_cols: set[str] = set()
+    has_birth = False
+
+    for col_name, item in columns.items():
+        if not isinstance(item, Mapping):
+            continue
+        v_kinds = set(item.get("value_kinds") or ())
+        if item.get("sensitive") is True:
+            direct_sensitive.add(col_name)
+        if item.get("person_evidence"):
+            person_value_columns.add(col_name)
+        if v_kinds & _VALUE_PERSON_KINDS:
+            contact_columns.add(col_name)
+        if item.get("birth_like") is True:
+            has_birth = True
+        if _explicit_person_name(col_name, cfg):
+            explicit_person_cols.add(col_name)
+            contact_columns.add(col_name)
+        if gm._has(col_name, cfg.personal_words):  # noqa: SLF001
+            person_value_columns.add(col_name)
+        if gm._name_parts(col_name) & cfg.identity_words:  # noqa: SLF001
+            contact_columns.add(col_name)
+        if v_kinds & _NAME_VALUE_KINDS:
+            name_like_columns.add(col_name)
+        if _own_name(table_name, col_name, cfg):
+            own_title_cols.add(col_name)
+
+    tuple_key = any(len(key) > 1 and set(key).issubset(fk_columns) for key in keys)
+    independent_grain = bool(grain and set(grain).isdisjoint(fk_columns))
+    date_candidates = list((facts.get("temporal") or {}).get("date_candidates") or ())
+    cumulative_cols = list((facts.get("temporal") or {}).get("cumulative_columns") or ())
+    running_cols = list((facts.get("temporal") or {}).get("running_columns") or ())
+    has_person_cluster = bool(
+        table_is_person_word
+        or (len(explicit_person_cols) >= 2 and not own_title_cols)
+        or (name_like_columns and has_birth and not table_is_lookup_word)
+        or (has_birth and explicit_person_cols and not own_title_cols)
+    )
+    has_event_structure = bool(
+        (date_candidates and (len(outgoing_items) >= 1 or (grain and len(grain) >= 2)))
+        or (independent_grain and date_candidates and not table_is_lookup_word and not has_person_cluster)
+    )
+    small_list = bool(
+        grain
+        and len(grain) == 1
+        and not date_candidates
+        and not outgoing_items
+        and (table_is_lookup_word or (bool(incoming_columns) and rows is not None and rows <= cfg.list_max))
+    )
+    non_person_entity = bool(
+        not table_is_person_word
+        and not has_birth
+        and (table_is_lookup_word or table_is_thing_word or (bool(own_title_cols) and bool(contact_columns)))
+    )
+
+    conflicts: list[dict[str, Any]] = []
+    if decision and decision.get("state") == "confirmed" and decision.get("kind") in _KIND_VALUES:
+        kind, state, origin = str(decision["kind"]), "confirmed", "admin"
+        if kind in _NON_PERSON_KINDS and table_is_person_word and has_birth:
+            conflicts.append({
+                "code": "admin_vs_privacy",
+                "columns": sorted(person_value_columns | contact_columns),
+                "message": "Admin selected a non-person table kind despite person and birth-date evidence.",
+            })
+    elif table_is_person_word:
+        kind, state, origin = "persons", "sure" if (explicit_person_cols or name_like_columns or has_birth) else "doubtful", "code"
+    elif tuple_key and len(outgoing_items) >= 2 and not (independent_grain and date_candidates):
+        kind, state, origin = "link_table", "sure", "code"
+    elif has_person_cluster and not non_person_entity:
+        kind, state, origin = "persons", "doubtful", "code"
+    elif table_is_place_word and not has_person_cluster:
+        kind, state, origin = "place", "doubtful", "code"
+    elif non_person_entity and (grain or incoming_columns) and not has_event_structure:
+        if table_is_lookup_word and not outgoing_items and not date_candidates:
+            kind, state, origin = "list", "doubtful", "code"
+        elif table_is_thing_word:
+            kind, state, origin = "thing", "doubtful", "code"
+        else:
+            kind, state, origin = "organisation", "doubtful", "code"
+    elif small_list and not has_person_cluster:
+        kind, state, origin = "list", "doubtful", "code"
+    elif has_event_structure:
+        kind, state, origin = "event", "sure" if (date_candidates and len(date_candidates) == 1 and independent_grain) else "doubtful", "code"
+    elif grain and incoming_columns and not has_person_cluster:
+        kind, state, origin = "thing", "doubtful", "code"
+    else:
+        kind, state, origin = "unknown", "doubtful", "code"
+
+    if suggestion and suggestion.get("kind") in _KIND_VALUES and kind == "unknown":
+        kind, state, origin = str(suggestion["kind"]), "doubtful", "ai"
+
+    date_columns = {name: item for name, item in columns.items() if isinstance(item, Mapping)}
+    usual_date, named_date = _judge_usual_date(
+        table_name, date_candidates, cfg, decision=decision, columns=date_columns, description=description
+    )
+    if date_candidates and usual_date is None:
+        ambiguous = named_date and len(named_date.get("columns", ())) > 1
+        conflicts.append({
+            "code": "ambiguous_usual_date" if ambiguous else "unknown_date_meaning",
+            "columns": list(named_date.get("columns", ())) if named_date else list(date_candidates),
+            "message": "Date column meaning is not established as the table's usual date.",
+        })
+    if tuple_key and len(outgoing_items) >= 2 and independent_grain and date_candidates:
+        conflicts.append({
+            "code": "link_vs_event",
+            "columns": sorted(fk_columns | set(date_candidates)),
+            "message": "Table has both bridge-like foreign keys and independent event structure.",
+        })
+    if kind == "unknown":
+        conflicts.append({
+            "code": "table_kind_unknown",
+            "columns": [],
+            "message": "Table kind could not be established from structure, measured facts, or names.",
+        })
+
+    # Temporal kind: separate from table kind.
+    if cumulative_cols:
+        temporal_kind = "cumulative_candidate"
+        conflicts.append({
+            "code": "cumulative_candidate",
+            "columns": list(cumulative_cols),
+            "message": "Repeated nondecreasing values detected; time sums are blocked.",
+        })
+    elif kind == "event" and usual_date is not None:
+        temporal_kind = "transaction"
+    else:
+        temporal_kind = "unknown"
+
+    # Protection: positive privacy evidence ALWAYS protects its columns, whatever the table kind is.
+    # Unknown NEVER opens anything. Admin decisions can only add protection.
+    protected: set[str] = set(direct_sensitive) | set(person_value_columns)
+    for col_name, item in columns.items():
+        if not isinstance(item, Mapping):
+            continue
+        v_kinds = set(item.get("value_kinds") or ())
+        if v_kinds & _VALUE_PERSON_KINDS:
+            protected.add(col_name)
+        if "web" in v_kinds and kind not in {"organisation", "thing", "place"}:
+            protected.add(col_name)
+        if col_name in contact_columns and not item.get("cleared"):
+            protected.add(col_name)
+        if col_name in explicit_person_cols:
+            protected.add(col_name)
+        if item.get("birth_like") is True and kind in {"persons", "unknown"}:
+            protected.add(col_name)
+        if item.get("position_pair") is True and kind in {"persons", "unknown"}:
+            protected.add(col_name)
+        if kind == "persons" and not item.get("crowd"):
+            if (item.get("looks") == "text" or v_kinds & _NAME_VALUE_KINDS or "free_text" in v_kinds
+                    or gm._has(col_name, cfg.person_columns | cfg.person_name_words)):  # noqa: SLF001
+                protected.add(col_name)
+        if kind == "unknown" and ("free_text" in v_kinds or v_kinds & _NAME_VALUE_KINDS):
+            if col_name not in own_title_cols:
+                protected.add(col_name)
+        if item.get("looks") == "number_text" or (_is_int(item.get("bad_values")) and item.get("bad_values") > 0):
+            conflicts.append({
+                "code": "unparsed_numeric_text",
+                "columns": [col_name],
+                "message": "Numeric text contains unparsed values or has not been converted.",
+            })
+
+    if kind in _NON_PERSON_KINDS and (contact_columns or person_value_columns):
+        conflicts.append({
+            "code": "kind_vs_person_evidence",
+            "columns": sorted((contact_columns | person_value_columns) & protected),
+            "message": "Non-person table contains columns with contact or person evidence; those columns stay protected.",
+        })
+
+    if decision and decision.get("state") == "confirmed":
+        protected.update(col for col in (decision.get("protect_columns") or ()) if col in columns)
+        if decision.get("currency_compatible") is False:
+            conflicts.append({
+                "code": "admin_vs_currency",
+                "columns": sorted(decision.get("products") or ()),
+                "message": "Incompatible currencies block automatic sum or product calculations.",
+            })
+    if suggestion and isinstance(suggestion.get("protect"), Iterable):
+        # AI may only raise protection, never lower it.
+        protected.update(col for col in suggestion.get("protect", ()) if col in columns)
+
+    evidence_ids: list[str] = []
+    if keys:
+        evidence_ids.append("declared-key")
+    if outgoing_items or incoming_items:
+        evidence_ids.append("measured-links")
+    if description:
+        evidence_ids.append("description")
+    if table_is_person_word or table_is_lookup_word or table_is_thing_word or table_is_place_word:
+        evidence_ids.append("settings-words")
+    if person_value_columns or contact_columns or has_birth:
+        evidence_ids.append("value-patterns")
+    if cumulative_cols:
+        evidence_ids.append("temporal-nondecreasing")
+    elif running_cols:
+        evidence_ids.append("consecutive-integers")
+
+    safe_for_fingerprint = {k: v for k, v in facts.items() if k != "samples"}
+    fingerprint = hashlib.sha256(json.dumps(safe_for_fingerprint, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    return {
+        "kind": kind,
+        "state": state,
+        "origin": origin,
+        "evidence_ids": evidence_ids,
+        "grain_columns": grain,
+        "usual_date": usual_date,
+        "named_date": named_date,
+        "temporal_kind": temporal_kind,
+        "protect_columns": sorted(protected),
+        "conflicts": conflicts,
+        "fingerprint": fingerprint,
+        "version": VERSION,
+    }
+
+
+def derive_columns(
+    judgment: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    *,
+    settings: Any = None,
+) -> dict[str, dict[str, Any]]:
+    """Project the table judgment onto columns.
+
+    A doubt about the table's ``kind`` does NOT block a figure whose own role,
+    parsing, unit, and grain are clear; only a doubt about THAT column blocks it.
+    """
+    cfg = _settings_of(settings)
+    columns = facts.get("columns") if isinstance(facts.get("columns"), Mapping) else {}
+    protected = set(judgment.get("protect_columns") or ())
+    all_key_cols = {col for key in (facts.get("keys") or ()) for col in key}
+    outgoing_items = list((facts.get("outgoing") or {}).get("items") or ()) if isinstance(facts.get("outgoing"), Mapping) else []
+    fk_columns = {col for edge in outgoing_items for col in (edge.get("columns") or ())}
+    usual_date = judgment.get("usual_date")
+    rows = facts.get("rows") if _is_int(facts.get("rows")) else None
+    min_rows = facts.get("min_value_check_rows") if _is_int(facts.get("min_value_check_rows")) else None
+    mixed_units = _has_currency_or_unit(columns, cfg)
+
+    blocking_cols: set[str] = set()
+    for conflict in (judgment.get("conflicts") or ()):
+        if isinstance(conflict, Mapping) and conflict.get("code") in {
+            "admin_vs_currency", "cumulative_candidate", "unparsed_numeric_text"
+        }:
+            blocking_cols.update(conflict.get("columns") or ())
+
+    output: dict[str, dict[str, Any]] = {}
+    for col_name, item in columns.items():
+        if not isinstance(item, Mapping):
+            continue
+        is_protected = col_name in protected
+        is_key = col_name in all_key_cols
+        is_fk = col_name in fk_columns
+        is_date = item.get("date_candidate") is True or bool(item.get("date_form"))
+        role = _role_for_column(col_name, item, cfg, protected=is_protected, is_key=is_key, is_fk=is_fk)
+        basis = _basis_for_column(col_name, item, cfg, role, rows, min_rows)
+        bad_values = item.get("bad_values") if _is_int(item.get("bad_values")) else None
+        numeric_text = item.get("looks") == "number_text"
+        mixed_type = item.get("type_inference_mixed") is True
+        fully_parsed = (bad_values is None or bad_values == 0) and not numeric_text and not mixed_type
+        has_doubt_word = gm._has(col_name, cfg.doubtful_words)  # noqa: SLF001
+        col_mixed_unit = mixed_units and (
+            (role in (gm.R_AMOUNT, gm.R_PRICE) and basis != "facts")
+            or gm._has(col_name, cfg.money_words)  # noqa: SLF001
+            or role == gm.R_QUANTITY
+        )
+        cum_candidate = item.get("cumulative_nondecreasing") is True
+        col_blocked = col_name in blocking_cols or has_doubt_word or col_mixed_unit or cum_candidate
+        calculable = bool(
+            fully_parsed
+            and role in (gm.R_AMOUNT, gm.R_QUANTITY)
+            and basis in ("declared", "both")
+            and not col_blocked
+        )
+        over_things = calculable or (
+            fully_parsed and role == gm.R_STOCK and not col_mixed_unit and col_name not in blocking_cols
+        )
+        over_time = bool(
+            calculable
+            and role != gm.R_STOCK
+            and not cum_candidate
+            and judgment.get("temporal_kind") != "cumulative_candidate"
+        )
+        output[col_name] = {
+            "role": role,
+            "basis": basis,
+            "key_member": is_key,
+            "usual_date": col_name == usual_date,
+            "named_date": is_date and col_name != usual_date,
+            "protected": is_protected,
+            "bad_values": bad_values,
+            "calculable": calculable,
+            "over_things": over_things,
+            "over_time": over_time,
+        }
+    return output
