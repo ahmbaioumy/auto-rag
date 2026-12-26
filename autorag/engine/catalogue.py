@@ -146,6 +146,7 @@ class Prepared:
     numbered: tuple[tuple[int, str], ...] = ()  # (place among the groups, what one is called): groups named by number
     extra: tuple[mg.Dimension, ...] = ()  # the key dimensions of those groups
     text: bool = False  # different values of a text: the answer says when only capitals or blanks tell two apart
+    edge: str = ""  # smallest | largest of a date column
     overlap: bool = False  # a thing may be in several groups: each counts it once
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
@@ -327,6 +328,12 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         dated = _parent_date(catalogue, own)
         if dated is not None:
             time_column = mg.ROW_DATE
+    edge = entry.role == gm.R_DATE and operation in (gm.OP_MIN, gm.OP_MAX)
+    if edge:  # the first or last day of a date column is read as the days with data of that column, never as a number
+        if plan.groups:
+            raise Refused(GROUP, name=known[plan.groups[0]].name)
+        unit = catalogue.model.time_units[0]
+        dated, time_column = replace(own, time_column=entry.column, time_unit=unit), entry.column
     if plan.time_split and not time_column:
         raise Refused(NO_DATE, name=entry.name)
 
@@ -367,7 +374,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=plan.per)
         columns = tuple(dict.fromkeys((*columns, per)))
         per = (*per, key.column_type)
-    if dated is not None:
+    if dated is not None and dated.date_via:
         via = dated.date_via
         parent = next(e for e in catalogue.entries if e.id == via[1]) if via[1] in known else None
         name = get_message("CAT-PARENT-DATE", name=name, thing=parent.one if parent else via[1])
@@ -377,7 +384,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                          built_by_app=True)
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), extra=tuple(keys), overlap=over is not None,
+                    numbered=tuple(numbered), extra=tuple(keys), overlap=over is not None, edge=operation if edge else "",
                     text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated)

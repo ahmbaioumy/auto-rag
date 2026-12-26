@@ -217,8 +217,8 @@ generated_measures:
     topic: "Measures"
   person_tables:
     name: "Table names that hold persons"
-    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
-    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
     range: words
     topic: "Measures"
   person_columns:

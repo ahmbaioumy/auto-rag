@@ -776,12 +776,24 @@ class AnswerEngine:
                 return self._share(prepared, principal_id)
             if asked.time_split:
                 return self._over_time(prepared, principal_id)
+            if prepared.edge:
+                return self._edge_day(prepared, principal_id, cg.span(asked.year, asked.month))
             out, call = self._calculate_one(prepared, principal_id, cg.span(asked.year, asked.month))
             if prepared.text and not prepared.groups and out.message_id is None:
                 out = self._both_numbers(out, call.rows, prepared, principal_id, cg.span(asked.year, asked.month))
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
+
+    def _edge_day(self, prepared: cg.Prepared, principal_id: str,
+                  period: tuple[_dt.date, _dt.date] | None) -> Calculation:
+        """The first or last day of a date column, days after today included."""
+        probe, call = self._calculate_one(replace(prepared, range_only=True), principal_id, period)
+        if call.date_range is None:
+            return Calculation(probe)
+        day = call.date_range[0 if prepared.edge == gm.OP_MIN else 1].isoformat()
+        out = replace(probe, text=f"{prepared.name}: {day}", message_id=None, message="")
+        return self._calculation(out, [((), day)])
 
     def _both_numbers(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], prepared: cg.Prepared, principal_id: str,
                       period: tuple[_dt.date, _dt.date] | None) -> Answer:
@@ -916,8 +928,10 @@ class AnswerEngine:
                 if source.time is None:
                     raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
                 before = exp.LT(this=source.time.copy(), expression=mg._day(self._today_limit()))  # noqa: SLF001
+                every_day = call.plan is not None and call.plan.edge  # "the latest due date" may lie ahead
                 row, columns = self._probe(source, [("first_day", exp.Min(this=source.time.copy())),
-                                                    ("last_day", exp.Max(this=source.time.copy()))], where=(before,))
+                                                    ("last_day", exp.Max(this=source.time.copy()))],
+                                           where=() if every_day else (before,))
                 days += [day for day in (_as_day(row.get(column)) for column in columns) if day is not None]
         if not days:
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA))

@@ -64,6 +64,14 @@ class PersonalColumnsTest(unittest.TestCase):
                     self.assertFalse(gm.is_personal(column, settings, table))
 
 
+class CompanyNameTest(unittest.TestCase):
+    def test_the_name_of_a_company_is_a_group_and_the_name_of_its_contact_is_not(self) -> None:
+        settings = gm.Settings.read(ConfigService())
+        self.assertFalse(gm.is_personal("name", settings, "suppliers"))
+        self.assertTrue(gm.is_personal("contact_name", settings, "suppliers"))
+        self.assertTrue(gm.is_personal("name", settings, "drivers"))
+
+
 class ClearDateTest(unittest.TestCase):
     def test_a_date_column_is_chosen_only_when_it_is_clear(self) -> None:
         settings = gm.Settings.read(ConfigService())
@@ -410,6 +418,12 @@ class TextDatesTest(unittest.TestCase):
         with sqlite3.connect(world.db) as conn:
             want = dict(conn.execute("SELECT substr(arrived,1,7), COUNT(*) FROM visits WHERE arrived LIKE '2024%' GROUP BY 1"))
         self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
+        for operation, function in (("smallest", "MIN"), ("largest", "MAX")):
+            result = world.engine(auth).calculate(_plan(operation, "visits.arrived"), "ann")
+            self.assertIsNone(result.answer.message_id, result.answer.message)
+            with sqlite3.connect(world.db) as conn:
+                day = conn.execute(f"SELECT substr({function}(arrived),1,10) FROM visits").fetchone()[0]
+            self.assertIn(day, result.answer.text)
 
 
 class CalculateTest(unittest.TestCase):
