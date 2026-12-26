@@ -12,6 +12,7 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine.app_update import create_update_service, lost_decisions
 from autorag.tests import test_app3_rights as tr
+from autorag.tests.test_app6_integrated import _AMOUNT_Q, _App, _numbers
 from autorag.tests.test_run_measures import SRC, _NO_PACK, _World
 
 setUpModule = tr.setUpModule  # noqa: N816
@@ -106,6 +107,33 @@ class Survival(unittest.TestCase):
         service.changes_seen()
         self.assertEqual(service.changes(), ())
         self.assertEqual(_lost(world), {("stock.stock_level", "gone")})  # seen, not deleted
+
+
+class ChosenTableGone(unittest.TestCase):
+    """U3: without this the next version answered nothing at all."""
+
+    def test_the_old_version_stays_answerable_and_the_admin_is_led_to_the_tables(self) -> None:
+        app = _App(self)
+        app.svc.save({"sources": {"selected_tables": ["main.sale", "main.refund", "main.invoice"]}})
+        app.cfg = app.svc.load()
+        app.build()
+        app.confirm_review()
+        _gate, _entry, answers = app.parts()
+        service = create_update_service(store=app.store, source=app.source, pack=app.pack, config_service=app.svc,
+                                        audit=app.audit)
+        self.addCleanup(service.stop)
+        with closing(sqlite3.connect(app.db)) as conn, conn:
+            conn.execute("DROP TABLE refund")
+        generation = app.store.active_generation()
+        self.assertFalse(service.supervisor.run_now("by_hand"))
+        self.assertEqual(app.store.active_generation(), generation)
+        failed = service.snapshot()["failed"]
+        self.assertEqual(failed.failure_kind, "structure_changed")
+        self.assertIn("main.refund", failed.changed_items)
+        self.assertIn(app.total("sale", "amount"), _numbers(answers.ask("ann", "gone", _AMOUNT_Q).text))
+        app.svc.save({"sources": {"selected_tables": ["main.sale", "main.invoice"]}})
+        app.cfg = app.svc.load()
+        self.assertTrue(service.supervisor.run_now("by_hand"))  # nothing else to do: the schedule goes on
 
 
 if __name__ == "__main__":

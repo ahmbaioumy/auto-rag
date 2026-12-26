@@ -110,6 +110,13 @@ def changes_notice(ctx: AdminContext, request: Request, changes: tuple[Any, ...]
         _t(ctx, "UI-ADMIN-UPDATE-LOST-BUTTON"))
 
 
+def structure_button(ctx: AdminContext, failed: Any) -> str:
+    """The one button after a changed structure stopped an update: to where the tables are chosen."""
+    if failed.failure_kind != "structure_changed":
+        return ""
+    return '<p><a class="button" href="/admin/sources">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-STRUCTURE-BUTTON"))
+
+
 def _details(ctx: AdminContext, run: Any, admin: str = "") -> str:
     changed = "UI-ADMIN-UPDATE-NOTHING-CHANGED" if run.result == "ok" else "UI-ADMIN-UPDATE-NOT-READ"
     lines = (_line(ctx, "UI-ADMIN-UPDATE-LENGTH", _duration(ctx, run.started_at, run.ended_at))
@@ -213,7 +220,7 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
         next_step = _text(ctx.config, action_id, error_id=failed.message_id or "MSG-REF-04")
         failure = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
                              reason=reason,
-                             next_step=next_step))
+                             next_step=next_step)) + structure_button(ctx, failed)
     running = ""
     if snapshot.get("running_since"):
         running = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-RUNNING", at=_date_time(ctx, snapshot["running_since"])))

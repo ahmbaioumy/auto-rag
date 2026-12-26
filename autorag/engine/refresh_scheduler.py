@@ -16,6 +16,7 @@ from datetime import date, datetime, time as wall_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kr
 from autorag.engine import knowledge_store as ks
@@ -155,6 +156,19 @@ def _table_rows(previous: Any, current: Any) -> tuple[tuple[str, int | None, int
 
     before, now = counts(previous), counts(current)
     return tuple((name, before.get(name), now[name]) for name in sorted(now))
+
+
+class _ChosenTableMissing(Exception):
+    """A table the admin chose is not in the database: a version without it would answer nothing, so none is made and the
+    last good one stays in use."""
+
+    failure_kind = "structure_changed"
+
+
+def _require_chosen_tables(capture: Any) -> None:
+    spots = getattr(capture.structure, "blind_spots", ()) or ()
+    if any(spot.reason_id == discovery.SELECTED_TABLE_MISSING for spot in spots):
+        raise _ChosenTableMissing()
 
 
 def _changed_table_names(previous: Any, current: Any) -> tuple[str, ...]:
@@ -340,6 +354,7 @@ class RefreshScheduler:
                     raise InterruptedError()
                 capture = runner(source_id)
                 captured.append(capture)
+                _require_chosen_tables(capture)
                 if cancelled is not None and cancelled():
                     raise InterruptedError()
                 run_id = "update-{}-{}".format(source_id, uuid.uuid4().hex)
