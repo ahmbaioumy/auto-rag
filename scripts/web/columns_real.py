@@ -149,8 +149,7 @@ def run(out: Path) -> None:
             admin.fill(form + "input[name=temporary_password]", passwords["first"])
             submit(admin, form + "button[type=submit]")
             rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ROLE}'])")
-            for box in rights.locator(f"input[type=checkbox][name^='r:{SOURCE_ID}/']").all():  # every table of the source
-                box.check()
+            rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}']").check()
             with admin.expect_navigation():
                 rights.locator("button[type=submit]").click()
 

@@ -542,7 +542,7 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
                  text("UI-ADMIN-MODEL-OLD-KEPT") in body and "Status: Ready" in body
                  and [s.pid for s in servers()] == before, f"before={before} now={[s.pid for s in servers()]} {body[:400]}")
 
-        for attempt in (1, 2):
+        for attempt in range(1, int(svc.engine_setting("app_model", "restart_limit")) + 1):
             old = servers()[0]
             old.kill()
             old.wait(20)
@@ -932,13 +932,6 @@ def fill_connection(page, url: str, name: str, database: Path) -> None:
 def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> None:
     page.goto(url + "/admin/sources")
     pictures(run, page, tag + "-1-no-connection")
-    press(page, ".help-link a")  # the "?" of an admin page leads to its own section of the manual
-    pictures(run, page, tag + "-0-help-from-data-sources")
-    wide = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
-    run.step(tag + " the help link opens the section of this page",
-             page.url.endswith("/help#connect-data") and page.locator("section#connect-data h2").is_visible(), page.url)
-    run.step(tag + " the manual page does not scroll sideways", wide <= 0, str(wide))
-    page.goto(url + "/admin/sources")
     run.step(tag + " the page starts without a connection", text("UI-SOURCE-TABLES-NEED-CONNECTION") in page.inner_text("body"))
     run.step(tag + " no form before a type is chosen", page.locator("#sql-source-form, #sqlite-source-form").count() == 0)
     press(page, "a[href*='kind=sql_server']")

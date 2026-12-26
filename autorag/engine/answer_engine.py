@@ -64,6 +64,9 @@ MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
 MSG_LAST_UPDATE = "MSG-SEM-LAST-UPDATE"  # {time}
 MSG_SHARED_NAME = "MSG-SEM-94"  # {name}: two or more figures the user may see carry the name the question uses
 MSG_BREAKDOWN = "MSG-SEM-10"
+MSG_VALUE_NOT_IN_LAYER = "PLAN-SAY-NOT-IN-LAYER"
+MSG_VALUE_AMBIGUOUS = "PLAN-SAY-VALUE-AMBIGUOUS"
+MSG_FILTER_ELSEWHERE = "PLAN-SAY-FILTER-ELSEWHERE"  # {column} {table} {value}: a filter on another table than the counted one
 MSG_NO_DATA = "MSG-SEM-15"
 # texts in ui/strings.proposal.yaml (40-44; 32-36 are reserved for the number repairs)
 MSG_OR, MSG_WHOSE_FILTER, MSG_AVERAGE_OF_AVERAGES, MSG_FILLED_IN = "MSG-SEM-41", "MSG-SEM-42", "MSG-SEM-43", "MSG-SEM-44"
@@ -99,7 +102,6 @@ MSG_UNDATED_PART = "MSG-SEM-58"  # {part}: a part without a date column, read in
 MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every shown group
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
-MSG_KEY_REPEATS = "MSG-SEM-130"  # a measured key repeats now: the link stops
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_GROUPS_OVERLAP = "CAT-NOTE-OVERLAP"  # a thing in several groups is counted in each
 MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and without capitals and blanks
@@ -107,6 +109,7 @@ MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed b
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
 _NOTE_IDS = {
+    "filter_elsewhere": MSG_FILTER_ELSEWHERE,
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
     "group_member_unknown": "MSG-SEM-24", "group_rows_limited": "MSG-SEM-25", "rows_after_today": MSG_ROWS_AFTER_TODAY,
@@ -190,6 +193,9 @@ class Catalogue:
     # B5: when the binding proof of this generation was measured ("at" of measured_on); "" = no measured proof
     proof_checked_at: str = ""
     entries: tuple[gm.Entry, ...] = ()  # run-catalog: tables, permitted columns and proposed products (engine.catalogue)
+    # (table, column) of the source's columns a value of a question is never looked up in (protected, waiting)
+    closed_columns: tuple[tuple[str, str], ...] = ()
+    layer: tuple[gm.Entry, ...] = ()  # the knowledge layer beside them: links, figures, value names (`catalogue.layer`)
 
 
 @dataclass(frozen=True)
@@ -437,6 +443,7 @@ class _Call:
     # guard that reads the question gets the user's ORIGINAL question); `latest_forced` = the tool asked for the newest day
     loop: bool = False
     latest_forced: bool = False
+    principal: str = ""  # who asks, for the rights check of a column that was not searched
     claims: list[av.ClaimRecord] = field(default_factory=list)  # the released figures of the core (for the loop's cells)
 
 
@@ -1158,6 +1165,7 @@ class AnswerEngine:
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
         self._tls.probe_rows = {}  # n9: probe rows of THIS answer attempt only
+        call.principal = principal_id
         plan = call.plan
         # a measure that waits for the admin's source review (WO-APP5 2): never routed (it is not in the measure list); told only
         # to a user with rights on its tables. A plan was checked against the catalogue already.
@@ -1187,7 +1195,7 @@ class AnswerEngine:
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
                     listed = tuple(reader(principal_id))
-                    call.members = self._reachable(listed, first.metrics)
+                    call.members = listed
                 except mg.MemberListLimitExceeded:
                     raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             if plan is None:
@@ -1658,16 +1666,40 @@ class AnswerEngine:
                     edge.append(link.parent_table)
         return found
 
-    def _reachable(self, members: Sequence[tuple[str, str]], metric_ids: Sequence[str]) -> tuple[tuple[str, str], ...]:
-        """A value held by several columns is read on the columns the figure can reach; the others are not a second reading.
-        A value only unreachable columns hold stays, so it is refused and never ignored."""
-        home = self._home(metric_ids)
-        if home is None:
-            return tuple(members)
-        hops = self._hops(home)
-        near = {d.id for d in self._catalogue.model.dimensions if d.table in hops}
-        reached = {value.strip().casefold() for dim, value in members if dim in near}
-        return tuple((dim, value) for dim, value in members if dim in near or value.strip().casefold() not in reached)
+    def _value_places(self, found: set[str], counted: str, value: str, kind: str, call: _Call) -> set[str]:
+        """Where a value of the question is filtered: the counted table's own column; else the ONLY column holding it, when
+        accepted many-to-one links lead there from the counted table (it is then named in the answer). Anything else is
+        asked: a column far away is never taken for the one the person means."""
+        dims = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
+        places = {i: dims.get(i) or (i.rpartition(".")[0], i.rpartition(".")[2]) for i in found}
+        own = {i for i, (table, _) in places.items() if table == counted}
+        if own:
+            return own
+        if len(found) == 1:
+            table, column = next(iter(places.values()))
+            if table in self._hops(counted) and not self._own_closed(counted, {column.casefold()}, call.principal):
+                if next(iter(found)) in dims:
+                    entry = next((e for e in self._catalogue.entries if e.id == f"{table}.{column}"), None)
+                    name = next((e.name for e in self._catalogue.entries if e.id == table), "") or table
+                    call.probe_notes.append(AnswerNote("filter_elsewhere", (
+                        ("column", self._clean(entry.name if entry is not None and entry.name else column)),
+                        ("table", self._clean(name)), ("value", self._clean(value))), MSG_FILTER_ELSEWHERE))
+                return found
+        said = ", ".join(sorted(self._clean(get_message("PLAN-SAY-OF", column=column, table=table))
+                                for table, column in places.values()))
+        raise _Stop(Answer(kind, message_id=MSG_VALUE_AMBIGUOUS, labels=tuple(sorted(found)),
+                           message=get_message(MSG_VALUE_AMBIGUOUS, value=self._clean(value), places=said)))
+
+    def _own_closed(self, counted: str, names: set[str], principal_id: str) -> bool:
+        """Whether the counted table has a column of one of these names that was not searched (protected, waiting, or not for
+        this person). Nothing is read from it and nothing is said about what it holds."""
+        cat = self._catalogue
+        if any(table == counted and column.casefold() in names for table, column in cat.closed_columns):
+            return True
+        return bool(principal_id) and any(
+            d.table == counted and d.column.casefold() in names and not self._gate.check(
+                principal_id, tuple(p + f"/{d.column}" for p in mb.table_paths((counted,), cat.source_id))).allowed
+            for d in cat.model.dimensions)
 
     def _group_by_in(self, question: str, metric_ids: Sequence[str] = ()) -> tuple[tuple[str, ...], list[tuple[int, int]]]:
         """Recognise one listed dimension after a configured grouping word and return its consumed span."""
@@ -1722,9 +1754,30 @@ class AnswerEngine:
                 if match.group(0) != value and not explicit and not qualified:
                     continue
                 candidates.setdefault(match.span(), set()).add(dimension)
+        layer_dimensions = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
+        counted = self._home(route.metrics) if route.metrics else None
+        if not route.metrics:  # no figure: a column outside the layer filters nothing and says nothing
+            candidates = {span: found & layer_dimensions.keys() for span, found in candidates.items()
+                          if found & layer_dimensions.keys()}
+        # a value inside a longer value said ("York" in "New York") is that longer value only
+        candidates = {(a, b): found for (a, b), found in candidates.items()
+                      if not any(c <= a and b <= d and (c, d) != (a, b) for c, d in candidates)}
+        if counted:
+            for (start, end), found in candidates.items():
+                candidates[start, end] = self._value_places(found, counted, question[start:end], kind, call)
         ambiguous = next((found for found in candidates.values() if len(found) > 1), None)
         if ambiguous is not None:
             raise _Stop(Answer(kind, message_id=MSG_BREAKDOWN, labels=tuple(sorted(ambiguous))))
+        unlisted = next((dimension for found in candidates.values() for dimension in found if dimension not in layer_dimensions), None)
+        if unlisted is not None:
+            entry = next((item for item in self._catalogue.entries if item.id == unlisted), None)
+            column = self._clean(entry.name if entry is not None and entry.name else unlisted.rsplit(".", 1)[-1])
+            if entry is not None and entry.operations and not any(ready for _, ready in entry.operations):
+                message_id = "PLAN-SAY-NOT-CONFIRMED"
+                raise _Stop(Answer(kind, message_id=message_id,
+                                   message=get_message(message_id, word=column[:1].upper() + column[1:])))
+            message_id = MSG_VALUE_NOT_IN_LAYER
+            raise _Stop(Answer(kind, message_id=message_id, message=get_message(message_id, column=column)))
         taken: list[tuple[int, int]] = []
         per_dimension: dict[str, list[str]] = {}
         canonical_members: dict[tuple[str, str], tuple[str, str]] = {}
@@ -1745,6 +1798,8 @@ class AnswerEngine:
                 if match.group(0) != value and not explicit and not qualified:
                     continue
                 if any(start < b and a < end for a, b in taken):
+                    continue
+                if dimension not in candidates.get(match.span(), ()):
                     continue
                 taken.append((start, end))
                 assigned = re.search(rf"(?<![\w-]){re.escape(dimension)}\s*=\s*$", question[:start], re.IGNORECASE)
@@ -2592,9 +2647,10 @@ class AnswerEngine:
                 if call.plan is not None and message_id == mg.MSG_LINK_UNCONFIRMED:
                     details = dict(built.decision.details)
                     ends = frozenset((details.get("table_a", ""), details.get("table_b", "")))
-                    if ends not in cat.confirmable:  # no link waits for a Yes: never send the admin to look for one
-                        message_id, message = cg.WAY, get_message(cg.WAY, table_a=details.get("table_a", ""),
-                                                                  table_b=details.get("table_b", ""))
+                    two = built.decision.reason == mg.REASON_AMBIGUOUS  # two ways in use: a choice, not a Yes
+                    if two or ends not in cat.confirmable:  # no link waits for a Yes: never send the admin to look for one
+                        message_id = cg.TWO_WAYS if two else cg.WAY
+                        message = get_message(message_id, table_a=details.get("table_a", ""), table_b=details.get("table_b", ""))
                 for other in cat.metrics:  # an internal figure id is never shown: its readable name stands for it
                     message = message and message.replace(other.metric_id, other.name or other.metric_id) \
                         if other.built_by_app else message
@@ -2723,16 +2779,14 @@ class AnswerEngine:
                 link = failed.link
                 child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
                 missing = "" if link.private else f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
-                # a key that was unique when measured and repeats now says exactly that; "not confirmed" would be untrue
-                stopped = MSG_KEY_REPEATS if failed.kind == mg.CHECK_DUPLICATE else mg.MSG_LINK_UNCONFIRMED
                 text = get_message(
-                    stopped, metric=spec.name or spec.metric_id, other=parent_table,
+                    mg.MSG_LINK_UNCONFIRMED, metric=spec.name or spec.metric_id, other=parent_table,
                     table_a=child_table, table_b=parent_table,
                 )
                 raise _Stop(Answer(
-                    ar.REFUSAL, message_id=stopped, message=text,
+                    ar.REFUSAL, message_id=mg.MSG_LINK_UNCONFIRMED, message=text,
                     admin_record={
-                        _ADMIN_KEY: stopped, "metric": spec.name or spec.metric_id,
+                        _ADMIN_KEY: mg.MSG_LINK_UNCONFIRMED, "metric": spec.name or spec.metric_id,
                         "other": parent_table, "table_a": child_table, "table_b": parent_table,
                         "missing_link": missing,
                     },

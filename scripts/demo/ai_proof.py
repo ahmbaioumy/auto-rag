@@ -91,8 +91,7 @@ def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dic
     # no-right question is not part of this pass.
     admin.goto(url + "/admin/users")
     rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ab.data.ROLE}'])")
-    for box in rights.locator(f"input[type=checkbox][name^='r:{ab.data.SOURCE_ID}/']").all():  # every table of the source
-        box.check()
+    rights.locator(f"input[name='r:{ab.data.SOURCE_ID}']").check()
     with admin.expect_navigation():
         rights.locator("button[type=submit]").click()
     user.goto(url + "/chat")

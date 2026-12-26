@@ -13,6 +13,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import dataclasses
+import hashlib
 import inspect
 import json
 import logging
@@ -34,6 +35,7 @@ from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import app_sources as src
 from autorag.engine import discovery
+from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
@@ -212,6 +214,51 @@ class Answers:
         """ai-wire W1: the AI loop leads on whichever engine answers (a swapped engine included: the loop is built per question
         on the engine taken under the lock, never on an old one)."""
         self._ai = runner
+
+    def warm_readings(self, principals: Sequence[str], done: set[str]) -> bool:
+        """The model reads in advance the list each of these people starts a question with (at most
+        `answer.stable_beginning_people` different lists). `done`: what it has read already (hashes, kept by the caller).
+        False: not finished (a question came or too slow), to be tried again."""
+        with self._lock:
+            engine, ai = self._engine, self._ai
+            if engine is None or ai is None:
+                return True
+            self._active_answer_uses[id(engine)] = self._active_answer_uses.get(id(engine), 0) + 1
+        try:
+            if not engine._plan_way.model_leads(ai):  # noqa: SLF001
+                done.clear()  # the model is gone or off: what it had read is gone too
+                return True
+            setting = engine._service.engine_setting  # noqa: SLF001
+            seconds, most = float(setting("answer", "stable_beginning_warm_seconds")), int(setting("answer", "stable_beginning_people"))
+            lists: set[tuple[str, ...]] = set()
+            slots, held = int(setting("answer", "stable_beginning_slots")), 0
+            for principal in principals:
+                if len(lists) >= most:
+                    break
+                texts = engine._plan_way.beginnings(principal, ai)  # noqa: SLF001
+                if not texts or tuple(texts) in lists:
+                    continue
+                if lists and slots and held + len(texts) > slots:
+                    break  # the server has no place left: a further list would push an earlier one out
+                lists.add(tuple(texts))
+                held += len(texts)
+                for text in texts:
+                    mark = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                    if mark not in done:
+                        if not ai.warm(text, seconds):
+                            return False  # a question came: again at the next look
+                        done.add(mark)
+            return True
+        finally:
+            with self._lock:
+                left = self._active_answer_uses.get(id(engine), 0) - 1
+                if left > 0:
+                    self._active_answer_uses[id(engine)] = left
+                    connector = None
+                else:
+                    self._active_answer_uses.pop(id(engine), None)
+                    connector = self._retired_connectors.pop(id(engine), None)
+            self._close_connector(connector)
 
     def cancel_ai(self, principal_id: str, *, without_ai: bool = False) -> int:
         """ai-wire W4: leaving the page or signing out stops this user's AI work (nothing of it is shown); "Answer without AI"
@@ -657,14 +704,10 @@ class AdminKnowledge:
         build = self._build()
         hidden = kb.read_hidden_names(self.store, generation)
         shown = lambda column: "" if not column or src_review.redacted(column, hidden) else column  # noqa: E731
-        listed = {state.subject for state in am.listed_links(build.link_states)}
-        low = int(self._svc.engine_setting("answer_model", "decide_min_match_percent")) / 100
         for state in build.link_states:
             out["links"].append({
                 "reference": km.sha256_hex(state.subject), "state": state.state, "why": state.why,
-                "listed": state.subject in listed,
-                "weak": state.why in am.WEAK or (state.state == am.L_WAITING and state.share is not None and state.share < low),
-                "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
+                "weak": state.why in am.WEAK, "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
                 "parent_column": shown(state.parent_column), "can_accept": state.can_accept, "clear": state.clear,
                 "percent": None if state.share is None else int(state.share * 100)})  # rounded down: never more than measured
         chosen = {f"{start}>{goal}": key for start, goal, key in build.model.usual_ways}
@@ -705,20 +748,6 @@ class AdminKnowledge:
             return exc.message_id
         return "saved"
 
-    def accept_listed_links(self, generation: str, *, by: str) -> int | str:
-        """The one button under "Probably right": a yes for every link listed there on the page the admin read, stored at once.
-        The number confirmed, "UI-LINKS-CHANGED" (the data changed since the page was read) or a message id."""
-        if not self._current(generation):
-            return "UI-LINKS-CHANGED"
-        try:
-            listed = [am.Confirmation(am.Q_LINK, state.subject, am.ACCEPT, by=by)
-                      for state in am.listed_links(self._build().link_states)]
-            if listed:
-                kb.save_confirmations(self.store, listed)
-        except StoreRefusedError as exc:
-            return exc.message_id
-        return len(listed)
-
     def recommended(self, *, by: str) -> int | str:
         """"Use the recommended choices": the clear figures and the clear links in one click; the number confirmed, or a message
         id. Doubtful and personal ones stay as they are."""
@@ -750,6 +779,9 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
     entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=config_service)
     connector = source.connect(list(src.answer_tables(config, snapshot, hidden_names)))
     pack = src.assigned_pack(config_service.load(), config_service, pack)
+    kl.attach(store, source.source_id, config_service, pack,
+              hidden=lambda: (*hidden_names, *entrypoint.current_hidden_names()))
+    kl.refresh(store)  # another program version or an older generation: the layer is made before the first question
     engine = af.build_engine(config_service=config_service, pack=pack, source_id=source.source_id, store=store,
                              confirm_groups=bool(config_service.engine_setting("generated_measures", "confirm_groups")),
                              connector=connector, egress=egress, audit=audit, gate=gate, entrypoint=entrypoint,
@@ -1011,6 +1043,27 @@ def confirm_source_review(config_service: ConfigService | None = None, *, data_d
     return "confirmed"
 
 
+def start_advance_reading(answers: Answers, auth: Any, store: Any, svc: ConfigService) -> Callable[[], None]:
+    """In the background: after the start, after every Build and after a change of rights the model reads the lists in
+    advance. Returns the stop call."""
+    stop = threading.Event()
+
+    def loop() -> None:
+        done: set[str] = set()
+        finished: tuple[Any, ...] | None = None
+        while not stop.wait(float(svc.engine_setting("answer", "stable_beginning_check_seconds"))):
+            try:
+                state = (store.active_generation(), auth.acl_epoch(), *answers.model_state())
+                if state == finished:
+                    continue
+                finished = state if answers.warm_readings(auth.one_user_per_role_set(), done) else None
+            except Exception as exc:  # never stops the app
+                _LOG.warning("advance_reading_failed error_type=%s", type(exc).__name__)
+
+    threading.Thread(target=loop, name="advance-reading", daemon=True).start()
+    return stop.set
+
+
 def run(server_factory: ServerFactory, *, config_service: ConfigService | None = None, config: EngineConfig | None = None,
         data_dir: Path | None = None, vault: Any | None = None, pack_loader: Callable[[EngineConfig], tuple[Mapping[str, Any], Path | None]]
         = load_pack, watchdog: bool = True, on_step: Callable[[str], None] | None = None,
@@ -1106,6 +1159,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path
             stack.callback(answers.close_engines)
+            stack.callback(start_advance_reading(answers, auth, store, svc))
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
                              pack, gate, entrypoint, root, update_service, model_service)
             server = server_factory(parts)

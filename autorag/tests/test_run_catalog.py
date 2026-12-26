@@ -65,6 +65,13 @@ class PersonalColumnsTest(unittest.TestCase):
 
 
 class CompanyNameTest(unittest.TestCase):
+    def test_every_word_list_is_read_into_its_own_setting(self) -> None:
+        service = ConfigService()
+        settings = gm.Settings.read(service)
+        for key in ("unit_words", "name_words", "person_name_words", "lookup_words"):
+            want = {str(w).casefold() for w in service.engine_setting("generated_measures", key)}
+            self.assertEqual(set(getattr(settings, key)), want, key)
+
     def test_the_name_of_a_company_is_a_group_and_the_name_of_its_contact_is_not(self) -> None:
         settings = gm.Settings.read(ConfigService())
         self.assertFalse(gm.is_personal("name", settings, "suppliers"))
@@ -274,6 +281,43 @@ class DeclaredLinksTest(unittest.TestCase):
             want = dict(conn.execute("SELECT t.town, COUNT(*) FROM loans l JOIN readers r ON r.reader_id=l.reader_id "
                                      "JOIN towns t ON t.town_id=r.town_id GROUP BY 1"))
         self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
+
+
+class TwoWaysTest(unittest.TestCase):
+    """F: two ways of the same length are a choice for the admin, never "confirm the link", and no internal name is shown."""
+
+    def test_the_refusal_names_the_tables_and_asks_for_a_choice(self) -> None:
+        world = _Depots(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        am.accept_recommended(world.store, world.model, by="admin")
+        result = world.engine(auth).calculate(_plan("rows", "runs", split=["depots"]), "ann")
+        self.assertEqual((result.answer.message_id, result.rows), ("CAT-REFUSE-TWO-WAYS", ()))
+        self.assertNotIn("gm_", result.answer.message)
+
+
+def _depots(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE depots (depot_id INTEGER PRIMARY KEY, city TEXT NOT NULL)")
+        conn.executemany("INSERT INTO depots VALUES (?, ?)", [(i, f"city {chr(64 + i)}") for i in range(1, 31)])
+        for name in ("vans", "drivers"):
+            conn.execute(f"CREATE TABLE {name} ({name[:-1]}_id INTEGER PRIMARY KEY, "
+                         "depot_id INTEGER NOT NULL REFERENCES depots(depot_id))")
+            conn.executemany(f"INSERT INTO {name} VALUES (?, ?)", [(i, i % 30 + 1) for i in range(1, 61)])
+        conn.execute("CREATE TABLE runs (run_id INTEGER PRIMARY KEY, van_id INTEGER NOT NULL REFERENCES vans(van_id), "
+                     "driver_id INTEGER NOT NULL REFERENCES drivers(driver_id))")
+        conn.executemany("INSERT INTO runs VALUES (?, ?, ?)", [(i, i % 60 + 1, (i * 7) % 60 + 1) for i in range(1, 201)])
+    return path
+
+
+class _Depots(trm._World):  # noqa: SLF001
+    def __init__(self, case: unittest.TestCase) -> None:
+        super().__init__(case)
+        self.db = _depots(self.root / "depots.sqlite")
+        self.svc = trm._service(self.db)  # noqa: SLF001
+        self.cfg = self.svc.load()
+        self.hidden = ()
 
 
 class SmallLookupTest(unittest.TestCase):

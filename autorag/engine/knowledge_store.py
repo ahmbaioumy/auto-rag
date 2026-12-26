@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -193,6 +194,9 @@ class _HeldLock:
     committed: bool = False
 
 
+_LAYER_NAME = "layer.json"  # knowledge_layer.FILE
+
+
 class Reader:
     """One pinned generation; every read comes from that generation only."""
 
@@ -261,6 +265,8 @@ class KnowledgeStore:
         replace_fn: Callable[[Any, Any], None] | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
+        self.derive: Callable[[Path, int, Mapping[str, str]], dict[str, bytes]] | None = None  # knowledge_layer.attach
+        self.layer_sources: dict[str, Any] = {}
         self.settings = settings
         self.root = resolve_store_root(settings)
         self.probe = probe or ProcessProbe()
@@ -938,7 +944,7 @@ class KnowledgeStore:
                 )
                 current_marks = self.watermarks(active)
                 same_marks = all(current_marks.get(k) == v for k, v in (watermarks or {}).items())
-                if same_items and same_marks and set(payload) == {ITEMS_FILE_NAME} and source_cursors is None and run_id is None:
+                if same_items and same_marks and set(payload) - {_LAYER_NAME} == {ITEMS_FILE_NAME} and source_cursors is None and run_id is None:
                     folder = self.gen_dir(active)
                     manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
                     self._audit("knowledge_publish_no_change", "KNW-PUBLISH-NO-CHANGE-01", gen_id=active)
@@ -958,10 +964,14 @@ class KnowledgeStore:
                     )
                     for name, body in payload.items()
                 }
+                stamped.pop(_LAYER_NAME, None)  # a carried layer belongs to the generation before: made again below
                 for name, data in stamped.items():
                     self._write_file(staging / name, data)
-                self._kill_point(_STEP_STAGED)
                 files = {name: hashlib.sha256(data).hexdigest() for name, data in stamped.items()}
+                for name, data in self._derived(staging, gen_id, files).items():
+                    self._write_file(staging / name, data)
+                    files[name] = hashlib.sha256(data).hexdigest()
+                self._kill_point(_STEP_STAGED)
                 manifest_bytes = km.canonical_json(
                     {"schema_version": SCHEMA_VERSION, "gen_id": gen_id, "files": files}
                 ).encode("utf-8")
@@ -1006,6 +1016,17 @@ class KnowledgeStore:
             result = PublishResult(gen_id=gen_id, manifest_sha256=manifest_sha, files=sorted(files))
         self._kill_point(_STEP_RELEASED)
         return result
+
+    def _derived(self, staging: Path, gen_id: int, files: Mapping[str, str]) -> dict[str, bytes]:
+        """Files calculated from the new generation itself (the knowledge layer). One that fails is left out: it never blocks
+        a publish, and its reader calculates instead."""
+        if self.derive is None:
+            return {}
+        try:
+            return self.derive(staging, gen_id, files)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning("derived_file_not_made", exc_info=True)
+            return {}
 
     def _drop_empty_staging_root(self) -> None:
         try:

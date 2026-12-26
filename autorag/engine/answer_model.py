@@ -98,7 +98,6 @@ class FoundLink:
 # the one state of a link, exactly as this build uses it (the Confirm data page lists these, never a second calculation)
 L_CONFIRMED, L_UNCONFIRMED, L_WAITING, L_REJECTED = "confirmed", "unconfirmed", "waiting", "rejected"
 W_DECLARED, W_FOUND, W_CONFIRMED, W_REJECTED, W_HIDDEN = "declared", "found", "confirmed", "rejected", "hidden"
-W_NOT_CHECKED = "not_checked"  # the match could not be measured (time, right): said so, never called proven or wrong
 W_CHANCE, W_HIDDEN_WEAK = "chance", "hidden_weak"  # nothing but the values points there: listed folded, never recommended
 WEAK = (W_CHANCE, W_HIDDEN_WEAK)
 _STATE_ORDER = (L_CONFIRMED, L_UNCONFIRMED, L_REJECTED, L_WAITING)  # one link listed by two items: the first of these stands
@@ -132,6 +131,7 @@ class ModelBuild:
     waiting_groups: tuple[tuple[str, str], ...] = ()  # (plan table, column) a group or filter column that waits for "use"
     link_states: tuple[LinkState, ...] = ()  # every link this build uses, asks about or was told to leave
     entries: tuple[gm.Entry, ...] = ()  # the catalogue (generated_measures): tables, permitted columns, products
+    layer: tuple[gm.Entry, ...] = ()  # links, figures and value names (the knowledge layer beside `entries`)
 
 
 @dataclass(frozen=True)
@@ -397,9 +397,12 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     said = {(c.table, c.column): tuple(w for w in (c.name, *c.words) if w) for c in confirmations
             if c.kind == gm.Q_MEASURE and c.choice == gm.USE}
     group_words = {d.id: said[(d.table, d.column)] for d in dimensions if said.get((d.table, d.column))}
-    return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
+    from autorag.engine import knowledge_layer as kl  # late import: it imports this module
+
+    result = ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
                       generated, made.proposals, tuple(sorted(found_links, key=lambda e: e.subject)), group_words, tuple(sorted(kept)),
                       tuple(sorted((d.table, d.column) for d in waiting)), _one_state_each(link_states), entries=made.entries)
+    return kl.enrich(result, snapshot, items, confirmations, config_service=config_service, hidden=tuple(hidden_names))
 
 
 def _pack_words(pack: Mapping[str, Any]) -> set[str]:
@@ -541,8 +544,6 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             clear = (liftable and link.evidenced and not link.chance and edge is not None and not edge.orphan_rows
                      and (declared_key or edge.accepted) and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
             why = W_CHANCE if liftable and link.chance and not link.evidenced else reason
-            if liftable and "not_checked" in edge.corroboration_flags:
-                why, clear = W_NOT_CHECKED, False
             asked.append((link, LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=liftable, clear=clear)))
         elif reason == R_NOT_PROVEN and not item.admin_conflict and _only_values_point_there(edge):
             why = W_CHANCE if DENSE_OVERLAP in edge.corroboration_flags else reason
@@ -582,18 +583,6 @@ def _through_link_tables(links: Sequence[mg.Link], names: Mapping[str, tuple[str
 def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
     """The links one click may confirm: those nothing speaks against, and every declared one whose values all have a parent."""
     return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))
-
-
-def listed_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
-    """"Probably right" on the Confirm data page, accepted by its own button after the admin saw the list: the clear waiting
-    links, and a link the search found by itself only when every row matches AND the column carries the same name on both sides
-    AND that name names the parent table (never "id" to "id")."""
-    def fits(s: LinkState) -> bool:
-        column = s.child_column.casefold()
-        return column == s.parent_column.casefold() and s.parent.split(".")[-1].casefold().rstrip("s") in column
-
-    return tuple(s for s in states if (s.clear and s.state == L_WAITING)
-                 or (s.state == L_UNCONFIRMED and s.can_accept and s.share == 1 and fits(s)))
 
 
 def accept_recommended(store: Any, build: Any, *, by: str) -> int:

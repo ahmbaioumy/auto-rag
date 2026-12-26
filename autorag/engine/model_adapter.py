@@ -464,6 +464,30 @@ class LocalModelAdapter:
             return self._slot.system_prompt_file.read_text(encoding="utf-8").strip()
         return self.config_service.load_prompt("default_json_system_prompt")
 
+    @property
+    def busy(self) -> bool:
+        """A request is running: the model is working, not gone."""
+        return self._in_flight > 0
+
+    def count_tokens(self, text: str) -> int | None:
+        """Tokens of a text by the loaded model's tokenizer; None: not available (company server, model not reachable)."""
+        active = self._slot
+        if active.company_endpoint:
+            return None
+        self.egress_guard.ensure_healthy()
+        validate_loopback_endpoint(active.endpoint_url)
+        parsed = urlparse(active.endpoint_url)
+        url = f"{parsed.scheme}://{parsed.hostname}:{int(parsed.port or 80)}" \
+              f"{self.config_service.engine_setting('app_model', 'tokenize_path')}"
+        try:
+            with build_guarded_httpx_client(self.egress_guard, timeout=float(
+                    self.config_service.engine_setting("app_model", "tokenize_timeout_sec"))) as client:
+                reply = client.post(url, json={"content": text})
+                reply.raise_for_status()
+                return len(reply.json()["tokens"])
+        except (httpx.HTTPError, KeyError, ValueError):
+            return None
+
     def complete_json(
         self,
         user_prompt: str,
@@ -481,6 +505,7 @@ class LocalModelAdapter:
         template_args: Mapping[str, Any] | None = None,
         trace: list[dict[str, Any]] | None = None,
         cut_template_args: Mapping[str, Any] | None = None,
+        id_slot: int | None = None,
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -531,6 +556,8 @@ class LocalModelAdapter:
         }
         if template_args:
             payload["ch" + "at_template_kwargs"] = dict(template_args)
+        if id_slot is not None and not active.company_endpoint:  # the local server's place that holds this beginning
+            payload["id_slot"] = int(id_slot)
         if not assert_no_db_credentials(payload):
             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-06"))
 

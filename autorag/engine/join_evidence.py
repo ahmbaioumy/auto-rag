@@ -1688,8 +1688,6 @@ class _Joiner:
                 rel_id=rel_id, from_schema=pair.child_schema, from_table=pair.child_table, from_cols=pair.child_cols,
                 to_schema=pair.parent_schema, to_table=pair.parent_table, to_cols=pair.parent_cols,
                 cardinality="many_to_one", trust_level=INFERRED, accepted=False, parent_key_origin=pair.parent_key_origin,
-                # the column counts were read with the tables: only the match is unmeasured, the key is not called repeating
-                unique_parent_key=pair.parent_key_origin is not None,
                 status_text=self.msg(f"MSG-JOIN-STATUS-{INFERRED}"), sources=["inference"],
                 corroboration_flags=["not_checked"], evidence=[Evidence(kind="not_checked", ok=False)],
             ))
@@ -2065,6 +2063,17 @@ class _Joiner:
         )
 
 
+def _as_declared(snapshot: Snapshot, svc: ConfigService) -> Snapshot:
+    """Links are judged by the declared type: a text column that reads as dates is still text to the database."""
+    texts = {str(v).casefold() for v in svc.engine_setting("answer_model", "dimension_types")}
+    out = snapshot.model_copy(deep=True)
+    for table in out.tables:
+        for c in table.columns:
+            if c.type_inferred and c.type_name == "date" and str(c.declared_type_name or "").split("(", 1)[0].casefold() in texts:
+                c.type_name = c.declared_type_name
+    return out
+
+
 def propose_joins(
     snapshot: Snapshot,
     *,
@@ -2076,4 +2085,4 @@ def propose_joins(
     """Check candidate relationships of a structure snapshot and label each one. Never accepts anything by itself."""
     svc = config_service or ConfigService()
     cfg = config or svc.load()
-    return _Joiner(snapshot, data_connector_factory, svc, cfg, audit_store).run_all()
+    return _Joiner(_as_declared(snapshot, svc), data_connector_factory, svc, cfg, audit_store).run_all()

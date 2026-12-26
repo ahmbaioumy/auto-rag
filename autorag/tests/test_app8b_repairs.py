@@ -459,6 +459,8 @@ class OlderStoredSnapshot(unittest.TestCase):
         stored = six.json.loads(self.FIXTURE.read_text(encoding="utf-8"))
         for table in stored["tables"]:
             for column in table["columns"]:
+                if column["type_inferred"]:  # a text column read as dates today: stored then as declared, without a range
+                    column.update(type_name=column["declared_type_name"], min_value=None, max_value=None)
                 for name in self.ADDED:
                     del column[name]
         stored["content_sha256"] = self.OLDER_HASH
@@ -534,11 +536,15 @@ class SameRightsReads(unittest.TestCase):
 
     def _reads(self, question: str) -> int:
         self.calls = 0
-        self.answers.ask("cid", "c", question)
+        self.asked = getattr(self, "asked", 0) + 1
+        # a conversation of its own: after a refusal the next sentence is also checked as its continuation
+        self.answers.ask("cid", f"c{self.asked}", question)
         return self.calls
 
     def test_waiting_word_and_unknown_word(self) -> None:
-        self.assertEqual(self._reads(_REFUND_Q), self._reads("What is total quorble?"))
+        # a waiting word without the right costs what a word found nowhere costs
+        unknown = self._reads("What is total quorble?")
+        self.assertEqual(self._reads(_REFUND_Q), unknown)
         self.assertNotEqual(self.answers.ask("cid", "c", _REFUND_Q).message_id, _WAITING)
         self.assertEqual(self.answers.ask("cid", "c", _AMOUNT_Q).message_id, _WAITING)  # control: cid's own table
 

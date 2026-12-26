@@ -1,5 +1,5 @@
 {
- "product_commit": "0552e4396701aed19169b68188dc058569a43454",
+ "product_commit": "3faf962f51b77b9e446d864d2ecffc5ee567f9bb",
  "model": "4b",
  "way": "1",
  "subset": "all",
@@ -8,5 +8,7 @@
   "car_retails",
   "beer_factory"
  ],
- "shards": 4
+ "shards": 4,
+ "offered": true,
+ "walk": true
 }

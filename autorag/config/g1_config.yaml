@@ -22,9 +22,29 @@ paths:
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
   # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
+  read_words_prompt:
+    default: "autorag/config/prompts/read_words.md"
   question_plan_prompt:
     default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
+  read_rewrite_prompt:
+    default: "autorag/config/prompts/read_rewrite.md"
+  # Topic: answers. Plain name: "Instruction for the model that reads the whole question". Default and recommended: this file. Range: text file.
+  read_whole_prompt:
+    default: "autorag/config/prompts/read_whole.md"
+  # Topic: answers. Plain name: "Fixed instructions of the whole-question reading". Default and recommended: these files.
+  read_fixed_prompt:
+    default: "autorag/config/prompts/read_fixed.md"
+  read_fixed_parts_prompt:
+    default: "autorag/config/prompts/read_fixed_parts.md"
+  read_fixed_examples:
+    default: "autorag/config/prompts/read_fixed_examples.jsonl"
+  # Topic: answers. Plain name: "How the model writes its whole-question reading". Added when the list is read once: a shorter
+  # reply is written faster. Default and recommended: this file. Range: text file.
+  read_choose_prompt:
+    default: "autorag/config/prompts/read_choose.md"
+  read_compact_prompt:
+    default: "autorag/config/prompts/read_compact.md"
   loop_system_prompt:
     default: "autorag/config/prompts/loop_system.md"
     description: "System prompt of the model-led answer loop (tools, periods, reference rules; LOOP-SPEC)."
@@ -115,8 +135,8 @@ app_model:
     range: [0.5, 0.99]
     topic: "model"
   restart_limit:
-    default: 2
-    recommended: 2
+    default: 1
+    recommended: 1
     range: [0, 10]
     topic: "model"
   port_attempts:
@@ -174,6 +194,13 @@ app_model:
     recommended: 120
     range: [1, 3600]
     topic: "model"
+  health_failures_before_dead:
+    name: "Unanswered checks in a row before the model is started again"
+    default: 3
+    recommended: 3
+    range: [1, 20]
+    topic: "model"
+    help: "A running model on a busy PC may miss a check. After this many misses in a row it is stopped and started again."
   fingerprint_file_name:
     default: "model-test-fingerprint.json"
     recommended: "model-test-fingerprint.json"
@@ -208,6 +235,16 @@ app_model:
     default: "localhost"
     recommended: "localhost"
     range: "loopback app origin"
+    topic: "model"
+  tokenize_path:
+    default: "/tokenize"
+    recommended: "/tokenize"
+    range: "the local model server's tokenizer endpoint"
+    topic: "model"
+  tokenize_timeout_sec:
+    default: 10
+    recommended: 10
+    range: [1, 60]
     topic: "model"
   completion_path:
     default: "/v1/chat/completions"
@@ -709,7 +746,7 @@ answer:
   # Such a word counts only when it stands in the name of a figure or in a stored value: a reading by meaning never explains
   # it away, and a typing mistake is never guessed from it or into it. Editable list.
   condition_words: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
-    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "only", "my", "mine", "our", "other",
+    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "our", "other",
     "than", "over", "under", "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this",
     "next", "previous", "active", "inactive", "new", "old"]
   # Topic: answers. Plain name: "Words that open a question". Default and recommended: this list. Range: any words. Used with
@@ -739,8 +776,8 @@ answer:
       smallest: ["smallest", "lowest", "minimum", "cheapest", "earliest"]
       largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
       last: ["latest", "newest", "current", "last"]
-      share: ["share", "percentage", "percent", "proportion"]
-    split: ["each", "per", "by", "broken down"]
+      share: ["share", "percentage", "percent", "proportion", "fraction", "part of"]
+    split: ["every", "each", "per", "by", "broken down"]
     rank: ["most", "top", "least", "best", "worst"]
     # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
@@ -759,11 +796,11 @@ answer:
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
     # words that carry no part of a calculation
-    harmless: ["single", "place", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
-      "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
+    harmless: ["something", "anything", "single", "place", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
+      "database", "data", "system", "generated", "across", "split", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
-      amount: ["sales", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
+      amount: ["sales", "sell", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
       quantity: ["units", "sold"]
       price_or_rate: ["price", "cost", "expensive", "cheapest", "rate"]
     # words that ask for a detail about a person: never shown, and the refusal says so
@@ -771,7 +808,7 @@ answer:
       "pin"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
-    "MSG-SEM-94", "MSG-SEM-66"]
+    "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]
   # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year
@@ -819,6 +856,79 @@ answer:
   # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
   # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
   question_plan_ai: "plan"
+  # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
+  read_whole_sentence: "off"
+  # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
+  # server keeps what it has read; lists are read in advance after the start and after every Build. Default on. Range: on | off.
+  read_stable_beginning: "on"
+  # Topic: answers. Plain name: "Different lists read in advance". People with the same rights share one. Default 3, range 0-8.
+  stable_beginning_people: 3
+  # Topic: answers. Plain name: "Places of the model server that keep a list". Default 4 (what the server has), range 0-4;
+  # 0 = the server chooses, and one reading may then write over another.
+  stable_beginning_slots: 4
+  # Topic: answers. Plain name: "How often to look for a new list to read (seconds)". Default 15, range 5-600.
+  stable_beginning_check_seconds: 15
+  # Topic: answers. Plain name: "Longest time to read one list in advance (seconds)". Default 300, range 10-900.
+  stable_beginning_warm_seconds: 300
+  # Topic: answers. Plain name: "Clarify when one of two sentence readings is missing". Default ask, recommended ask, range ask | card.
+  one_reader: "ask"
+  # Topic: answers. Plain name: "When to request the rewrite reading". Default always, recommended always, range always | when_needed.
+  second_reading: "always"
+  # Topic: answers. Plain name: "Maximum time for one whole-sentence reading". Default 25, recommended 25, range 1-30 seconds.
+  whole_sentence_call_seconds: 25
+  # Topic: answers. Plain name: "Maximum total time for both whole-sentence readings". Default 30, recommended 30, range 1-30 seconds.
+  whole_sentence_deadline_seconds: 30
+  # Topic: answers. Plain name: "Maximum output for the rewrite reading". Default 128, recommended 128, range 64-512 tokens.
+  whole_sentence_rewrite_tokens: 128
+  # Topic: answers. Plain name: "Maximum direct reading output (tokens)". Default 256, recommended 256, range 64-512 tokens.
+  whole_sentence_direct_tokens: 256
+  # Topic: answers. Plain name: "Order in which the model writes the reading". Default figure, recommended parts, range figure | all | parts.
+  read_order: "figure"
+  # Topic: answers. Plain name: "Tell the model what was found in the data and the question". Default off, range on | off.
+  read_hints: "off"
+  # Topic: answers. Plain name: "Instructions of the whole-question reading". list = examples from the person's own list;
+  # fixed = field explanations and examples of another firm. Default list, range list | fixed.
+  read_instructions: "list"
+  # Topic: answers. Plain name: "One short thought before the reading". Default off, range on | off.
+  read_think: "off"
+  # Topic: answers. Plain name: "Show the model the values of columns that hold few values". Most different values of such a
+  # column; 0 = off. Default 0, recommended 12, range 0-50.
+  read_value_lists: 0
+  # Topic: answers. Plain name: "Use the reading improvements also for the plan of the word way". Default off, range on | off.
+  read_in_plan: "off"
+  # Topic: answers. Plain name: "When the word way does not understand, let the model choose among offered parts". The
+  # result is always a card to confirm, never a number at once. Default off, range on | off.
+  read_choose: "off"
+  # Topic: answers. Plain name: "Longest time for that choice (seconds)". Default 20, range 1-30.
+  read_choose_seconds: 20
+  # Topic: answers. Plain name: "Longest time for the whole reading, both ways (seconds)". Default 28, range 5-30.
+  read_total_seconds: 28
+  # Topic: answers. Plain name: "Longest reply of that choice (tokens)". Default 96, range 32-256.
+  read_choose_tokens: 96
+  # Topic: answers. Plain name: "Most parts offered to the model, per kind". Default 16/10/5/8/2.
+  read_choose_most: {measure: 16, filter: 10, time: 5, group: 8, order: 2}
+  # Topic: answers. Plain name: "Longest short thought (tokens)". Default 220, range 50-400.
+  read_think_tokens: 220
+  # Topic: answers. Plain name: "Longest short thought (characters)". Default 600, range 100-1500.
+  read_think_chars: 600
+  # Topic: answers. Plain name: "Maximum length of a rewritten question". Default 300, recommended 300, range 80-2000 characters.
+  whole_sentence_rewrite_chars: 300
+  # Topic: answers. Plain name: "Read unknown words of a question". When the question has a word that names nothing, spelling
+  # is repaired by the app and the AI is asked which table or figure the word stands for; always confirmed by a click.
+  # Default on. Range: on | off.
+  read_words: "on"
+  # Topic: answers. Plain name: "Times the AI is asked about an unknown word". Each time the list is in another order; two
+  # different answers are two buttons. Default 2, recommended 2, range 1-2.
+  read_words_asks: 2
+  # Topic: answers. Plain name: "Most unknown words read in one question". Default 3, recommended 3, range 1-6.
+  read_words_most: 3
+  # Topic: answers. Plain name: "Longest wait for one word (seconds)". Default 180, recommended 180, range 5-600. The first
+  # word after a start is slow: the model reads the list once.
+  read_words_seconds: 180
+  # Topic: answers. Plain name: "Longest reply of the AI for one word (tokens)". Default 32, recommended 32, range 8-64.
+  read_words_tokens: 32
+  # Topic: answers. Plain name: "Letters of a mistyped word that is repaired while reading". Default 4, recommended 4, range 3-8.
+  read_words_spelling_letters: 4
   # Topic: answers. Plain name: "Thinking while reading a question into a plan". Default automatic (without thinking first;
   # with thinking after "None of these" or when the checks reject the plan). Range: automatic | always | off.
   question_plan_thinking: "automatic"
@@ -827,6 +937,39 @@ answer:
   question_plan_ai_seconds: 180
   # Topic: answers. Plain name: "Longest reading form of the model (tokens)". Default 400, recommended 400, range 100-2000.
   question_plan_ai_tokens: 400
+  # Topic: answers. Plain name: "Longest list of tables and figures the model reads (tokens)". Default 5000, recommended 5000,
+  # range 500-20000. The part that fits the question comes first; when what the question names does not fit, the app asks.
+  question_plan_list_tokens: 5000
+  # Topic: answers. Plain name: "Longest input for whole sentence reading, including prompt and examples (tokens)". Default 3500, recommended 3500,
+  # range 500-20000. Used only when read_whole_sentence is on.
+  whole_sentence_list_tokens: 3500
+  # Topic: answers. Plain name: "How to show two valid whole sentence readings that differ". Default choices, recommended choices, range choices | ask.
+  readers_differ: "choices"
+  # Plain name: "Letters per token, used to estimate the length when the model server can not count". Default 3, range 1-8.
+  chars_per_token: 3
+  # Plain name: "Repeats of a reading the model wrote wrongly". Default 0, range 0-2.
+  question_plan_retries: 0
+  # Plain name: "Words that state a condition". A question with one of these that no name and no stored value stands for is
+  # answered with the word that has no definition. Editable list.
+  state_words: ["late", "unpaid", "paid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
+    "approved", "failed", "overdue", "active", "inactive"]
+  # Topic: answers. Plain name: "Business events: verbs and their nouns". Default and recommended: these families; range:
+  # editable word lists. A verb of a family must be used by the reading (a table, date or value of the family), else no number.
+  verb_families:
+    pay: {verbs: [pay, pays, paid, paying], nouns: [payment]}
+    buy: {verbs: [buy, buys, bought, buying, purchased, purchasing], nouns: [purchase, order, sale, transaction]}
+    sell: {verbs: [sell, sells, sold, selling], nouns: [sale, order, transaction, invoice]}
+    order: {verbs: [ordered, ordering], nouns: [order]}
+    ship: {verbs: [ship, ships, shipped, shipping, delivered, delivering], nouns: [shipment, delivery]}
+    send: {verbs: [send, sends, sent, sending], nouns: [shipment, message]}
+    return: {verbs: [returned, returning], nouns: [return]}
+    borrow: {verbs: [borrow, borrows, borrowed, borrowing], nouns: [loan]}
+    rent: {verbs: [rent, rents, rented, renting], nouns: [rental]}
+    review: {verbs: [reviewed, reviewing, rated], nouns: [review, rating]}
+  # Topic: answers. Plain name: "Verbs that only say two tables belong together". Default and recommended: have, be, belong,
+  # work, live, contain, come and their forms. Range: editable word list. With two tables named, both must be linked and used.
+  pure_relationship_verbs: [have, has, had, be, belong, belongs, work, works, working, live, lives, living, contain,
+    contains, come, comes]
   # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 256, recommended 256, range 64-4096.
   question_plan_think_tokens: 256
   # Topic: answers. Plain name: "Longest wait for a reading with thinking (seconds)". Default 60, recommended 60, range 5-600.
@@ -834,9 +977,15 @@ answer:
   # Topic: answers. Plain names: first and last year, most filters, splits and unknown words, longest filter value, largest
   # "top" number of the model's form. Range: year 1900-2100; counts 1-20; value_length 10-200; top_most 1-1000.
   question_plan_limits: {year_first: 1995, year_last: 2040, most_filters: 3, most_splits: 2, most_unknown: 6, value_length: 60,
-    top_most: 100}
+    top_most: 100, most_bindings: 6}
   # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
   question_plan_choices: 3
+  # Topic: answers. Plain name: "Words before a place". A word of the question after one of these is never read away by the
+  # model: it names a place or a set, and either the plan filters by it or the person is asked. Editable list.
+  place_prepositions: ["in", "from", "at", "near", "within", "inside", "outside"]
+  # Plain name: "Latest words that are also verbs". One of these before one of the following words is the verb ("customers
+  # live in Boston"), not a question for the newest data. Editable lists.
+  latest_word_is_a_verb: {words: ["live"], followed_by: ["in", "at", "near", "there", "within", "inside", "outside", "around"]}
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
@@ -859,8 +1008,6 @@ answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
   route_step_limit: 20000
-  # Confirm data page: a waiting link with fewer matching rows of 100 than this is noise (folded under "Unlikely", Yes and No stay).
-  decide_min_match_percent: 50
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
   # Declared column types (lower case, size removed) that count as a date column.
@@ -1356,6 +1503,11 @@ generated_measures:
   person_name_words:
     default: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
     recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    range: words
+    topic: measures
+  lookup_words:
+    default: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    recommended: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
     range: words
     topic: measures
   name_words:

@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "content_sha256": "f76ca0a93a78324c5f542d0ae5ae8686bd87822ae5902e98d4d2f587953edf4a",
+  "content_sha256": "fdf920b6b429aa37e3b63aab585ce339000f43dc2e3d85573fb63288f692ed28",
   "hash_source": "scan",
   "dialect": "sqlite",
   "tables": [
@@ -52,7 +52,7 @@
         },
         {
           "name": "snapshot_date",
-          "type_name": "TEXT",
+          "type_name": "date",
           "nullable": false,
           "ordinal": 3,
           "sensitive": false,
@@ -63,11 +63,11 @@
           "not_comparable": false,
           "fill_rate": 1.0,
           "distinct_count": 6,
-          "min_value": null,
-          "max_value": null,
+          "min_value": "2026-01-10",
+          "max_value": "2026-03-31",
           "comment": null,
-          "declared_type_name": null,
-          "type_inferred": false,
+          "declared_type_name": "TEXT",
+          "type_inferred": true,
           "type_inference_mixed": false,
           "type_inference_shares": {}
         },
@@ -294,7 +294,7 @@
       "columns": [
         {
           "name": "cal_date",
-          "type_name": "TEXT",
+          "type_name": "date",
           "nullable": false,
           "ordinal": 1,
           "sensitive": false,
@@ -305,11 +305,11 @@
           "not_comparable": false,
           "fill_rate": 1.0,
           "distinct_count": 120,
-          "min_value": null,
-          "max_value": null,
+          "min_value": "2026-01-01",
+          "max_value": "2026-04-30",
           "comment": null,
-          "declared_type_name": null,
-          "type_inferred": false,
+          "declared_type_name": "TEXT",
+          "type_inferred": true,
           "type_inference_mixed": false,
           "type_inference_shares": {}
         },
@@ -753,7 +753,7 @@
         },
         {
           "name": "sale_date",
-          "type_name": "TEXT",
+          "type_name": "date",
           "nullable": false,
           "ordinal": 3,
           "sensitive": false,
@@ -764,11 +764,11 @@
           "not_comparable": false,
           "fill_rate": 1.0,
           "distinct_count": 6,
-          "min_value": null,
-          "max_value": null,
+          "min_value": "2026-01-31",
+          "max_value": "2026-04-01",
           "comment": null,
-          "declared_type_name": null,
-          "type_inferred": false,
+          "declared_type_name": "TEXT",
+          "type_inferred": true,
           "type_inference_mixed": false,
           "type_inference_shares": {}
         },

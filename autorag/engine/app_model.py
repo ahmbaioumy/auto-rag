@@ -34,6 +34,7 @@ _MEMORY_LOW = "UI-ADMIN-MODEL-MEMORY-LOW"
 _CRASHED = "UI-ADMIN-MODEL-CRASHED"
 _BROKEN_FILE = "UI-ADMIN-MODEL-FILE-BROKEN"
 _NOT_ANSWERING = "UI-ADMIN-MODEL-NOT-ANSWERING"
+_RESTARTED = "UI-ADMIN-MODEL-RESTARTED"
 _CHANGED_FILE = "UI-ADMIN-MODEL-FILE-CHANGED"
 
 
@@ -94,6 +95,7 @@ class AppModelService:
         self._watcher: threading.Thread | None = None  # one for the service's life
         self._choice: dict[str, Any] = {}
         self._healthy_at = 0.0
+        self._unanswered = 0  # health checks in a row without an answer
 
     def _setting(self, key: str) -> Any:
         return self.config_service.engine_setting("app_model", key)
@@ -347,8 +349,15 @@ class AppModelService:
                 adapter = self._active_adapter
                 proc = getattr(process, "proc", None)
                 crashed = proc is not None and proc.poll() is not None
+                # running but silent for check after check: dead all the same, stopped and started again
+                crashed = crashed or (proc is not None and self._unanswered >= self._failures_allowed())
+                if crashed:
+                    self._unanswered = 0
+                    _LOG.warning("model_not_answering where=process_ended code=%s", proc.poll())
                 should_check = (adapter is not None and time.monotonic() - self._healthy_at >=
                                 float(self._setting("health_check_every_sec")))
+                if should_check and getattr(adapter, "busy", False):  # a request is running: working, not dead
+                    should_check, self._healthy_at = False, time.monotonic()
                 if crashed:
                     self._active_adapter = self._active_process = None
                     restart = self._restart_count < int(self._setting("restart_limit"))
@@ -360,23 +369,25 @@ class AppModelService:
                     restart, choice = False, {}
             if crashed:
                 process.stop()
-                if restart and not self.test_choice(**choice, reset_restart_count=False,
-                                                     verify_stored_fingerprint=True):
-                    with self._lock:
-                        self._state, self._reason_id = "failed", _CRASHED
+                stopped_at = self._now()
+                if restart:
+                    started = self.test_choice(**choice, reset_restart_count=False, verify_stored_fingerprint=True)
+                    with self._lock:  # the admin sees a real stop, started again or not
+                        self._state, self._reason_id = ("ready", _RESTARTED) if started else ("failed", _CRASHED)
+                        self._reason_values = {"checked_at": stopped_at}
             elif should_check:
                 try:
                     self._test_adapter(adapter, process)
                     with self._lock:
                         if self._active_adapter is adapter:
-                            self._healthy_at = time.monotonic()
-                            self._state, self._reason_id = "ready", None
-                except Exception:
+                            self._healthy_at, self._unanswered = time.monotonic(), 0
+                            self._state = "ready"
+                            self._reason_id = _RESTARTED if self._reason_id == _RESTARTED else None
+                except Exception as exc:
+                    _LOG.warning("model_not_answering where=health_check error_type=%s", type(exc).__name__)
                     with self._lock:
                         if self._active_adapter is adapter:
-                            self._healthy_at = time.monotonic()
-                            self._state, self._reason_id = "failed", _NOT_ANSWERING
-                            self._reason_values = {"checked_at": self._now()}
+                            self._not_answered(process)
 
     def start(self) -> None:
         try:
@@ -428,25 +439,44 @@ class AppModelService:
         if callable(owns_listener) and not owns_listener():
             self._mark_not_answering()
             return None
-        if time.monotonic() - healthy_at > freshness:
+        if time.monotonic() - healthy_at > freshness and not getattr(adapter, "busy", False):
             try:
                 self._test_adapter(adapter, process)
                 with self._lock:
                     if self._active_adapter is adapter:
-                        self._healthy_at = time.monotonic()
-                        self._state, self._reason_id = "ready", None
+                        self._healthy_at, self._unanswered = time.monotonic(), 0
+                        self._state = "ready"
+                        self._reason_id = _RESTARTED if self._reason_id == _RESTARTED else None
             except EgressBlockedError:
                 raise
             except Exception:
-                self._mark_not_answering()
-                return None
+                _LOG.warning("model_not_answering where=answer_path")
+                with self._lock:
+                    if self._active_adapter is adapter and self._not_answered(process):
+                        return None
         return adapter
+
+    def _failures_allowed(self) -> int:
+        return int(self._setting("health_failures_before_dead"))
+
+    def _not_answered(self, process: Any) -> bool:
+        """(lock held) One health check without an answer. A running model process on a busy PC is busy, not dead: it keeps
+        answering questions until the checks fail this often in a row. True: it counts as not answering now."""
+        self._healthy_at = time.monotonic()
+        self._unanswered += 1
+        proc = getattr(process, "proc", None)
+        if proc is not None and proc.poll() is None and self._unanswered < self._failures_allowed():
+            return False
+        self._state, self._reason_id = "failed", _NOT_ANSWERING
+        self._reason_values = {"checked_at": self._now()}
+        return True
 
     @staticmethod
     def _now() -> str:
         return datetime.now().astimezone().isoformat(sep=" ", timespec="seconds")
 
     def _mark_not_answering(self) -> None:
+        _LOG.warning("model_not_answering where=answer_path")
         with self._lock:
             self._healthy_at = time.monotonic()
             self._state, self._reason_id = "failed", _NOT_ANSWERING

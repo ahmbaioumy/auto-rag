@@ -49,8 +49,8 @@ settings:
     topic: benchmark_rights
   ways:
     name: Ways of the word step (answer settings each way sets)
-    default: {"1": {}}
-    recommended: {"1": {}}
+    default: {"1": {}, "2": {read_whole_sentence: "on"}}
+    recommended: {"1": {}, "2": {read_whole_sentence: "on"}}
     range: Way number to a map of answer settings; way 1 is the product as it is
     topic: benchmark_build
   coverage_line:
