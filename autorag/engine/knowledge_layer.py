@@ -223,7 +223,7 @@ def refresh(store: Any) -> bool:
     from autorag.engine import knowledge_build as kb
 
     generation = store.active_generation()
-    if generation is None or store.derive is None:
+    if generation is None or store.derive is None or not isinstance(getattr(store, "layer_sources", None), dict):
         return False
     try:
         path = store.gen_dir(generation) / FILE

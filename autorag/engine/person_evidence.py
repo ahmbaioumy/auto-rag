@@ -219,7 +219,9 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             things[place] = held
             continue
         named = [k for k in own.values() if k & {FULL_NAME, NAME_LIKE}]
-        if (by_name or any(gm._name_parts(c.name) & (settings.identity_words - settings.address_words) for c in t.columns)  # noqa: SLF001
+        # one column such as a mail beside codes makes no person: a name, a birthday or a second such column is needed
+        identity = sum(bool(gm._name_parts(c.name) & (settings.identity_words - settings.address_words)) for c in t.columns)  # noqa: SLF001
+        if (by_name or (identity and (named or born or identity >= 2))
                 or (named and any(k & {MAIL, PHONE} for k in own.values())) or (named and born) or len(single) >= 2):
             persons.add(place)
     by_name = {place for place, t in at.items() if gm.about_persons(t.name, settings)}
