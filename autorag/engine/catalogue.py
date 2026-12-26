@@ -142,6 +142,7 @@ class Prepared:
     time_column: str = ""
     range_only: bool = False
     per: tuple[str, ...] = ()  # (table, column, declared type) the first step sums by
+    dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
 
     @property
@@ -175,8 +176,24 @@ class Prepared:
         dimensions = catalogue.model.dimensions
         if self.per:
             dimensions = (*dimensions, mg.Dimension(_PER_GROUP, *self.per))
-        model = replace(catalogue.model, measures=(*catalogue.model.measures, *self.measures), dimensions=dimensions)
+        tables = tuple(self.dated if self.dated and t.name == self.dated.name else t for t in catalogue.model.tables)
+        model = replace(catalogue.model, tables=tables, measures=(*catalogue.model.measures, *self.measures), dimensions=dimensions)
         return replace(catalogue, metrics=(*catalogue.metrics, self.spec), model=model)
+
+
+def _parent_date(catalogue: Any, table: mg.Table) -> mg.Table | None:
+    """`table` dated by the one row each of its rows belongs to: exactly one declared or confirmed link to a parent with a
+    date; none, or several different ones, give no date."""
+    tables = {t.name: t for t in catalogue.model.tables}
+    ways = [(k, tables[k.parent_table]) for k in catalogue.model.links
+            if k.accepted and not k.found and not k.private and not k.orphans and k.child_table == table.name
+            and k.parent_table != table.name and k.parent_table in tables and tables[k.parent_table].time_column
+            and not tables[k.parent_table].date_via]
+    if len(ways) != 1:
+        return None
+    link, parent = ways[0]
+    return replace(table, time_column=mg.ROW_DATE, time_unit=parent.time_unit,
+                   date_via=(link.child_column, parent.name, link.parent_column, parent.time_column))
 
 
 def entries_by_id(catalogue: Any) -> dict[str, gm.Entry]:
@@ -251,7 +268,14 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
 
     groups = tuple(dimension(name) for name in plan.groups)
     filters = tuple((dimension(name), value) for name, value in plan.filters)
-    time_column = next((t.time_column or "" for t in catalogue.model.tables if t.name == entry.table), "")
+    tables = {t.name: t for t in catalogue.model.tables}
+    own = tables.get(entry.table)
+    time_column = (own.time_column or "") if own is not None else ""
+    dated = None
+    if not time_column and (plan.year or plan.time_split) and own is not None:
+        dated = _parent_date(catalogue, own)
+        if dated is not None:
+            time_column = mg.ROW_DATE
     if plan.time_split and not time_column:
         raise Refused(NO_DATE, name=entry.name)
 
@@ -285,7 +309,13 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=plan.per)
         columns = tuple(dict.fromkeys((*columns, per)))
         per = (*per, key.column_type)
+    if dated is not None:
+        via = dated.date_via
+        parent = next(e for e in catalogue.entries if e.id == via[1]) if via[1] in known else None
+        name = get_message("CAT-PARENT-DATE", name=name, thing=parent.one if parent else via[1])
+        meaning = get_message("CAT-PARENT-DATE", name=meaning.rstrip("."), thing=parent.one if parent else via[1])
+        columns = tuple(dict.fromkeys((*columns, (entry.table, via[0]), (via[1], via[2]), (via[1], via[3]))))
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    automatic=operation in entry.automatic)
+                    automatic=operation in entry.automatic, dated=dated)

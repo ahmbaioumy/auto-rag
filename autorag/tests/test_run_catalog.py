@@ -134,9 +134,10 @@ def _plan(operation: str, column: str, **more: Any) -> dict[str, Any]:
 def _haulage(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE trips (id INTEGER PRIMARY KEY, freight REAL NOT NULL, unit_price REAL NOT NULL, "
-                     "quantity INTEGER NOT NULL, rating INTEGER NOT NULL)")
-        conn.executemany("INSERT INTO trips VALUES (?, ?, ?, ?, ?)",
-                         [(i, (i * 11) % 53 + 0.25, (i % 7) + 1.5, i % 5 + 1, i % 4 + 1) for i in range(1, 121)])
+                     "quantity INTEGER NOT NULL, rating INTEGER NOT NULL, trip_date DATE NOT NULL)")
+        conn.executemany("INSERT INTO trips VALUES (?, ?, ?, ?, ?, ?)",
+                         [(i, (i * 11) % 53 + 0.25, (i % 7) + 1.5, i % 5 + 1, i % 4 + 1,
+                           f"{2024 + i % 2}-{(i % 4) + 1:02d}-{(i % 20) + 1:02d}") for i in range(1, 121)])
         conn.execute("CREATE TABLE tolls (id INTEGER PRIMARY KEY, currency TEXT NOT NULL, amount REAL NOT NULL)")
         conn.executemany("INSERT INTO tolls VALUES (?, ?, ?)",
                          [(i, ("EUR", "USD")[i % 2], i % 13 + 1.0) for i in range(1, 61)])
@@ -199,6 +200,16 @@ class PlainCalculationsTest(unittest.TestCase):
                                    f"SELECT {function}(t) FROM (SELECT SUM(freight) t FROM legs GROUP BY trip_id)")
                 self.assertIn("of the trip totals", answer.message or answer.text)
         self.assertEqual(self._calculate(_plan("sum", "legs.freight", per="trips")).rows, ())
+
+    def test_a_row_without_a_date_takes_the_date_of_the_row_it_belongs_to(self) -> None:
+        answer = self._one(_plan("sum", "legs.freight", year=2025, month=2),
+                           "SELECT SUM(l.freight) FROM legs l JOIN trips t ON t.id=l.trip_id WHERE t.trip_date LIKE '2025-02%'")
+        self.assertIn("by the trip's date", answer.message or answer.text)
+        result = self._calculate(_plan("rows", "legs", split=["year"]))
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        with sqlite3.connect(self.world.db) as conn:
+            want = dict(conn.execute("SELECT substr(t.trip_date,1,4), COUNT(*) FROM legs l JOIN trips t ON t.id=l.trip_id GROUP BY 1"))
+        self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
 
     def test_never_a_price_a_rating_or_a_second_currency_and_the_admin_can_switch_off(self) -> None:
         for column in ("trips.unit_price", "trips.rating", "tolls.amount"):

@@ -241,7 +241,11 @@ def plan_resources(spec: MetricSpec, model: mg.Model, *, source_id: str = "",
         table = tables_by_name.get(table_name)
         if table is not None:
             resources.update(resource(table_name, column) for column in table.grain)
-            if table.time_column:
+            if table.date_via:
+                column, parent, key, date = table.date_via
+                resources.update((resource(table_name, column), resource(parent, key), resource(parent, date)))
+                used_tables.add(parent)
+            elif table.time_column:
                 resources.add(resource(table_name, table.time_column))
     for link_index in used_links:
         link = model.links[link_index]
@@ -578,7 +582,8 @@ def visible_rows(model: mg.Model, table: str, *, period: tuple[_dt.date, _dt.dat
     known = {t.name: t for t in model.tables}
     if table not in known:
         raise ValueError(table)  # unreachable: the table comes from a certified plan of this model
-    select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(mg._table_node(table))
+    source = mg.dated_source(known[table], table.split(".")[-1]) if known[table].date_via else mg._table_node(table)
+    select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(source)
     time_column = known[table].time_column
     if period is not None and time_column is not None:
         start, end = period

@@ -132,6 +132,22 @@ class Table:
     label: str = ""
     completeness: str = _COMPLETE  # "complete" or "sample" (SEMANTIC_CONTRACT fact declaration, R7)
     entity_columns: tuple[str, ...] | None = None  # explicit proof of the stable entity grain for stock-level measures
+    # rows without a date of their own: (own link column, parent table, parent key, parent date column); time_column is then ROW_DATE
+    date_via: tuple[str, str, str, str] | None = None
+
+
+ROW_DATE = "gm_row_date"  # the column that carries the parent row's date (Table.date_via)
+
+
+def dated_source(table: Table, alias: str) -> exp.Expression:
+    """The rows of `table`, each with the date of the one row it belongs to. LEFT JOIN: a row without a parent has no date."""
+    column, parent, key, date = table.date_via  # type: ignore[misc]
+    rows = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier("gm_c")),
+                      exp.alias_(exp.column(date, table="gm_p"), ROW_DATE))
+    rows = rows.from_(_table_node(table.name).as_("gm_c")).join(
+        _table_node(parent).as_("gm_p"), on=exp.EQ(this=exp.column(column, table="gm_c"), expression=exp.column(key, table="gm_p")),
+        join_type="left")
+    return rows.subquery(alias)
 
 
 FOLDED = "folded"  # a text counted for its different values: letter case and outer spaces do not make a second one
@@ -523,6 +539,9 @@ class _World:
         """The FROM / JOIN item of a physical table (a fresh node each call), aliased when `alias_of` differs from its name."""
         node = _table_node(table)
         alias = self.alias_of(table)
+        dated = self.tables.get(table)
+        if dated is not None and dated.date_via:
+            return dated_source(dated, alias)  # type: ignore[return-value]
         return node if alias == table else node.as_(alias)
 
     def column_home(self, name: str) -> tuple[str, str]:
