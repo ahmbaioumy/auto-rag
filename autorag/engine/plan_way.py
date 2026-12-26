@@ -760,6 +760,70 @@ class PlanWay:
         return question, {"entries": seen, "values": [(c, v) for c, v in values if not km.find_restricted(v, hidden)],
                           "members": members, "words": words}
 
+    def _for_model(self, entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """This person's entries as the model may see them: no hidden name."""
+        hidden = self.engine._hidden()  # noqa: SLF001
+        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
+        return [{**x, "names": [n for n in x.get("names", ()) if not km.find_restricted(n[0], hidden)]} for x in seen]
+
+    def _stable(self) -> bool:
+        return str(self._set("read_stable_beginning")) == "on"
+
+    def _system(self, prompt: str, listed: str, shown: Sequence[Mapping[str, Any]]) -> str:
+        """The system text of a whole-sentence reading. Stable beginning on: the list and its examples first, the same for
+        the direct reading and the rewrite, so the model server reads them once; then what is asked of it."""
+        parts = (listed, plan_list.examples(shown), prompt) if self._stable() else (prompt, listed, plan_list.examples(shown))
+        return "\n".join(part for part in parts if part)
+
+    def _direct_prompt(self) -> str:
+        """What the model is asked to do with a whole sentence; with the stable beginning also to write it short."""
+        load = self.engine._service.load_prompt  # noqa: SLF001
+        parts = [load("read_whole_prompt")]
+        if self._stable():
+            parts.append(load("read_compact_prompt"))
+        return "\n".join(part.strip() for part in parts) if len(parts) > 1 else parts[0]
+
+    def beginnings(self, principal_id: str, planner: Any) -> list[str]:
+        """The system texts this person's next questions will start with, when they do not depend on the question (the whole
+        list fits). Made only from this person's own entries. Switch off: none, nothing is read in advance."""
+        e = self.engine
+        if not self._stable():
+            return []
+        e._tls.catalogue = None  # noqa: SLF001
+        try:
+            catalogue = e.catalogue_now()
+            if not catalogue.entries:
+                return []
+            e._tls.catalogue = catalogue  # noqa: SLF001
+            e._tls.ask_members = None  # noqa: SLF001
+            seen = self._for_model(self._listing(catalogue, principal_id))
+        finally:
+            e._tls.catalogue = None  # noqa: SLF001
+        whole = {x["id"] for x in qp.listed(seen)}
+        if not whole:
+            return []
+        load = e._service.load_prompt  # noqa: SLF001
+        whole_sentence = str(self._set("read_whole_sentence")) == "on"
+        out: list[str] = []
+        if not whole_sentence and str(self._set("read_words")) == "on":  # the word step reads its list in both orders
+            out += read_words.systems(seen, load("read_words_prompt"), int(self._set("read_words_asks")))
+        prompt = self._direct_prompt() if whole_sentence else load("question_plan_prompt")
+        fitted = plan_list.fit(
+            "", seen, planner.count_tokens,
+            int(self._set("whole_sentence_list_tokens" if whole_sentence else "question_plan_list_tokens")),
+            prompt="\n".join((prompt, load("read_rewrite_prompt"))) if whole_sentence else "",
+            include_examples=whole_sentence)
+        if fitted is not None and {x["id"] for x in fitted[1]} == whole:  # a list chosen per question is never read ahead
+            out.append(self._system(prompt, *fitted) if whole_sentence else prompt + "\n" + fitted[0])
+            if whole_sentence:  # the rewrite starts with the same list and is kept in a slot of its own
+                out.append(self._system(load("read_rewrite_prompt"), *fitted))
+        if whole_sentence:  # a question code reads exactly still gets the model's plan of way 1: its list is read too
+            plain = load("question_plan_prompt")
+            fitted = plan_list.fit("", seen, planner.count_tokens, int(self._set("question_plan_list_tokens")))
+            if fitted is not None and {x["id"] for x in fitted[1]} == whole:
+                out.append(plain + "\n" + fitted[0])
+        return out
+
     def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],
                     words: Mapping[str, Any], planner: Any, again: bool,
                     values: Sequence[tuple[str, str]] = (), *, deadline: float | None = None,
@@ -767,9 +831,7 @@ class PlanWay:
         """The model's reading, checked. It gets this person's part of the layer, the part that fits the question first, and a
         form that can not take a wrong column or split. Thinking `automatic`: never on the first reading."""
         e = self.engine
-        hidden = e._hidden()  # noqa: SLF001
-        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
-        seen = [{**x, "names": [n for n in x.get("names", ()) if not km.find_restricted(n[0], hidden)]} for x in seen]
+        seen = self._for_model(entries)
         if not qp.listed(seen):
             return ModelRead()
         began = time.monotonic()
@@ -780,7 +842,8 @@ class PlanWay:
         parts = order == "parts"
         hinted = switched and str(self._set("read_hints")) == "on"
         fixed = switched and str(self._set("read_instructions")) == "fixed"
-        prompt = e._service.load_prompt("read_whole_prompt" if whole_sentence else "question_plan_prompt")  # noqa: SLF001
+        prompt = (self._direct_prompt() if whole_sentence
+                  else e._service.load_prompt("question_plan_prompt"))  # noqa: SLF001
         if fixed:  # the same beginning for every question: instructions, examples; the list follows
             prompt = "\n".join(part for part in (
                 e._service.load_prompt("read_fixed_prompt"),  # noqa: SLF001
@@ -800,8 +863,8 @@ class PlanWay:
         # never thinking on the first reading (it rarely answered in time): only after "None of these"
         tries = (False,) if deadline is not None else {"always": (True,), "off": (False,)}.get(
             mode, (True,) if again else (False,))
-        system = ("\n".join(part for part in (prompt, listed, "" if fixed else plan_list.examples(shown)) if part)
-                  if whole_sentence else prompt + "\n" + listed)
+        system = (prompt + "\n" + listed if fixed or not whole_sentence
+                  else self._system(prompt, listed, shown))
         limits = self._set("question_plan_limits")
         schema = plan_list.schema(seen, shown, limits, whole_sentence=whole_sentence)
         asked = question  # what the model is given: what depends on the question stands at the very end
@@ -879,7 +942,7 @@ class PlanWay:
         if seconds <= 0:
             return None
         prompt = self.engine._service.load_prompt("read_rewrite_prompt")  # noqa: SLF001
-        system = "\n".join(part for part in (prompt, direct.listing, plan_list.examples(direct.shown)) if part)
+        system = self._system(prompt, direct.listing, direct.shown)
         schema = {"type": "object", "properties": {"question": {"type": "string",
                   "maxLength": int(self._set("whole_sentence_rewrite_chars"))}},
                   "required": ["question"], "additionalProperties": False}
