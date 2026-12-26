@@ -244,6 +244,9 @@ class _Budget:
         self.used += 1
 
 
+_TEXT_DAY = "text_day"  # a declared text column counted for the values that are a day
+
+
 def _norm_ident(name: str) -> str:
     return str(name).strip().strip(_IDENT_STRIP).lower()
 
@@ -649,9 +652,9 @@ class _Scanner:
                 counted = [(f"blob_{i}", f"typeof({self._q(c.name)}) = 'blob'") for i, c in enumerate(readable)]
             counted += [(f"{family}_{i}", self._type_predicate(c.name, family))
                         for i, c in infer for family in ("integer", "number", "date", "text")]
-            textual = [(i, c) for i, c in enumerate(readable)
-                       if str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
-            counted += [(f"date_{i}", self._type_predicate(c.name, "date")) for i, c in textual]
+            textual = [(i, c) for i, c in enumerate(readable)  # never a column hidden by its name
+                       if not by_name[c.name] and not c.not_comparable and str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
+            counted += [(f"date_{i}", self._type_predicate(c.name, _TEXT_DAY)) for i, c in textual]
             for alias, test in counted:
                 parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
@@ -735,6 +738,11 @@ class _Scanner:
 
     def _type_predicate(self, column: str, family: str) -> str:
         name = self._q(column)
+        if family == _TEXT_DAY and self.dialect != "sqlite":  # no "IS NULL": that marks the one value-check query of a table
+            converted = f"TRY_CONVERT(nvarchar(max), {name})"
+            return (f"TRY_CONVERT(date, {name}, 23) >= '0001-01-01' AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
+                    f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
+        family = "date" if family == _TEXT_DAY else family
         if self.dialect == "sqlite":
             if family == "integer":
                 return f"typeof({name}) = 'integer'"
