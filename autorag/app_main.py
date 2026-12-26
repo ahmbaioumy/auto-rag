@@ -300,7 +300,10 @@ class Answers:
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
             kept = frozenset()
         self._remember_asked(principal_id, question, entrypoint)
-        if search_documents or (engine is None and self._pdf_index_ready()):
+        denied = engine.no_access(principal_id) if hasattr(engine, "no_access") else None
+        if denied is not None:  # no right to any data: said before anything is read
+            out = denied
+        elif search_documents or (engine is None and self._pdf_index_ready()):
             out = self._pdf_answer(principal_id, question)
         elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
