@@ -1632,11 +1632,11 @@ generated_measures:
     topic: measures
 
 understood:
-  # L4, the page "This is what I understood". Topic: measures. Plain name: "Most questions shown at once on that page".
-  # Default 10, recommended 10, range 1-100. The rest are folded as "not used yet" with their number.
-  doubts_per_block: 10
-  # Plain name: "... for this many tables". Default 20, recommended 20, range 1-1000. 21 tables = twice the questions.
-  tables_per_block: 20
+  # L4, the page "This is what I understood". Topic: measures. Plain name: "Most question cards open on that page".
+  # Default 5, recommended 5, range 1-100. The rest are folded under "more" with their number.
+  open_cards: 5
+  # Plain name: "Short forms written out on that page", "short:full". Whole words only; stored names stay in the folds.
+  readable_words: ["qty:quantity", "amt:amount", "num:number", "sub total:subtotal"]
 
 value_store:
   # run-speed. The values of the text columns are read once at Build and at each update; a question searches that copy.

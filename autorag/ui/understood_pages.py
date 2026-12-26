@@ -5,7 +5,8 @@ through the ways that exist (the column choice, the link choice, `knowledge_buil
 from __future__ import annotations
 
 import functools
-import math
+import hashlib
+import re
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -28,12 +29,24 @@ from autorag.ui.server import _text
 PATH = "/admin/understood"
 _CHANGED, _REFUSED = "UI-LINKS-CHANGED", "UI-COLUMNS-REFUSED"
 _NAME_REFUSED = "UI-UNDERSTOOD-NAME-REFUSED"
+_NONE_TICKED = "UI-UNDERSTOOD-NONE-TICKED"
 _CAUSES = ("sums", "links", "dates", "tables", "kind")  # money first
 
 
-def _limit(service: Any, tables: int) -> int:
-    per, block = (int(service.engine_setting("understood", key)) for key in ("doubts_per_block", "tables_per_block"))
-    return per * max(1, math.ceil(tables / block))
+def _limit(service: Any) -> int:
+    return int(service.engine_setting("understood", "open_cards"))
+
+
+def _readable(service: Any) -> Any:
+    """A name as a person reads it: the settings' short forms written out ("tax amt" -> "tax amount"), whole words only."""
+    pairs = [str(p).casefold().split(":", 1) for p in service.engine_setting("understood", "readable_words") or () if ":" in str(p)]
+
+    def readable(name: str) -> str:
+        for short, full in pairs:
+            name = re.sub(rf"(?<![\w]){re.escape(short)}(?![\w])", lambda _m, full=full: full, name, flags=re.IGNORECASE)
+        return name
+
+    return readable
 
 
 def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, Any] | None:
@@ -75,11 +88,11 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
         "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
         "figures": sum(e.kind == gm.FIGURE and e.state != kl.REJECTED for e in entries.values()),
-        "limit": _limit(knowledge._svc, len(tables)),  # noqa: SLF001
+        "limit": _limit(knowledge._svc), "readable": _readable(knowledge._svc),  # noqa: SLF001
         "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
     data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
     data["doubts"] = _doubts(data)
-    asked = {d["subject"] for d in data["doubts"]}
+    asked = {i["subject"] for d in data["doubts"] for i in d.get("items", (d,))}
     counted = [e for e in entries.values() if e.id not in protected and e.role != gm.R_PERSONAL and not e.unlikely]
     data["sure"] = sum(e.kind != gm.FIGURE and e.state in (kl.SURE, kl.CONFIRMED) and e.id not in asked for e in counted)
     data["waiting"] = sum(e.kind != gm.FIGURE and e.state == kl.DOUBTFUL and e.id not in asked for e in counted)
@@ -109,15 +122,57 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
                 add("dates", e, None, None)
             elif e.kind == gm.COLUMN and e.state == kl.DOUBTFUL:
                 use = next((c for c in (p.proposal, gm.USE, gm.AVG) if c in p.allowed and c != gm.HIDDEN), "")
-                if use:
-                    add("kind", e, {"choice": use}, {"choice": gm.HIDDEN}, click=bool(e.ready or e.click))
-        elif e.kind == gm.LINK and e.state == kl.DOUBTFUL and not e.unlikely and e.id in data["states"]:
+                if use and not (e.ready or e.click):  # used in answers already: nothing to decide
+                    add("kind", e, {"choice": use}, {"choice": gm.HIDDEN})
+        elif (e.kind == gm.LINK and e.state == kl.DOUBTFUL and not e.unlikely and e.id in data["states"]
+              and data["states"][e.id].state != am.L_UNCONFIRMED):  # in use already: "Perhaps" on the card
             state = data["states"][e.id]
             add("links", e, {"choice": am.ACCEPT} if understood_view.may_accept(state) else None, {"choice": am.REJECT},
-                click=state.state == am.L_UNCONFIRMED)
+                )
         elif e.kind == gm.TABLE and e.state == kl.DOUBTFUL:
             add("tables", e, {"row": e.row} if e.row else None, None)
-    return sorted(out, key=lambda d: _CAUSES.index(d["cause"]))
+    return _ordered(data, _per_table(data, out))
+
+
+def _mark(entry: Any, choice: str) -> str:
+    """What the admin was shown of one item: a different column, choice or structure since then = another mark."""
+    return hashlib.sha256("\n".join((entry.id, choice, entry.fingerprint)).encode()).hexdigest()[:16]
+
+
+def _per_table(data: dict[str, Any], doubts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """All sums of one table are ONE question with a tick per column; ticked where the name and the values agree."""
+    out: list[dict[str, Any]] = []
+    groups: dict[str, dict[str, Any]] = {}
+    for d in doubts:
+        if d["cause"] != "sums":
+            out.append(d)
+            continue
+        e = data["entries"][d["subject"]]
+        group = groups.get(e.table)
+        if group is None:
+            table = next(t for t in data["tables"] if t.table == e.table)
+            group = groups[e.table] = {"key": f"sums|{e.table}", "cause": "sums", "subject": table.id, "items": []}
+            out.append(group)
+        group["items"].append({**d, "mark": _mark(e, d["yes"]["choice"]), "ticked": e.basis in ("both", "declared")})
+    return out
+
+
+def _ordered(data: dict[str, Any], doubts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """First what blocks the most: the figures that rest on it and the links that need it."""
+    entries = data["entries"].values()
+    links = [e for e in entries if e.kind == gm.LINK and not e.unlikely]
+    figures = [e for e in entries if e.kind == gm.FIGURE]
+
+    def weight(d: dict[str, Any]) -> int:
+        subjects = {i["subject"] for i in d.get("items", (d,))}
+        found = sum(bool(subjects.intersection(f.depends_on)) for f in figures)
+        first = data["entries"][d["subject"]]
+        if d["cause"] == "links":
+            found += sum(f.table in (first.table, first.to.rsplit(".", 1)[0]) for f in figures)
+        tables = {data["entries"][s].table for s in subjects}
+        return found + sum(l.table in tables or l.to.rsplit(".", 1)[0] in tables for l in links)
+
+    return sorted(doubts, key=lambda d: (-weight(d), _CAUSES.index(d["cause"])))
 
 
 def _link(knowledge: Any, state: Any, choice: str) -> str:
@@ -149,7 +204,7 @@ def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str) -
     data = collect(knowledge, admin)
     if data is None or generation != str(data["generation"]):
         return _CHANGED
-    doubt = next((d for d in data["doubts"] if d["key"] == key), None)
+    doubt = next((d for d in data["doubts"] if d["key"] == key and "items" not in d), None)
     what = doubt.get(choice) if doubt is not None and choice in ("yes", "no") else None
     if what is None:
         return _CHANGED
@@ -159,6 +214,31 @@ def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str) -
     if doubt["cause"] == "tables":
         return _save(knowledge, [am.Confirmation(kl.Q_ROW, subject, "set", name=what["row"], by=admin)])
     return _column(knowledge, data, subject, what["choice"], admin)
+
+
+def answer_sums(knowledge: Any, admin: str, fields: dict[str, str]) -> str:
+    """"Yes to all ticked" or "None of these" on one table. It counts only for what was shown: an item that is new or other
+    since the page was opened is left open and said ("saved+new")."""
+    data = collect(knowledge, admin)
+    choice = fields.get("choice", "")
+    if data is None or choice not in ("yes", "none"):
+        return _CHANGED
+    group = next((d for d in data["doubts"] if d["key"] == fields.get("key") and "items" in d), None)
+    now = {i["subject"]: i for i in group["items"]} if group is not None else {}
+    shown = {fields[k]: (fields.get("m_" + k[2:], ""), fields.get("t_" + k[2:]) == "1")
+             for k in fields if k.startswith("s_")}
+    same = {s for s, (mark, _) in shown.items() if s in now and now[s]["mark"] == mark}
+    if not same:
+        return _CHANGED
+    chosen = [(s, now[s]["yes" if choice == "yes" else "no"]["choice"]) for s in shown
+              if s in same and (choice == "none" or shown[s][1])]
+    if not chosen:
+        return _NONE_TICKED
+    for subject, what in chosen:
+        outcome = _column(knowledge, data, subject, what, admin)
+        if outcome != "saved":
+            return outcome
+    return "saved" if same == set(shown) == set(now) else "saved+new"
 
 
 def change(knowledge: Any, admin: str, subject: str, fields: dict[str, str], learner: Any = None) -> str:
@@ -216,7 +296,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         query = request.query_params
         return understood_view.page(data, lambda key, **values: _text(ctx.config, key, **values),
                                     request.cookies.get("csrf", ""), open_id=query.get("open", ""),
-                                    saved=query.get("saved") == "1", learn=query.get("learn") == "1")
+                                    saved=query.get("saved") == "1", learn=query.get("learn") == "1",
+                                    newer=query.get("new") == "1")
 
     @app.get(PATH)
     async def understood(request: Request) -> Response:
@@ -236,6 +317,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if ctx.knowledge is None:
             return refused(ctx, request, token, "UI-ADMIN-NO-DATA", 409)
         outcome = await run_in_threadpool(run, admin, data)
+        if outcome == "saved+new":
+            outcome, back = "saved", back + "&new=1"
         if outcome != "saved":
             return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED" if outcome.startswith("MSG-") else outcome, 409)
         ctx.auth.audit_admin_action(admin, action, data.get("subject") or data.get("key") or str(ctx.knowledge.source_id))
@@ -245,6 +328,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     async def understood_answer(request: Request) -> Response:
         return await post(request, "understood_answer", lambda admin, data: answer(
             ctx.knowledge, admin, data.get("key", ""), data.get("choice", ""), data.get("generation", "")), PATH + "?saved=1")
+
+    @app.post(PATH + "/sums")
+    async def understood_sums(request: Request) -> Response:
+        return await post(request, "understood_sums", lambda admin, data: answer_sums(ctx.knowledge, admin, data),
+                          PATH + "?saved=1")
 
     @app.post(PATH + "/change")
     async def understood_change(request: Request) -> Response:

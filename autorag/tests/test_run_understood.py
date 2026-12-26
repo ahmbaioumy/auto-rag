@@ -62,23 +62,59 @@ class ReadOnlyTest(_Case):
         self.assertTrue(data["doubts"])
         for doubt in data["doubts"]:
             self.assertIn(f'data-doubt="{html.escape(doubt["key"])}"', self.page())
-        self.assertNotIn("not used yet", text)
+        self.assertNotIn(" more</summary>", text)
 
     def test_more_doubts_than_the_limit_are_folded_with_their_number(self) -> None:
         total = len(self.data()["doubts"])
         with mock.patch.object(up, "_limit", return_value=1):
             page = self.page()
-        self.assertIn(f"Not used yet ({total - 1})", page)
+        self.assertIn(f"{total - 1} more", page)
         self.assertEqual(page.count("data-doubt="), total)
 
 
 class AnswerTest(_Case):
     def test_yes_to_a_product_confirms_it_as_yours(self) -> None:
-        doubt = next(d for d in self.data()["doubts"] if d["cause"] == "sums" and "*" in d["subject"])
-        self.assertEqual(self.answer(doubt["key"], "yes"), "saved")
-        found = self.entry(doubt["subject"])
+        group, item = self.product()
+        self.assertFalse(item["ticked"])  # a product rests on the names only: never ticked for the admin
+        self.assertEqual(up.answer_sums(self.admin, "admin", self.form_of(group, tick=item["subject"])), "saved")
+        found = self.entry(item["subject"])
         self.assertEqual((found.state, found.origin), (kl.CONFIRMED, kl.ADMIN))
-        self.assertNotIn(doubt["key"], [d["key"] for d in self.data()["doubts"]])
+        self.assertNotIn(item["subject"], self.asked())
+
+    def product(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        return next((d, i) for d in self.data()["doubts"] for i in d.get("items", ()) if "*" in i["subject"])
+
+    def asked(self) -> set[str]:
+        return {i["subject"] for d in self.data()["doubts"] for i in d.get("items", (d,))}
+
+    def form_of(self, group: dict[str, Any], tick: str, choice: str = "yes") -> dict[str, str]:
+        fields = {"key": group["key"], "choice": choice}
+        for place, item in enumerate(group["items"]):
+            fields.update({f"s_{place}": item["subject"], f"m_{place}": item["mark"]})
+            if item["subject"] == tick:
+                fields[f"t_{place}"] = "1"
+        return fields
+
+    def test_one_question_per_table_and_a_yes_counts_only_for_what_was_shown(self) -> None:
+        groups = [d for d in self.data()["doubts"] if d["cause"] == "sums"]
+        self.assertEqual(len(groups), len({d["key"] for d in groups}))
+        group, item = self.product()
+        self.assertIn('action="/admin/understood/sums"', self.page())
+        stale = {k: ("x" if k.startswith("m_") else v) for k, v in self.form_of(group, item["subject"]).items()}
+        self.assertEqual(up.answer_sums(self.admin, "admin", stale), "UI-LINKS-CHANGED")
+        self.assertEqual(up.answer_sums(self.admin, "admin", self.form_of(group, tick="")), "UI-UNDERSTOOD-NONE-TICKED")
+        short = self.form_of(group, item["subject"])
+        for key in [k for k in short if k[:2] in ("s_", "m_", "t_") and short[f"s_{k[2:]}"] != item["subject"]]:
+            del short[key]  # as if the other columns were new since the page was opened
+        want = "saved+new" if len(group["items"]) > 1 else "saved"
+        self.assertEqual(up.answer_sums(self.admin, "admin", short), want)
+        others = {i["subject"] for i in group["items"]} - {item["subject"]}
+        self.assertTrue(others <= self.asked())
+
+    def test_none_answers_no_to_all_that_was_shown(self) -> None:
+        group, _ = self.product()
+        self.assertEqual(up.answer_sums(self.admin, "admin", self.form_of(group, tick="", choice="none")), "saved")
+        self.assertNotIn(group["key"], [d["key"] for d in self.data()["doubts"]])
 
     def test_a_page_read_before_a_change_stores_nothing(self) -> None:
         doubt = self.data()["doubts"][0]
@@ -128,6 +164,11 @@ class NamesTest(_Case):
 
 
 class JoinedWordsTest(_Case):
+    def test_short_forms_are_written_out(self) -> None:
+        readable = up._readable(self.world.svc)  # noqa: SLF001
+        self.assertEqual([readable(n) for n in ("order qty", "tax amt", "sub total", "amtrak")],
+                         ["order quantity", "tax amount", "subtotal", "amtrak"])
+
     def test_table_names_follow_the_sentence_rule(self) -> None:
         settings = gm.Settings.read(self.world.svc)
         self.assertNotIn("categorieses", gm.table_forms("categories", settings))
@@ -153,7 +194,7 @@ class JoinedWordsTest(_Case):
 
 class HonestTest(_Case):
     def test_no_meanings_learned_is_said_and_a_suggestion_is_marked(self) -> None:
-        self.assertIn("Meanings and everyday words: not learned yet", self.page())
+        self.assertIn("Everyday words are not learned yet", self.page())
         self.admin_add(kl.suggestion_item("trips.freight", names=["haul fee"], meaning="What the carrying costs."))
         page = self.page()
         self.assertNotIn("not learned yet", page)

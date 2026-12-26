@@ -11,6 +11,8 @@
   .u-grid summary { min-height: 2rem; padding: .3rem 0; }
 }
 .u-cause { color: var(--muted); }
+.u-tick { display: flex; align-items: center; gap: .4rem; margin: .15rem 0; font-weight: 400; }
+.u-tick input { width: auto; min-height: 0; }
 .u-tag { font-size: .8rem; color: var(--muted); border: 1px solid var(--line); border-radius: .4rem; padding: 0 .3rem; }
 .u-doubtful { background: var(--warn-soft); color: var(--text); }
 .u-rejected { text-decoration: line-through; }
