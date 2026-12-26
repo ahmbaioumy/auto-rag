@@ -216,6 +216,14 @@ def list_places(values: Sequence[object], settings: VerifierSettings, places: in
                key=lambda p: (-len({_write(n, p) for n in different}), p))
 
 
+def share_block(parts: Sequence[Any], totals: Sequence[Any]) -> str:
+    """THE rule whether parts may be said as shares (card and text): "" yes, else why not. `parts`: every part; a `total`
+    beside it is its whole. A part above its whole means that something else in the whole is below zero."""
+    if any(part < 0 for part in parts) or any(part > total > 0 for part, total in zip(parts, totals)):
+        return "share_negative"
+    return "share_no_total" if any(total <= 0 for total in totals) else ""
+
+
 def number_text(value: object, settings: VerifierSettings, places: int | None = None, listed: int | None = None) -> str:
     """THE way a figure is written (card, lists, AI text). `places`: the column's decimals; `listed`: the decimals of the list the
     figure is a line of (`list_places`). The exact value is kept beside it, never changed."""

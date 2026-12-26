@@ -147,10 +147,10 @@ def _shown_amount(value: Decimal, unit: str, settings: av.VerifierSettings, plac
 
 
 def _share(rows: Sequence[_Row], index: int) -> Decimal | None:
-    if not _comparable(rows) or not all(r.additive and not r.percent and r.raw >= 0 and r.day is None for r in rows):
+    if not _comparable(rows) or not all(r.additive and not r.percent and r.day is None for r in rows):
         return None
     total = sum((r.raw for r in rows), Decimal())
-    return rows[index].raw / total if total > 0 else None
+    return None if av.share_block([r.raw for r in rows], [total] * len(rows)) else rows[index].raw / total
 
 
 def _compile(template: str) -> str:

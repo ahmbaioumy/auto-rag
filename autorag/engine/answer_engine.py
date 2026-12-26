@@ -107,7 +107,11 @@ MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and wi
 MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed by the admin
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
+MSG_SHARE_TOTAL, MSG_SHARE_ROUNDED = "CAT-NOTE-SHARE-TOTAL", "CAT-NOTE-SHARE-ROUNDED"
+_WHOLE_TOLERANCE = Decimal("1e-9")  # technical constant: the exact shares of one whole add up to 100 but for this
 _NOTE_IDS = {
+    "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
+    "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
     "group_member_unknown": "MSG-SEM-24", "group_rows_limited": "MSG-SEM-25", "rows_after_today": MSG_ROWS_AFTER_TODAY,
@@ -316,6 +320,11 @@ def note_sentences(notes: Sequence[AnswerNote]) -> tuple[str, ...]:
         if sentence not in out:
             out.append(sentence)
     return tuple(out)
+
+
+def _noted(out: Answer, note: AnswerNote) -> Answer:
+    notes = (*out.answer_notes, note)
+    return replace(out, answer_notes=notes, note_texts=note_sentences(notes))
 
 
 def _link_answer_notes(builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> list[AnswerNote]:
@@ -1132,6 +1141,7 @@ class AnswerEngine:
         split); without filters, each group's part of the total without the split."""
         plan = prepared.plan
         base = replace(prepared, plan=replace(plan, operation=prepared.operation, top=0))
+        self._tls.principal = principal_id
         part = self._each(base, principal_id)
         if part.answer.message_id:
             return part
@@ -1141,22 +1151,60 @@ class AnswerEngine:
         if whole.answer.message_id:
             return whole
         totals = {labels: value for labels, value in whole.rows}
-        rows = []
-        for labels, value in part.rows:
-            total = totals.get(labels if plan.filters else ())
-            if not (_is_number(value) and _is_number(total) and total):
-                return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
-            rows.append((labels, Decimal(str(value)) * 100 / Decimal(str(total))))  # exact: no float on the way
+        pairs = [(labels, value, totals.get(labels if plan.filters else ())) for labels, value in part.rows]
+        if not pairs or not all(_is_number(value) and _is_number(total) for _, value, total in pairs):
+            return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
+        parts = [av.exact_number(value) for _, value, _ in pairs]
+        wholes = [av.exact_number(total) for *_, total in pairs]
+        others = self._all_parts(base) if plan.filters else None
+        why = av.share_block([*parts, *(others or ())], wholes)
+        if why:
+            return self._no_share(prepared, part, why, None if split else wholes[0], principal_id)
+        rows = [(labels, part_value * 100 / whole_value) for (labels, _, _), part_value, whole_value
+                in zip(pairs, parts, wholes)]  # exact: no float on the way
         rows = cg_top(rows, plan.top, lambda row: row[1])
-        return self._calculation(self._combined(part.answer, rows), rows)
+        out = self._combined(part.answer, rows, percent=True)
+        shown = [Decimal(line.rpartition(" ")[2].removesuffix("%")) for line in out.text.split("\n")]
+        if abs(sum(value for _, value in rows) - 100) < _WHOLE_TOLERANCE and sum(shown) != 100:
+            out = _noted(out, AnswerNote("share_rounded", (), MSG_SHARE_ROUNDED))
+        return self._calculation(out, rows)
 
-    def _combined(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], places: int | None = None) -> Answer:
+    def _all_parts(self, base: cg.Prepared) -> list[Decimal] | None:
+        """Every part of the whole a filtered share is taken from (grouped by the filtered columns, no filter), so that a
+        negative one outside the filter is seen; None: these columns can not be grouped by."""
+        plan = base.plan
+        split = tuple(dict.fromkeys((*plan.split, *(column for column, _ in plan.filters))))
+        try:
+            every = cg.prepare(self.catalogue_now(), replace(plan, filters=(), split=split), operation_words=plan.operation)
+            found = self._each(every, self._tls.principal)
+        except cg.Refused:
+            return None
+        if found.answer.message_id:
+            return None
+        return [av.exact_number(value) for _, value in found.rows if _is_number(value)]
+
+    def _no_share(self, prepared: cg.Prepared, part: Calculation, why: str, total: Decimal | None,
+                  principal_id: str) -> Calculation:
+        """The plain figures instead of the share, with the true reason and, where there is one total, that total."""
+        settings = av.VerifierSettings.from_config(self._config)
+        places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures], settings,
+                         outer=prepared.operation if prepared.plan.per else "")
+        rows = cg_top(list(part.rows), prepared.plan.top, lambda row: row[1])
+        out = _noted(self._combined(part.answer, rows, places), AnswerNote(why, (), _NOTE_IDS[why]))
+        if total is not None:
+            written = av.number_text(total, settings, places, av.list_places([total, *(v for _, v in rows)], settings, places))
+            out = _noted(out, AnswerNote("share_total", (("total", written),), MSG_SHARE_TOTAL))
+        return self._calculation(out, rows)
+
+    def _combined(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], places: int | None = None,
+                  percent: bool = False) -> Answer:
         """The answer of several calculations: the lines of the rows, with the notes and source of the last one."""
         settings = av.VerifierSettings.from_config(self._config)
+        places, sign = (settings.display_percent_decimals, "%") if percent else (places, "")  # the unit of the SHOWN figure
         listed = av.list_places([value for _, value in rows], settings, places)
-        written = [(", ".join(labels), av.number_text(value, settings, places, listed), value) for labels, value in rows]
+        written = [(", ".join(labels), av.number_text(value, settings, places, listed) + sign, value) for labels, value in rows]
         text = "\n".join(f"{label}: {shown}" if label else shown for label, shown, _ in written)
-        exact = tuple(kept for label, shown, value in written if (kept := _exact(label, shown, value)))
+        exact = tuple(kept + sign for label, shown, value in written if (kept := _exact(label, shown, value)))
         # "not the whole period you asked for" is about ONE period of the split: said of the whole list it would be false
         notes = tuple(n for n in out.answer_notes if n.kind != "partial_data_range")
         return replace(out, text=text, period=None, data_range=None, handoff=None, answer_notes=notes,
