@@ -32,7 +32,7 @@ class _Config:
                 "restart_limit": 2, "port_attempts": 3, "log_limit_bytes": 256,
                 "cpu_threads": 2, "health_timeout_sec": 3,
                 "health_poll_sec": 0.01, "shutdown_timeout_sec": 1,
-                "health_freshness_sec": 30, "health_check_interval_sec": 10,
+                "health_freshness_sec": 30, "health_check_every_sec": 10,
                 "fingerprint_file_name": "model-test-fingerprint.json",
                 "win32_create_suspended_flag": 4,
                 "kill_wait_sec": 1, "log_file_name": "model-server.log",

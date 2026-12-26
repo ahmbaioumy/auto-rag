@@ -166,7 +166,7 @@ app_model:
     recommended: 300
     range: [1, 3600]
     topic: "model"
-  health_check_interval_sec:
+  health_check_every_sec:
     default: 120
     recommended: 120
     range: [1, 3600]

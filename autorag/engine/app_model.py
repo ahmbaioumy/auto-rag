@@ -348,7 +348,7 @@ class AppModelService:
                 proc = getattr(process, "proc", None)
                 crashed = proc is not None and proc.poll() is not None
                 should_check = (adapter is not None and time.monotonic() - self._healthy_at >=
-                                float(self._setting("health_check_interval_sec")))
+                                float(self._setting("health_check_every_sec")))
                 if crashed:
                     self._active_adapter = self._active_process = None
                     restart = self._restart_count < int(self._setting("restart_limit"))
