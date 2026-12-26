@@ -665,7 +665,7 @@ PLAN-SAY-PER-LINE: "taken over single {table} records"
 PLAN-SAY-DATE-BY: "dated by {column}"
 PLAN-SAY-UP-TO-TODAY: "up to today"
 PLAN-SAY-PERSONAL: "I cannot answer this: it asks for a personal or private detail, which is never shown."
-PLAN-SAY-NOT-FOUND: 'I cannot answer this: nothing in the data you may see is called {words}.'
+PLAN-SAY-NOT-FOUND: 'I cannot answer this: nothing in the data you may see has the name you asked for.'
 PLAN-SAY-OTHER-DATE: "I cannot answer this: {table} records are counted by the date {used} only, not by {asked}."
 PLAN-SAY-PER-WHOLE: "I cannot answer this yet: it needs a total per {table} first, and I can only calculate over single records, which would be a different number."
 PLAN-SAY-CHANGED: "Your rights or the data settings changed while I was reading. Please ask again."

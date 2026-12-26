@@ -6,6 +6,7 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
+from autorag.engine.config import get_message
 from autorag.engine import plan_list
 from autorag.engine import plan_rules
 from autorag.engine import plan_way
@@ -123,17 +124,21 @@ def _all(*more):
 
 
 class TheTrueReason(unittest.TestCase):
-    def _why(self, question, *more, hidden=(), tell=False, values=()):
-        return plan_way.word_reason(question, _library(), _all(*more), hidden, values, WORDS, tell)
+    def _why(self, question, *more, tell=False, values=()):
+        return plan_way.word_reason(question, _library(), _all(*more), values, WORDS, tell)
 
     def test_a_word_the_data_does_not_have_is_named(self) -> None:
         self.assertEqual(self._why("What is the humidity of each branch?"), ("unknown", ["humidity"]))
 
     def test_a_personal_column_is_protected_and_never_named(self) -> None:
-        self.assertEqual(self._why("Give me the passport of each branch", ("member.passport", "personal")), ("protected", []))
+        self.assertEqual(self._why("Give me the passport of each branch", ("book.passport", "personal")), ("protected", []))
 
-    def test_a_hidden_name_is_protected(self) -> None:
-        self.assertEqual(self._why("Give me the margin of each book", hidden=("margin",)), ("protected", []))
+    def test_a_personal_column_of_a_table_without_the_right_reads_like_an_invented_word(self) -> None:
+        question = "Give me the passport of each branch"
+        self.assertEqual(self._why(question, ("member.passport", "personal")), self._why(question))
+
+    def test_the_refusal_says_no_word_back(self) -> None:
+        self.assertNotIn("{", get_message("PLAN-SAY-NOT-FOUND"))
 
     def test_without_a_right_the_setting_decides_and_nothing_leaks(self) -> None:
         unseen = ("supplier.margin", "amount")
@@ -142,7 +147,7 @@ class TheTrueReason(unittest.TestCase):
         self.assertEqual(self._why(question, unseen, tell=True), ("protected", []))
 
     def test_a_word_the_app_or_the_data_understands_is_no_reason(self) -> None:
-        self.assertEqual(self._why("What are the sales per branch?"), ("", []))
+        self.assertEqual(self._why("What is the price of each copy?"), ("", []))
         self.assertEqual(self._why("How many books are at Harbour?", values=("Harbour",)), ("", []))
 
 
