@@ -1,0 +1,85 @@
+name: layer4c
+on:
+  push:
+    branches: ['ci/l4c-**']
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+      - shell: pwsh
+        run: python -m unittest autorag.tests.test_run_understood autorag.tests.test_run_understood_web autorag.tests.test_web_ui autorag.tests.test_wording autorag.tests.test_run_layer autorag.tests.test_columns_page autorag.tests.test_layer_sources autorag.tests.test_sources_page
+  pictures:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [chinook, northwind, sakila, adventureworks]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          python -m playwright install chromium
+      - shell: pwsh
+        continue-on-error: true
+        run: ./scripts/web/fetch_htmx.ps1
+      - shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python scripts/result/l4c_pictures.py ${{ matrix.part }} out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pictures-${{ matrix.part }}
+          path: out/*
+          retention-days: 7
+  files:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          python -m playwright install chromium
+      - shell: pwsh
+        continue-on-error: true
+        run: ./scripts/web/fetch_htmx.ps1
+      - shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python scripts/web/layer7_real.py out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: files
+          path: out/*
+          retention-days: 7
