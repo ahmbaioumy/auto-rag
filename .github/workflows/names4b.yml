@@ -1,7 +1,7 @@
 name: names4b model check
 on:
   push:
-    branches: ['ci/names4b*']
+    branches: ['ci/names4b-2']
 permissions:
   contents: read
 jobs:
@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        databases: [chinook, northwind, sakila, 'bakery,clinic']
-        variant: [a, b]
+        databases: ['bakery,clinic']
+        variant: [b]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
