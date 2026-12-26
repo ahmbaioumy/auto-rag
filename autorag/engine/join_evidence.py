@@ -44,8 +44,9 @@ _IDENT_STRIP = '[]"`'
 _NOT_NULL = " ".join(("IS", "NOT", "NULL"))
 _DIGITS = "0123456789"  # the characters of a number written as text
 _DECLARED_EVIDENCE = "declared"
-_HIDDEN_BY_VALUES = ("digit_run", "too_few_values")  # hidden for how the values look, not for what the column is named
+_HIDDEN_BY_VALUES = ("digit_run", "too_few_values", "opaque_id")  # hidden for how the values look, not for what the column is named
 _KEY_SUFFIXES = ("_id", "_key")
+_OWN_KEY = re.compile(r"^(.+?)_(?:id|key|code|no)$")  # a key that carries the name of its thing
 _TOLERATED = "orphans_tolerated"
 DENSE_OVERLAP = "dense_key_overlap"  # unnamed, unconfirmed and explainable by running numbers in one range
 _NOT_ASKED = "not_asked_no_name_evidence"
@@ -447,6 +448,8 @@ def name_score(child_column: str, parent_table: str, parent_key: str) -> int | N
     table_score = table_name_score(child_column, table)
     if table_score is not None:
         return table_score
+    if key == "code" and child in {f"{form}_code" for form in table_forms}:
+        return _Naming.TABLE_WITH_ID.value  # "parcel_code" says: the code of parcel
     if child == key:
         return _Naming.SAME_KEY.value
     if child.endswith("_id") and child.removesuffix("_id") == key:
@@ -1172,6 +1175,27 @@ class _Joiner:
             evidence=evidence,
         )
 
+    def names_own_key(self, edge: JoinEdge) -> bool:
+        """The child column is named like the parent's key, that name carries a word of the parent table (a prefixed or longer
+        table name), and no other table holds the same name once per row. Every value must have its partner."""
+        key = _norm(edge.to_cols[0])
+        match = _OWN_KEY.match(key)
+        if match is None or _norm(edge.from_cols[0]) != key or edge.orphan_rows != 0:
+            return False
+        table = f"_{_norm(edge.to_table)}_"
+        if not any(f"_{form}_" in table for form in _table_forms(match.group(1))):
+            return False
+        holders: set[tuple[str, str]] = set()
+        for (schema, name), info in self.tables.items():
+            for column in info.columns:
+                if _norm(column.name) != key:
+                    continue
+                stat = self.stats.get((schema, name, column.name))
+                # never measured counts as a possible holder: unknown is never "no"
+                if column.name in self.single_keys(info) or stat is None or stat.nonnull == stat.rows == stat.distinct:
+                    holders.add((schema, name))
+        return holders == {(edge.to_schema, edge.to_table)}
+
     def resolve_columns(self, edges: list[JoinEdge]) -> tuple[list[JoinEdge], int]:
         """Resolve undeclared single-column candidates once per child column across the full graph."""
         all_edges = edges
@@ -1355,13 +1379,17 @@ class _Joiner:
                 edge = plausible[0]
                 score = name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0])
                 view_match = "view_sql" in edge.sources
-                strong_name = score in _TABLE_NAMED
+                table_named_key = score in _TABLE_NAMED
                 domain_ok = edge.key_domain is not None and edge.key_domain >= self.min_domain
                 chance_ok = edge.chance_p is not None and edge.chance_p <= self.alpha
+                strong_name = table_named_key or (domain_ok and chance_ok and self.names_own_key(edge))
                 parent_stat = self.stats.get((edge.to_schema, edge.to_table, edge.to_cols[0]))
                 measured_parent = edge.parent_key_origin == "measured"
                 enough_parent_rows = parent_stat is not None and parent_stat.rows >= self.min_parent_rows
-                direction_clear = edge.cardinality != "one_to_one"
+                # one row each: only a name that says the parent table, and not the child table, tells which way it points
+                direction_clear = edge.cardinality != "one_to_one" or (
+                    strong_name and edge.orphan_rows == 0 and table_name_score(edge.from_cols[0], edge.from_table) is None
+                )
                 base_proof = (
                     edge.unique_parent_key and edge.inclusion is not None and edge.inclusion >= self.min_share
                     and self.orphans_allowed(edge.orphan_rows, edge.checked_rows) and edge.checked_rows > 0
