@@ -16,7 +16,8 @@ MANUAL = (UI / "manual.en.md").read_text(encoding="utf-8")
 KIT = ROOT.parent / "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/strings.en.yaml"
 COMING = re.compile(r"<!-- JOINER: ([\w-]+):start -->(.*?)<!-- JOINER: \1:end -->", re.S)
 # the start of a longer app text, quoted without the part that changes each time
-STARTS = {"Status: Ready": ("UI-ADMIN-MODEL-STATUS", "UI-ADMIN-MODEL-STATE-READY"), "Do you mean": ("MSG-SEM-70",)}
+STARTS = {"Status: Ready": ("UI-ADMIN-MODEL-STATUS", "UI-ADMIN-MODEL-STATE-READY"), "Do you mean": ("MSG-SEM-70",),
+          "I read your question as": ("PLAN-SAY-READ",)}
 
 
 def _texts(node: object, out: dict[str, str]) -> None:
@@ -60,7 +61,7 @@ class ManualContentTests(unittest.TestCase):
 
     def test_what_is_not_there_yet_is_marked_as_coming(self) -> None:
         blocks = COMING.findall(MANUAL)
-        self.assertEqual({name for name, _text in blocks}, {"sql-server", "askplan"})
+        self.assertEqual({name for name, _text in blocks}, {"sql-server"})
         self.assertTrue(all(text.strip().startswith("Coming later:") for _name, text in blocks))
 
 
