@@ -262,7 +262,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                                error_id=failed.message_id or "MSG-REF-04")
                 body += '<p class="error-card"><a href="/admin/update">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
                        reason=reason, next_step=action))
-        if ctx.update is not None and value_store.waiting(ctx.update.store):
+        if getattr(ctx.update, "store", None) is not None and value_store.waiting(ctx.update.store):
             body += '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-VALUES-NOT-REMOVED"))
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
