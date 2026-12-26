@@ -755,6 +755,11 @@ class PlanWay:
             out.append(self._system(prompt, *fitted) if whole_sentence else prompt + "\n" + fitted[0])
             if whole_sentence:  # the rewrite starts with the same list and is kept in a slot of its own
                 out.append(self._system(load("read_rewrite_prompt"), *fitted))
+        if whole_sentence:  # a question code reads exactly still gets the model's plan of way 1: its list is read too
+            plain = load("question_plan_prompt")
+            fitted = plan_list.fit("", seen, planner.count_tokens, int(self._set("question_plan_list_tokens")))
+            if fitted is not None and {x["id"] for x in fitted[1]} == whole:
+                out.append(plain + "\n" + fitted[0])
         return out
 
     def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],
