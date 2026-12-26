@@ -5,6 +5,7 @@ Nothing here calls a model, reads a database or calculates. The model never writ
 `entries` is always `catalogue.listing` cut by the rights of the asking person, so a hidden name never reaches the model."""
 from __future__ import annotations
 
+import datetime as _dt
 import re
 from typing import Any, Mapping, Sequence
 
@@ -172,6 +173,11 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
 
     operation = form["operation"].upper()
     parts = [get_message(f"PLAN-SAY-{operation}", name=name(form["column"]))]
+    entry = known.get(form["column"], {})
+    table = entry.get("table", "")
+    if form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and entry.get("kind") != gm.TABLE \
+            and entry.get("role") != gm.R_DATE:  # the grain: one value per record, never per whole order or invoice
+        parts.append(get_message("PLAN-SAY-PER-LINE", table=known.get(table, {}).get("name", table)))
     parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=f["value"]) for f in form["filters"]]
     parts += [get_message("PLAN-SAY-SPLIT", column=name(s)) for s in form["split"]]
     if form["month"]:
@@ -181,6 +187,12 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
         parts.append(get_message("PLAN-SAY-IN-YEAR", year=form["year"]))
     else:
         parts.append(get_message("PLAN-SAY-ALL-DATES"))
+    dated = entry.get("date", "")
+    if dated:  # the core counts rows up to today only, by this one date column
+        if len([e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]) > 1:
+            parts.append(get_message("PLAN-SAY-DATE-BY", column=known.get(f"{table}.{dated}", {}).get("name", dated)))
+        if not form["year"] or form["year"] >= _dt.date.today().year:
+            parts.append(get_message("PLAN-SAY-UP-TO-TODAY"))
     if form["top"]:
         parts.append(get_message("PLAN-SAY-TOP", top=form["top"]))
     return ", ".join(parts)

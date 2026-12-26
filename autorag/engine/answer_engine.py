@@ -727,9 +727,9 @@ class AnswerEngine:
             if not_used and not out.choices:  # the calculated path answered: one line why, once ask back has decided
                 out = self._ai_not_used(out, not_used[-1])
             if self._plan_way.applies(out):  # run-ask-plan: no exact answer - our own reading, for a click
-                reading = self._plan_way.offer(question, principal_id, conversation_id)
+                reading = self._plan_way.offer(question, principal_id, conversation_id, out.message_id)
                 if reading is not None:
-                    out, extra = reading, {**extra, "plan_shown": True, "word_reader": out.message_id}
+                    out, extra = reading, {**extra, "plan_shown": bool(reading.choices), "word_reader": out.message_id}
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             return out
@@ -776,14 +776,29 @@ class AnswerEngine:
             catalogue = self.catalogue_now()
             self._plan_rights(catalogue, asked, principal_id)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
-            if asked.operation == gm.SHARE:
-                return self._share(prepared, principal_id)
-            if asked.time_split:
-                return self._over_time(prepared, principal_id)
+            if asked.operation == gm.SHARE or asked.time_split:  # several calculations, one result
+                access = self._ask_back._access(principal_id)  # noqa: SLF001
+                self._tls.part_resources = []
+                result = self._share(prepared, principal_id) if asked.operation == gm.SHARE \
+                    else self._over_time(prepared, principal_id)
+                return self._one_release(result, access, principal_id, tuple(dict.fromkeys(self._tls.part_resources)))
             out, call = self._calculate_one(prepared, principal_id, cg.span(asked.year, asked.month))
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
+
+    def _one_release(self, result: Calculation, access: object, principal_id: str,
+                     resources: tuple[str, ...]) -> Calculation:
+        """A result of several calculations is released once, as a whole: the same access identity as at the start, and the
+        right on everything any part read."""
+        if result.answer.message_id:
+            return result
+        if access == self._ask_back._access(principal_id) and (  # noqa: SLF001
+                not resources or self._gate.check(principal_id, resources).allowed):
+            return result
+        out = Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED", message=get_message("PLAN-SAY-CHANGED"))
+        self._record(principal_id, out, _Call())
+        return Calculation(out)
 
     def _refusal(self, refused: cg.Refused, principal_id: str) -> Answer:
         fields = dict(refused.fields)
@@ -822,6 +837,7 @@ class AnswerEngine:
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE)), _Call()
             self._record(principal_id, out, call)
+            getattr(self._tls, "part_resources", []).extend(out.resources)
             return out, call
         finally:
             self._tls.catalogue = None
@@ -1205,6 +1221,7 @@ class AnswerEngine:
         if builds and (stale := self._stale(handoff)) is not None:  # before any probe reads the data of a stale source
             raise _Stop(Answer(route.kind, message_id=stale))
         if builds and call.plan is not None and getattr(self._tls, "trial", False):  # run-ask-plan: rights, links and the
+            getattr(self._tls, "trial_resources", []).extend(planned)
             raise _Stop(Answer(route.kind))  # formula passed; no data is read for a reading that is only offered
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
             raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
