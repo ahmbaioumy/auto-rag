@@ -374,6 +374,43 @@ class LinkTableTest(unittest.TestCase):
                                                                "ann").rows, ())
 
 
+def _clinic(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE visits (id INTEGER PRIMARY KEY, arrived TEXT NOT NULL, billed TEXT NOT NULL, "
+                     "note_day TEXT NOT NULL)")
+        conn.executemany("INSERT INTO visits VALUES (?, ?, ?, ?)",
+                         [(i, f"{2023 + i % 2}-{(i % 6) + 1:02d}-{(i % 27) + 1:02d}",
+                           f"{2023 + i % 2}-{(i % 6) + 1:02d}-{(i % 27) + 1:02d} 00:00:00",
+                           "unknown" if i == 7 else "2024-01-01") for i in range(1, 91)])
+    return path
+
+
+class _Clinic(trm._World):  # noqa: SLF001
+    def __init__(self, case: unittest.TestCase) -> None:
+        super().__init__(case)
+        self.db = _clinic(self.root / "clinic.sqlite")
+        self.svc = trm._service(self.db)  # noqa: SLF001
+        self.cfg = self.svc.load()
+        self.hidden = ()
+
+
+class TextDatesTest(unittest.TestCase):
+    """A: dates held as text are dates when every value is one; one value that does not fit and the column is not used."""
+
+    def test_text_dates_split_by_year_and_month_and_a_spoiled_column_is_not_a_date(self) -> None:
+        world = _Clinic(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        tables = {t.name: t for t in world.model().model.tables}
+        self.assertEqual(tables["visits"].time_column, None)  # two date columns: neither is chosen silently
+        roles = {e.id: e.role for e in world.model().entries}
+        self.assertEqual((roles["visits.arrived"], roles["visits.billed"]), (gm.R_DATE, gm.R_DATE))
+        self.assertNotEqual(roles.get("visits.note_day"), gm.R_DATE)
+        result = world.engine(auth).calculate(_plan("largest", "visits.arrived"), "ann")
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+
+
 class CalculateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.world = _Shop(self)

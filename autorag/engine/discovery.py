@@ -632,6 +632,7 @@ class _Scanner:
         by_name = {c.name: self.policy.name_match(c.name) for c in t.columns}
         declared = self._declared_key_columns(t, raw)
         readable = list(t.columns)
+        text_types = {str(v).casefold() for v in self.svc.engine_setting("answer_model", "dimension_types")}
         for c in readable:
             c.not_comparable = not self._comparable(c.type_name) or self._binary_type(c.type_name)
         aggregate: dict[str, Any] | None = None
@@ -648,6 +649,9 @@ class _Scanner:
                 counted = [(f"blob_{i}", f"typeof({self._q(c.name)}) = 'blob'") for i, c in enumerate(readable)]
             counted += [(f"{family}_{i}", self._type_predicate(c.name, family))
                         for i, c in infer for family in ("integer", "number", "date", "text")]
+            textual = [(i, c) for i, c in enumerate(readable)
+                       if str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
+            counted += [(f"date_{i}", self._type_predicate(c.name, "date")) for i, c in textual]
             for alias, test in counted:
                 parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
@@ -690,6 +694,8 @@ class _Scanner:
             for i, c in enumerate(binary_columns):
                 c.max_length = int(length_row[f"l{i}"]) if length_row.get(f"l{i}") is not None else None
         total = int(aggregate["n"])
+        if total < cap:  # every value was looked at: a text column whose every value is a day is a date column
+            self._read_as_dates(textual, aggregate)
         if total >= cap and (t.row_count is None or t.row_count > cap):
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
         elif t.row_count is None:
@@ -716,6 +722,12 @@ class _Scanner:
                 c.distinct_count, c.checked = self._distinct(aggregate, i), True
         if candidates:
             self._value_checks(conn, t, raw, ref, candidates, aggregate, value_rows, values)
+
+    def _read_as_dates(self, textual: Sequence[tuple[int, ColumnInfo]], aggregate: Mapping[str, Any]) -> None:
+        for i, column in textual:
+            filled = int(aggregate.get(f"c{i}") or 0)
+            if filled >= int(self.cat("type_inference_min_values")) and filled == int(aggregate.get(f"type_date_{i}") or 0):
+                column.declared_type_name, column.type_name, column.type_inferred = column.type_name, "date", True
 
     def _needs_type_inference(self, declared: str) -> bool:
         normalized = str(declared or "").split("(", 1)[0].strip().casefold()
@@ -1227,7 +1239,8 @@ class _Scanner:
 
         settings = gm.Settings.read(self.svc)
         words = gm.words_of(column)
-        is_id = column in declared and bool(words) and words[-1].casefold() in settings.key_words
+        is_id = (column in declared and bool(words) and words[-1].casefold() in settings.key_words
+                 and not gm._has(column, settings.address_words))  # noqa: SLF001 - the way to a person's address stays hidden
         return needed if gm.about_persons(t.name, settings) and not is_id else 1
 
     def drop_personal_values(self, tables: list[TableInfo]) -> None:

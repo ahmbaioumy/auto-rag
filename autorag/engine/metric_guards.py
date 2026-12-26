@@ -324,8 +324,8 @@ def usual_way_questions(model: "Model") -> tuple[tuple[str, str, tuple[tuple[Lin
 
 
 def recommended_ways(model: "Model") -> tuple[tuple[str, str], ...]:
-    """(subject, way key) wherever one way of declared or confirmed links is strictly the shortest and another way, certain or
-    not, exists: "accept all recommended" stores it as the usual way. A link found by values is never part of it."""
+    """(subject, way key) wherever one way of declared or confirmed links is strictly the shortest: "accept all recommended"
+    stores it as the usual way, so that no guess and no longer way competes with it. A link found by values is never part of it."""
     world = _World(model)
     links = [link for link in model.links if link.accepted]
     chosen = {(source, target) for source, target, _ in model.usual_ways}
@@ -338,9 +338,7 @@ def recommended_ways(model: "Model") -> tuple[tuple[str, str], ...]:
             certain = sorted((path for path in paths if not any(link.found for link in path)), key=len)
             if not complete or not certain or (len(certain) > 1 and len(certain[0]) == len(certain[1])):
                 continue
-            others, _ = world._unconfirmed_up_paths(start, goal, chance_ignored=True)  # noqa: SLF001
-            if len(paths) > 1 or others:
-                out.append((f"{start}>{goal}", way_key(certain[0])))
+            out.append((f"{start}>{goal}", way_key(certain[0])))
     return tuple(out)
 
 
