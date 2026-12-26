@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-nokeys-4 (from gate-nokeys 5d75690829d58e54d049e8a87991b09f8544507a)
+ALL
