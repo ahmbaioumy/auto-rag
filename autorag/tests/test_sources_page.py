@@ -8,6 +8,7 @@ import tempfile
 import threading
 from unittest.mock import Mock
 
+from autorag.engine.config import ConfigService
 from autorag.ui.sources_view import build_page, connection_result
 
 
@@ -267,7 +268,7 @@ class SourcesControllerTests(unittest.TestCase):
         loaded = Mock()
         loaded.get.side_effect = lambda key: current.get(key, [])
         service.load.return_value = loaded
-        service.engine_setting.side_effect = lambda group, key: {
+        service.engine_setting.side_effect = lambda group, key: ConfigService().engine_setting(group, key) if group == "sensitive_floor" else {
             "excel_max_file_bytes": 1024 * 1024, "excel_max_rows": 1000, "excel_max_columns": 20,
             "excel_preview_rows": 3, "excel_managed_folder": "excel_sources", "connection_limit": 1,
             "excel_picker_timeout_seconds": 2, "excel_picker_buffer_chars": 32768,
@@ -324,7 +325,7 @@ class SourcesControllerTests(unittest.TestCase):
         loaded = Mock()
         loaded.get.side_effect = lambda key: current.get(key, [])
         service.load.return_value = loaded
-        service.engine_setting.side_effect = lambda group, key: {
+        service.engine_setting.side_effect = lambda group, key: ConfigService().engine_setting(group, key) if group == "sensitive_floor" else {
             "excel_max_file_bytes": 1024 * 1024, "excel_max_rows": 1000, "excel_max_columns": 20,
             "excel_preview_rows": 3, "excel_managed_folder": "excel_sources", "connection_limit": 1,
         }[key]
