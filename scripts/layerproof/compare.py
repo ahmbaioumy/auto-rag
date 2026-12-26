@@ -97,9 +97,9 @@ def compare(key: dict, facts: dict, layer: dict) -> list[tuple]:
                     verdict = "missing"
                 elif said == "personal":
                     verdict = "doubtful"
-                elif role in ROLE.get(said, ()):
+                elif set(role.split("/")) & ROLE.get(said, set()):
                     verdict = "doubtful" if doubt else "right"
-                elif said == "group" and role in ("name", "text"):
+                elif said == "group" and {"name", "text"} & set(role.split("/")):
                     verdict = "missing"
                 else:
                     verdict = "wrong" if doubt else "wrong_sure"
