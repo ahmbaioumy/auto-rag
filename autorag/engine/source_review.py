@@ -127,14 +127,14 @@ def mark_new_columns(raw: bytes, source_id: str, previous: discovery.Snapshot, c
     review = dict(held) if isinstance(held, Mapping) else {"source_id": source_id, "columns": {}, "bindings": {}}
     listed = set(review.get(NEW_KEY) or ())
     wanted = sorted((listed | found) & present)
-    offered: dict[str, str] = {}
+    listed_new: dict[str, str] = {}
     if rows is not None and config_service is not None:
         proposed = proposed_columns(rows, current, config_service)
-        offered = {p: kref.TAG_PUBLIC for p in wanted if p in proposed or (rows.get(p) or {}).get("tag") == kref.TAG_PUBLIC}
-    if wanted == sorted(listed) and set(offered) <= set(review.get("columns") or {}):
+        listed_new = {p: kref.TAG_PUBLIC for p in wanted if p in proposed or (rows.get(p) or {}).get("tag") == kref.TAG_PUBLIC}
+    if wanted == sorted(listed) and set(listed_new) <= set(review.get("columns") or {}):
         return raw
     review[NEW_KEY] = wanted
-    review["columns"] = dict(sorted({**dict(review.get("columns") or {}), **offered}.items()))
+    review["columns"] = dict(sorted({**dict(review.get("columns") or {}), **listed_new}.items()))
     reviews[source_id] = _signed(review)
     return json.dumps(reviews, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
