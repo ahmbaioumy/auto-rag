@@ -1,0 +1,17 @@
+# Databases without any declared key (loop proof rows 13a, 13b): questions, own SQL, and the links that are really there
+# ("child column>parent column", as the link page writes them: table.column).
+nokeys-chinook:
+  source: scripts/result/tuning/chinook/source.yaml
+  true_links: ["Track.GenreId>Genre.GenreId", "InvoiceLine.TrackId>Track.TrackId"]
+  questions:
+    - {question: "What is the number of tracks per genre name?", sql: "SELECT g.Name, COUNT(*) FROM Track t JOIN Genre g ON g.GenreId = t.GenreId GROUP BY g.Name"}
+    - {question: "What is the number of invoice lines per genre name?", sql: "SELECT g.Name, COUNT(*) FROM InvoiceLine l JOIN Track t ON t.TrackId = l.TrackId JOIN Genre g ON g.GenreId = t.GenreId GROUP BY g.Name"}
+nokeys-own:
+  true_links: ["orders.cust_ref>clients.client_no", "order_lines.article_ref>goods.goods_code"]
+  questions:
+    - {question: "What is the number of orders per client label?", sql: "SELECT c.client_label, COUNT(*) FROM orders o JOIN clients c ON c.client_no = o.cust_ref GROUP BY c.client_label"}
+    - {question: "What is the number of order lines per goods title?", sql: "SELECT g.goods_title, COUNT(*) FROM order_lines l JOIN goods g ON g.goods_code = l.article_ref GROUP BY g.goods_title"}
+nokeys-bakery:
+  true_links: ["crumb_sale.loaf_kind_id>loaf_kind.loaf_kind_id"]
+  questions:
+    - {question: "What is total sale amount by kind label in 2025?", sql: "SELECT k.kind_label, SUM(s.sale_amount) FROM crumb_sale s JOIN loaf_kind k ON k.loaf_kind_id = s.loaf_kind_id WHERE s.crumb_sale_date LIKE '2025%' GROUP BY k.kind_label"}

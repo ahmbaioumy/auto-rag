@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
+import io
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,24 +14,55 @@ import yaml
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "g0_proofs.yaml"
 
 
-_CACHE: dict[Path, tuple[tuple[int, int, str], dict[str, dict[str, Any]]]] = {}
+# One entry per file: (sha256 of its bytes,) and what was built from exactly those bytes. No time stamp, size or age.
+_CACHE: dict[Path, tuple[tuple[str], Any]] = {}  # flattened proof / engine settings
+_YAML_CACHE: dict[Path, tuple[tuple[str], Any]] = {}  # plain YAML documents
+_LOCK = threading.Lock()
+
+
+def _parsed_once(cache: dict[Path, tuple[tuple[str], Any]], path: Path, build: Callable[[str], Any]) -> Any:
+    """Read the file every time; run `build` on its text only when the bytes differ from the last time. A failed build stores
+    nothing. The result is the stored object itself: read it, never change it, hand out `own_copy` of it."""
+    with path.open("rb") as handle:  # opened here, so a failing read of a store file (`Path.read_bytes`) cannot reach the texts
+        data = handle.read()
+    stamp = (hashlib.sha256(data).hexdigest(),)
+    with _LOCK:
+        cached = cache.get(path)
+        if cached is None or cached[0] != stamp:
+            text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()  # decoded exactly as `Path.read_text` does
+            cached = cache[path] = (stamp, build(text))
+    return cached[1]
+
+
+def own_copy(value: Any) -> Any:
+    """A caller's own copy of parsed YAML (every container new; scalars are immutable). Much cheaper than `copy.deepcopy`."""
+    if isinstance(value, dict):
+        return {key: own_copy(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [own_copy(item) for item in value]
+    if isinstance(value, set):
+        return set(value)
+    return value
+
+
+def shared_yaml(path: Path) -> Any:
+    """The parsed document of the file as it is now. Stored object: read only."""
+    return _parsed_once(_YAML_CACHE, path.resolve(), yaml.safe_load)
+
+
+def shared_proof_config(config_path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """`load_proof_config` without the copy. Stored object: read only."""
+    path = (config_path if config_path is not None else DEFAULT_CONFIG_PATH).resolve()
+    return _parsed_once(_CACHE, path, lambda text: _parse(text, path))
 
 
 def load_proof_config(config_path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Load g0_proofs.yaml and flatten each section's {key: {default, description}} into {key: value}."""
-    path = (config_path if config_path is not None else DEFAULT_CONFIG_PATH).resolve()
-    info = path.stat()
-    stamp = (info.st_mtime_ns, info.st_size, hashlib.sha256(path.read_bytes()).hexdigest())
-    cached = _CACHE.get(path)
-    if cached is not None and cached[0] == stamp:
-        return copy.deepcopy(cached[1])
-    resolved = _parse(path)
-    _CACHE[path] = (stamp, resolved)
-    return copy.deepcopy(resolved)
+    return own_copy(shared_proof_config(config_path))
 
 
-def _parse(path: Path) -> dict[str, dict[str, Any]]:
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+def _parse(text: str, path: Path) -> dict[str, dict[str, Any]]:
+    raw = yaml.safe_load(text)
     if not isinstance(raw, dict):
         raise ValueError(f"Invalid proof config format in {path}")
     resolved: dict[str, dict[str, Any]] = {}
