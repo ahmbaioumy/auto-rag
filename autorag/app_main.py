@@ -591,7 +591,9 @@ class AdminKnowledge:
                     out["protected"].append(f"{plan}.{column.name}" if self._may_see(principal_id, path) else "")
                     continue
                 decision = decided.get(subject)
-                choice = decision.choice if decision is not None and decision.choice != gm.WITHDRAWN else ""
+                same_kind = decision is not None and (not decision.column_kind or
+                                                      decision.column_kind == gm.base_type(column.type_name))
+                choice = decision.choice if same_kind and decision.choice != gm.WITHDRAWN else ""
                 entries.append({"proposal": proposal, "type": str(column.type_name or ""),
                                 "words": tuple(decision.words) if decision is not None and choice else (),
                                 "time_column": decision.time_column if decision is not None and choice else "",

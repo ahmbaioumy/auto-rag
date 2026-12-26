@@ -179,11 +179,10 @@ def test_all_real_schema_settings_render_with_readable_values_and_group_forms():
     parser = Dom()
     parser.feed(html)
     count = sum(1 for tag, attrs in parser.tags if tag == "section" and "data-setting-key" in attrs)
-    # 274 = the 248 of G8, minus knowledge.embedding_model_path (moved to retrieval.), plus the 19 settings that G4, G5, G6 and G9 and the 3 join
-    # safety settings of the links part added (_ADDED_AFTER_G8 lists the first 19), plus 5 of the model-led loop (answer.max_queries_per_question
-    # and four model call limits). Each of them must render with its label, help text and default, checked below.
-    assert count == sum(len(entries) for entries in schema.values()) == 274
-    for key in _ADDED_AFTER_G8:
+    # 279 = 5 schedule settings (update page) and 5 of the model-led loop on top of 269 = the 248 of G8, minus knowledge.embedding_model_path (moved to retrieval.), plus the 19 settings that G4, G5, G6 and G9 and the 3 join safety settings of the links part
+    # added (_ADDED_AFTER_G8 lists the first 19). Each of them must render with its label, help text and default, checked below.
+    assert count == sum(len(entries) for entries in schema.values()) == 279
+    for key in _ADDED_AFTER_G8 + tuple(f"refresh.{name}" for name in ("schedule_kind", "every_hours", "window_from", "window_to", "weekdays")):
         group, name = key.split(".")
         meta = schema[group][name]
         assert str(meta.get("admin_label") or "").strip() and str(meta.get("help") or "").strip(), key
