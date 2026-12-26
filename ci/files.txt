@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-words-core-2 (from local/app-words eb53055ca8b18afe936e90bfd970869e550a5154)
+ALL
