@@ -28,6 +28,7 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 ROOT = HERE.parents[1]
 SETTINGS = yaml.safe_load((HERE / "settings.yaml").read_text(encoding="utf-8"))
 sys.path.insert(0, str(ROOT))
@@ -112,12 +113,9 @@ def _declared_from_authors(data: Path, name: str) -> tuple[list, list]:
     return [], []
 
 
-def facts(data: Path, folder: Path) -> dict:
-    name = folder.name
-    described = _descriptions(folder)
-    database = folder / f"{name}.sqlite"
+def facts(database: Path, name: str, described: dict, authors: tuple[list, list]) -> dict:
     out: dict = {"name": name, "tables": {}}
-    keys, links = _declared_from_authors(data, name)
+    keys, links = authors
     out["authors_primary_keys"], out["authors_links"] = keys, links
     with contextlib.closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.text_factory = lambda b: b.decode("utf-8", "replace")
@@ -146,8 +144,8 @@ def facts(data: Path, folder: Path) -> dict:
             child, column, parent, key = link
             with contextlib.suppress(sqlite3.Error):
                 total, orphan = db.execute(
-                    f"SELECT COUNT(*), SUM(NOT EXISTS (SELECT 1 FROM {_q(parent)} p WHERE p.{_q(key)} = c.{_q(column)})) "
-                    f"FROM {_q(child)} c WHERE c.{_q(column)} IS NOT NULL").fetchone()
+                    f"SELECT COUNT(*), SUM({_q(column)} NOT IN (SELECT {_q(key)} FROM {_q(parent)} WHERE {_q(key)} IS NOT NULL)) "
+                    f"FROM {_q(child)} WHERE {_q(column)} IS NOT NULL").fetchone()
                 rows_, distinct = db.execute(f"SELECT COUNT(*), COUNT(DISTINCT {_q(key)}) FROM {_q(parent)}").fetchone()
                 measured.append({"link": list(link), "child_values": total, "orphans": orphan or 0,
                                  "parent_unique": rows_ == distinct})
@@ -189,10 +187,80 @@ def layer(database: Path, work: Path, out: Path) -> dict:
             rt._explain_build_failure(app_root / "diagnosis")
             return result
         result.update(read_layer(rt))
+        try:  # the admin's page of open questions, where the measured version has one (names only, no values)
+            page = client.get("/admin/understood")
+            result["understood_page"] = page if client.last_status == 200 else ""
+        except Exception as fault:
+            traceback.print_exc()
+            result["understood_page"] = ""
+        try:  # nothing changed: a second Build must leave the same layer
+            _page, result["rebuild_seconds"], result["rebuild_state"] = rt._build(client, settings, strings)
+            if result["rebuild_state"] == "ready":
+                result["rebuild_differences"] = differences(result, read_layer(rt))
+            else:
+                result["rebuild_detail"] = real.build_state()
+                print("REBUILD", {k: result["rebuild_detail"].get(k) for k in ("step", "reason", "done", "tables_done")})
+                rebuild_again(rt)
+        except Exception as fault:
+            traceback.print_exc()
+            result["rebuild_state"] = f"harness fault {type(fault).__name__}"
         return result
     finally:
         if app is not None:
             app.stop()
+
+
+def rebuild_again(rt) -> None:
+    """The failed second Build once more in this process, on the app's own store, so that the fault has a traceback."""
+    from autorag.engine import app_sources as src
+    from autorag.engine import knowledge_build as kb
+    from autorag.engine.egress_guard import EgressGuard
+
+    svc, cfg, root, logs, audit, store, _settings = rt._app_data()
+    from autorag.engine import item_gate
+    from autorag.engine import knowledge_store as ks
+
+    def watched(kind):
+        """Print where a refusal is made and the simple local values there (encrypted output only)."""
+        first = kind.__init__
+
+        def init(self, *args, **kwargs):
+            first(self, *args, **kwargs)
+            frame = sys._getframe(1)
+            print("REFUSAL", kind.__name__, args)
+            for _ in range(4):
+                if frame is None:
+                    break
+                simple = {k: str(v)[:300] for k, v in frame.f_locals.items() if k in (
+                    "name", "low", "item", "side", "key", "names", "columns", "hidden", "sensitive_names", "fields", "cols",
+                    "used_then", "source_id", "value", "path")}
+                print("AT", frame.f_code.co_filename.rsplit("autorag", 1)[-1], frame.f_lineno, frame.f_code.co_name, simple)
+                frame = frame.f_back
+
+        kind.__init__ = init
+
+    watched(item_gate.GateRefused)
+    watched(ks.StoreRefusedError)
+    try:
+        egress = EgressGuard.from_config(cfg, config_service=svc,
+                                         audit_db_path=logs / str(svc.engine_setting("app_main", "audit_file")),
+                                         last_block_path=logs / str(svc.engine_setting("app_main", "egress_block_file")))
+        source = src.knowledge_source(cfg, svc, audit=audit, egress=egress, data_root=root)
+        kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit)
+        print("REBUILD again: no fault")
+    except Exception:
+        traceback.print_exc()
+
+
+def differences(first: dict, second: dict) -> list:
+    """(section, "gone" or "new", item) for every item of the layer that is not the same after the second Build."""
+    out = []
+    for section in ("tables", "links", "link_states", "entries", "proposals", "admin_records"):
+        old, new = ({json.dumps({k: v for k, v in item.items() if "generation" not in k and not k.endswith("_at")},
+                                sort_keys=True, ensure_ascii=False, default=str) for item in side.get(section, [])}
+                    for side in (first, second))
+        out += [(section, "gone", item) for item in sorted(old - new)] + [(section, "new", item) for item in sorted(new - old)]
+    return out
 
 
 def read_layer(rt) -> dict:
@@ -223,6 +291,7 @@ def main() -> int:
     parser.add_argument("mode", choices=("facts", "app"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--index", type=int)
+    parser.add_argument("--set", default="bird", choices=("bird", "fresh", "new"))
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("databases are loaded on the GitHub runner only")
@@ -233,29 +302,58 @@ def main() -> int:
     code = 0
     public = sys.stdout
     try:
-        data = fetch(work)
-        found = databases(data)
-        print(f"databases with descriptions: {len(found)}", flush=True)
-        chosen = SETTINGS["source"]["chosen"]
+        material: list = []  # per database: (SQLite file, name, descriptions, authors' keys)
+        if args.set != "bird":
+            os.environ["LAYER_SET"] = args.set
+            import fresh
+
+            rt = _result_module()
+            settings = dict(rt._config()[0], **SETTINGS["download"])
+            wanted = range(len(fresh.SOURCES)) if args.index is None else [args.index]
+            for number in wanted:
+                database, digest = fresh.build(number, work, lambda a, p: rt._download(a, p, settings))
+                material.append((number, database, f"{args.set}-{number}", {}, ([], []), digest))
+        else:
+            data = fetch(work)
+            found = databases(data)
+            print(f"databases with descriptions: {len(found)}", flush=True)
+            chosen = SETTINGS["source"]["chosen"]
+            digest = (work / "sha256.txt").read_text(encoding="utf-8")
+            for number in (range(len(chosen)) if args.mode == "facts" else [args.index]):
+                folder = found[chosen[number]]
+                material.append((number, folder / f"{folder.name}.sqlite", folder.name, _descriptions(folder),
+                                 _declared_from_authors(data, folder.name), digest))
         if args.mode == "facts":
-            for number, index in enumerate(chosen):
-                got = facts(data, found[index])
+            for number, database, name, described, authors, digest in material:
+                got = facts(database, name, described, authors)
+                got["sha256"] = digest
                 (out / f"facts-{number}.json").write_text(json.dumps(got, ensure_ascii=False, default=str), encoding="utf-8")
                 print(f"db {number}: tables {len(got['tables'])} columns "
-                      f"{sum(len(t['columns']) for t in got['tables'].values())} declared links {len(got['declared_links'])} "
-                      f"described {sum(bool(c['description']) for t in got['tables'].values() for c in t['columns'].values())}")
+                      f"{sum(len(t['columns']) for t in got['tables'].values())}", flush=True)
         else:
+            _number, source, _name, _described, _authors, digest = material[0]
             database = work / "source.sqlite"
-            shutil.copyfile(found[chosen[args.index]] / f"{found[chosen[args.index]].name}.sqlite", database)
-            shutil.rmtree(data, ignore_errors=True)
+            shutil.copyfile(source, database)
+            source.unlink()
+            planted = HERE / "plant-bird.b64"
+            if args.set == "bird" and planted.is_file():  # trial of the planted-doubt measure on the old set
+                import base64
+
+                import fresh
+
+                with contextlib.closing(sqlite3.connect(database)) as db:
+                    fresh._plant(db, json.loads(base64.b64decode(planted.read_text(encoding="utf-8")))[str(args.index)])
+                    db.commit()
             began = time.monotonic()
             with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
                 got = layer(database, work, out)
-            got["archive_sha256"] = (work / "sha256.txt").read_text(encoding="utf-8")
+            got["archive_sha256"] = digest
             (out / f"layer-{args.index}.json").write_text(json.dumps(got, ensure_ascii=False, default=str), encoding="utf-8")
             print(f"db {args.index}: connected {got['connected']} tables {got['tables_selected']} build {got['build_state']} "
                   f"build_s {got['build_seconds']} total_s {round(time.monotonic() - began)} "
-                  f"entries {len(got.get('entries', []))} links {len(got.get('links', []))}", file=public)
+                  f"entries {len(got.get('entries', []))} links {len(got.get('links', []))} rebuild {got.get('rebuild_state')} "
+                  f"rebuild_s {got.get('rebuild_seconds')} "
+                  f"changed {len(got['rebuild_differences']) if 'rebuild_differences' in got else 'unknown'}", file=public)
             code = 0 if got["build_state"] == "ready" else 1
     except Exception as fault:
         traceback.print_exc(file=quiet)
