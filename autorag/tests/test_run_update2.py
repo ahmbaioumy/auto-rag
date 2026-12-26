@@ -150,6 +150,10 @@ def _at(day: int, hour: int, minute: int = 0, zone=DUBAI) -> dt.datetime:
     return dt.datetime(2026, 6, day, hour, minute, tzinfo=zone)  # 1 June 2026 is a Monday
 
 
+def _local(day: int, hour: int, minute: int = 0) -> dt.datetime:
+    return dt.datetime(2026, 6, day, hour, minute).astimezone()  # the loop plans in this computer's own time (UTC on GitHub)
+
+
 def _every(hours: int, start: str, end: str, weekdays=WEEKDAYS) -> Schedule:
     return Schedule("every_n_hours", "02:00", hours, start, end, weekdays)
 
@@ -187,38 +191,38 @@ class PlannedRuns(unittest.TestCase):
         return supervisor
 
     def test_runs_missed_during_sleep_are_made_up_once(self) -> None:
-        clock, runs = [_at(1, 7)], []
+        clock, runs = [_local(1, 7)], []
         supervisor = self._supervisor(clock, runs, _every(1, "08:00", "18:00"))
         supervisor.start(startup_due=False)
         time.sleep(0.2)
         self.assertEqual(runs, [])
-        clock[0] = _at(3, 12, 30)  # asleep over more than twenty planned times
+        clock[0] = _local(3, 12, 30)  # asleep over more than twenty planned times
         time.sleep(0.4)
         self.assertEqual(runs, ["daily"])
-        clock[0] = _at(3, 13)
+        clock[0] = _local(3, 13)
         time.sleep(0.4)
         self.assertEqual(runs, ["daily", "daily"])
 
     def test_the_tries_are_counted_for_each_planned_run(self) -> None:
-        clock, runs = [_at(1, 8)], []
+        clock, runs = [_local(1, 8)], []
         failed = RefreshRun("", "", "daily", "s", "failed", None, (), (), "database_unreachable", True)
         supervisor = self._supervisor(clock, runs, _every(2, "08:00", "18:00"), result=lambda: failed)
         for trigger in ("daily", "retry", "retry"):
             supervisor.run_now(trigger)
         self.assertEqual(len(runs), 2)
         self.assertIsNone(supervisor._retry_due)
-        clock[0] = _at(1, 10)
+        clock[0] = _local(1, 10)
         supervisor.run_now("daily")
         self.assertEqual(len(runs), 3)
         self.assertIsNotNone(supervisor._retry_due)
 
     def test_a_planned_time_reached_while_a_run_is_busy_starts_nothing_and_stays_due(self) -> None:
-        clock, runs = [_at(1, 8)], []
+        clock, runs = [_local(1, 8)], []
         supervisor = self._supervisor(clock, runs, _every(1, "08:00", "18:00"))
         supervisor._run_lock.acquire()
-        self.assertFalse(supervisor.run_daily_if_due(_at(1, 9), _at(1, 9)))
+        self.assertFalse(supervisor.run_daily_if_due(_local(1, 9), _local(1, 9)))
         supervisor._run_lock.release()
-        self.assertTrue(supervisor.run_daily_if_due(_at(1, 9, 1), _at(1, 9)))
+        self.assertTrue(supervisor.run_daily_if_due(_local(1, 9, 1), _local(1, 9)))
         self.assertEqual(runs, ["daily"])
 
     def test_the_page_saves_the_choice_shows_the_next_run_and_refuses_no_day(self) -> None:

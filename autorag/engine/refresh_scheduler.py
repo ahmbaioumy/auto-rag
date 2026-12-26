@@ -272,8 +272,7 @@ class RefreshScheduler:
                 "result TEXT NOT NULL, message_id TEXT, tables_read TEXT NOT NULL, tables_changed TEXT NOT NULL, "
                 "failure_kind TEXT NOT NULL DEFAULT '', retryable INTEGER NOT NULL DEFAULT 0, changed_items TEXT NOT NULL DEFAULT '[]')"
             )
-            if "table_rows" not in {row[1] for row in conn.execute("PRAGMA table_info(update_runs)")}:
-                conn.execute("ALTER TABLE update_runs ADD COLUMN table_rows TEXT NOT NULL DEFAULT '[]'")
+            conn.execute("CREATE TABLE IF NOT EXISTS update_run_rows(run_sequence INTEGER PRIMARY KEY, table_rows TEXT NOT NULL)")
             conn.execute("COMMIT")
 
     @staticmethod
@@ -293,27 +292,29 @@ class RefreshScheduler:
                               failure_kind, retryable, tuple(dict.fromkeys(changed_items)), tuple(table_rows))
         with self._lock, closing(self._conn()) as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("INSERT INTO update_runs(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items, table_rows) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            conn.execute("INSERT INTO update_runs(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (row.started_at, row.ended_at, row.trigger, row.source_id, row.result, row.message_id,
                           json.dumps(row.tables_read, ensure_ascii=False), json.dumps(row.tables_changed, ensure_ascii=False),
-                          row.failure_kind, int(row.retryable), json.dumps(row.changed_items, ensure_ascii=False),
-                          json.dumps(row.table_rows, ensure_ascii=False)))
+                          row.failure_kind, int(row.retryable), json.dumps(row.changed_items, ensure_ascii=False)))
+            conn.execute("INSERT INTO update_run_rows(run_sequence, table_rows) VALUES (last_insert_rowid(), ?)",
+                         (json.dumps(row.table_rows, ensure_ascii=False),))
             conn.execute("DELETE FROM update_runs WHERE run_sequence NOT IN "
                          "(SELECT run_sequence FROM update_runs ORDER BY run_sequence DESC LIMIT ?)", (self._history_limit,))
+            conn.execute("DELETE FROM update_run_rows WHERE run_sequence NOT IN (SELECT run_sequence FROM update_runs)")
             conn.execute("COMMIT")
         return row
 
     def list_runs(self) -> tuple[RefreshRun, ...]:
         with self._lock, closing(self._conn()) as conn:
             rows = conn.execute("SELECT started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items, table_rows "
-                                "FROM update_runs ORDER BY run_sequence DESC LIMIT ?", (self._history_limit,)).fetchall()
+                                "FROM update_runs LEFT JOIN update_run_rows USING (run_sequence) ORDER BY run_sequence DESC LIMIT ?", (self._history_limit,)).fetchall()
         return tuple(self.run_record(str(start), str(end), str(trigger), str(source), str(result),
                                      str(message) if message is not None else None,
                                      tuple(str(item) for item in json.loads(read)),
                                      tuple(str(item) for item in json.loads(changed)), str(kind), bool(retryable),
                                      tuple(str(item) for item in json.loads(details)),
-                                     tuple((str(t), b, n) for t, b, n in json.loads(counted)))
+                                     tuple((str(t), b, n) for t, b, n in json.loads(counted or "[]")))
                      for start, end, trigger, source, result, message, read, changed, kind, retryable, details, counted in rows)
 
     def record_failure(self, source_id: str, *, trigger: str, daily_time: str, exc: BaseException,

@@ -157,7 +157,7 @@ class UpdateSupervisor:
         self._running_since: datetime | None = None
         self._auto_blocked = False
         self._daily_covered: datetime | None = None  # the planned time already run (wall clock)
-        self._handled: datetime | None = None  # the latest planned run the loop has seen
+        self._seen_up_to: datetime | None = None  # the latest planned run the loop has seen
         self._cancel_current = threading.Event()
 
     def _execute_claimed(self, trigger: str) -> bool:
@@ -254,11 +254,11 @@ class UpdateSupervisor:
         if now < due:
             return False
         if covered == self._daily_covered:  # a clock set back by hand reaches the same time a second time
-            self._handled = due
+            self._seen_up_to = due
             return False
         if self._run_lock.locked():  # nothing starts while one runs; the planned run stays due and is made up after it
             return False
-        self._daily_covered, self._handled = covered, due
+        self._daily_covered, self._seen_up_to = covered, due
         return self.run_now("daily")
 
     def start(self, *, startup_due: bool = True) -> None:
@@ -306,7 +306,7 @@ class UpdateSupervisor:
         return next_due(now, self.schedule)
 
     def _loop(self) -> None:
-        self._handled = self._slot(self._clock())
+        self._seen_up_to = self._slot(self._clock())
         while not self._stopping.is_set():
             if self._enabled and self._startup_due:
                 self._startup_due = False
@@ -323,10 +323,10 @@ class UpdateSupervisor:
             if not self._enabled:
                 continue
             latest = self._slot(now)
-            if latest > self._handled:  # however many planned runs passed (sleep, a long update): one run
+            if latest > self._seen_up_to:  # however many planned runs passed (sleep, a long update): one run
                 if self.run_daily_if_due(now, latest):
                     continue
-                if latest == self._handled:  # started and failed: its own pause decides when it is tried again
+                if latest == self._seen_up_to:  # started and failed: its own pause decides when it is tried again
                     continue
                 self._wakeup.wait(self.poll_seconds)
                 self._wakeup.clear()
@@ -345,7 +345,7 @@ class UpdateSupervisor:
     def set_schedule(self, schedule: Schedule) -> None:
         """A changed schedule plans from now on; it never starts a run for a time that lies behind."""
         self.schedule = schedule
-        self._handled = previous_due(self._clock(), schedule)
+        self._seen_up_to = previous_due(self._clock(), schedule)
         self._wakeup.set()
 
     def stop(self) -> None:
