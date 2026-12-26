@@ -131,6 +131,7 @@ class Prepared:
     columns: tuple[tuple[str, str], ...]  # (table, column) of everything named: the person needs rights on all of them
     time_column: str = ""
     range_only: bool = False
+    automatic: bool = False  # usable at once, nobody has confirmed it yet
 
     @property
     def key(self) -> str:
@@ -158,7 +159,7 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
         if e.role == gm.R_PERSONAL and not any(ready for _, ready in e.operations):
             continue  # personal and waiting for the admin: not offered, not in the AI's list
         out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
-                    "operations": [op for op, ready in e.operations if ready],
+                    "operations": [op for op, ready in e.operations if ready], "not_confirmed": list(e.automatic),
                     "waiting": [op for op, ready in e.operations if not ready],
                     "group": e.kind == gm.COLUMN and (e.table, e.column) in groups,
                     "date": dates.get(e.table, "")})
@@ -232,4 +233,5 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         inner = _PLAN_MEASURE
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", entry.name, definition=entry.meaning,
                          built_by_app=True)
-    return Prepared(plan, operation, entry.name, spec, measures, groups, filters, columns, time_column)
+    return Prepared(plan, operation, entry.name, spec, measures, groups, filters, columns, time_column,
+                    automatic=operation in entry.automatic)

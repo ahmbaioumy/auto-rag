@@ -166,9 +166,9 @@ generated_measures:
   amount_words:
     name: "Words of amounts (added up after you confirm)"
     default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls,
-  minutes, hours, seconds]
+  minutes, hours, seconds, freight]
     recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls,
-  minutes, hours, seconds]
+  minutes, hours, seconds, freight]
     range: words
     topic: "Measures"
   no_measure_words:
@@ -237,6 +237,12 @@ generated_measures:
     name: "Words that show a name belongs to a thing, not to a person"
     default: [company, product, city, country, album, category]
     recommended: [company, product, city, country, album, category]
+    range: words
+    topic: "Measures"
+  unit_words:
+    name: "Words of a column that names a unit (then quantities are not added up unasked)"
+    default: [unit, uom]
+    recommended: [unit, uom]
     range: words
     topic: "Measures"
   score_words:

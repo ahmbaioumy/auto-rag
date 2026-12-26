@@ -98,6 +98,7 @@ MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every 
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
+MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed by the admin
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
 _NOTE_IDS = {
@@ -108,6 +109,7 @@ _NOTE_IDS = {
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
+    "found_automatically": MSG_FOUND_ALONE,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
@@ -812,6 +814,9 @@ class AnswerEngine:
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE)), _Call()
+            if prepared.automatic and out.message_id is None:  # the status goes with the number, also into history
+                notes = (*out.answer_notes, AnswerNote("found_automatically", (("name", prepared.name),), MSG_FOUND_ALONE))
+                out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             self._record(principal_id, out, call)
             return out, call
         finally:

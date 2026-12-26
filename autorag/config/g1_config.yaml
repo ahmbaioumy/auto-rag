@@ -1134,8 +1134,8 @@ generated_measures:
     range: "words"
     topic: measures
   amount_words:
-    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
-    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
+    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds, freight]
+    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds, freight]
     range: "words"
     topic: measures
   no_measure_words:
@@ -1191,6 +1191,11 @@ generated_measures:
   thing_words:
     default: [company, product, city, country, album, category]
     recommended: [company, product, city, country, album, category]
+    range: words
+    topic: measures
+  unit_words:
+    default: [unit, uom]
+    recommended: [unit, uom]
     range: words
     topic: measures
   score_words:
