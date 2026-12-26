@@ -1,5 +1,7 @@
 """run-layer L3: on one database, Connect + Build in the started app, then the app's own learner with the pinned 4B model.
-Writes out/NAMES-<database>.md: seconds per table, every reply unchanged and what stayed after the code checks. No rows leave.
+Writes out/NAMES-<database>.md: minutes of the whole learning, seconds per call, every reply unchanged and what the app holds.
+With the learner of an earlier version beside it (scripts/layer/layer_learn_before.py, put there by the measuring push) also the
+names that version would have kept from the same first-prompt replies (before / after). No rows leave.
 
     python scripts/layer/learn_proof.py <database> --out out
 """
@@ -49,9 +51,12 @@ def main(database: str, out: Path) -> None:
     def timed(text, **options):
         started = time.monotonic()
         reply = ask(text, **options)
-        calls.append({"table": json.loads(text)["table"], "seconds": round(time.monotonic() - started, 1), "sent": text,
+        sent = json.loads(text) if text.startswith("{") else None
+        kind = "choice" if sent is None else "thing prompt" if "thing" in sent else "table prompt"
+        about = text.splitlines()[0] if sent is None else sent.get("thing", sent.get("table"))
+        calls.append({"kind": kind, "table": about, "seconds": round(time.monotonic() - started, 1), "sent": text,
                       "reply": reply})
-        print(f"TABLE {database} {calls[-1]['table']} seconds={calls[-1]['seconds']} form={'ok' if reply else 'none'}",
+        print(f"CALL {database} {kind} {about} seconds={calls[-1]['seconds']} form={'ok' if reply else 'none'}",
               flush=True)
         return reply
 
@@ -71,18 +76,45 @@ def main(database: str, out: Path) -> None:
         names = ", ".join(f"{w} [{origin}/{state}]" for w, origin, state in entry.names)
         return f"meaning: {entry.meaning}" + (f" | one row: {entry.row}" if entry.row else "") + f"\n  names: {names}"
 
+    before: dict[str, list[str]] = {}
+    if (Path(__file__).with_name("layer_learn_before.py")).is_file():
+        import layer_learn_before as old  # noqa: PLC0415
+
+        _k, _g, snapshot, plain, hidden = learner._source()  # noqa: SLF001
+        checks = old.Checks(plain, config_service=svc, hidden=hidden,
+                            stored=old.stored_values(store, store.active_generation(), sid))
+        items = {i["table"]: i for i in old.table_inputs(plain, snapshot, hidden)}
+        for call in calls:
+            if call["kind"] == "table prompt" and call["table"] in items:
+                before.update({x["subject"]: x["names"] for x in checks.reply(call["reply"], items[call["table"]]) or ()})
+
+    def learned(entry) -> list[str]:
+        return [w for w, origin, _state in entry.names if origin == kl.AI]
+
+    entries = sorted((e for e in build.entries if e.kind in (gm.TABLE, gm.COLUMN)),
+                     key=lambda e: (e.table, e.kind != gm.TABLE, e.column))
+    asked = [e for e in entries if e.kind == gm.TABLE or e.role in ll._FIGURE_ROLES]  # noqa: SLF001
+    seconds = {k: round(sum(c["seconds"] for c in calls if c["kind"] == k)) for k in
+               ("table prompt", "thing prompt", "choice")}
     lines = [f"# {database}: {status['text']}", "",
-             f"tables published {published}, learning {total} s, build {built['build_seconds']} s", "",
+             f"tables published {published}; WHOLE LEARNING {total / 60:.1f} minutes ({len(calls)} calls; seconds: {seconds}); "
+             f"build {built['build_seconds']} s", "",
+             f"Tables and figures: {len(asked)}. With a learned name before {sum(bool(before.get(e.id)) for e in asked)}, "
+             f"after {sum(bool(learned(e)) for e in asked)}; names before {sum(len(before.get(e.id, [])) for e in asked)}, "
+             f"after {sum(len(learned(e)) for e in asked)}.", "", "## Names before / after (tables and figures)", "",
+             "| entry | before (one prompt) | after (two prompts, choice) |", "|---|---|---|",
+             *(f"| {e.id} | {', '.join(before.get(e.id, [])) or '-'} | {', '.join(learned(e)) or '-'} |" for e in asked), "",
              "## What the app now holds (after the code checks)", ""]
-    for entry in sorted(build.entries, key=lambda e: (e.table, e.kind != gm.TABLE, e.column)):
+    for entry in entries:
         if entry.kind in (gm.TABLE, gm.COLUMN):
             lines.append(f"- {entry.id} ({entry.role}): {said(entry)}" + (f"\n  evidence: {entry.evidence}"
                          if entry.role == gm.R_UNKNOWN else ""))
     lines += ["", "## Every call, unchanged", ""]
     for call in calls:
-        lines += [f"### {call['table']} ({call['seconds']} s)", "", "Sent:", "```json", call["sent"], "```", "Reply:",
+        lines += [f"### {call['kind']}: {call['table']} ({call['seconds']} s)", "", "Sent:", "```", call["sent"], "```", "Reply:",
                   "```json", json.dumps(call["reply"], ensure_ascii=False), "```", ""]
     (out / f"NAMES-{database}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines[:10 + len(asked)]))
     print(f"DONE {database} {status['text']} seconds={total}")
 
 
