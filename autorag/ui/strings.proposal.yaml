@@ -607,7 +607,7 @@ PLAN-SAY-WHICH: "I can read your question in more than one way. Which one is rig
 PLAN-SAY-TOOK: "I took \"{words}\" to mean {column}."
 PLAN-SAY-READ-AS: "I read your question as: {plan}."
 PLAN-SAY-NONE: "None of these"
-PLAN-SAY-PER-LINE: "taken over single {table} records (per line)"
+PLAN-SAY-PER-LINE: "taken over single {table} records"
 PLAN-SAY-DATE-BY: "dated by {column}"
 PLAN-SAY-UP-TO-TODAY: "up to today"
 PLAN-SAY-PERSONAL: "I cannot answer this: it asks for a personal or private detail, which is never shown."

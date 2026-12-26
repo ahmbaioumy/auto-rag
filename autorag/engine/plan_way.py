@@ -89,7 +89,16 @@ def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: 
     known += [*words["split"], *words["rank"], *words["time"], *language.load().months]
     known += [w + "s" for w in known] + [w.removesuffix("s") for w in known]
     form = {"operation": gm.ROWS, "column": table["id"], "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
-    return [w for w in qp.unused(question, form, entries, words, known) if not w.isdigit()]
+    roots = {_stem(t) for w in known for t in _tokens(w)}
+    conditions = {w.casefold() for w in words.get("conditions", ())}
+
+    def like_a_name(word: str) -> bool:  # "rented" stands near "rental": not "nothing called"
+        stem = _stem((_tokens(word) or [word])[0])
+        return any(stem == root or (min(len(stem), len(root)) >= 4 and (stem.startswith(root) or root.startswith(stem)))
+                   for root in roots)
+
+    return [w for w in qp.unused(question, form, entries, words, known)
+            if not w.isdigit() and w.casefold() not in conditions and not like_a_name(w)]
 
 
 def _tokens(text: str) -> list[str]:
@@ -243,6 +252,14 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                     weight = score + 0.1 * sum(f["column"].rsplit(".", 1)[0] == entry["table"] for f in chosen)
                     out.append((weight, form, explained))
     out.sort(key=lambda item: -item[0])
+    # "payment amount": where the question names the table of a reading, a column of another table that only the meaning of a
+    # word reached ("replacement cost" of films) is no second reading
+    def in_named(form: Mapping[str, Any]) -> bool:
+        table = tables.get(form["column"].rsplit(".", 1)[0], form["column"])
+        return bool(set(_tokens(table)) & asked_words)
+
+    if any(in_named(form) for _, form, _ in out):
+        out = [item for item in out if in_named(item[1]) or not item[2]]
     return [(form, explained) for _, form, explained in out]
 
 
@@ -309,19 +326,25 @@ class PlanWay:
         most = int(self._set("question_plan_choices"))
         why: list[tuple[str, dict[str, str]]] = []
         hidden = e._hidden()  # noqa: SLF001
-        for form, explained in candidates(question, entries, values, words, why)[: most * most]:
+        core_said: list[tuple[str, dict[str, str]]] = []  # what the core says about the best reading it refuses
+        for place, (form, explained) in enumerate(candidates(question, entries, values, words, why)[: most * most]):
             if len(shown) >= most:
                 break
             try:
                 plan = cg.read_plan(form)
                 prepared = cg.prepare(catalogue, plan, operation_words=plan.operation)
-            except cg.Refused:
+            except cg.Refused as refused:
+                if place == 0 and refused.fields.get("reason") == cg.CONFIRM:
+                    core_said.append((refused.message_id, {**refused.fields, "reason": get_message(cg.CONFIRM)}))
                 continue
             columns = [(table, column) for table, column in prepared.columns]
             e._tls.trial_resources = []  # noqa: SLF001
             sentence = qp.sentence(form, entries)
             value = qp.plan_words(form, entries)
-            if not self._computes(form, principal_id):
+            refusal = self._computes(form, principal_id)
+            if refusal is not None:
+                if place == 0 and refusal.message_id in set(self._set("question_plan_core_reasons")):
+                    core_said.append((refusal.message_id, {"": refusal.message}))
                 continue  # a reading the core would refuse is no button
             if explained:
                 took = get_message("PLAN-SAY-TOOK", words=", ".join(explained), column=known[form["column"]]["name"])
@@ -339,7 +362,7 @@ class PlanWay:
         key = (principal_id, conversation_id)
         self._pending.pop(key, None)
         if not shown:
-            return self._reason(question, principal_id, entries, words, why, values, after)
+            return self._reason(question, principal_id, entries, words, why, core_said, values, after)
         if access != e._ask_back._access(principal_id) or (  # noqa: SLF001 - rights moved while the readings were made
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
@@ -354,7 +377,8 @@ class PlanWay:
             ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
 
     def _reason(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
-                why: Sequence[tuple[str, dict[str, str]]], values: Sequence[tuple[str, str]], after: str) -> Any:
+                why: Sequence[tuple[str, dict[str, str]]], core_said: Sequence[tuple[str, dict[str, str]]],
+                values: Sequence[tuple[str, str]], after: str) -> Any:
         """The refusal that says why, when no reading can be offered."""
         from autorag.engine.answer_engine import Answer, _Call
 
@@ -364,25 +388,28 @@ class PlanWay:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
         elif why:
             message_id, fields = why[0]
+        elif core_said and after in set(self._set("question_plan_reason_after")):
+            message_id, fields = core_said[0]
         elif after in set(self._set("question_plan_nothing_after")):
-            unknown = _nothing_called(question, entries, words)
+            unknown = [w for w in _nothing_called(question, entries, words) if e._clean(w) == w]  # noqa: SLF001
             if not unknown:
                 return None
             message_id, fields = "PLAN-SAY-NOT-FOUND", {"words": ", ".join(unknown)}
         else:
             return None
-        out = e._worded(Answer(ar.REFUSAL, message_id=message_id,  # noqa: SLF001
-                               message=get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})))  # noqa: SLF001
-        return out
+        said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
+        return e._worded(Answer(ar.REFUSAL, message_id=message_id, message=said))  # noqa: SLF001
 
-    def _computes(self, form: Mapping[str, Any], principal_id: str) -> bool:
-        """The guarded path up to the query (rights, links, formula), tried with nothing read, shown or recorded."""
+    def _computes(self, form: Mapping[str, Any], principal_id: str) -> Any:
+        """The guarded path up to the query (rights, links, formula), tried with nothing read, shown or recorded. None:
+        it computes; else the refusal."""
         e = self.engine
         e._tls.trial = True  # noqa: SLF001
         try:  # a split by year or month reads the data for its days: the rest of the reading is what is tried
             form = {**form, "split": [s for s in form["split"] if s not in (cg.YEAR, cg.MONTH)]}
             form["top"] = form["top"] if form["split"] else 0
-            return e.calculate(form, principal_id).answer.message_id is None
+            answer = e.calculate(form, principal_id).answer
+            return None if answer.message_id is None else answer
         finally:
             e._tls.trial = False  # noqa: SLF001
             e._tls.catalogue = None  # noqa: SLF001

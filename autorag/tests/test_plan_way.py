@@ -97,7 +97,7 @@ class _Offer(unittest.TestCase):
             calculate=lambda form, pid: self.fail("a number was asked for"))
         self.way = plan_way.PlanWay(engine)
         for target, name, value in ((self.way, "_listing", lambda c, p: self.entries),
-                                    (self.way, "_computes", lambda f, p: True),
+                                    (self.way, "_computes", lambda f, p: None),
                                     (plan_way.cg, "prepare", lambda *a, **k: SimpleNamespace(columns=()))):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
