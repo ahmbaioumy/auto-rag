@@ -134,6 +134,9 @@ class Table:
     entity_columns: tuple[str, ...] | None = None  # explicit proof of the stable entity grain for stock-level measures
 
 
+FOLDED = "folded"  # a text counted for its different values: letter case and outer spaces do not make a second one
+
+
 @dataclass(frozen=True)
 class Measure:
     id: str
@@ -730,6 +733,8 @@ class _Scope:
 
     def ref(self, name: str, *, purpose: str = "filter") -> exp.Expression:
         table, column = self.world.column_home(name)
+        if any(m.id == name and m.aggregate == FOLDED for m in self.world.model.measures):
+            return exp.Lower(this=exp.Trim(this=exp.column(column, table=self.world.alias_of(table))))
         if self.aliased is not None and name in self.aliased:
             return exp.column(self.aliased[name], table=self.world.alias_of(self.table))
         if table == self.table:
