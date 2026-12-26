@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 
 class WorkbookReadError(ValueError):
@@ -431,6 +431,15 @@ def _chosen_total_rows(choice: Mapping[str, Any]) -> list[int]:
     return [int(row) for row in rows]
 
 
+def _title(rows: Sequence[Sequence[Any]], header_row: int, hidden: Collection[int]) -> str:
+    """The title written above the header: the first visible row there that holds one text and nothing else; else ""."""
+    for number, row in enumerate(rows[:header_row - 1], 1):
+        filled = [value for value in row if _filled(value)]
+        if number not in hidden and len(filled) == 1 and isinstance(filled[0], str):
+            return filled[0].strip()
+    return ""
+
+
 def materialize_workbook(path: str | Path, destination: str | Path, proposal: Mapping[str, Any],
                          choices: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Write confirmed tables to a sibling temporary database and replace the managed file atomically."""
@@ -460,6 +469,7 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
                 book.close()
         with contextlib.closing(sqlite3.connect(temporary)) as db:
             created_tables: set[str] = set()
+            sheets: dict[str, dict[str, str]] = {}
             for table in proposal["tables"]:
                 source_name = str(table["name"])
                 if source_name not in choices:
@@ -515,6 +525,8 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
                             picked[position] = str(value)
                     sql_type = {"number": "INTEGER" if whole else "REAL", "date": "DATE"}.get(kind, "TEXT")
                     definitions.append('"' + names[position].replace('"', '""') + '" ' + sql_type)
+                sheets[name] = {"sheet": str(table["sheet"]),
+                                "title": _title(data_source, header_row, set(table.get("hidden_rows", ())))}
                 quoted_table = '"' + name.replace('"', '""') + '"'
                 db.execute(f"CREATE TABLE {quoted_table} ({','.join(definitions)})")
                 db.executemany(f"INSERT INTO {quoted_table} VALUES ({','.join('?' for _ in names)})", selected_rows)
@@ -530,7 +542,8 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
         except OSError:
             pass
         raise
-    return {"file_name": source.name, "fingerprint": fingerprint, "read_at": datetime.now().astimezone().isoformat()}
+    return {"file_name": source.name, "fingerprint": fingerprint, "read_at": datetime.now().astimezone().isoformat(),
+            "tables": sheets}
 
 
 def _structure_signature(proposal: Mapping[str, Any]) -> dict[str, Any]:
@@ -661,7 +674,7 @@ def publish_workbook(path: str | Path, destination: str | Path, proposal: Mappin
         os.close(fd)
         database_temporary = Path(database_temp_name)
         staged.append((database_temporary, database))
-        materialize_workbook(source, database_temporary, proposal, choices)
+        metadata["tables"] = materialize_workbook(source, database_temporary, proposal, choices)["tables"]
         metadata_destination = _metadata_path(database)
         fd, metadata_temp_name = tempfile.mkstemp(prefix=metadata_destination.name, suffix=".tmp", dir=str(database.parent))
         os.close(fd)
@@ -731,7 +744,7 @@ def refresh_managed_workbook(database_path: str | Path, svc: Any, *, source_path
             os.close(fd)
             database_temporary = Path(database_temp_name)
             staged.append((database_temporary, database))
-            materialize_workbook(workbook, database_temporary, proposal, choices)
+            updated["tables"] = materialize_workbook(workbook, database_temporary, proposal, choices)["tables"]
             fd, metadata_temp_name = tempfile.mkstemp(prefix=metadata_path.name, suffix=".tmp", dir=str(database.parent))
             os.close(fd)
             metadata_temporary = Path(metadata_temp_name)

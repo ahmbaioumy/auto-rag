@@ -30,6 +30,9 @@ from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
 
 FILE = "layer.json"
+DOCUMENTS_FILE = "layer_documents.json"  # what the PDF reading found about each selected file
+FROM_FILE = "file"  # origin of a sentence written in the file itself (sheet title, PDF title and headings)
+USED, NOT_READ, UNREADABLE = "used", "not_read", "unreadable"
 SUGGESTION_KIND = "layer_suggestion"
 AI, LEARNED = "ai", "learned"
 DATABASE, CODE, ADMIN = "database", "code", "admin"  # origin, weakest last but one: database > code > ai > admin (admin wins)
@@ -119,8 +122,33 @@ def confirm_groups_setting(service: ConfigService) -> bool:
     return bool(service.engine_setting("generated_measures", "confirm_groups"))
 
 
+def document_entries(folder: Path, config_service: ConfigService, hidden: Collection[str] = ()) -> tuple[Any, ...]:
+    """The PDF files of a generation as entries of the layer: name, pages, reading time, right, state and content hash, and a
+    meaning only from the file's own title and headings. Never a figure, sum, link or name out of its text."""
+    path = folder / DOCUMENTS_FILE
+    if not path.exists():
+        return ()
+    facts = json.loads(path.read_text(encoding="utf-8"))
+    say = lambda key, **values: str(config_service.get_message(key, **values))  # noqa: E731
+    clean = lambda text: km.redact_hidden(text, tuple(hidden)) if hidden and text else text  # noqa: E731
+    out = []
+    for doc in facts.get("files") or ():
+        name, pages = clean(str(doc["name"])), int(doc.get("pages") or 0)
+        written = [clean(str(t).strip()) for t in (doc.get("title"), *(doc.get("headings") or ())) if str(t or "").strip()]
+        meaning = " | ".join(dict.fromkeys(written)) or (
+            say("LAYER-DOC-NOT-READ") if not pages else say("LAYER-DOC-PAGES-ONE" if pages == 1 else "LAYER-DOC-PAGES", pages=pages))
+        out.append(gm.Entry(f"document:{name}", gm.DOCUMENT, str(facts.get("resource") or ""), "", name, meaning, gm.R_DOCUMENT, (),
+                            names=((name, FROM_FILE, SURE),), origin=CODE, state=SURE, evidence=clean(str(facts.get("label") or "")),
+                            meaning_from=FROM_FILE if written else CODE, version=program_version(),
+                            fingerprint=str(doc.get("sha256") or ""), source=(name, "", str(doc.get("read_at") or "")),
+                            pages=pages, unread=tuple(int(p) for p in doc.get("unread") or ()),
+                            doc_state=str(doc.get("state") or NOT_READ)))
+    return tuple(out)
+
+
 def compute(store: Any, generation: int, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any],
-            hidden: Sequence[str], confirm_groups: bool, confirmations: Sequence[Any] = ()) -> Any:
+            hidden: Sequence[str], confirm_groups: bool, confirmations: Sequence[Any] = (),
+            workbook: Mapping[str, Any] | None = None) -> Any:
     """THE one derivation of the answer model of a generation (`am.ModelBuild`); None = no readable structure."""
     from autorag.engine import knowledge_build as kb
     from autorag.engine import knowledge_refresh as kref
@@ -139,9 +167,42 @@ def compute(store: Any, generation: int, source_id: str, *, config_service: Conf
     else:
         classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
     stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
-    return am.build_answer_model(items, snapshot, classes, _effective_pack(pack, snapshot, config_service),
-                                 (*confirmations, *stored), config_service=config_service, hidden_names=tuple(hidden),
-                                 proof=kb.read_proof(store, generation), confirm_groups=confirm_groups)
+    build = am.build_answer_model(items, snapshot, classes, _effective_pack(pack, snapshot, config_service),
+                                  (*confirmations, *stored), config_service=config_service, hidden_names=tuple(hidden),
+                                  proof=kb.read_proof(store, generation), confirm_groups=confirm_groups)
+    if workbook:
+        build = from_workbook(build, snapshot, workbook, config_service=config_service, hidden=hidden)
+    documents = document_entries(store.gen_dir(generation), config_service, hidden)
+    return dataclasses.replace(build, layer=(*build.layer, *documents)) if documents else build
+
+
+def from_workbook(build: Any, snapshot: Any, workbook: Mapping[str, Any], *, config_service: ConfigService,
+                  hidden: Collection[str] = ()) -> Any:
+    """A sheet is a table like any other; its entries also say the file, the sheet and the reading time, and a title written
+    above the header is the table's meaning unless the admin or the database says something."""
+    from autorag.engine.sensitive import build_policy
+
+    file_name, read_at = str(workbook.get("file_name") or ""), str(workbook.get("read_at") or "")
+    if not file_name:
+        return build
+    sheets = {str(k).casefold(): v for k, v in (workbook.get("tables") or {}).items()}
+    policy = build_policy(config_service.load(), config_service)
+    found = {am.physical_name(snapshot.dialect, t.schema_name, t.name): sheets.get(t.name.casefold()) or {"sheet": t.name}
+             for t in snapshot.tables}
+
+    def stamp(entry: Any) -> Any:
+        sheet = found.get(entry.table)
+        if sheet is None:
+            return entry
+        entry = dataclasses.replace(entry, source=(file_name, str(sheet.get("sheet") or ""), read_at))
+        title = policy.mask_text(str(sheet.get("title") or "")).strip()
+        if hidden and title:
+            title = km.redact_hidden(title, tuple(hidden))
+        if entry.kind == gm.TABLE and title and entry.meaning_from not in (ADMIN, DATABASE):
+            entry = dataclasses.replace(entry, meaning=title, meaning_from=FROM_FILE)
+        return entry
+
+    return dataclasses.replace(build, entries=tuple(stamp(e) for e in build.entries), layer=tuple(stamp(e) for e in build.layer))
 
 
 def read(store: Any, generation: int, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any],
@@ -189,14 +250,17 @@ class _Source:
     pack: Mapping[str, Any]
     hidden: Callable[[], Collection[str]]
     confirm_groups: bool
+    workbook: Callable[[], Mapping[str, Any]] = dict  # an Excel source: what was read from which file and when
 
 
 def attach(store: Any, source_id: str, config_service: ConfigService, pack: Mapping[str, Any] | None, *,
-           hidden: Callable[[], Collection[str]] = lambda: (), confirm_groups: bool | None = None) -> None:
+           hidden: Callable[[], Collection[str]] = lambda: (), confirm_groups: bool | None = None,
+           workbook: Callable[[], Mapping[str, Any]] = dict) -> None:
     """From now on every publish of `store` writes the layer of this source into the new generation."""
     sources = store.layer_sources
     sources[source_id] = _Source(config_service, pack or {}, hidden,
-                                 confirm_groups_setting(config_service) if confirm_groups is None else confirm_groups)
+                                 confirm_groups_setting(config_service) if confirm_groups is None else confirm_groups,
+                                 workbook)
     store.derive = functools.partial(_derive, sources)
 
 
@@ -207,7 +271,7 @@ def _derive(sources: Mapping[str, _Source], folder: Path, generation: int, files
     for source_id, how in sources.items():
         hidden = tuple(sorted({*how.hidden(), *kb.read_hidden_names(staged, generation)}))
         build = compute(staged, generation, source_id, config_service=how.service, pack=how.pack, hidden=hidden,
-                        confirm_groups=how.confirm_groups)
+                        confirm_groups=how.confirm_groups, workbook=how.workbook())
         if build is not None:
             snapshot = kb.read_structure(staged, generation, source_id)
             key = _key(files, source_id, _effective_pack(how.pack, snapshot, how.service), hidden, how.service, how.confirm_groups)

@@ -738,6 +738,16 @@ class SourcesController:
                 self._state["pdf_folder"] = preview["folder"]
                 self._state["pdf_files"] = chosen
                 self._write_state()
+            self._publish_documents(preview["folder"], chosen)
+
+    def _publish_documents(self, folder: str, names: Sequence[str], read: Sequence[Any] = ()) -> None:
+        """The PDF files into the knowledge layer. The caller holds the store's coordination lock."""
+        from autorag.engine.pdf_library import publish_documents
+
+        try:
+            publish_documents(self.store, self.svc, folder, names, read)
+        except Exception as exc:  # noqa: BLE001 - the database and the PDF text stay; the next reading writes the list again
+            _LOG.warning("pdf_layer_not_written error_type=%s", type(exc).__name__)
 
     def pdf_resources(self) -> list[tuple[str, str]]:
         """The PDF source as one line of the rights page, like a table."""
@@ -966,6 +976,8 @@ class SourcesController:
                     self._state["pdf_indexed"] = pdf_result["indexed"]
                     self._state["pdf_warnings"] = pdf_result["warnings"]
                     self._write_state(pdf=True)
+            if not self._stop.is_set():
+                self._publish_documents(pdf_folder, pdf_names, pdf_result.get("documents", ()))
             if last_source is not None and self.on_published is not None:
                 self.on_published(last_source)
             with self._lock:

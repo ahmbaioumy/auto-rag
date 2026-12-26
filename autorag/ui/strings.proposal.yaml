@@ -1014,3 +1014,18 @@ UI-PDF-AND: " and "
 UI-SOURCE-PDF-FOLDER-LINKED: "This folder is a link or is not on a local disk of this computer. Choose the real folder."
 UI-PDF-CHANGED-LATER: 'The file "{file}" has changed and will be read at the next update.'
 UI-PDF-CHANGED-SINCE: 'The file "{file}" has changed since this answer.'
+# run-layer L7: Excel sheets and PDF files in the layer
+UI-SOURCE-PDF-HEADINGS: "How many headings of a PDF file are shown as what it is about."
+LAYER-DOC-PAGES: "PDF file with {pages} pages"
+LAYER-DOC-PAGES-ONE: "PDF file with 1 page"
+LAYER-DOC-NOT-READ: "PDF file, not read yet"
+UI-UNDERSTOOD-ORIGIN-file: "file"
+UI-UNDERSTOOD-SOURCE: "From the file {file}, sheet {sheet}, read on {at}."
+UI-UNDERSTOOD-DOCS: "PDF files"
+UI-UNDERSTOOD-DOC-PAGES: "Pages: {pages}."
+UI-UNDERSTOOD-DOC-READ: "Read on {at}."
+UI-UNDERSTOOD-DOC-RIGHT: "Right needed: {right}"
+UI-UNDERSTOOD-DOC-used: "Used in answers."
+UI-UNDERSTOOD-DOC-not_read: "Not yet read."
+UI-UNDERSTOOD-DOC-unreadable: "No readable text: not used."
+UI-UNDERSTOOD-DOC-UNREAD: "Pages that could not be read: {pages}."

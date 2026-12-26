@@ -825,7 +825,7 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
     entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=config_service)
     connector = source.connect(list(src.answer_tables(config, snapshot, hidden_names)))
     pack = src.assigned_pack(config_service.load(), config_service, pack)
-    kl.attach(store, source.source_id, config_service, pack,
+    kl.attach(store, source.source_id, config_service, pack, workbook=source.workbook,
               hidden=lambda: (*hidden_names, *entrypoint.current_hidden_names()))
     kl.refresh(store)  # another program version or an older generation: the layer is made before the first question
     engine = af.build_engine(config_service=config_service, pack=pack, source_id=source.source_id, store=store,

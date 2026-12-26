@@ -252,7 +252,8 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
                 return _WorkbookRefreshConnector(connector, path, svc, data_root)  # type: ignore[return-value]
             return connector
 
-        return kb.KnowledgeSource(sid, connect_file, denied=denied)
+        workbook = (lambda: managed_workbook_status(path)) if managed_root is not None and path.parent == managed_root.resolve() else dict
+        return kb.KnowledgeSource(sid, connect_file, denied=denied, workbook=workbook)
     if not (cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled")):
         raise SourceRefused(MSG_SERVER_LOCKED)
     if not is_loopback_server(str(entry.get("server"))):

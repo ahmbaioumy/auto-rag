@@ -60,6 +60,7 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     out.append(view.doubts())
     out.append(view.unlikely())
     out.append(view.cards())
+    out.append(view.documents())
     out.append('<p><a href="/admin/data">{}</a></p><details id="help"{}><summary>{}</summary><p>{}</p></details>'.format(
         say("UI-UNDERSTOOD-OTHER"), " open" if open_id == "help" else "", say("UI-UNDERSTOOD-HELP-LINK"),
         say("UI-UNDERSTOOD-HELP")))
@@ -107,7 +108,7 @@ class _View:
         text = said(entry.meaning_from, entry.meaning)
         if not text:
             return ""
-        state = {kl.ADMIN: kl.CONFIRMED, kl.DATABASE: kl.SURE}.get(entry.meaning_from, kl.DOUBTFUL)
+        state = {kl.ADMIN: kl.CONFIRMED, kl.DATABASE: kl.SURE, kl.FROM_FILE: kl.SURE}.get(entry.meaning_from, kl.DOUBTFUL)
         return "<p>{}{}</p>".format(escape(text), self.tag(entry.meaning_from, state))
 
     def button(self, action: str, fields: Mapping[str, str], label: str, secondary: bool = False) -> str:
@@ -172,6 +173,32 @@ class _View:
 
     # ---------------------------------------------------------------------------------------------- one table
 
+    def source(self, entry: Any) -> str:
+        if not entry.source:
+            return ""
+        file, sheet, read_at = entry.source
+        return '<p class="muted">{}</p>'.format(self.say("UI-UNDERSTOOD-SOURCE", file=file, sheet=sheet,
+                                                          at=self.data["when"](read_at)))
+
+    def documents(self) -> str:
+        """The PDF files in a short list of their own: what each is, how far it was read and which right it needs."""
+        found = self.data["documents"]
+        if not found:
+            return ""
+        lines = []
+        for e in found:
+            facts = [self.say("UI-UNDERSTOOD-DOC-" + e.doc_state)]
+            if e.pages:
+                facts.insert(0, self.say("UI-UNDERSTOOD-DOC-PAGES", pages=e.pages))
+            if e.unread and e.doc_state == kl.USED:
+                facts.append(self.say("UI-UNDERSTOOD-DOC-UNREAD", pages=", ".join(map(str, e.unread))))
+            if e.source and e.source[2]:
+                facts.append(self.say("UI-UNDERSTOOD-DOC-READ", at=self.data["when"](e.source[2])))
+            lines.append('<li><strong>{}</strong><p>{}{}</p><p>{}</p><p class="muted">{}</p></li>'.format(
+                escape(e.name), escape(e.meaning), self.tag(e.meaning_from, kl.SURE) if e.meaning_from == kl.FROM_FILE else "",
+                " ".join(facts), self.say("UI-UNDERSTOOD-DOC-RIGHT", right=e.evidence)))
+        return '<h2>{}</h2><ul class="u-docs">{}</ul>'.format(self.say("UI-UNDERSTOOD-DOCS"), "".join(lines))
+
     def card(self, number: int, table: Any) -> str:
         mine = [e for e in self.entries.values() if e.table == table.table]
         columns = [e for e in mine if e.kind in (gm.COLUMN, gm.PRODUCT)]
@@ -182,6 +209,7 @@ class _View:
             self.say("UI-UNDERSTOOD-ROW", row=self.one(table)),
             self.tag(table.row_from, kl.CONFIRMED if table.row_from == kl.ADMIN else kl.DOUBTFUL)
             if table.row_from in (kl.ADMIN, kl.AI, kl.LEARNED) else ""))
+        out.append(self.source(table))
         out.append(self.meaning(table))
         if self.names(table):
             out.append("<p>{} {}</p>".format(self.say("UI-UNDERSTOOD-NAMES"), self.names(table)))

@@ -49,6 +49,7 @@ R_DATE, R_GROUP, R_YESNO, R_ID, R_PERSONAL, R_UNKNOWN, R_TABLE = "date", "group"
 R_NAME, R_TEXT = "name", "text"
 R_LINK, R_FIGURE, R_VALUE = "link", "figure", "value"
 LINK, FIGURE, VALUE = "LINK", "FIGURE", "VALUE"  # entry kinds beside the calculable ones (`ModelBuild.layer`)
+DOCUMENT, R_DOCUMENT = "document", "document"  # a PDF file: never a figure, a link or a name out of its text
 ROWS, DIFFERENT, SHARE = "rows", "different", "share"
 OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST = "sum", "average", "smallest", "largest", "last"
 OPERATIONS = (ROWS, DIFFERENT, OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST, SHARE)
@@ -200,6 +201,10 @@ class Entry:
     row_from: str = ""  # a table: origin of `row`
     unlikely: bool = False  # a link only equal values point to: listed folded, never a question and not on a table's card
     basis: str = ""  # an amount or quantity: declared | both (name and values agree) | name | facts (`role_basis`)
+    source: tuple[str, ...] = ()  # read from a file: (file name, sheet or "", reading time)
+    pages: int = 0  # a document
+    unread: tuple[int, ...] = ()  # a document: the pages whose text could not be read
+    doc_state: str = ""  # a document: used | not_read | unreadable
 
     @property
     def ready(self) -> tuple[str, ...]:

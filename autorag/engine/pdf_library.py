@@ -51,9 +51,59 @@ def pdf_selection(store_root: Path, svc: ConfigService) -> PdfSelection | None:
         return None
     if not folder or not names:
         return None
-    mark = hashlib.sha256(folder.casefold().encode("utf-8")).hexdigest()
-    return PdfSelection("pdf-files/" + mark, svc.get_message("UI-PDF-RESOURCE", folder=Path(folder).name or folder),
+    return PdfSelection(pdf_resource(folder), svc.get_message("UI-PDF-RESOURCE", folder=Path(folder).name or folder),
                         frozenset((Path(folder) / name).resolve(strict=False) for name in names))
+
+
+def pdf_resource(folder: str) -> str:
+    return "pdf-files/" + hashlib.sha256(folder.casefold().encode("utf-8")).hexdigest()
+
+
+def publish_documents(store: Any, svc: ConfigService, folder: str, names: Sequence[str],
+                      read: Sequence[dict[str, Any]] = ()) -> bool:
+    """Writes what the knowledge layer says about the selected PDF files into the active generation (True = written). `read`:
+    what a reading just found; a file it did not reach keeps what was known of it in the same folder, else "not yet read".
+    The caller holds the store's coordination lock. No generation (no database read yet) = nothing to write into."""
+    from autorag.engine import knowledge_build, knowledge_layer
+
+    generation = store.active_generation() if hasattr(store, "active_generation") else None
+    if generation is None:
+        return False
+    path = store.gen_dir(generation) / knowledge_layer.DOCUMENTS_FILE
+    before = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    resource = pdf_resource(folder) if folder and names else ""
+    known = {d["name"]: d for d in before.get("files") or ()} if before.get("resource") == resource else {}
+    known.update({d["name"]: d for d in read})
+    files = [known.get(n) or {"name": n, "state": knowledge_layer.NOT_READ} for n in sorted(map(str, names), key=str.casefold)]
+    now = {"resource": resource, "files": files if resource else [],
+           "label": svc.get_message("UI-PDF-RESOURCE", folder=Path(folder).name or folder) if resource else ""}
+    if now == before or (not before and not now["files"]):
+        return False
+    knowledge_build.republish(store, generation, add_files={
+        knowledge_layer.DOCUMENTS_FILE: json.dumps(now, ensure_ascii=False, sort_keys=True).encode("utf-8")})
+    return True
+
+
+def _written_in(path: Path, svc: ConfigService, mask: Any) -> dict[str, Any]:
+    """What the PDF says about itself: page count, its title and its bookmark headings (nothing from the running text)."""
+    import pypdfium2
+
+    try:
+        pdf = pypdfium2.PdfDocument(path.read_bytes())
+    except Exception:  # noqa: BLE001 - a broken file is named by the reading itself
+        return {"pages": 0, "title": "", "headings": []}
+    try:
+        title = str(pdf.get_metadata_dict().get("Title") or "").strip()
+        headings: list[str] = []
+        with contextlib.suppress(Exception):
+            limit = int(svc.engine_setting("sources_admin", "pdf_layer_headings"))
+            for mark in pdf.get_toc():
+                if len(headings) >= limit:
+                    break
+                headings.append(mask(str(mark.get_title()).strip()))
+        return {"pages": len(pdf), "title": mask(title) if title else "", "headings": headings}
+    finally:
+        pdf.close()
 
 
 def pdf_index_path(data_root: Path, svc: ConfigService) -> Path:
@@ -161,13 +211,17 @@ def build_pdf_index(
     warnings: list[str] = []
     stamps: list[tuple[str, int, int, str, str]] = []
     policy = build_policy(config, svc)
+    documents: list[dict[str, Any]] = []
     try:
         index = doc_index.DocIndex(temp_path, svc=svc)
         for raw_path in sorted((Path(path) for path in paths), key=lambda item: item.name.casefold()):
             path = raw_path.resolve(strict=False)
             if not path.is_file():
                 warnings.append(svc.get_message("MSG-DOC-18", name=path.name))
+                documents.append({"name": path.name, "state": "not_read"})
                 continue
+            about = {"name": path.name, "sha256": _file_hash(path), "read_at": now_text(),
+                     **_written_in(path, svc, policy.mask_text)}
             try:
                 seen = path.stat()  # before reading: a change made while reading shows as changed
                 doc = doc_ingest.extract_document(path, config=config, svc=svc)
@@ -182,6 +236,7 @@ def build_pdf_index(
                     cut, config=config, source_path=str(path), content_hash=doc.raw_sha256
                 )
                 indexed.append(path.name)
+                documents.append({**about, "state": "used", "unread": list(doc.unread_pages)})
                 stamps.append((str(path), seen.st_size, seen.st_mtime_ns, doc.raw_sha256, now_text()))
                 pages = [str(number) for number in doc.unread_pages]
                 if len(pages) == 1:
@@ -190,6 +245,8 @@ def build_pdf_index(
                     listed = ", ".join(pages[:-1]) + svc.get_message("UI-PDF-AND") + pages[-1]
                     warnings.append(svc.get_message("MSG-PDF-PAGES-UNREAD", pages=listed, name=path.name))
             except doc_ingest.DocRefusal as exc:
+                documents.append({**about, "state": "unreadable",
+                                  "unread": list(range(1, about["pages"] + 1)) if exc.message_id == "MSG-DOC-02" else []})
                 warnings.append(svc.get_message("MSG-PDF-NO-TEXT", name=path.name)
                                 if exc.message_id == "MSG-DOC-02" else str(exc))
         index.close()
@@ -198,7 +255,7 @@ def build_pdf_index(
             conn.execute(f"CREATE TABLE {_STAMPS} (path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, sha256 TEXT, read_at TEXT)")
             conn.executemany(f"INSERT OR REPLACE INTO {_STAMPS} VALUES (?, ?, ?, ?, ?)", stamps)
         os.replace(temp_path, target)
-        return {"indexed": indexed, "warnings": warnings}
+        return {"indexed": indexed, "warnings": warnings, "documents": documents}
     finally:
         if index is not None:
             index.close()
@@ -259,7 +316,8 @@ def run_pdf_worker(
             refuse(svc, "MSG-DOC-12", reason=str(response.get("reason", "pdf_worker_failed")) if isinstance(response, dict) else "pdf_worker_failed")
         return {"indexed": [str(name) for name in response.get("indexed", [])],
                 "warnings": [svc.get_message("MSG-PDF-LINKED", name=path.name) for path in linked]
-                + [str(warning) for warning in response.get("warnings", [])]}
+                + [str(warning) for warning in response.get("warnings", [])],
+                "documents": [*response.get("documents", []), *({"name": path.name, "state": "not_read"} for path in linked)]}
     finally:
         report = worker.teardown()
         if report.get("relaunch_blocked") or report.get("remaining_acl_sids") or report.get("cleanup_errors"):
@@ -401,6 +459,10 @@ class PdfDailyUpdater:
                 return failed
             self._record({"pdf_indexed": result["indexed"], "pdf_warnings": result["warnings"], "pdf_built_at": now_text()},
                          drop=("pdf_update_failed",))
+            try:
+                publish_documents(self.store, self.config_service, folder, names, result.get("documents", ()))
+            except Exception as exc:  # noqa: BLE001 - the text is read; the layer keeps its older list until the next one
+                _LOG.warning("pdf_layer_not_written error_type=%s", type(exc).__name__)
         return ok
 
 

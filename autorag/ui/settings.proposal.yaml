@@ -80,6 +80,11 @@ update:
     range: [1, 120]
     topic: "Daily update"
 sources_admin:
+  pdf_layer_headings:
+    default: 5
+    recommended: 5
+    range: [0, 20]
+    topic: source_admin
   connection_limit:
     type: int
     default: 1

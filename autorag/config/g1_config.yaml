@@ -291,6 +291,14 @@ update:
     topic: daily_update
 
 sources_admin:
+  pdf_layer_headings:
+    type: int
+    default: 5
+    recommended: 5
+    range: [0, 20]
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-HEADINGS
   connection_limit:
     default: 1
     recommended: 1
