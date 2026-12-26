@@ -731,7 +731,7 @@ class AnswerEngine:
                 out = self._ai_not_used(out, not_used[-1])
             if self._plan_way.applies(out):  # run-ask-plan: no exact answer - our own reading, for a click
                 reading = self._plan_way.offer(question, principal_id, conversation_id, out.message_id)
-                if reading is not None:
+                if reading is not None and (reading.choices or not out.choices):  # a bare reason never takes buttons away
                     out, extra = reading, {**extra, "plan_shown": bool(reading.choices), "word_reader": out.message_id}
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
