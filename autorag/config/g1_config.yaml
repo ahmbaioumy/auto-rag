@@ -712,7 +712,7 @@ answer:
       quantity: ["units", "sold"]
       price_or_rate: ["price", "cost", "expensive", "cheapest", "rate"]
     # words that ask for a detail about a person: never shown, and the refusal says so
-    personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary", "password",
+    personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary",
       "pin"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-KNW-04", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",

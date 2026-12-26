@@ -25,6 +25,7 @@ from autorag.engine import question_plan as qp
 from autorag.engine.config import get_message
 
 _LOG = logging.getLogger(__name__)
+NOTHING_CALLED = "PLAN-SAY-NOT-FOUND"
 ASK = "PLAN-SAY-WHICH"  # the message id of a reply that only offers readings
 
 
@@ -364,7 +365,7 @@ class PlanWay:
             form = planner.plan_form(question, principal_id, system_prompt=system, schema=schema, think=think,
                                      seconds=float(self._set("question_plan_ai_seconds")), max_tokens=tokens)
             explained = None if form is None else accepted(question, form, seen, words)
-            _LOG.warning("PLAN-MODEL think=%s seconds=%.1f outcome=%s", think, time.monotonic() - began,  # no words, no names
+            _LOG.warning("PLAN-MODEL think=%s seconds=%.1f result=%s", think, time.monotonic() - began,  # no words, no names
                          "none" if form is None else "rejected" if explained is None else "reading")
             if form is None:
                 return None  # late or broken: a second wait would only be longer
@@ -475,7 +476,7 @@ class PlanWay:
         elif after in set(self._set("question_plan_nothing_after")):
             if not _nothing_called(question, entries, words):  # a hidden name is as unknown as an invented one
                 return None
-            message_id, fields = "PLAN-SAY-NOT-FOUND", {}  # the words are not repeated: they may be a hidden table's
+            message_id, fields = NOTHING_CALLED, {}  # the words are not repeated: they may be a hidden table's
         else:
             return None
         said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
