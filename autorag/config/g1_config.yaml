@@ -318,6 +318,11 @@ sources_admin:
     recommended: "pdf-documents.sqlite3"
     range: "one local filename under the application data folder"
     topic: source_admin
+  pdf_index_folder_name:
+    default: "pdf-index"
+    recommended: "pdf-index"
+    range: "one local folder name under the application data folder"
+    topic: source_admin
   pdf_passage_limit:
     default: 3
     recommended: 3
@@ -1025,11 +1030,16 @@ doc_retrieval:
   table_regions_definition: "TEXT NOT NULL DEFAULT '[]'"
   embedding_manifest_name: "manifest.json"
   unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
-  pdf_search_score_threshold:
-    default: 0.01
-    recommended: 0.01
-    range: [0.0, 1.0]
+  pdf_search_min_word_share:
+    default: 0.6
+    recommended: 0.6
+    range: [0.1, 1.0]
     topic: document_retrieval
+  pdf_search_pool: 200
+  pdf_search_ignore_words: [a, about, all, an, and, any, are, as, at, be, been, by, can, could, do, does, document, documents, file,
+    files, find, for, from, give, has, have, how, i, in, is, it, its, long, many, manual, may, me, much, my, must, of, "on", or,
+    our, pdf, please, say, says, should, show, tell, than, that, the, their, them, there, these, they, this, to, us, was, we,
+    what, when, where, which, who, why, will, with, would, you, your]
 path_allow:
   drive_fixed_type: 3
   reparse_point_attr: 1024

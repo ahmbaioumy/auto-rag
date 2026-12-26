@@ -8,6 +8,9 @@ import os
 import sys
 import tempfile
 import contextlib
+import re
+import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -15,6 +18,43 @@ from autorag.engine import doc_index, doc_ingest
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.sensitive import build_policy
 from autorag.engine.doc_ingest import refuse
+
+_WORD = re.compile(r"\w+")
+
+
+@dataclass(frozen=True)
+class PdfSelection:
+    """The one PDF source the administrator saved: its right on the rights page and the ticked files."""
+
+    resource: str
+    label: str
+    paths: frozenset[Path]
+
+
+def pdf_selection(store_root: Path, svc: ConfigService) -> PdfSelection | None:
+    """The saved folder and files (the build state the sources page writes), or None. The resource id is bound to the folder:
+    another folder is another right, denied until the administrator ticks it."""
+    from autorag.engine import knowledge_build
+
+    try:
+        state = json.loads((Path(store_root) / knowledge_build.BUILD_STATE_FILE).read_text(encoding="utf-8"))
+        folder = str(state.get("pdf_folder") or "")
+        names = [str(name) for name in state.get("pdf_files") or []]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    if not folder or not names:
+        return None
+    mark = hashlib.sha256(folder.casefold().encode("utf-8")).hexdigest()
+    return PdfSelection("pdf-files/" + mark, svc.get_message("UI-PDF-RESOURCE", folder=Path(folder).name or folder),
+                        frozenset((Path(folder) / name).resolve(strict=False) for name in names))
+
+
+def pdf_index_path(data_root: Path, svc: ConfigService) -> Path:
+    """<app data>/<folder>/<file>. The index has its own folder: it is the only place the PDF worker may write."""
+    parts = [str(svc.engine_setting("sources_admin", key)) for key in ("pdf_index_folder_name", "pdf_index_file_name")]
+    if any(Path(part).name != part for part in parts):
+        refuse(svc, "MSG-DOC-12", reason="pdf_index_path")
+    return Path(data_root) / parts[0] / parts[1]
 
 
 def build_pdf_index(
@@ -88,10 +128,13 @@ def run_pdf_worker(
     target.parent.mkdir(parents=True, exist_ok=True)
     child = Path(__file__).resolve().parents[1] / "pdf_worker_child.py"
     package_root = child.resolve().parents[1]
-    settings_path = svc.user_config_path
     input_dirs = {Path(path).resolve(strict=False).parent for path in paths}
-    if settings_path is not None:
-        input_dirs.add(Path(settings_path).resolve(strict=True).parent)
+    settings_path = svc.user_config_path
+    if settings_path is not None and Path(settings_path).is_file():
+        # a copy in the worker's own folder: the worker never gets a right on the app data folder (accounts, keys, audit)
+        settings_path = Path(shutil.copyfile(settings_path, target.parent / "worker-settings.yaml"))
+    else:
+        settings_path = None
     worker = launch_worker(
         executable=Path(sys.executable),
         args=["-B", "-u", str(child)],
@@ -127,17 +170,30 @@ def search_pdf_passages(
     svc: ConfigService,
     principal: doc_index.Principal,
 ) -> list[doc_index.ParentHit]:
-    """Search readable PDF passages with role checks applied inside DocIndex before ranking."""
+    """Readable PDF passages that hold enough of the question's meaningful words, the fullest match first (ties: index order).
+    The share is what "good enough" means: a passage that only shares words like "the" or "is" is never shown."""
     target = Path(index_path)
     if not target.is_file():
         return []
     limit = int(svc.engine_setting("sources_admin", "pdf_passage_limit"))
-    threshold = float(svc.engine_setting("doc_retrieval", "pdf_search_score_threshold"))
+    share = float(svc.engine_setting("doc_retrieval", "pdf_search_min_word_share"))
+    ignored = {str(word).casefold() for word in svc.engine_setting("doc_retrieval", "pdf_search_ignore_words")}
+
+    def words(text: str) -> set[str]:
+        found = (word.casefold() for word in _WORD.findall(text))
+        return {word[:-1] if len(word) > 3 and word.endswith("s") else word for word in found if word not in ignored}
+
+    asked = words(query)
+    if not asked:
+        return []
     index = doc_index.DocIndex(target, svc=svc)
     try:
-        return [hit for hit in index.grouped_search(query, principal, limit=limit) if hit.score >= threshold]
+        pool = int(svc.engine_setting("doc_retrieval", "pdf_search_pool"))
+        found = index.grouped_search(query, principal, limit=pool)
     finally:
         index.close()
+    ranked = sorted(((len(asked & words(hit.text)) / len(asked), hit) for hit in found), key=lambda item: -item[0])
+    return [hit for value, hit in ranked if value >= share][:limit]
 
 
 class PdfDailyUpdater:
@@ -189,12 +245,9 @@ class PdfDailyUpdater:
                 return True
             if any(Path(str(name)).name != str(name) for name in names):
                 return False
-            filename = str(self.config_service.engine_setting("sources_admin", "pdf_index_file_name"))
-            if Path(filename).name != filename:
-                return False
             result = run_pdf_worker(
                 [Path(folder) / str(name) for name in names],
-                index_path=self.data_root / filename,
+                index_path=pdf_index_path(self.data_root, self.config_service),
                 svc=self.config_service,
                 folder=Path(folder).name,
             )
@@ -212,4 +265,4 @@ class PdfDailyUpdater:
             return True
 
 
-__all__ = ["PdfDailyUpdater", "build_pdf_index", "run_pdf_worker", "search_pdf_passages"]
+__all__ = ["PdfDailyUpdater", "PdfSelection", "build_pdf_index", "pdf_index_path", "pdf_selection", "run_pdf_worker", "search_pdf_passages"]

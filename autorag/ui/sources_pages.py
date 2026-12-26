@@ -508,8 +508,18 @@ class SourcesController:
                 self._state["pdf_files"] = chosen
                 self._write_state()
 
+    def pdf_resources(self) -> list[tuple[str, str]]:
+        """The PDF source as one line of the rights page, like a table."""
+        from autorag.engine.pdf_library import pdf_selection
+
+        found = pdf_selection(Path(self.store.root), self.svc) if self.store is not None else None
+        return [(found.resource, found.label)] if found is not None else []
+
     def state(self) -> dict[str, Any]:
         with self._lock:
+            if self._state.get("state") != "running":  # the daily update writes what it found about the PDF files
+                saved = self._read_state()
+                self._state.update({key: saved[key] for key in ("pdf_indexed", "pdf_warnings") if key in saved})
             result = dict(self._state)
         if result.get("state") == "running" and result.get("started_at"):
             result["elapsed_seconds"] = self._elapsed(result)
@@ -663,14 +673,11 @@ class SourcesController:
                 with self._lock:
                     self._state.update({"step": "pdf", "step_text": "UI-SOURCE-PDF-BUILD", "reason": ""})
                     self._write_state()
-                filename = str(self.svc.engine_setting("sources_admin", "pdf_index_file_name"))
-                if Path(filename).name != filename:
-                    raise SourceOperationError("UI-SOURCE-PDF-INDEX-FILE")
-                from autorag.engine.pdf_library import run_pdf_worker
+                from autorag.engine.pdf_library import pdf_index_path, run_pdf_worker
 
                 pdf_result = run_pdf_worker(
                     [Path(pdf_folder) / name for name in pdf_names],
-                    index_path=self.data_root / filename,
+                    index_path=pdf_index_path(self.data_root, self.svc),
                     svc=self.svc,
                     folder=Path(pdf_folder).name,
                 )

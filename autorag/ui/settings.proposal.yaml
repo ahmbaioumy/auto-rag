@@ -128,6 +128,14 @@ sources_admin:
     topic: source_admin
     screen: Sources > PDF files
     help: UI-SOURCE-PDF-INDEX-FILE
+  pdf_index_folder_name:
+    name: "PDF search index folder"
+    default: "pdf-index"
+    recommended: "pdf-index"
+    range: "one local folder name under the application data folder"
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-INDEX-FILE
   pdf_passage_limit:
     name: "PDF passages per answer"
     default: 3
@@ -137,11 +145,11 @@ sources_admin:
     screen: Chat
     help: UI-PDF-SEARCH-LIMIT-HELP
 doc_retrieval:
-  pdf_search_score_threshold:
-    name: "Minimum PDF passage search score"
-    default: 0.01
-    recommended: 0.01
-    range: [0.0, 1.0]
+  pdf_search_min_word_share:
+    name: "Share of the question's words a PDF passage must hold"
+    default: 0.6
+    recommended: 0.6
+    range: [0.1, 1.0]
     topic: document_retrieval
     screen: Chat
     help: UI-PDF-SEARCH-THRESHOLD-HELP

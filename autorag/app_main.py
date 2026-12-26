@@ -194,13 +194,13 @@ class Answers:
 
     def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
                  max_records: int | None = None, config_service: ConfigService | None = None,
-                 auth_store: Any = None, documents_index_path: Path | None = None) -> None:
+                 documents_index_path: Path | None = None, pdf_selection: Callable[[], Any] | None = None) -> None:
         """`entrypoint`: the app's AnswerOrchestrator (fresh release identity, hide list in force, the store). Without it an answer
         that carries a handoff is never shown again (nothing to compare it with). `max_records`: release records kept (default:
         engine setting app_main.release_records_max); the oldest is dropped first and its answer is then no longer shown."""
         self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
         self._config_service = config_service
-        self._auth_store = auth_store
+        self._pdf_selection = pdf_selection
         self._documents_index_path = Path(documents_index_path) if documents_index_path is not None else None
         self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
         self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
@@ -283,9 +283,7 @@ class Answers:
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
             kept = frozenset()
         self._remember_asked(principal_id, question, entrypoint)
-        if search_documents:
-            out = self._pdf_answer(principal_id, question)
-        elif engine is None and self._pdf_index_ready():
+        if search_documents or (engine is None and self._pdf_index_ready()):
             out = self._pdf_answer(principal_id, question)
         elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
@@ -296,8 +294,9 @@ class Answers:
             if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
                 more.update(ai=ai, without_ai=without_ai, thinking=thinking)
             out = engine.answer(question, principal_id, **more)
-            if out.kind == ar.TEXT and self._pdf_index_ready():
-                out = self._pdf_answer(principal_id, question)
+            # documents only when nothing was calculated and no question was asked back; a data question stays with numbers
+            if out.kind == ar.TEXT and out.handoff is None and not out.choices and self._pdf_index_ready():
+                out = self._pdf_answer(principal_id, question, fallback=True) or out
         handoff = getattr(out, "handoff", None)
         columns: str | None = None
         if handoff is not None:
@@ -338,42 +337,41 @@ class Answers:
         return dataclasses.replace(out, release_id=release_id)
 
     def _pdf_index_ready(self) -> bool:
-        return self._documents_index_path is not None and self._documents_index_path.is_file()
+        return (self._documents_index_path is not None and self._documents_index_path.is_file()
+                and self._pdf_selection is not None and self._pdf_selection() is not None)
 
-    def _pdf_answer(self, principal_id: str, question: str) -> ae.Answer:
+    def _pdf_answer(self, principal_id: str, question: str, *, fallback: bool = False) -> ae.Answer | None:
+        """Quoted passages with file and page; never calculated, never given to a model. The right is the same kind of grant as
+        for a table (rights page). `fallback`: only an answer with passages, else None (the engine's own answer stays)."""
         from autorag.engine import doc_index, pdf_library
 
         service = self._config_service
-        index_path = self._documents_index_path
-        if service is None or index_path is None:
-            return ae.Answer(ar.TEXT, message_id="UI-PDF-NO-PASSAGES",
-                             text="Nothing good enough was found in your documents.")
+        nothing = None if fallback or service is None else ae.Answer(
+            ar.TEXT, message_id="UI-PDF-NO-PASSAGES", text=service.get_message("UI-PDF-NO-PASSAGES"))
+        if service is None:
+            return None if fallback else ae.Answer(ar.REFUSAL, message_id="MSG-ACL-01")
         try:
-            roles = frozenset(str(role) for role in self._auth_store.trusted_roles(principal_id))
-            is_admin = bool(self._auth_store.is_admin(principal_id))
-            principal = doc_index.Principal(principal_id, roles, is_admin)
-            hits = pdf_library.search_pdf_passages(index_path, question, svc=service, principal=principal)
-            if not hits:
-                admin = doc_index.Principal(principal_id, frozenset(), True)
-                restricted_hits = pdf_library.search_pdf_passages(index_path, question, svc=service, principal=admin)
-                if restricted_hits and not is_admin:
-                    denied = service.get_message("LOOP-ACCESS-DENIED")
-                    return ae.Answer(ar.REFUSAL, message_id="LOOP-ACCESS-DENIED", text=denied)
-                return ae.Answer(ar.TEXT, message_id="UI-PDF-NO-PASSAGES",
-                                 text=service.get_message("UI-PDF-NO-PASSAGES"))
-            lines = [service.get_message("UI-PDF-FOUND-IN-DOCUMENTS")]
-            for hit in hits:
-                if not hit.source_path:
-                    continue
-                lines.append(service.get_message("UI-PDF-PASSAGE", file=Path(hit.source_path).name,
-                                                 page=hit.section_label, passage=hit.text))
-            if len(lines) == 1:
-                return ae.Answer(ar.TEXT, message_id="UI-PDF-NO-PASSAGES",
-                                 text=service.get_message("UI-PDF-NO-PASSAGES"))
-            return ae.Answer(ar.TEXT, text="\n\n".join(lines))
-        except Exception:
-            denied = service.get_message("LOOP-ACCESS-DENIED")
-            return ae.Answer(ar.REFUSAL, message_id="LOOP-ACCESS-DENIED", text=denied)
+            chosen = self._pdf_selection() if self._pdf_selection is not None else None
+            if chosen is None or self._documents_index_path is None:
+                return nothing
+            if self._gate is None or not self._gate.check(principal_id, (chosen.resource,)).allowed:
+                # the same words for every question: nothing about the files can be probed
+                return None if fallback else ae.Answer(ar.REFUSAL, message_id="MSG-ACL-01",
+                                                       message=service.get_message("MSG-ACL-01"))
+            hits = pdf_library.search_pdf_passages(self._documents_index_path, question, svc=service,
+                                                   principal=doc_index.Principal(principal_id, frozenset(), True))
+            lines = [service.get_message("UI-PDF-PASSAGE", file=Path(hit.source_path).name, page=hit.section_label,
+                                         passage=hit.text)
+                     for hit in hits
+                     if hit.source_path and Path(hit.source_path).resolve(strict=False) in chosen.paths
+                     and Path(hit.source_path).is_file()]  # unticked or deleted since the last Build: not quoted
+            if not lines:
+                return nothing
+            return ae.Answer(ar.TEXT, text="\n\n".join([service.get_message("UI-PDF-FOUND-IN-DOCUMENTS"), *lines]))
+        except Exception as exc:  # noqa: BLE001 - said as a fault, never as "nothing found"
+            _LOG.warning("pdf_search_failed error_type=%s", type(exc).__name__)
+            return None if fallback else ae.Answer(ar.REFUSAL, message_id="UI-PDF-SEARCH-FAILED",
+                                                   message=service.get_message("UI-PDF-SEARCH-FAILED"))
 
     def can_release(self, principal_id: str, answer: Any) -> bool:
         def value(name: str) -> str:
@@ -1132,10 +1130,12 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             if first_run:
                 bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
                 _LOG.warning("first_run message_id=MSG-ACC-05")
-            documents_index_path = root / str(svc.engine_setting("sources_admin", "pdf_index_file_name"))
+            from autorag.engine import pdf_library
+
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
                               max_records=int(svc.engine_setting(_APP, "release_records_max")),
-                              config_service=svc, auth_store=auth, documents_index_path=documents_index_path)
+                              config_service=svc, documents_index_path=pdf_library.pdf_index_path(root, svc),
+                              pdf_selection=lambda: pdf_library.pdf_selection(Path(store.root), svc))
             update_service = create_update_service(store=store, source=source, pack=pack or None,
                                                    config_service=svc, audit=audit)
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
