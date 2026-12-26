@@ -86,3 +86,5 @@ td { font-variant-numeric: tabular-nums; }
 .setting dd { margin: 0 1.25rem 0 0; }
 .setting-value { display: none; } /* the field below shows the same value */
 code, kbd, pre { font-size: 1rem; } /* browsers default these to 13px */
+
+.excel-preview { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }

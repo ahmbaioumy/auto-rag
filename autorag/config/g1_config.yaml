@@ -328,6 +328,54 @@ sources_admin:
     recommended: 3
     range: [1, 3]
     topic: source_admin
+  excel_max_rows:
+    default: 200000
+    recommended: 200000
+    range: [1, 1000000]
+    topic: source_admin
+  excel_preview_rows:
+    default: 3
+    recommended: 3
+    range: [1, 20]
+    topic: source_admin
+  excel_max_columns:
+    default: 512
+    recommended: 512
+    range: [1, 16384]
+    topic: source_admin
+  excel_max_file_bytes:
+    default: 52428800
+    recommended: 52428800
+    range: [1, 524288000]
+    topic: source_admin
+  excel_upload_body_bytes:
+    default: 75000000
+    recommended: 75000000
+    range: [65536, 524353536]
+    topic: source_admin
+  excel_managed_folder:
+    default: excel_sources
+    recommended: excel_sources
+    range: one folder name
+    topic: source_admin
+  # Plain name: "Wait for a workbook read before using the last saved data".
+  excel_question_wait_seconds:
+    default: 3
+    recommended: 3
+    range: [0.1, 30]
+    topic: source_admin
+  # Plain name: "Time allowed to choose a workbook".
+  excel_picker_timeout_seconds:
+    default: 60
+    recommended: 60
+    range: [1, 300]
+    topic: source_admin
+  # Plain name: "Windows file path buffer".
+  excel_picker_buffer_chars:
+    default: 32768
+    recommended: 32768
+    range: [260, 32768]
+    topic: source_admin
 
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
 # (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
