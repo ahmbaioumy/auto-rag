@@ -126,6 +126,7 @@ def run_pdf_worker(
 
     target = Path(index_path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    svc.load()  # the full check of the settings, here: the worker cannot repeat its folder part
     child = Path(__file__).resolve().parents[1] / "pdf_worker_child.py"
     package_root = child.resolve().parents[1]
     input_dirs = {Path(path).resolve(strict=False).parent for path in paths}

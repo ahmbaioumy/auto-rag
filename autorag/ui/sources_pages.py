@@ -675,12 +675,18 @@ class SourcesController:
                     self._write_state()
                 from autorag.engine.pdf_library import pdf_index_path, run_pdf_worker
 
-                pdf_result = run_pdf_worker(
-                    [Path(pdf_folder) / name for name in pdf_names],
-                    index_path=pdf_index_path(self.data_root, self.svc),
-                    svc=self.svc,
-                    folder=Path(pdf_folder).name,
-                )
+                try:
+                    pdf_result = run_pdf_worker(
+                        [Path(pdf_folder) / name for name in pdf_names],
+                        index_path=pdf_index_path(self.data_root, self.svc),
+                        svc=self.svc,
+                        folder=Path(pdf_folder).name,
+                    )
+                except Exception as exc:  # noqa: BLE001 - named on the page; the database stays built
+                    if last_source is None:
+                        raise
+                    _LOG.error("pdf_build_failed error_type=%s", type(exc).__name__)
+                    pdf_result = {"indexed": [], "warnings": [str(exc)]}
                 with self._lock:
                     self._state["pdf_indexed"] = pdf_result["indexed"]
                     self._state["pdf_warnings"] = pdf_result["warnings"]

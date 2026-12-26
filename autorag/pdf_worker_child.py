@@ -10,8 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def main() -> int:
+    from autorag.engine import path_allow
     from autorag.engine.config import ConfigService
     from autorag.engine.pdf_library import build_pdf_index
+
+    # Inside the AppContainer the folders above the granted ones cannot be looked at, so the "no link on the way" check
+    # would refuse every setting. The app has just loaded the same settings WITH that check (run_pdf_worker); the other
+    # path checks stay, and the worker can open nothing but the folders it was given.
+    path_allow._check_no_reparse_ancestors = lambda *_args, **_kwargs: None  # noqa: SLF001
 
     try:
         request = json.loads(sys.stdin.readline())
