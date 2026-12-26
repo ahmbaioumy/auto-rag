@@ -566,6 +566,7 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
     unnamed = [name for name in (strings["MSG-SEM-60"], strings["MSG-SEM-61"]) if any(r.label == name for r in rows)]
     if unnamed:
         found.pop("half", None)
+        found.pop("total", None)  # "all countries together" would take in the rows that have no country
         found = {kind: text for kind, text in found.items() if not any(name in text for name in unnamed)}
     return tuple(Fact(kind, found[kind]) for kind in kinds if kind in found)[:limit]
 

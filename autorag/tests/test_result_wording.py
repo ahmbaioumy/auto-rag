@@ -168,7 +168,7 @@ class ResultWordingTests(unittest.TestCase):
         self.assertEqual(mean["gap"], "North is 1 higher than South")
         self.assertIn("sales are 5", code_sentence(_item(("sales", 5), unit="", metric="sales")))
         blank = facts_of(_item(("North", 9), ("South", 8), ("(no group name)", 7), ("East", 1), ("West", 1), ("Mid", 1)))
-        self.assertNotIn("half", [f.kind for f in blank])
+        self.assertFalse({"half", "total"} & {f.kind for f in blank})
         self.assertFalse([f.text for f in blank if "(no group name)" in f.text])
 
     def test_time_facts_say_only_what_the_rows_say(self) -> None:
