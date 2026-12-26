@@ -1,0 +1,1 @@
+# extra pins of the first-real-start job only; none at present (opentelemetry-api is now in autorag/requirements-ci.txt)
