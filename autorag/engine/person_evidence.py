@@ -200,6 +200,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
     verdicts = tj.linked(verdicts, facts, {place: t.primary_key for place, t in at.items()}, links, settings=settings)
     persons = {place for place, (shape, _) in verdicts.items() if shape == "persons"}
     things = {place: set(held) for place, (shape, held) in verdicts.items() if shape == "thing"}
+    homes = {b[:2] for a, b in links if a[:2] in persons}  # what a person table points to may say where persons live
     for place, t in at.items():
         rows = t.row_count or 0
         used = max((at[a[:2]].row_count or 0 for a, b in links if b[:2] == place and a[:2] in at), default=0)
@@ -227,13 +228,13 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             why = next((k for k in (MAIL, PHONE) if k in found), "") or (WEB if WEB in found and not thing else "")
             if not why and c.name in parts:
                 why = POSITION if not (_year(c.min_value) or gm._name_parts(c.name)) else BIRTH  # noqa: SLF001
-            # among persons a postal code, a fax or a street is contact data: never a crowd's (a thing keeps its places)
+            # a postal code, a fax or a street of persons, or of what a person table points to, is contact data: never lifted
             contact = bool(gm._name_parts(c.name) & settings.identity_words)  # noqa: SLF001
             if not why and thing:
                 if c.name in things[place]:
                     why = NAME_PART
                 else:
-                    c.cleared = True  # only the responsible person's columns: the rest is about the thing
+                    c.cleared = not (contact and place in homes)  # only the responsible person's columns: the rest is about the thing
                     if text and FREE_TEXT in found:
                         why, c.cleared = FREE_TEXT, False
             elif not why and person:
