@@ -142,6 +142,8 @@ class Prepared:
     time_column: str = ""
     range_only: bool = False
     per: tuple[str, ...] = ()  # (table, column, declared type) the first step sums by
+    numbered: tuple[tuple[int, str], ...] = ()  # (place among the groups, what one is called): groups named by number
+    extra: tuple[mg.Dimension, ...] = ()  # the key dimensions of those groups
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
 
@@ -173,7 +175,7 @@ class Prepared:
 
     def extend(self, catalogue: Any) -> Any:
         """The engine's catalogue with this one figure in it (for this answer only, never stored)."""
-        dimensions = catalogue.model.dimensions
+        dimensions = (*catalogue.model.dimensions, *self.extra)
         if self.per:
             dimensions = (*dimensions, mg.Dimension(_PER_GROUP, *self.per))
         tables = tuple(self.dated if self.dated and t.name == self.dated.name else t for t in catalogue.model.tables)
@@ -214,7 +216,7 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
         out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
                     "operations": [op for op, ready in e.operations if ready], "not_confirmed": list(e.automatic),
                     "waiting": [op for op, ready in e.operations if not ready],
-                    "group": e.kind == gm.COLUMN and (e.table, e.column) in groups,
+                    "group": e.numbered if e.kind == gm.TABLE else (e.table, e.column) in groups,
                     "date": dates.get(e.table, "")})
     return out
 
@@ -259,6 +261,22 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
 
     dimensions = {(d.table, d.column): d.id for d in catalogue.model.dimensions}
 
+    keys: list[mg.Dimension] = []
+    numbered: list[tuple[int, str]] = []
+    needed: list[tuple[str, str]] = []
+
+    def numbered_group(place: int, other: gm.Entry) -> str:
+        """A thing without a name column: grouped by the number that points at it."""
+        into = [k for k in catalogue.model.links if k.accepted and not k.private and k.parent_table == other.table]
+        direct = next((k for k in into if k.child_table == entry.table), into[0] if into else None)
+        key = known.get(f"{direct.child_table}.{direct.child_column}") if direct else None
+        if key is None or other.table == entry.table:
+            raise Refused(GROUP, name=other.name)
+        keys.append(mg.Dimension(f"gm_key_{place}", direct.child_table, direct.child_column, key.column_type))
+        numbered.append((place, other.one))
+        needed.append((direct.child_table, direct.child_column))
+        return keys[-1].id
+
     def dimension(name: str) -> str:
         other = known[name]
         found = dimensions.get((other.table, other.column)) if other.kind == gm.COLUMN else None
@@ -266,7 +284,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=other.name)
         return found
 
-    groups = tuple(dimension(name) for name in plan.groups)
+    groups = tuple(numbered_group(place, known[name]) if known[name].numbered else dimension(name)
+                   for place, name in enumerate(plan.groups))
     filters = tuple((dimension(name), value) for name, value in plan.filters)
     tables = {t.name: t for t in catalogue.model.tables}
     own = tables.get(entry.table)
@@ -317,5 +336,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         columns = tuple(dict.fromkeys((*columns, (entry.table, via[0]), (via[1], via[2]), (via[1], via[3]))))
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
+    columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
+                    numbered=tuple(numbered), extra=tuple(keys),
                     automatic=operation in entry.automatic, dated=dated)

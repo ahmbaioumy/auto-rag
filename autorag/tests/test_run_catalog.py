@@ -282,6 +282,11 @@ class SmallLookupTest(unittest.TestCase):
         with sqlite3.connect(world.db) as conn:
             want = dict(conn.execute("SELECT b.city, COUNT(*) FROM readers r JOIN branches b ON b.branch_id=r.branch_id GROUP BY 1"))
         self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
+        result = world.engine(auth).calculate(_plan("rows", "readers", split=["branches"]), "ann")
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        self.assertEqual({labels[0] for labels, _ in result.rows}, {"Branch 1", "Branch 2"})
+        self.assertIn("Branch 1", result.answer.text)
+        self.assertEqual(world.engine(auth).calculate(_plan("rows", "loans", split=["staff"]), "ann").rows, ())
         groups = {(d.table, d.column) for d in world.model().model.dimensions}
         self.assertNotIn(("staff", "home_city"), groups)
         stored = b"".join(p.read_bytes() for p in Path(world.store.root).rglob("*") if p.is_file())

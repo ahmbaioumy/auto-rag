@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Collection
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -694,7 +694,7 @@ class _Scanner:
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
         elif t.row_count is None:
             t.row_count = total
-        min_rows = self._min_rows(t, total)
+        min_rows = {c.name: self._min_rows(t, total, c.name, declared) for c in readable}
         for i, c in infer:
             self._apply_value_type(c, aggregate, i)
         value_rows = int(self.cat("value_check_rows"))
@@ -705,7 +705,7 @@ class _Scanner:
             if self._binary_type(c.type_name) or int(aggregate.get(f"type_blob_{i}") or 0):
                 c.sensitive, c.sensitive_reason, c.checked = True, "binary_value", True
                 self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
-            elif 0 < filled < min_rows:
+            elif 0 < filled < min_rows[c.name]:
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                 c.key_few_values = (not by_name[c.name]) and c.name in declared
             elif by_name[c.name]:
@@ -791,7 +791,7 @@ class _Scanner:
             failed = type(exc).__name__
         if failed is not None:
             rows = []  # one column that cannot be read must not hide the others: each is read on its own below
-        min_rows = self._min_rows(t, int(aggregate["n"]))
+        declared = self._declared_key_columns(t, raw)
         for pos, (i, c) in enumerate(candidates):
             sample = [r[c.name] for r in rows if r.get(c.name) is not None]
             filled = int(aggregate[f"c{i}"])
@@ -817,7 +817,7 @@ class _Scanner:
                 if any(_not_text(value) for value in sample):
                     self._unusable(t, c)
                     continue
-                if len(sample) < min_rows:
+                if len(sample) < self._min_rows(t, int(aggregate["n"]), c.name, declared):
                     c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                     c.key_few_values = c.name in self._declared_key_columns(t, raw)  # candidates are never name-matched
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
@@ -1216,15 +1216,19 @@ class _Scanner:
         self.drop_personal_values(tables)
         return exempt
 
-    def _min_rows(self, t: TableInfo, total: int) -> int:
-        """How many filled values a column needs to be checked. A whole lookup table (with a primary key, not about persons)
-        smaller than that: its few values are the groups; the name and value patterns still apply."""
+    def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str]) -> int:
+        """How many filled values a column needs to be checked. A whole lookup table (with a primary key) smaller than that:
+        its few values are the groups, and in a table about persons only its id columns (a number that points at a row says
+        nothing about one). The name and value patterns still apply."""
         needed = int(self.cfg.get("auto_build.min_value_check_rows"))
         if not (0 < total < needed and t.primary_key):
             return needed
         from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
 
-        return needed if gm.about_persons(t.name, gm.Settings.read(self.svc)) else 1
+        settings = gm.Settings.read(self.svc)
+        words = gm.words_of(column)
+        is_id = column in declared and bool(words) and words[-1].casefold() in settings.key_words
+        return needed if gm.about_persons(t.name, settings) and not is_id else 1
 
     def drop_personal_values(self, tables: list[TableInfo]) -> None:
         """No value of a column that may say something about a person stays in a snapshot: no sample, no smallest, no largest

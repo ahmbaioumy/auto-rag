@@ -239,6 +239,12 @@ generated_measures:
     recommended: [company, product, city, country, album, category]
     range: words
     topic: "Measures"
+  name_words:
+    name: "Words of a column that names a thing (without one, its number names it)"
+    default: [name, title]
+    recommended: [name, title]
+    range: words
+    topic: "Measures"
   unit_words:
     name: "Words of a column that names a unit (then quantities are not added up unasked)"
     default: [unit, uom]

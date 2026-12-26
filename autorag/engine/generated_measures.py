@@ -94,6 +94,7 @@ class Settings:
     yesno_types: frozenset[str] = frozenset()
     integer_discount_types: frozenset[str] = frozenset()
     unit_words: frozenset[str] = frozenset()
+    name_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -113,7 +114,7 @@ class Settings:
                    words("key_words"), words("thing_words"), words("score_words"),
                    words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
                    words("yesno_types"), words("integer_types_without_fraction"),
-                   words("unit_words"))
+                   words("unit_words"), words("name_words"))
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,7 @@ class Entry:
     column_type: str = ""
     parts: tuple[tuple[str, str], ...] = ()  # (column, declared type)
     one: str = ""  # a table: what one of its rows is called
+    numbered: bool = False  # a table of things without a name column: its key number is the group ("store 1")
     automatic: tuple[str, ...] = ()  # operations ready because the Build recognised the column, not yet confirmed by the admin
 
 
@@ -537,7 +539,9 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
         if row_column is not None:
             entries.append(Entry(plan, TABLE, plan, "", table_forms(table, settings)[0],
                                  _text(service, "CAT-MEANING-TABLE", table=one), R_TABLE, ((ROWS, True), (SHARE, True)),
-                                 parts=((row_column, usable[(plan, row_column)].type_name),), one=one))
+                                 parts=((row_column, usable[(plan, row_column)].type_name),), one=one,
+                                 numbered=not about_persons(table, settings)
+                                 and not any(_has(c.name, settings.name_words) for c in info.columns)))
         for c in info.columns:
             place = (plan, c.name)
             found = usable.get(place)

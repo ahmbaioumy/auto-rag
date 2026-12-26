@@ -1354,6 +1354,14 @@ class AnswerEngine:
             raise _Stop(Answer(ar.REFUSAL, message_id=cg.TOO_MANY, message=get_message(cg.TOO_MANY)))
         if plan.top and not plan.time_split and plan.operation != gm.SHARE:
             pairs = cg_top(pairs, plan.top, lambda pair: pair[1].get(mg.VALUE_COLUMN))
+        if call.plan.numbered:  # "Store 1": the number that stands for a thing without a name
+            named = [dict(after) for _, after in pairs]
+            for place, thing in call.plan.numbered:
+                column = built.decision.columns[place]
+                for row in named:
+                    if row.get(column) is not None:
+                        row[column] = get_message("CAT-NUMBERED", thing=thing.capitalize(), number=row[column])
+            pairs = [(before, row) for (before, _), row in zip(pairs, named)]
         for _, row in pairs:
             labels = tuple(_group_label(str(row.get(column))) for column in built.decision.columns[:len(call.group_by)])
             call.rows.append((labels, row.get(mg.VALUE_COLUMN)))
@@ -2456,7 +2464,10 @@ class AnswerEngine:
         call.resources = tuple(dict.fromkeys([*call.resources, *self._table_paths(referenced)]))
         builds = []
         group_members: list[tuple[str, str, tuple[str, ...]]] = []
+        keys = {d.id for d in call.plan.extra} if call.plan is not None else set()  # numbers: no members, kept as they are
         for dimension in call.group_by:
+            if dimension in keys:
+                continue
             group_members.append((dimension, "", ()))  # enable source-member normalization even when no member is listed
             grouped: dict[str, list[str]] = {}
             labels: dict[str, str] = {}

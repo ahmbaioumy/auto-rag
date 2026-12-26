@@ -571,6 +571,7 @@ CAT-MEANING-UNKNOWN: "The {column} of each {table}; what it stands for is not kn
 CAT-PRODUCT-NAME: "{price} times {quantity}"
 CAT-PER-NAME: "{operation} of the {thing} totals ({name})"
 CAT-PARENT-DATE: "{name}, by the {thing}'s date"
+CAT-NUMBERED: "{thing} {number}"
 CAT-NOTE-AUTO: "{name}: found automatically, not yet confirmed by the admin."
 MEA-AUTO: "Found automatically: people can use it now; not yet confirmed by the admin. Keep hidden switches it off."
 CAT-PRODUCT: "{price} times {quantity}, worked out for each {table}."

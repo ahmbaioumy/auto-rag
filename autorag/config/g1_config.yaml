@@ -1193,6 +1193,11 @@ generated_measures:
     recommended: [company, product, city, country, album, category]
     range: words
     topic: measures
+  name_words:
+    default: [name, title]
+    recommended: [name, title]
+    range: words
+    topic: measures
   unit_words:
     default: [unit, uom]
     recommended: [unit, uom]
