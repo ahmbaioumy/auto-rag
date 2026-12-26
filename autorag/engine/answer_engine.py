@@ -113,6 +113,7 @@ _NOTE_IDS = {
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
+    "persons_too_few": "CAT-NOTE-TOO-FEW",
     "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
@@ -2742,6 +2743,7 @@ class AnswerEngine:
                 hidden = {check.column for check in built.decision.checks}
                 raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
             rows = self._release(raw, built.decision, grouped)
+            raw, rows = self._enough_persons(built, raw, rows, call)
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
             label = spec.name or spec.metric_id
@@ -2793,6 +2795,43 @@ class AnswerEngine:
         first, second = (sorted(spans) + [(0, 0), (0, 0)])[:2]
         joined = re.search(rf"(?<!\w)(?:{lang.alternatives(lang.joiner_words)})(?!\w)", text[first[1]:second[0]], re.IGNORECASE)
         return MSG_COMPARE_PERIODS if joined else av.MSG_REFUSED
+
+    def _enough_persons(self, built: mb.Built, raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
+                        call: _Call) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+        """A place, category or status of persons groups and filters totals only: a group (or a filtered total) of fewer persons
+        than the setting `min_persons_in_group` is not shown. What cannot be counted is not shown either."""
+        crowd = {(d.table, d.column): d.persons for d in self._catalogue.model.dimensions if d.persons}
+        plan = built.decision.plan
+        if not crowd or plan is None:
+            return list(raw), list(rows)
+        tables = {t.alias_or_name: f"{t.db}.{t.name}" if t.db else t.name for t in plan.find_all(exp.Table)}
+        hit = next(((c.table, crowd[(tables.get(c.table), c.name)]) for c in plan.find_all(exp.Column)
+                    if (tables.get(c.table), c.name) in crowd), None)
+        if hit is None:
+            return list(raw), list(rows)
+        least = int(self._service.engine_setting("generated_measures", "min_persons_in_group"))
+        too_few = _Stop(Answer(ar.REFUSAL, message_id="CAT-REFUSE-TOO-FEW", message=get_message("CAT-REFUSE-TOO-FEW", k=least)))
+        alias, key = hit
+        here = [plan.args.get("from"), *(plan.args.get("joins") or ())]
+        if not isinstance(plan, exp.Select) or (call.plan is not None and call.plan.per) \
+                or alias not in {part.this.alias_or_name for part in here if part is not None}:
+            raise too_few
+        width = len(call.group_by)
+        one = exp.Star() if key == "*" else exp.Distinct(expressions=[exp.column(key, table=alias, quoted=True)])
+        query = plan.copy()
+        for part in ("order", "limit", "having"):
+            query.set(part, None)
+        query.set("expressions", [*(e.copy() for e in plan.expressions[:width]), exp.Count(this=one).as_("persons_in_group")])
+        names = (*built.decision.columns[:width], "persons_in_group")
+        decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=names)  # noqa: SLF001
+        found = {tuple(str(row.get(n)) for n in names[:width]): int(row.get("persons_in_group") or 0)
+                 for row in self._connector.execute_query(decision.sql(self._connector.dialect))}
+        keep = [i for i, row in enumerate(raw) if found.get(tuple(str(row.get(n)) for n in names[:width]), 0) >= least]
+        if not keep:
+            raise too_few
+        if len(keep) < len(raw):
+            call.group_notes.append(AnswerNote("persons_too_few", (("k", least), ("n", len(raw) - len(keep))), "CAT-NOTE-TOO-FEW"))
+        return [raw[i] for i in keep], [rows[i] for i in keep]
 
     def _group_row_count(self, built: mb.Built) -> int:
         """Count the complete grouped answer in SQL so a capped result can be labelled as partial."""

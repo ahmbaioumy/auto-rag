@@ -285,8 +285,8 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     out: list[tuple[str, str]] = []
     for name in names:
         entry = known.get(name)
-        if entry is None:
-            raise Refused(UNKNOWN, name=name)
+        if entry is None or (entry.role == gm.R_PERSONAL and not any(ready for _, ready in entry.operations)):
+            raise Refused(UNKNOWN, name=name)  # a protected column and an unknown word: the same answer
         out += [(entry.table, c) for c, _ in entry.parts] if entry.kind == gm.PRODUCT else [(entry.table, entry.column)]
     return tuple(dict.fromkeys(out))
 

@@ -99,6 +99,10 @@ class ColumnInfo(_SnapModel):
     # what the values of a text column are besides text: "code" (identifies), "number_text" (numbers stored as text),
     # "text" (free text); "" = none of these
     looks: str = Field(default="", exclude_if=lambda value: not value)
+    # L2c (`person_evidence.judge`): a place, category or status of many persons (groups and filters of totals only), and a
+    # column judged NOT to be about a person, whatever a word of its name says
+    crowd: bool = Field(default=False, exclude_if=lambda value: not value)
+    cleared: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @property
     def about_a_person(self) -> bool:
@@ -121,6 +125,7 @@ class TableInfo(_SnapModel):
     row_count: int | None = None
     comment: str | None = None
     samples: list[dict[str, Any]] = Field(default_factory=list)
+    persons: bool = Field(default=False, exclude_if=lambda value: not value)  # one row is a person
 
     @field_validator("samples", mode="before")
     @classmethod
@@ -1275,7 +1280,9 @@ class _Scanner:
         from autorag.engine import person_evidence  # late: it imports generated_measures, which imports this module
 
         person_evidence.judge(tables, values, [((fk.schema_name, fk.table, fk.columns[0]), (fk.ref_schema, fk.ref_table, fk.ref_columns[0]))
-                                               for fk in raw.fks if len(fk.columns) == 1], self.svc)
+                                               for fk in raw.fks if len(fk.columns) == 1], self.svc,
+                              lambda t, wanted, top: self._run(conn, self._top(
+                                  top, f"FROM {self._ref(t.schema_name, t.name)}", ", ".join(self._q(c) for c in wanted))))
         self.drop_personal_values(tables)
         return exempt
 
@@ -1304,7 +1311,7 @@ class _Scanner:
         settings = gm.Settings.read(self.svc)
         for t in tables:
             for c in t.columns:
-                if gm.is_personal(c.name, settings, t.name, c.about_a_person):
+                if gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared):
                     c.min_value = c.max_value = None
                     for row in t.samples:
                         row.pop(c.name, None)

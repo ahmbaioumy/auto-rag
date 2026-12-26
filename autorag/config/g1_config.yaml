@@ -1477,6 +1477,31 @@ generated_measures:
     recommended: 0.3
     range: [0.0, 1.0]
     topic: measures
+  min_persons_in_group:
+    default: 5
+    recommended: 5
+    range: [2, 1000]
+    topic: measures
+  person_name_part_length:
+    default: 6
+    recommended: 6
+    range: [1, 50]
+    topic: measures
+  person_compare_rows:
+    default: 5000
+    recommended: 5000
+    range: [1, 100000]
+    topic: measures
+  person_coordinate_decimals:
+    default: 3
+    recommended: 3
+    range: [1, 10]
+    topic: measures
+  person_start_after_birth_years:
+    default: 14
+    recommended: 14
+    range: [1, 100]
+    topic: measures
   person_birth_first_year:
     default: 1900
     recommended: 1900
