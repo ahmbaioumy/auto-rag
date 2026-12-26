@@ -869,7 +869,7 @@ class PlanWay:
         schema = plan_list.schema(seen, shown, limits, whole_sentence=whole_sentence)
         asked = question  # what the model is given: what depends on the question stands at the very end
         if hinted:
-            known = read_form.hints(question, seen, values, words, lambda text: km.find_restricted(text, hidden))
+            known = read_form.hints(question, seen, values, words, lambda text: km.find_restricted(text, e._hidden()))  # noqa: SLF001
             schema = read_form.narrowed(schema, known, int(limits["most_filters"]))
             block = read_form.said(known)
             asked = f"{block}\nQUESTION: {question}" if block else question
@@ -877,7 +877,7 @@ class PlanWay:
         if most_values:  # per person, the same for every question: stays in the unchanged beginning
             columns = {d.id: f"{d.table}.{d.column}" for d in e.catalogue_now().model.dimensions}
             held = [(columns[d], value) for d, value in e._ask_back._members(principal_id) if d in columns]  # noqa: SLF001
-            lists = read_form.value_lists(seen, held, most_values, lambda text: km.find_restricted(text, hidden))
+            lists = read_form.value_lists(seen, held, most_values, lambda text: km.find_restricted(text, e._hidden()))  # noqa: SLF001
             system = "\n".join(part for part in (system, read_form.lists_said(lists)) if part)
             schema = read_form.only_listed(schema, lists)
         if order != "figure":  # every field written, in a fixed order; "parts": the sentence taken apart first
