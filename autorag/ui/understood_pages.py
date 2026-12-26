@@ -124,6 +124,8 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         **measured, "columns": dict(asked_columns),  # the Confirm data page's own list, for its fold of possibly personal columns
         "new_columns": _new_columns(knowledge, principal, store, generation, snapshot, hidden, paths),
         "decisions": decisions, "tables": tables,
+        # columns with a figure the catalogue still refuses without a Yes (the smallest or largest value, say)
+        "waits": {f"{s.table}.{s.column}" for s in build.generated if s.state == gm.WAITING},
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
         "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
         "figures": sum(e.kind == gm.FIGURE and e.state != kl.REJECTED for e in entries.values()),
@@ -249,8 +251,9 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
                 add("dates", e, None, None)
             elif e.kind == gm.COLUMN and e.state == kl.DOUBTFUL:
                 use = next((c for c in (p.proposal, gm.USE, gm.AVG) if c in p.allowed and c != gm.HIDDEN), "")
-                if use and not (e.ready or e.click):  # used in answers already: nothing to decide
-                    add("kind", e, {"choice": use}, {"choice": gm.HIDDEN})
+                used = bool(e.ready or e.click)  # used in answers already: nothing to decide, unless a figure of it waits
+                if use and (not used or e.id in data["waits"]):
+                    add("kind", e, {"choice": use}, {"choice": gm.HIDDEN}, in_use=used)
         elif (e.kind == gm.LINK and e.state == kl.DOUBTFUL and not e.unlikely and e.id in data["states"]
               and data["states"][e.id].state != am.L_UNCONFIRMED):  # in use already: "Perhaps" on the card
             state = data["states"][e.id]
@@ -278,7 +281,7 @@ def _per_table(data: dict[str, Any], doubts: list[dict[str, Any]]) -> list[dict[
         return d["cause"] == "sums" and e.kind == gm.COLUMN and e.id not in data["growing"] \
             and (e.role == gm.R_STOCK or e.basis in _NAMED)
 
-    alone = {d["subject"] for d in doubts if not named(d)}  # open points of their own
+    alone = {d["subject"] for d in doubts if not named(d) and not d.get("in_use")}  # open points of their own
 
     def joins(d: dict[str, Any]) -> bool:
         e = data["entries"][d["subject"]]
