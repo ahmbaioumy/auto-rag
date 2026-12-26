@@ -28,6 +28,7 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 ROOT = HERE.parents[1]
 SETTINGS = yaml.safe_load((HERE / "settings.yaml").read_text(encoding="utf-8"))
 sys.path.insert(0, str(ROOT))
@@ -112,12 +113,9 @@ def _declared_from_authors(data: Path, name: str) -> tuple[list, list]:
     return [], []
 
 
-def facts(data: Path, folder: Path) -> dict:
-    name = folder.name
-    described = _descriptions(folder)
-    database = folder / f"{name}.sqlite"
+def facts(database: Path, name: str, described: dict, authors: tuple[list, list]) -> dict:
     out: dict = {"name": name, "tables": {}}
-    keys, links = _declared_from_authors(data, name)
+    keys, links = authors
     out["authors_primary_keys"], out["authors_links"] = keys, links
     with contextlib.closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.text_factory = lambda b: b.decode("utf-8", "replace")
@@ -223,6 +221,7 @@ def main() -> int:
     parser.add_argument("mode", choices=("facts", "app"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--index", type=int)
+    parser.add_argument("--set", default="bird", choices=("bird", "fresh"))
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("databases are loaded on the GitHub runner only")
@@ -233,25 +232,42 @@ def main() -> int:
     code = 0
     public = sys.stdout
     try:
-        data = fetch(work)
-        found = databases(data)
-        print(f"databases with descriptions: {len(found)}", flush=True)
-        chosen = SETTINGS["source"]["chosen"]
+        material: list = []  # per database: (SQLite file, name, descriptions, authors' keys)
+        if args.set == "fresh":
+            import fresh
+
+            rt = _result_module()
+            settings = dict(rt._config()[0], **SETTINGS["download"])
+            wanted = range(len(fresh.SOURCES)) if args.mode == "facts" else [args.index]
+            for number in wanted:
+                database, digest = fresh.build(number, work, lambda a, p: rt._download(a, p, settings))
+                material.append((number, database, f"fresh-{number}", {}, ([], []), digest))
+        else:
+            data = fetch(work)
+            found = databases(data)
+            print(f"databases with descriptions: {len(found)}", flush=True)
+            chosen = SETTINGS["source"]["chosen"]
+            digest = (work / "sha256.txt").read_text(encoding="utf-8")
+            for number in (range(len(chosen)) if args.mode == "facts" else [args.index]):
+                folder = found[chosen[number]]
+                material.append((number, folder / f"{folder.name}.sqlite", folder.name, _descriptions(folder),
+                                 _declared_from_authors(data, folder.name), digest))
         if args.mode == "facts":
-            for number, index in enumerate(chosen):
-                got = facts(data, found[index])
+            for number, database, name, described, authors, digest in material:
+                got = facts(database, name, described, authors)
+                got["sha256"] = digest
                 (out / f"facts-{number}.json").write_text(json.dumps(got, ensure_ascii=False, default=str), encoding="utf-8")
                 print(f"db {number}: tables {len(got['tables'])} columns "
-                      f"{sum(len(t['columns']) for t in got['tables'].values())} declared links {len(got['declared_links'])} "
-                      f"described {sum(bool(c['description']) for t in got['tables'].values() for c in t['columns'].values())}")
+                      f"{sum(len(t['columns']) for t in got['tables'].values())}")
         else:
+            _number, source, _name, _described, _authors, digest = material[0]
             database = work / "source.sqlite"
-            shutil.copyfile(found[chosen[args.index]] / f"{found[chosen[args.index]].name}.sqlite", database)
-            shutil.rmtree(data, ignore_errors=True)
+            shutil.copyfile(source, database)
+            source.unlink()
             began = time.monotonic()
             with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
                 got = layer(database, work, out)
-            got["archive_sha256"] = (work / "sha256.txt").read_text(encoding="utf-8")
+            got["archive_sha256"] = digest
             (out / f"layer-{args.index}.json").write_text(json.dumps(got, ensure_ascii=False, default=str), encoding="utf-8")
             print(f"db {args.index}: connected {got['connected']} tables {got['tables_selected']} build {got['build_state']} "
                   f"build_s {got['build_seconds']} total_s {round(time.monotonic() - began)} "
