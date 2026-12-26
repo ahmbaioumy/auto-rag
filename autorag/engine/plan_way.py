@@ -150,6 +150,17 @@ def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: 
             if not w.isdigit() and w != qp.TWO_QUESTIONS and w.casefold() not in conditions and not like_a_name(w)]
 
 
+def _blocked(rule: "plan_rules.NoSubstitute") -> tuple[str, dict[str, str]]:
+    """What is said when the figure the words mean can not be calculated: it waits, or it can not be added up; a figure
+    without the right reads like a name the data does not have."""
+    if rule.why == "waits":
+        return "PLAN-SAY-NOT-CONFIRMED", {"word": rule.word[:1].upper() + rule.word[1:]}
+    if rule.why == "not_summable":
+        return "CAT-REFUSE-OPERATION", {"operation": rule.operation, "name": rule.target["name"],
+                                        "reason": get_message(cg.NOT_ALLOWED)}
+    return NOTHING_CALLED, {}
+
+
 def word_reason(question: str, entries: Sequence[Mapping[str, Any]], everything: Sequence[Any], values: Sequence[str],
                 words: Mapping[str, Any], tell_rights: bool) -> tuple[str, list[str]]:
     """Why a word of the question stopped it: ("protected", []) it names a personal column of a table this person sees (or
@@ -556,6 +567,8 @@ class PlanWay:
         self.engine = engine
         self._pending: collections.OrderedDict[tuple[str, str], _Pending] = collections.OrderedDict()
         self._confirmed: collections.OrderedDict[tuple[str, str], followup.Confirmed] = collections.OrderedDict()
+        # the last question of a conversation that got no reading: a sentence continuing it gets the same answer
+        self._refused: collections.OrderedDict[tuple[str, str], Any] = collections.OrderedDict()
 
     def _set(self, key: str) -> Any:
         return self.engine._service.engine_setting("answer", key)  # noqa: SLF001
@@ -650,6 +663,10 @@ class PlanWay:
         _LOG.warning("READ-WORDS words=%d seconds=%.1f answered=%s", len(left), time.monotonic() - began, answers is not None)
         return None if answers is None else read_words.readings(answers)
 
+    def _is_fragment(self, question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
+                     values: Sequence[tuple[str, str]]) -> bool:
+        return followup.fragment(question, entries, values, words, self._set("followup"))
+
     def model_leads(self, ai: Any) -> bool:
         """The chosen local model is the plan maker: switched on, ready, and the catalogue of a Build is there."""
         if self._set("question_plan_ai") != "plan" or not hasattr(ai, "plan_form") or not ai.enabled() \
@@ -733,6 +750,8 @@ class PlanWay:
         if [w for w in _said(question, words["personal"]) if w not in said_values] or _cannot(question, words) \
                 or plan_rules.undefined(question, entries, [v for _, v in values]):
             return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
+        if self._is_fragment(typed, entries, words, values):  # nothing to continue: never read as something else
+            return None
         shown: dict[str, tuple[dict[str, Any], str]] = {}
         resources: list[str] = []
         sentences: list[str] = []
@@ -842,9 +861,15 @@ class PlanWay:
                 break
         key = (principal_id, conversation_id)
         self._pending.pop(key, None)
+        self._refused.pop(key, None)
         if not shown:
-            return self._reason(question, principal_id, entries, words, why, core_said, values, after, modelled,
-                                catalogue=catalogue, rule=rule)
+            out = self._reason(question, principal_id, entries, words, why, core_said, values, after, modelled,
+                               catalogue=catalogue, rule=rule)
+            if out is not None:
+                self._refused[key] = (out, access, mark)
+                while len(self._refused) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
+                    self._refused.popitem(last=False)
+            return out
         if access != e._ask_back._access(principal_id) or (  # noqa: SLF001 - rights moved while the readings were made
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
@@ -877,11 +902,8 @@ class PlanWay:
         elif plan_rules.undefined(question, entries, [v for _, v in values]):
             undefined = plan_rules.undefined(question, entries, [v for _, v in values])
             message_id, fields = "PLAN-SAY-NO-DEFINITION", {"words": ", ".join(undefined)}
-        elif rule is not None and not rule.allowed and rule.why == "waits":
-            message_id, fields = "PLAN-SAY-NOT-CONFIRMED", {"word": rule.word[:1].upper() + rule.word[1:]}
-        elif rule is not None and not rule.allowed and rule.why == "not_summable":
-            message_id, fields = "CAT-REFUSE-OPERATION", {"operation": rule.operation, "name": rule.target["name"],
-                                                          "reason": get_message(cg.NOT_ALLOWED)}
+        elif rule is not None and not rule.allowed and rule.why in ("waits", "not_summable"):
+            message_id, fields = _blocked(rule)
         elif why:
             message_id, fields = why[0]
         elif core_said and after in set(self._set("question_plan_reason_after")):
@@ -998,9 +1020,10 @@ class PlanWay:
         """The reply to a sentence that continues the last confirmed reading; None: a question of its own."""
         from autorag.engine.answer_engine import Answer, _Call
 
-        if last is None:
-            return None
         e = self.engine
+        refused = self._refused.get((principal_id, conversation_id))
+        if last is None and refused is None:
+            return None
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
         if not catalogue.entries:
@@ -1011,8 +1034,17 @@ class PlanWay:
         entries = self._listing(catalogue, principal_id)
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
         asked = dated(question, e._wall().date(), first=False)  # noqa: SLF001
+        values = self._values(catalogue, entries, asked, principal_id)
+        if last is None:  # nothing was shown: a continuation of a refused question is refused for the same reason
+            e._tls.catalogue = None  # noqa: SLF001
+            out, was, then = refused
+            if (was, then) != (access, mark) or not self._is_fragment(question, entries, words, values):
+                self._refused.pop((principal_id, conversation_id), None)
+                return None
+            e._record(principal_id, out, _Call(), {"follow_up": True})  # noqa: SLF001
+            return out
         got = followup.read(last, asked, principal_id=principal_id, conversation_id=conversation_id, mark=mark,
-                            now=e._wall(), entries=entries, values=self._values(catalogue, entries, asked, principal_id),
+                            now=e._wall(), entries=entries, values=values,
                             words=words, settings=self._set("followup"))  # noqa: SLF001
         e._tls.catalogue = None  # noqa: SLF001
         if got.kind == followup.NEW or (got.said and km.find_restricted(got.said, e._hidden())):  # noqa: SLF001
@@ -1028,6 +1060,11 @@ class PlanWay:
             why = _cannot(question, words)
             return said(why or "FOLLOW-SAY-UNCLEAR", get_message(why) if why else got.said)
         form = dict(got.form or {})
+        # the rule of the offer holds for what a follow-up names: never another figure in the place of a blocked one
+        rule = plan_rules.no_substitute(asked, self._everything(catalogue), entries, words)
+        if rule is not None and (not rule.allowed or form["column"] in rule.figures - rule.allowed):
+            message_id, fields = _blocked(rule)
+            return said(message_id, get_message(message_id, **{k: e._clean(v) for k, v in fields.items()}))  # noqa: SLF001
         if _letter_for_letter(question, last.form, form, entries):
             out = self._confirm(form, principal_id, conversation_id)
             return out if out.message_id else replace(out, read_note=got.said)

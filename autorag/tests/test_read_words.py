@@ -95,7 +95,7 @@ class TheAnswers(unittest.TestCase):
         self.assertFalse(read_words.uses({**form, "split": []}, {"coach": "trainer"}))
 
 
-class TheOffer(unittest.TestCase):
+class OfferHarness(unittest.TestCase):
     def setUp(self) -> None:
         self.entries = _studio()
         catalogue = SimpleNamespace(entries=(SimpleNamespace(id="v", name="v", role="amount", names=()),), source_id="s",
@@ -125,6 +125,12 @@ class TheOffer(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def _ask(self, question, replies):
+        self.planner = self.way.engine._tls.planner = _planner(replies)
+        return self.way.offer(question, "ann", "c", "MSG-SEM-31")
+
+
+class TheOffer(OfferHarness):
     def test_a_table_without_the_right_is_in_no_prompt_and_in_no_log(self) -> None:
         whole = [*_studio(), _entry("bonus", "table", ["rows"], kind="table", name="hush bonus"),
                  _entry("bonus.sweetener", "amount", ["sum"], name="sweetener")]
@@ -185,10 +191,6 @@ class TheOffer(unittest.TestCase):
         out = self._ask("What is the total tip of each guru?", {"guru": "trainer"})
         self.assertEqual([u for u in self.planner.asked if "Word:" in u], [])
         self.assertFalse(out and out.choices)
-
-    def _ask(self, question, replies):
-        self.planner = self.way.engine._tls.planner = _planner(replies)
-        return self.way.offer(question, "ann", "c", "MSG-SEM-31")
 
     def test_two_unknown_words_are_bound_and_said_before_the_click(self) -> None:
         out = self._ask("How much did each coach rake?", {"coach": "trainer", "rake": "fee of workout"})
