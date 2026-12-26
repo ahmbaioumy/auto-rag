@@ -474,17 +474,6 @@ def cmd_ask(args: argparse.Namespace) -> int:
         began = time.monotonic()
         server, adapter, _ = service._local_candidate(model_file)  # noqa: SLF001
         payload["cold_start_seconds"] = round(time.monotonic() - began, 1)
-        asked = adapter.complete_json
-
-        def shown_reply(*a: Any, **k: Any) -> Any:  # watches only: the reply as written, on the invented bench data
-            try:
-                return asked(*a, **k)
-            finally:
-                for record in k.get("trace") or ():
-                    if k.get("schema_name") != "warm":
-                        print("REPLY " + json.dumps(str(record.get("raw") or "")), flush=True)
-
-        adapter.complete_json = shown_reply
         runner = AiRunner(types.SimpleNamespace(get_adapter=lambda: adapter, snapshot=lambda: {"state": "ready"}),
                           bench.w.svc)
         if not bench.engine._plan_way.model_leads(runner):  # noqa: SLF001

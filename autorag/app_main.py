@@ -260,6 +260,18 @@ class Answers:
                     connector = self._retired_connectors.pop(id(engine), None)
             self._close_connector(connector)
 
+    def server_starts(self) -> int:
+        runner = self._ai
+        return int(runner.server_starts()) if runner is not None else 0
+
+    def forget_read(self) -> None:
+        if self._ai is not None:
+            self._ai.forget_read()
+
+    def close_reading(self) -> None:
+        if self._ai is not None:
+            self._ai.close_reading()
+
     def cancel_ai(self, principal_id: str, *, without_ai: bool = False) -> int:
         """ai-wire W4: leaving the page or signing out stops this user's AI work (nothing of it is shown); "Answer without AI"
         (`without_ai`) stops it too and the same question is then answered by the calculated path."""
@@ -1051,8 +1063,14 @@ def start_advance_reading(answers: Answers, auth: Any, store: Any, svc: ConfigSe
     def loop() -> None:
         done: set[str] = set()
         finished: tuple[Any, ...] | None = None
+        started = 0
         while not stop.wait(float(svc.engine_setting("answer", "stable_beginning_check_seconds"))):
             try:
+                if answers.server_starts() != started:  # restarted: what was read in before is gone
+                    started = answers.server_starts()
+                    done.clear()
+                    answers.forget_read()
+                    finished = None
                 state = (store.active_generation(), auth.acl_epoch(), *answers.model_state())
                 if state == finished:
                     continue
@@ -1060,8 +1078,15 @@ def start_advance_reading(answers: Answers, auth: Any, store: Any, svc: ConfigSe
             except Exception as exc:  # never stops the app
                 _LOG.warning("advance_reading_failed error_type=%s", type(exc).__name__)
 
-    threading.Thread(target=loop, name="advance-reading", daemon=True).start()
-    return stop.set
+    thread = threading.Thread(target=loop, name="advance-reading", daemon=True)
+    thread.start()
+
+    def close() -> None:
+        stop.set()
+        answers.close_reading()
+        thread.join(timeout=2 * float(svc.engine_setting("answer", "stable_beginning_stop_seconds")))
+
+    return close
 
 
 def run(server_factory: ServerFactory, *, config_service: ConfigService | None = None, config: EngineConfig | None = None,

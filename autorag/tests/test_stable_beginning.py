@@ -7,12 +7,20 @@ import sqlite3
 import threading
 import time
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest import mock
+
+import httpx
 
 from autorag import app_main
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
 from autorag.engine.ai_path import AiRunner
+from autorag.engine.app_model import AppModelService
+from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.model_adapter import LocalModelAdapter, ModelSlotConfig
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_g9_auth_store as ta
 from autorag.tests import test_run_measures as trm
@@ -163,6 +171,124 @@ class AQuestionNeverWaits(unittest.TestCase):
         self.assertEqual(runner._place("list"), {"id_slot": 0})  # noqa: SLF001 - its own slot from then on
         self.assertEqual(runner._place("another list"), {})  # noqa: SLF001 - never read ahead: the server chooses
         self.assertEqual([runner._place(str(n), take=True)["id_slot"] for n in range(4)], [1, 2, 3, 0])  # noqa: SLF001
+
+
+_REPLY = {"choices": [{"message": {"content": '{"operation":"sum"}'}, "finish_reason": "stop"}]}
+
+
+class ACancelNeverWaitsForTheServer(unittest.TestCase):
+    """The real model client; the server holds back the headers of the advance reading, as a reply that is not finished does."""
+
+    def setUp(self) -> None:
+        self.world, _auth = trm._ready(self)  # noqa: SLF001
+
+    def runner(self, endpoint: str, transport: Any = None) -> AiRunner:
+        world = self.world
+        guard = EgressGuard.from_config(world.cfg, config_service=world.svc, audit_db_path=world.root / "egress.sqlite",
+                                        last_block_path=world.root / "block.json")
+        slot = ModelSlotConfig.from_engine_config(world.cfg, slot_name="m", endpoint_url=endpoint, model_id="m", ctx_size=2048)
+        adapter = LocalModelAdapter(slot, guard, audit_store=world.audit, config_service=world.svc, transport=transport)
+        runner = AiRunner(SimpleNamespace(get_adapter=lambda: adapter), world.svc)
+        runner.enabled = lambda: True  # type: ignore[method-assign]
+        return runner
+
+    def ask_during_warm(self, runner: AiRunner, started: threading.Event) -> tuple[Any, float]:
+        warming = threading.Thread(target=runner.warm, args=("list", 30), daemon=True)
+        warming.start()
+        self.assertTrue(started.wait(10))
+        began = time.monotonic()
+        form = runner.plan_form("q", "ann", system_prompt="list", schema={"required": ["operation"]}, think=False,
+                                seconds=20, max_tokens=8)
+        return form, time.monotonic() - began
+
+    def test_the_question_goes_on_whatever_the_server_does(self) -> None:
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def serve(request: httpx.Request) -> httpx.Response:
+            if b"query_form" not in request.content:
+                started.set()
+                release.wait(25)
+            return httpx.Response(200, json=_REPLY)
+
+        form, took = self.ask_during_warm(self.runner("http://127.0.0.1:9", httpx.MockTransport(serve)), started)
+        self.assertEqual(form, {"operation": "sum"})
+        self.assertLess(took, 6)
+
+
+class ARestartedServerHasReadNothing(unittest.TestCase):
+    def setUp(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+
+    def test_a_restart_between_two_checks_is_read_again(self) -> None:
+        starts = [1]
+        self.ai.server_starts = lambda: starts[0]  # type: ignore[attr-defined]
+        forgot: list[int] = []
+        self.ai.forget_read = lambda: forgot.append(starts[0])  # type: ignore[attr-defined]
+        self.ai.close_reading = lambda: None  # type: ignore[attr-defined]
+        self.settings["stable_beginning_check_seconds"] = 0.05
+        answers = app_main.Answers(self.world.engine(self.auth), None, None, max_records=10)
+        answers.attach_ai(self.ai)
+        answers.model_state = lambda: ("ready", "m", True)  # type: ignore[method-assign]
+        # the same generation and rights all along: only the server's start counter moves
+        stop = app_main.start_advance_reading(answers, self.auth, SimpleNamespace(active_generation=lambda: 1), self.world.svc)
+        self.addCleanup(stop)
+
+        def wait_for(count: int) -> None:
+            until = time.monotonic() + 30
+            while len(self.ai.warmed) < count and time.monotonic() < until:
+                time.sleep(0.05)
+            self.assertEqual(len(self.ai.warmed), count)
+
+        wait_for(3)
+        time.sleep(0.5)
+        self.assertEqual(len(self.ai.warmed), 3)
+        starts[0] = 2
+        wait_for(6)
+        self.assertEqual(forgot, [1, 2])
+
+    def test_every_model_put_in_use_counts_and_its_places_are_forgotten(self) -> None:
+        adapter = SimpleNamespace()
+        service = AppModelService(config_service=mock.Mock(), egress_guard=mock.Mock(), audit_store=None, vault=None,
+                                  data_dir=Path(self.world.root), local_candidate_factory=lambda **_kw: (mock.Mock(), adapter))
+        service._test_adapter = lambda *_a, **_k: None  # type: ignore[method-assign]
+        service._start_monitor = lambda: None  # type: ignore[method-assign]
+        service.config_service.load.return_value.get.return_value = 2048
+        runner = AiRunner(service, self.world.svc)
+        for expected in (1, 2):
+            self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
+            self.assertEqual(runner.server_starts(), expected)
+        runner._place("list", take=True)  # noqa: SLF001
+        runner.forget_read()
+        self.assertEqual(runner._place("list"), {})  # noqa: SLF001
+
+
+class ClosingTheApp(unittest.TestCase):
+    def test_a_running_advance_reading_is_stopped_and_no_other_starts(self) -> None:
+        world, _auth = trm._ready(self)  # noqa: SLF001
+        started, seen = threading.Event(), []
+
+        class Slow:
+            def complete_json(self, question: str, keys: set[str], **more: Any) -> dict[str, Any]:
+                started.set()
+                until = time.monotonic() + 10
+                while not more["cancel"].is_cancelled() and time.monotonic() < until:
+                    time.sleep(0.01)
+                seen.append(more["cancel"].is_cancelled())
+                return {"parsed": {}}
+
+        adapter = Slow()
+        runner = AiRunner(SimpleNamespace(get_adapter=lambda: adapter), world.svc)
+        runner.enabled = lambda: True  # type: ignore[method-assign]
+        warming = threading.Thread(target=runner.warm, args=("list", 30))
+        warming.start()
+        self.assertTrue(started.wait(5))
+        answers = app_main.Answers(None, None, None, max_records=10)
+        answers.attach_ai(runner)
+        app_main.start_advance_reading(answers, None, None, world.svc)()
+        warming.join(5)
+        self.assertEqual(seen, [True])
+        self.assertFalse(runner.warm("list", 30))
 
 
 if __name__ == "__main__":

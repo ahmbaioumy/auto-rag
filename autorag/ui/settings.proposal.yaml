@@ -184,6 +184,13 @@ answer:
     range: [5, 600]
     topic: "Answers"
     advanced: true
+  stable_beginning_stop_seconds:
+    name: "Longest wait for a stopped advance reading (seconds)"
+    default: 1
+    recommended: 1
+    range: [0.1, 10]
+    topic: "Answers"
+    advanced: true
   stable_beginning_warm_seconds:
     name: "Longest time to read one list in advance (seconds)"
     default: 300

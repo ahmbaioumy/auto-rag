@@ -857,6 +857,9 @@ answer:
   # Topic: answers. Plain name: "Places of the model server that keep a list". Default 4 (what the server has), range 0-4;
   # 0 = the server chooses, and one reading may then write over another.
   stable_beginning_slots: 4
+  # Topic: answers. Plain name: "Longest wait for a stopped advance reading (seconds)". Then it is given up and the question
+  # goes on. Default 1, recommended 1, range 0.1-10.
+  stable_beginning_stop_seconds: 1
   # Topic: answers. Plain name: "How often to look for a new list to read (seconds)". Default 15, range 5-600.
   stable_beginning_check_seconds: 15
   # Topic: answers. Plain name: "Longest time to read one list in advance (seconds)". Default 300, range 10-900.

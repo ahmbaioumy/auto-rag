@@ -155,6 +155,7 @@ class AiRunner:
         self._pending: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}  # the loop's own question back, per conversation
         self._pending_lock = threading.Lock()
         self._places: collections.OrderedDict[str, int] = collections.OrderedDict()  # beginning read ahead -> server slot
+        self._closing = False  # the app is closing: nothing more is read in advance
         self._warm: CancelToken | None = None  # the advance reading of a list, stopped by the first real question
 
     # ---- state ----------------------------------------------------------------------------------------------------------
@@ -356,6 +357,20 @@ class AiRunner:
         if self._warm is not None:
             self._warm.cancel()
 
+    def server_starts(self) -> int:
+        """How often the model server was started: a new one has read nothing."""
+        return int(getattr(self._models, "server_starts", 0))
+
+    def forget_read(self) -> None:
+        with self._turn:
+            self._places.clear()
+
+    def close_reading(self) -> None:
+        """The app closes: a running advance reading is stopped and no further one starts."""
+        with self._turn:
+            self._closing = True
+            self._stop_warm()
+
     def warm(self, system_prompt: str, seconds: float) -> bool:
         """The model reads the beginning of later questions now, while nobody waits; the server keeps what it has read.
         False: not done (no local model, somebody waits, stopped by a question or too slow)."""
@@ -364,7 +379,7 @@ class AiRunner:
             return False  # nothing is sent to a company server that nobody asked for
         token, ticket = CancelToken(), object()
         with self._turn:
-            if self._line:
+            if self._line or self._closing:
                 return False
             self._line.append(ticket)
             self._warm = token
@@ -374,6 +389,7 @@ class AiRunner:
                                   schema={"type": "object", "properties": {}, "additionalProperties": False},
                                   deadline=began + seconds, cancel=token, call_timeout_sec=seconds, max_tokens=8,
                                   trace=trace, retry_limit=0, template_args={"enable_thinking": False},
+                                  abandon_seconds=float(self._service.engine_setting("answer", "stable_beginning_stop_seconds")),
                                   **self._place(system_prompt, take=True))
             return not token.is_cancelled()
         except EgressBlockedError:
