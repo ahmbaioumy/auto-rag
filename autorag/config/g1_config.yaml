@@ -746,7 +746,7 @@ answer:
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
-  route_step_limit: 200
+  route_step_limit: 20000
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
   # Declared column types (lower case, size removed) that count as a date column.
@@ -1180,8 +1180,8 @@ generated_measures:
     range: "words"
     topic: measures
   amount_words:
-    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
-    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds]
+    default: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds, freight]
+    recommended: [amount, total, qty, quantity, sales, revenue, cost, units, value, volume, calls, minutes, hours, seconds, freight]
     range: "words"
     topic: measures
   no_measure_words:
@@ -1220,8 +1220,8 @@ generated_measures:
     range: words
     topic: measures
   person_tables:
-    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
-    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant, supplier]
+    default: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
+    recommended: [customer, employee, staff, user, person, people, player, patient, student, teacher, member, contact, client, actor, guest, driver, agent, passenger, tenant]
     range: words
     topic: measures
   person_columns:
@@ -1237,6 +1237,26 @@ generated_measures:
   thing_words:
     default: [company, product, city, country, album, category]
     recommended: [company, product, city, country, album, category]
+    range: words
+    topic: measures
+  person_name_words:
+    default: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fullname, contactname, fname, lname, name]
+    range: words
+    topic: measures
+  lookup_words:
+    default: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    recommended: [city, town, county, district, province, region, country, branch, store, shop, warehouse, depot, office, site, shipper, carrier, supplier, category, segment, team, league]
+    range: words
+    topic: measures
+  name_words:
+    default: [name, title]
+    recommended: [name, title]
+    range: words
+    topic: measures
+  unit_words:
+    default: [unit, uom]
+    recommended: [unit, uom]
     range: words
     topic: measures
   score_words:

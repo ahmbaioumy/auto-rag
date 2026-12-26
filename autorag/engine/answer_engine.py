@@ -100,6 +100,9 @@ MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose new
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
 MSG_KEY_REPEATS = "MSG-SEM-130"  # a measured key repeats now: the link stops
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
+MSG_GROUPS_OVERLAP = "CAT-NOTE-OVERLAP"  # a thing in several groups is counted in each
+MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and without capitals and blanks
+MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed by the admin
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
 _NOTE_IDS = {
@@ -110,6 +113,7 @@ _NOTE_IDS = {
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
+    "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
@@ -168,6 +172,7 @@ class Catalogue:
     dimension_values: tuple[str, ...] = ()  # known member names, so an unapplied filter in a question is noticed
     glossary_terms: tuple[str, ...] = ()  # pack glossary terms and their English synonyms: words the question may use
     hidden_names: tuple[str, ...] = ()
+    confirmable: frozenset[frozenset[str]] = frozenset()  # table pairs with a link that waits for the admin's Yes
     kept_paths: tuple[str, ...] = ()  # ACL paths of the columns the administrator keeps hidden
     members: tuple[tuple[str, str], ...] = ()  # (dimension id, member value): a member named in the question is that filter
     # the members ONE principal may see (row rule applied, hidden columns never read); when set it replaces `members`, per answer,
@@ -773,10 +778,34 @@ class AnswerEngine:
                 return self._share(prepared, principal_id)
             if asked.time_split:
                 return self._over_time(prepared, principal_id)
+            if prepared.edge:
+                return self._edge_day(prepared, principal_id, cg.span(asked.year, asked.month))
             out, call = self._calculate_one(prepared, principal_id, cg.span(asked.year, asked.month))
+            if prepared.text and not prepared.groups and out.message_id is None:
+                out = self._both_numbers(out, call.rows, prepared, principal_id, cg.span(asked.year, asked.month))
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
+
+    def _edge_day(self, prepared: cg.Prepared, principal_id: str,
+                  period: tuple[_dt.date, _dt.date] | None) -> Calculation:
+        """The first or last day of a date column, days after today included."""
+        probe, call = self._calculate_one(replace(prepared, range_only=True), principal_id, period)
+        if call.date_range is None:
+            return Calculation(probe)
+        day = call.date_range[0 if prepared.edge == gm.OP_MIN else 1].isoformat()
+        out = replace(probe, text=f"{prepared.name}: {day}", message_id=None, message="")
+        return self._calculation(out, [((), day)])
+
+    def _both_numbers(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], prepared: cg.Prepared, principal_id: str,
+                      period: tuple[_dt.date, _dt.date] | None) -> Answer:
+        """Counted as the database stores it; values that differ only by capitals or outer blanks are never merged silently."""
+        other, folded = self._calculate_one(prepared.folded(), principal_id, period)
+        if other.message_id or not rows or not folded.rows or rows[0][1] == folded.rows[0][1]:
+            return out
+        notes = (*out.answer_notes, AnswerNote("spellings", (("stored", rows[0][1]), ("folded", folded.rows[0][1])),
+                                               MSG_SPELLINGS))
+        return replace(out, answer_notes=notes, note_texts=note_sentences(notes))
 
     def _refusal(self, refused: cg.Refused, principal_id: str) -> Answer:
         fields = dict(refused.fields)
@@ -814,6 +843,12 @@ class AnswerEngine:
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE)), _Call()
+            if prepared.overlap and out.message_id is None:
+                notes = (*out.answer_notes, AnswerNote("groups_overlap", (), MSG_GROUPS_OVERLAP))
+                out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
+            if prepared.automatic and out.message_id is None:  # the status goes with the number, also into history
+                notes = (*out.answer_notes, AnswerNote("found_automatically", (("name", prepared.name),), MSG_FOUND_ALONE))
+                out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             self._record(principal_id, out, call)
             return out, call
         finally:
@@ -895,8 +930,10 @@ class AnswerEngine:
                 if source.time is None:
                     raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
                 before = exp.LT(this=source.time.copy(), expression=mg._day(self._today_limit()))  # noqa: SLF001
+                every_day = call.plan is not None and call.plan.edge  # "the latest due date" may lie ahead
                 row, columns = self._probe(source, [("first_day", exp.Min(this=source.time.copy())),
-                                                    ("last_day", exp.Max(this=source.time.copy()))], where=(before,))
+                                                    ("last_day", exp.Max(this=source.time.copy()))],
+                                           where=() if every_day else (before,))
                 days += [day for day in (_as_day(row.get(column)) for column in columns) if day is not None]
         if not days:
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA))
@@ -1352,6 +1389,14 @@ class AnswerEngine:
             raise _Stop(Answer(ar.REFUSAL, message_id=cg.TOO_MANY, message=get_message(cg.TOO_MANY)))
         if plan.top and not plan.time_split and plan.operation != gm.SHARE:
             pairs = cg_top(pairs, plan.top, lambda pair: pair[1].get(mg.VALUE_COLUMN))
+        if call.plan.numbered:  # "Store 1": the number that stands for a thing without a name
+            named = [dict(after) for _, after in pairs]
+            for place, thing in call.plan.numbered:
+                column = built.decision.columns[place]
+                for row in named:
+                    if row.get(column) is not None:
+                        row[column] = get_message("CAT-NUMBERED", thing=thing.capitalize(), number=row[column])
+            pairs = [(before, row) for (before, _), row in zip(pairs, named)]
         for _, row in pairs:
             labels = tuple(_group_label(str(row.get(column))) for column in built.decision.columns[:len(call.group_by)])
             call.rows.append((labels, row.get(mg.VALUE_COLUMN)))
@@ -2462,7 +2507,10 @@ class AnswerEngine:
         call.resources = tuple(dict.fromkeys([*call.resources, *self._table_paths(referenced)]))
         builds = []
         group_members: list[tuple[str, str, tuple[str, ...]]] = []
+        keys = {d.id for d in call.plan.extra} if call.plan is not None else set()  # numbers: no members, kept as they are
         for dimension in call.group_by:
+            if dimension in keys:
+                continue
             group_members.append((dimension, "", ()))  # enable source-member normalization even when no member is listed
             grouped: dict[str, list[str]] = {}
             labels: dict[str, str] = {}
@@ -2476,7 +2524,8 @@ class AnswerEngine:
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
             built = mb.build(
                 spec, _model_for(spec, cat.model), declared=cat.parameters, overrides=route.parameters, period=period, filters=filters,
-                group_by=call.group_by, group_members=tuple(group_members),
+                group_by=(*call.group_by, *(call.plan.build_groups if call.plan is not None else ())),
+                group_members=tuple(group_members),
                 source_id=source, row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"),
             )
             if not built.decision.allowed:
@@ -2488,11 +2537,20 @@ class AnswerEngine:
                     record = {_ADMIN_KEY: _ADMIN_PATH, **dict(built.decision.details)}
                 message = self._incomplete_text(dict(built.decision.details)) if built.decision.message_id == mg.MSG_INCOMPLETE \
                     else built.decision.message
+                message_id = built.decision.message_id
+                if call.plan is not None and message_id == mg.MSG_LINK_UNCONFIRMED:
+                    details = dict(built.decision.details)
+                    ends = frozenset((details.get("table_a", ""), details.get("table_b", "")))
+                    two = built.decision.reason == mg.REASON_AMBIGUOUS  # two ways in use: a choice, not a Yes
+                    if two or ends not in cat.confirmable:  # no link waits for a Yes: never send the admin to look for one
+                        message_id = cg.TWO_WAYS if two else cg.WAY
+                        message = get_message(message_id, table_a=details.get("table_a", ""), table_b=details.get("table_b", ""))
                 for other in cat.metrics:  # an internal figure id is never shown: its readable name stands for it
                     message = message and message.replace(other.metric_id, other.name or other.metric_id) \
                         if other.built_by_app else message
-                raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=message,
-                                   admin_record=record))
+                raise _Stop(Answer(route.kind, message_id=message_id, message=message, admin_record=record))
+            if call.plan is not None and call.plan.build_groups:
+                built = call.plan.second_step(built)
             builds.append((spec, built))
         return builds
 
