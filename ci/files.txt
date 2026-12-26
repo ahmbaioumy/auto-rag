@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-nokeys-1 (from local/app-nokeys cd471589c3248abded194dc451250fd55a1338b2)
+ALL
