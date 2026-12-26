@@ -91,6 +91,12 @@ def build_one(name: str, work: Path) -> dict:
                        for c in t.columns if c.name.casefold() not in hidden]
               for t in snapshot.tables if t.name.casefold() not in hidden}
     links = [[plain(x.child_table), x.child_column, plain(x.parent_table), x.parent_column] for x in build.model.links if x.accepted]
+    # a link the Build only offers (no key declared) counts as linked too, unless nothing but chance points there
+    for x in build.link_states:
+        pair = [plain(x.child), x.child_column, plain(x.parent), x.parent_column]
+        if x.state != "rejected" and x.why not in ("chance", "hidden_weak", "hidden") and x.child_column and x.parent_column \
+                and pair not in links:
+            links.append(pair)
     entries = [{"id": e.id, "kind": e.kind, "table": plain(e.table), "column": e.column, "name": e.name, "role": e.role,
                 "operations": [op for op, ok in e.operations if ok], "waiting": [op for op, ok in e.operations if not ok],
                 "group": bool(e.numbered)} for e in build.entries]
@@ -103,7 +109,8 @@ def build_one(name: str, work: Path) -> dict:
                         stored.add(value.strip())
     print(f"BUILD {name} tables={len(tables)} links={len(links)} entries={len(entries)} seconds={time.monotonic() - began:.0f}", flush=True)
     return {"database": name, "tables": tables, "links": links, "entries": entries, "stored": sorted(stored),
-            "build_seconds": seconds}
+            "build_seconds": seconds,
+            "dimensions": [[plain(d.table), d.column] for d in build.model.dimensions]}
 
 
 def table_input(data: dict, table: str, variant: str) -> str:
