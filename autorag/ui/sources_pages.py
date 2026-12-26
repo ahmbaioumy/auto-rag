@@ -469,6 +469,45 @@ class SourcesController:
             return [str(name) for name in (self.svc.load().get("sources.selected_tables") or [])]
         return []
 
+    def preview_pdf_folder(self, folder: str) -> dict[str, Any]:
+        """List only direct PDF children of the administrator-selected local folder."""
+        from autorag.engine.doc_ingest import _setting as doc_setting
+
+        candidate = Path(folder).expanduser().resolve(strict=True)
+        if not candidate.is_dir():
+            raise SourceOperationError("UI-SOURCE-PDF-FOLDER-INVALID")
+        extensions = {str(ext).casefold() for ext in doc_setting(self.svc, "office_extensions")}
+        pdf_ext = str(doc_setting(self.svc, "pdf_extension")).casefold()
+        max_files = int(self.svc.engine_setting("sources_admin", "pdf_file_limit"))
+        entries = []
+        for path in sorted(candidate.iterdir(), key=lambda item: item.name.casefold()):
+            if path.suffix.casefold() != pdf_ext or path.suffix.casefold() not in extensions:
+                continue
+            if path.is_file() and path.resolve(strict=True).parent == candidate:
+                entries.append({"name": path.name, "size_bytes": path.stat().st_size})
+        if len(entries) > max_files:
+            raise SourceOperationError("UI-SOURCE-PDF-TOO-MANY")
+        selected = self._state.get("pdf_files", []) if self._state.get("pdf_folder") == str(candidate) else []
+        allowed = {str(item["name"]) for item in entries}
+        return {"folder": str(candidate), "files": entries,
+                "selected": [str(name) for name in selected if str(name) in allowed]}
+
+    def save_pdf_selection(self, folder: str, selected: Sequence[str]) -> None:
+        preview = self.preview_pdf_folder(folder)
+        names = {str(item["name"]) for item in preview["files"]}
+        chosen = list(dict.fromkeys(str(name) for name in selected))
+        if any(Path(name).name != name or name not in names for name in chosen):
+            raise SourceOperationError("UI-SOURCE-PDF-CHOICE")
+        max_files = int(self.svc.engine_setting("sources_admin", "pdf_file_limit"))
+        if len(chosen) > max_files:
+            raise SourceOperationError("UI-SOURCE-PDF-TOO-MANY")
+        state_guard = self.store.coordination_lock() if self.store is not None else contextlib.nullcontext()
+        with state_guard:
+            with self._lock:
+                self._state["pdf_folder"] = preview["folder"]
+                self._state["pdf_files"] = chosen
+                self._write_state()
+
     def state(self) -> dict[str, Any]:
         with self._lock:
             result = dict(self._state)
@@ -524,7 +563,8 @@ class SourcesController:
         try:
             self._stop.clear()
             with self._lock:
-                kept = {key: self._state[key] for key in ("connection_checks", "table_choices") if key in self._state}
+                kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files")
+                        if key in self._state}
                 self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
                                "done": 0, "total": len(kb.STEPS), "tables_done": 0, "tables_total": 0, "figures": 0,
                                "started_at": datetime.now(timezone.utc).isoformat(),
@@ -616,18 +656,43 @@ class SourcesController:
                     checks[ident] = check
                     self._state["connection_checks"] = checks
                     self._write_state()
+            pdf_result: dict[str, list[str]] = {"indexed": [], "warnings": []}
+            pdf_folder = str(self._state.get("pdf_folder") or "")
+            pdf_names = [str(name) for name in self._state.get("pdf_files", [])]
+            if pdf_folder and pdf_names and not self._stop.is_set():
+                with self._lock:
+                    self._state.update({"step": "pdf", "step_text": "UI-SOURCE-PDF-BUILD", "reason": ""})
+                    self._write_state()
+                filename = str(self.svc.engine_setting("sources_admin", "pdf_index_file_name"))
+                if Path(filename).name != filename:
+                    raise SourceOperationError("UI-SOURCE-PDF-INDEX-FILE")
+                from autorag.engine.pdf_library import run_pdf_worker
+
+                pdf_result = run_pdf_worker(
+                    [Path(pdf_folder) / name for name in pdf_names],
+                    index_path=self.data_root / filename,
+                    svc=self.svc,
+                    folder=Path(pdf_folder).name,
+                )
+                with self._lock:
+                    self._state["pdf_indexed"] = pdf_result["indexed"]
+                    self._state["pdf_warnings"] = pdf_result["warnings"]
+                    self._write_state()
             if last_source is not None and self.on_published is not None:
                 self.on_published(last_source)
             with self._lock:
-                terminal = "failed" if not entries else "ready" if last_source is not None else "stopped"
+                has_pdf_source = bool(pdf_folder and pdf_names and not self._stop.is_set())
+                terminal = ("ready" if last_source is not None or has_pdf_source else
+                            "failed" if not entries and not pdf_names else "stopped")
                 self._state.update({"state": terminal, "step": terminal,
-                                    "step_text": ("UI-SOURCE-BUILD-FAILED" if not entries else
+                                    "step_text": ("UI-SOURCE-BUILD-FAILED" if terminal == "failed" else
                                                   "UI-SOURCE-BUILD-READY" if terminal == "ready" else "UI-SOURCE-BUILD-STOPPED"),
                                     "connections": completed_connections, "tables": table_count, "figures": figure_count,
+                                    "pdf_indexed": pdf_result["indexed"], "pdf_warnings": pdf_result["warnings"],
                                     "elapsed_seconds": self._elapsed(self._state),
-                                    "reason": "UI-SOURCE-BUILD-NO-CONNECTIONS" if not entries else ""})
+                                    "reason": "UI-SOURCE-BUILD-NO-CONNECTIONS" if terminal == "failed" else ""})
                 self._write_state()
-            if not entries:
+            if terminal == "failed":
                 self._record_build_failure(SourceOperationError("UI-SOURCE-BUILD-NO-CONNECTIONS"),
                                            reason="UI-SOURCE-BUILD-NO-CONNECTIONS")
         except Exception as exc:
@@ -685,6 +750,14 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             state["test_result"] = test_result
         active_id = controller.active_id()
         query = request.query_params
+        pdf_folder = str(query.get("pdf_folder") or state.get("pdf_folder") or "")
+        pdf_preview: dict[str, Any] = {"folder": pdf_folder, "files": [], "selected": []}
+        pdf_error = ""
+        if pdf_folder:
+            try:
+                pdf_preview = controller.preview_pdf_folder(pdf_folder)
+            except Exception as exc:
+                pdf_error = str(getattr(exc, "message_id", "UI-SOURCE-PDF-FOLDER-INVALID"))
         ident = str(query.get("connection") or active_id)
         search = str(query.get("search") or "")
         try:
@@ -718,7 +791,9 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             active_id=active_id, chosen_count=preview["chosen_count"], total_count=preview["total"],
             form_values=form_values, form_error=form_error, page=preview["page"], page_count=preview["page_count"],
             search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds,
-            kind=str(query.get("kind") or ""), add=bool(query.get("add")))
+            kind=str(query.get("kind") or ""), add=bool(query.get("add")),
+            pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
+            pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
         result = ctx.page(html, 200)
         ctx.keep_session(result, token)
         return result
@@ -802,6 +877,21 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_choice_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_tables", str(data.get("id") or ""))
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/pdfs")
+    async def sources_pdfs(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        selected = [key.removeprefix("pdf_chosen:") for key, value in data.items()
+                    if key.startswith("pdf_chosen:") and value == "1"]
+        try:
+            await run_in_threadpool(controller.save_pdf_selection, data.get("folder", ""), selected)
+        except Exception as exc:
+            return failure(request, token, admin, "source_pdf_selection_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_pdfs", str(len(selected)))
         return done(ctx, token, "/admin/sources")
 
     @app.post("/admin/sources/pack")

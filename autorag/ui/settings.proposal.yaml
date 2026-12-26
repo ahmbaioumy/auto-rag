@@ -96,6 +96,56 @@ sources_admin:
     topic: source_admin
     screen: Sources > Build progress
     help: UI-SOURCE-PROGRESS-POLL-HELP
+  pdf_file_limit:
+    name: "PDF files per source folder"
+    default: 100
+    recommended: 100
+    range: [1, 1000]
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-TOO-MANY
+  pdf_page_limit:
+    name: "Pages per PDF file"
+    default: 1000
+    recommended: 1000
+    range: [1, 10000]
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-PAGE-LIMIT
+  pdf_worker_timeout_sec:
+    name: "PDF Build worker time limit"
+    default: 300
+    recommended: 300
+    range: [10, 3600]
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-WORKER-TIMEOUT
+  pdf_index_file_name:
+    name: "PDF search index filename"
+    default: "pdf-documents.sqlite3"
+    recommended: "pdf-documents.sqlite3"
+    range: "one local filename under the application data folder"
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-INDEX-FILE
+  pdf_passage_limit:
+    name: "PDF passages per answer"
+    default: 3
+    recommended: 3
+    range: [1, 3]
+    topic: document_retrieval
+    screen: Chat
+    help: UI-PDF-SEARCH-LIMIT-HELP
+doc_retrieval:
+  pdf_search_score_threshold:
+    name: "Minimum PDF passage search score"
+    default: 0.01
+    recommended: 0.01
+    range: [0.0, 1.0]
+    topic: document_retrieval
+    screen: Chat
+    help: UI-PDF-SEARCH-THRESHOLD-HELP
+
 app_main:
   build_shutdown_wait_seconds:
     type: int

@@ -28,6 +28,7 @@ import yaml
 
 from autorag.engine import value_store
 from autorag.engine import answer_engine as ae
+from autorag.engine import answer_router as ar
 from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import answer_factory as af
 from autorag.engine import answer_model as am
@@ -130,8 +131,8 @@ class Answers:
 
     @property
     def connected(self) -> bool:
-        """A database is connected (an engine answers questions)."""
-        return self._engine is not None
+        """At least one numeric or document source can answer questions."""
+        return self._engine is not None or self._pdf_index_ready()
 
     @property
     def max_records(self) -> int:
@@ -192,11 +193,15 @@ class Answers:
             self._fixed.pop((principal_id, release_id), None)
 
     def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
-                 max_records: int | None = None) -> None:
+                 max_records: int | None = None, config_service: ConfigService | None = None,
+                 auth_store: Any = None, documents_index_path: Path | None = None) -> None:
         """`entrypoint`: the app's AnswerOrchestrator (fresh release identity, hide list in force, the store). Without it an answer
         that carries a handoff is never shown again (nothing to compare it with). `max_records`: release records kept (default:
         engine setting app_main.release_records_max); the oldest is dropped first and its answer is then no longer shown."""
         self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
+        self._config_service = config_service
+        self._auth_store = auth_store
+        self._documents_index_path = Path(documents_index_path) if documents_index_path is not None else None
         self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
         self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
         self._lock = threading.Lock()
@@ -245,7 +250,7 @@ class Answers:
         return settings.may_choose, settings.policy.admin_level, settings.policy.max_level
 
     def ask(self, principal_id: str, conversation_id: str, question: str, *, without_ai: bool = False,
-            thinking: str | None = None) -> ae.Answer:
+            thinking: str | None = None, search_documents: bool = False) -> ae.Answer:
         with self._lock:
             engine, entrypoint, refusal, ai = self._engine, self._entry, self._refusal, self._ai
             if engine is not None:
@@ -253,7 +258,8 @@ class Answers:
                 self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
         try:
             return self._ask_locked(principal_id, conversation_id, question, engine, entrypoint, refusal,
-                                    ai=ai, without_ai=without_ai, thinking=thinking)
+                                    ai=ai, without_ai=without_ai, thinking=thinking,
+                                    search_documents=search_documents)
         finally:
             if engine is not None:
                 connector = None
@@ -269,7 +275,7 @@ class Answers:
 
     def _ask_locked(self, principal_id: str, conversation_id: str, question: str, engine: Any,
                     entrypoint: Any, refusal: str | None, *, ai: Any = None, without_ai: bool = False,
-                    thinking: str | None = None) -> ae.Answer:
+                    thinking: str | None = None, search_documents: bool = False) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
         try:
@@ -277,7 +283,11 @@ class Answers:
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
             kept = frozenset()
         self._remember_asked(principal_id, question, entrypoint)
-        if engine is None:  # no usable source in the settings: never a number
+        if search_documents:
+            out = self._pdf_answer(principal_id, question)
+        elif engine is None and self._pdf_index_ready():
+            out = self._pdf_answer(principal_id, question)
+        elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
         else:
             # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
@@ -286,6 +296,8 @@ class Answers:
             if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
                 more.update(ai=ai, without_ai=without_ai, thinking=thinking)
             out = engine.answer(question, principal_id, **more)
+            if out.kind == ar.TEXT and self._pdf_index_ready():
+                out = self._pdf_answer(principal_id, question)
         handoff = getattr(out, "handoff", None)
         columns: str | None = None
         if handoff is not None:
@@ -324,6 +336,44 @@ class Answers:
                 with contextlib.suppress(Exception):
                     listener(*key)
         return dataclasses.replace(out, release_id=release_id)
+
+    def _pdf_index_ready(self) -> bool:
+        return self._documents_index_path is not None and self._documents_index_path.is_file()
+
+    def _pdf_answer(self, principal_id: str, question: str) -> ae.Answer:
+        from autorag.engine import doc_index, pdf_library
+
+        service = self._config_service
+        index_path = self._documents_index_path
+        if service is None or index_path is None:
+            return ae.Answer(ar.TEXT, message_id="UI-PDF-NO-PASSAGES",
+                             text="Nothing good enough was found in your documents.")
+        try:
+            roles = frozenset(str(role) for role in self._auth_store.trusted_roles(principal_id))
+            is_admin = bool(self._auth_store.is_admin(principal_id))
+            principal = doc_index.Principal(principal_id, roles, is_admin)
+            hits = pdf_library.search_pdf_passages(index_path, question, svc=service, principal=principal)
+            if not hits:
+                admin = doc_index.Principal(principal_id, frozenset(), True)
+                restricted_hits = pdf_library.search_pdf_passages(index_path, question, svc=service, principal=admin)
+                if restricted_hits and not is_admin:
+                    denied = service.get_message("LOOP-ACCESS-DENIED")
+                    return ae.Answer(ar.REFUSAL, message_id="LOOP-ACCESS-DENIED", text=denied)
+                return ae.Answer(ar.TEXT, message_id="UI-PDF-NO-PASSAGES",
+                                 text=service.get_message("UI-PDF-NO-PASSAGES"))
+            lines = [service.get_message("UI-PDF-FOUND-IN-DOCUMENTS")]
+            for hit in hits:
+                if not hit.source_path:
+                    continue
+                lines.append(service.get_message("UI-PDF-PASSAGE", file=Path(hit.source_path).name,
+                                                 page=hit.section_label, passage=hit.text))
+            if len(lines) == 1:
+                return ae.Answer(ar.TEXT, message_id="UI-PDF-NO-PASSAGES",
+                                 text=service.get_message("UI-PDF-NO-PASSAGES"))
+            return ae.Answer(ar.TEXT, text="\n\n".join(lines))
+        except Exception:
+            denied = service.get_message("LOOP-ACCESS-DENIED")
+            return ae.Answer(ar.REFUSAL, message_id="LOOP-ACCESS-DENIED", text=denied)
 
     def can_release(self, principal_id: str, answer: Any) -> bool:
         def value(name: str) -> str:
@@ -1082,14 +1132,21 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             if first_run:
                 bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
                 _LOG.warning("first_run message_id=MSG-ACC-05")
+            documents_index_path = root / str(svc.engine_setting("sources_admin", "pdf_index_file_name"))
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
-                              max_records=int(svc.engine_setting(_APP, "release_records_max")))
+                              max_records=int(svc.engine_setting(_APP, "release_records_max")),
+                              config_service=svc, auth_store=auth, documents_index_path=documents_index_path)
             update_service = create_update_service(store=store, source=source, pack=pack or None,
                                                    config_service=svc, audit=audit)
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path
             stack.callback(answers.close_engines)
+            from autorag.engine.pdf_library import PdfDailyUpdater
+
+            pdf_updater = PdfDailyUpdater(store=store, config_service=svc, data_root=root)
+            stack.callback(pdf_updater.stop)
+            pdf_updater.start()
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
                              pack, gate, entrypoint, root, update_service, model_service)
             server = server_factory(parts)

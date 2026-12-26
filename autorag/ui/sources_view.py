@@ -30,7 +30,9 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
                state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *, active_id: str = "",
                chosen_count: int | None = None, total_count: int | None = None, form_values: Mapping[str, Any] | None = None,
                form_error: str = "", page: int = 0, page_count: int = 1, search: str = "", edit_id: str = "",
-               view_id: str = "", progress_poll_sec: int | None = None, kind: str = "", add: bool = False) -> str:
+               view_id: str = "", progress_poll_sec: int | None = None, kind: str = "", add: bool = False,
+               pdf_folder: str = "", pdf_files: Sequence[Mapping[str, Any]] = (),
+               pdf_selected: Sequence[str] = (), pdf_error: str = "") -> str:
     t = lambda key, **values: escape(messages(key, **values))
     values = form_values or {}
     selected_set = set(str(name) for name in selected)
@@ -153,14 +155,34 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     select_none = '<a href="/admin/sources?connection={}&search={}&page={}&select=none">{}</a>'.format(
         escape(quote_plus(selected_connection)), escape(quote_plus(search)), page, t("UI-SOURCE-SELECT-NONE"))
     choice_count = t("UI-SOURCE-CHOSEN-COUNT", chosen=chosen_count, total=total_count)
+    pdf_selection = set(str(name) for name in pdf_selected)
+    pdf_rows = "".join(
+        '<label class="check"><input type="hidden" name="pdf_visible:{}" value="1">'
+        '<input type="checkbox" name="pdf_chosen:{}" value="1"{}><span>{} ({})</span></label>'.format(
+            escape(str(item.get("name") or "")), escape(str(item.get("name") or "")),
+            " checked" if str(item.get("name") or "") in pdf_selection else "",
+            escape(str(item.get("name") or "")), escape(str(item.get("size_bytes") or "")))
+        for item in pdf_files
+    )
+    pdf_notice = '<p role="alert">{}</p>'.format(t(pdf_error)) if pdf_error else ""
+    pdf_controls = (
+        '<form method="get" action="/admin/sources">'
+        '<label for="pdf-folder">{}</label><input id="pdf-folder" name="pdf_folder" type="text" value="{}">'
+        '<button>{}</button></form>{}{}'
+    ).format(t("UI-SOURCE-PDF-FOLDER"), escape(pdf_folder), t("UI-SOURCE-PDF-PREVIEW"), pdf_notice,
+             '<form method="post" action="/admin/sources/pdfs">{}<input type="hidden" name="folder" value="{}">{}'
+             '<button>{}</button></form>'.format(
+                 csrf, escape(pdf_folder), pdf_rows or t("UI-SOURCE-PDF-EMPTY"), t("UI-SOURCE-PDF-SAVE"))
+             if pdf_folder else "")
     cannot_choose = t("UI-SOURCE-TABLES-NEED-CONNECTION") if not connections else ""
     reason = str(state.get("reason") or "")
     build_reason = '<p role="alert">{}</p>'.format(t(reason)) if reason and reason != state.get("step_text") else ""
     running = state.get("state") == "running"
+    has_build_source = bool(connections or state.get("pdf_files"))
     build_actions = ('<form method="post" action="/admin/sources/stop">{}<button>{}</button></form>'.format(
         csrf, t("UI-SOURCE-BUILD-STOP")) if running else
         '<form method="post" action="/admin/sources/build">{}<button>{}</button></form>'.format(
-            csrf, t("UI-SOURCE-BUILD-START")) if connections else "<p>{}</p>".format(t("UI-SOURCE-BUILD-NEEDS-CONNECTION")))
+            csrf, t("UI-SOURCE-BUILD-START")) if has_build_source else "<p>{}</p>".format(t("UI-SOURCE-BUILD-NEEDS-CONNECTION")))
     progress = progress_html(state, messages, csrf_token, poll_seconds=progress_poll_sec)
     choose = ("<p>{}</p>".format(cannot_choose) if not connections else (
         '<p>{}</p><form method="get" action="/admin/sources">'
@@ -175,13 +197,13 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     return (
         '<div class="admin-forms"><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p>'
         '<section><h2>{} {}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div></section>'
-        '<section><h2>{} {}</h2>{}</section><section><h2>{} {}</h2><p>{}</p>{}<div>{}</div>{}</section>'
+        '<section><h2>{} {}</h2>{}{}</section><section><h2>{} {}</h2><p>{}</p>{}<div>{}</div>{}</section>'
         '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
     ).format(
         t("UI-ADMIN-BACK"), t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
         t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
         str(state.get("notice") or "") + step_messages, "".join(cards), connect,
-        t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), choose,
+        t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), choose, pdf_controls,
         t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
         progress + ('<script src="/static/refresh.js" defer></script>' if running else ""), build_actions,
         t("UI-SOURCE-STEP-4"), t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"),
@@ -201,6 +223,11 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
                        tables_total=state.get("tables_total", 0)))
     if state.get("figures"):  # no figure was checked: no line, never "0"
         lines.append(t("UI-SOURCE-PROGRESS-FIGURES", figures=state["figures"]))
+    indexed = [str(name) for name in state.get("pdf_indexed", ())]
+    if indexed:
+        lines.append(t("UI-SOURCE-PDF-INDEXED", count=len(indexed)))
+        lines.extend(escape(name) for name in indexed)
+    lines.extend(escape(str(warning)) for warning in state.get("pdf_warnings", ()))
     lines.append(t("UI-SOURCE-PROGRESS-STARTED-BY", admin=state.get("started_by") or messages("UI-UNKNOWN")))
     if state.get("elapsed_seconds"):
         lines.append(t("UI-SOURCE-PROGRESS-ELAPSED", seconds=state["elapsed_seconds"]))

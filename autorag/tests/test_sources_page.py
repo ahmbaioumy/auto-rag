@@ -60,6 +60,27 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn('method="get" action="/admin/sources"', html)
         self.assertIn("/admin/sources/choice", html)
 
+    def test_pdf_folder_picker_lists_checkbox_choices_and_csrf_protected_save(self) -> None:
+        html = build_page(
+            [], [], (), {}, lambda key, **values: key, csrf_token="token",
+            pdf_folder="C:/docs", pdf_files=[{"name": "guide.pdf", "size_bytes": 120}],
+            pdf_selected=("guide.pdf",),
+        )
+        self.assertIn('name="pdf_folder"', html)
+        self.assertIn("guide.pdf", html)
+        self.assertIn('name="pdf_chosen:guide.pdf"', html)
+        self.assertIn('action="/admin/sources/pdfs"', html)
+        self.assertIn('name="csrf_token" value="token"', html)
+
+    def test_saved_pdf_selection_can_start_build_and_progress_escapes_warnings(self) -> None:
+        html = build_page([], [], (), {"pdf_files": ["guide.pdf"], "pdf_indexed": ["guide.pdf"],
+                                     "pdf_warnings": ["<scan.pdf> has no readable text"]},
+                          lambda key, **values: key)
+        self.assertIn('action="/admin/sources/build"', html)
+        self.assertIn("guide.pdf", html)
+        self.assertIn("&lt;scan.pdf&gt; has no readable text", html)
+        self.assertNotIn("<scan.pdf>", html)
+
     def test_successful_save_shows_saved_without_showing_the_secret(self) -> None:
         html = build_page([], [], (), {"saved": True}, lambda key, **values: key)
         self.assertIn("UI-SOURCE-SAVED", html)
@@ -160,6 +181,28 @@ class SourcesViewTests(unittest.TestCase):
 
 
 class SourcesControllerTests(unittest.TestCase):
+    def test_pdf_folder_preview_lists_only_pdfs_and_saved_choice_is_bound_to_that_folder(self) -> None:
+        from pathlib import Path
+        from autorag.ui.sources_pages import SourcesController
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "guide.pdf").write_bytes(b"pdf")
+            (root / "notes.txt").write_text("skip", encoding="utf-8")
+            service = Mock()
+            service.engine_setting.side_effect = lambda _group, key: (
+                [".docx", ".pdf", ".xlsx"] if key == "office_extensions" else 10
+            )
+            controller = SourcesController(service)
+            preview = controller.preview_pdf_folder(str(root))
+            self.assertEqual([item["name"] for item in preview["files"]], ["guide.pdf"])
+            self.assertEqual(preview["selected"], [])
+            controller.save_pdf_selection(str(root), ["guide.pdf"])
+            saved = controller.preview_pdf_folder(str(root))
+            self.assertEqual(saved["selected"], ["guide.pdf"])
+            with self.assertRaises(ValueError):
+                controller.save_pdf_selection(str(root), ["notes.txt"])
+
     def test_refusal_codes_are_specific_and_failure_logging_has_no_connection_values(self) -> None:
         from autorag.ui.sources_pages import SourceOperationError, safe_failure_log_record
 

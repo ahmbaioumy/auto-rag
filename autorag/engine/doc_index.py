@@ -55,6 +55,7 @@ class ParentHit:
     score: float
     piece_ids: tuple[str, ...]
     text: str
+    source_path: str | None = None
 
 
 def may_see(principal: Principal, allowed_roles: Sequence[str], deny_roles: Sequence[str], admin_only: bool) -> bool:
@@ -841,18 +842,20 @@ class DocIndex:
             sel_pids = [pid for pid, _, _, _ in selected]
             placeholders = ", ".join("?" for _ in sel_pids)
             parent_meta_rows = self._conn.execute(
-                f"SELECT parent_id, doc_id, section_label, text, table_regions FROM {self._parents} WHERE parent_id IN ({placeholders})",
+                f"SELECT p.parent_id, p.doc_id, s.source_path, p.section_label, p.text, p.table_regions "
+                f"FROM {self._parents} p LEFT JOIN {self._sources} s ON s.doc_id = p.doc_id "
+                f"WHERE p.parent_id IN ({placeholders})",
                 sel_pids,
             ).fetchall()
             parent_meta = {
-                str(r[0]): (str(r[1]), str(r[2]), str(r[3]), *_decode_table_regions(str(r[4])))
+                str(r[0]): (str(r[1]), None if r[2] is None else str(r[2]), str(r[3]), str(r[4]), *_decode_table_regions(str(r[5])))
                 for r in parent_meta_rows
             }
             gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
 
             hits: list[ParentHit] = []
             for pid, info, ranges, hid_spans in selected:
-                doc_id, sec_label, p_text, table_regions, heads_before_parent = parent_meta[pid]
+                doc_id, source_path, sec_label, p_text, table_regions, heads_before_parent = parent_meta[pid]
                 hid_spans.extend(_uncovered_nonspace_spans(p_text, all_spans_by_parent.get(pid, [])))
                 expanded = extend_ranges_to_rows(p_text, info["spans"], table_regions)
                 ranges = _subtract_intervals(expanded, hid_spans)
@@ -865,6 +868,7 @@ class DocIndex:
                     ParentHit(
                         parent_id=pid,
                         doc_id=doc_id,
+                        source_path=source_path,
                         section_label=sec_label,
                         score=float(info["score"]),
                         piece_ids=tuple(info["piece_ids"]),
