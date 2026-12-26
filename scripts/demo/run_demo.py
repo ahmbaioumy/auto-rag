@@ -113,6 +113,7 @@ def make_users(admin, url: str, passwords: dict[str, str]) -> None:
     admin.select_option(form + "select[name=role]", data.ROLE)
     admin.fill(form + "input[name=temporary_password]", passwords["first"])
     submit(admin, form + "button[type=submit]")
+    admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
     rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{data.ROLE}'])")
     ticked, offered = [], []
     for box in rights.locator("input[type=checkbox]").all():

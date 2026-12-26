@@ -151,6 +151,7 @@ def run(out: Path) -> None:
             admin.select_option(form + "select[name=role]", ROLE)
             admin.fill(form + "input[name=temporary_password]", passwords["first"])
             submit(admin, form + "button[type=submit]")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
             rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ROLE}'])")
             for box in rights.locator(f"input[type=checkbox][name^='r:{SOURCE_ID}/']").all():  # every table of the source
                 box.check()
