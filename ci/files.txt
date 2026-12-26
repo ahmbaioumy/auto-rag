@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-update-1-2 (from app-update2 6b56e4f361ca75dd895c459bb7ce757b9c36621d)
+ALL

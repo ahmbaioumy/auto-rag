@@ -1,0 +1,620 @@
+"""run-measures: THE BUILD MAKES THE MEASURES ITSELF (CARD 2 of run-model-link-design-top/final.txt, owner path steps 6, 7, 9).
+
+Without a pack (or beside it) the answer model gets generated measures from the discovered model. Pure: reads no database and
+calls no model. Same path as pack measures: each generated measure is an `mg.Measure` in the same model (same guards, same rights,
+same hidden-name rule, because only `answer_model.usable_columns` enter) and each formula goes through `formula_ast.check_formula`.
+A pack term always wins on a name clash.
+
+What answers at once (G2, PM ruling 25 Dec): number of rows of a table and number of different values of a PROVEN key (a link
+column over an accepted link). What waits for the administrator (G3): sum, average, last value AND smallest / largest (an extreme,
+like the lowest salary or any extreme of a small group, is one person's value); each proposal carries a reason in words and is
+CLEAR (may be confirmed together) or DOUBTFUL (one by one). Ids, codes, years, phone and
+postal numbers give no measure at all. The admin's decision is one `answer_model.Confirmation` of kind "measure" (the existing store
+for admin decisions: admin items, carried by every rebuild and daily update; no second store).
+
+Idea known from Cube's data-model generation (count + sum from the schema by column names); idea only, no code taken.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import os
+import re
+from collections import Counter
+from dataclasses import dataclass, replace
+from typing import Any, Collection, Mapping, Sequence
+
+from autorag.engine import discovery
+from autorag.engine import formula_ast as fa
+from autorag.engine import metric_guards as mg
+from autorag.engine.config import ConfigService
+
+_SECTION = "generated_measures"
+Q_MEASURE = "measure"  # Confirmation.kind of one admin decision about a column's measures
+# choices of the admin (Confirmation.choice); "" or WITHDRAWN = no decision (taken back)
+SUM, AVG, LAST, USE, HIDDEN, WITHDRAWN = "sum", "avg", "last", "use", "hidden", "withdrawn"
+CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only
+CLEAR, DOUBTFUL = "clear", "doubtful"
+READY, WAITING = "ready", "waiting"
+# proposal kinds (why a column is in the admin list)
+P_AMOUNT, P_RATE, P_STOCK, P_UNKNOWN, P_FEW_VALUES, P_KIND_CHANGED = "amount", "rate", "stock", "unknown", "few_values", "kind_changed"
+P_DOUBT, P_CURRENCY, P_PERSONAL, P_STORED_AVG, P_DATE = "per_unit_or_limit", "currency", "personal", "stored_average", "date"
+P_GROUP, P_KEY, P_OTHER = "group", "identifier", "other"  # columns without a figure: use (groups and filters) or keep hidden
+# order of a figure in every list: the company's own (pack or confirmed by the admin) first, the counts after them, extremes last
+RANK_OWN, RANK_COUNT, RANK_EXTREME = 0, 1, 2
+_MONEY_TYPES = frozenset({"money", "smallmoney"})
+_FIGURE = "gf"  # figure (metric) ids: gf_...
+_PREFIX = "gm"  # measure ids: gm_<table>_<column>[_<role>]; an identifier the formula check reads as a measure name
+_ROLE_ROWS, _ROLE_KEYS, _ROLE_LAST = "rows", "keys", "last"
+_ADDITIVE, _NON_ADDITIVE, _SEMI_LAST = "additive", "non_additive", mg._SEMI_PREFIX + mg._SEMI_LAST  # noqa: SLF001
+_FEW_VALUES_REASON = "too_few_values"  # discovery's sensitive_reason of the privacy rule (min_value_check_rows), never lowered here
+_SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_IDENT = re.compile(r"[^A-Za-z0-9_]+")
+_OFFSET_TYPES = frozenset({"datetimeoffset"})
+
+
+@dataclass(frozen=True)
+class Settings:
+    """The section `generated_measures` of the engine settings file (topic "Measures"; names in ui/settings.proposal.yaml)."""
+    enabled: bool
+    rate_words: frozenset[str]
+    stock_words: frozenset[str]
+    amount_words: frozenset[str]
+    no_measure_words: frozenset[str]
+    status_words: frozenset[str]
+    address_words: frozenset[str]
+    region_words: frozenset[str]
+    doubtful_words: frozenset[str]
+    average_words: frozenset[str]
+    money_words: frozenset[str]
+    currency_words: frozenset[str]
+    personal_words: frozenset[str]
+    table_prefixes: frozenset[str]
+    plural_endings: tuple[tuple[str, str], ...]
+    time_types: frozenset[str]
+    group_types: frozenset[str]
+
+    @classmethod
+    def read(cls, service: ConfigService) -> "Settings":
+        def words(key: str) -> frozenset[str]:
+            return frozenset(str(w).casefold() for w in service.engine_setting(_SECTION, key) or ())
+
+        endings = tuple(tuple(str(e).casefold().split(":", 1)) for e in service.engine_setting(_SECTION, "plural_endings") or ()
+                        if ":" in str(e))
+        return cls(bool(service.engine_setting(_SECTION, "enabled")), words("rate_words"), words("stock_words"),
+                   words("amount_words"), words("no_measure_words"), words("status_words"), words("address_words"),
+                   words("region_words"), words("doubtful_words"),
+                   words("average_words"), words("money_words"), words("currency_words"), words("personal_words"),
+                   words("table_prefixes"), endings,  # type: ignore[arg-type]
+                   frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")),
+                   frozenset(str(t).lower() for t in service.engine_setting("answer_model", "dimension_types")))
+
+
+@dataclass(frozen=True)
+class GeneratedSpec:
+    """One generated figure: what the catalogue turns into a `metric_builder.MetricSpec` (READY) or a waiting word (WAITING)."""
+    metric_id: str
+    name: str
+    formula: str
+    aliases: tuple[str, ...]
+    definition: str
+    state: str
+    table: str
+    column: str
+    rank: int = RANK_OWN
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """One line of the admin page: a column (subject "table.column") with the Build's proposal and the admin's decision."""
+    subject: str
+    table: str
+    column: str
+    kind: str  # P_*
+    proposal: str  # SUM | AVG | LAST | "" (no preselection)
+    certainty: str  # CLEAR | DOUBTFUL
+    reason: str  # words
+    allowed: tuple[str, ...]  # choices the page may offer
+    name: str  # readable name proposed
+    date_columns: tuple[str, ...] = ()  # several = the admin chooses the date column
+    decision: str = ""  # the admin's stored choice ("" = none)
+    decided_by: str = ""
+    decided_at: str = ""
+    column_type: str = ""  # the column's declared type now; a decision keeps it, so a later other kind is asked again
+
+
+@dataclass(frozen=True)
+class Generated:
+    measures: tuple[mg.Measure, ...]
+    specs: tuple[GeneratedSpec, ...]
+    proposals: tuple[Proposal, ...]
+    time_choices: Mapping[str, str]  # plan table name -> date column the admin chose through a measure decision
+
+
+def _text(service: ConfigService, key: str, **values: Any) -> str:
+    return str(service.get_message(key, **values))
+
+
+def words_of(name: str) -> tuple[str, ...]:
+    """The words of a column name: snake, camel and digits split; case kept for the name shown, folded for matching."""
+    return tuple(w for w in _SPLIT.split(name) if w)
+
+
+def spoken(name: str) -> str:
+    """A name as a person says it ("SalesAmount" -> "sales amount"); an abbreviation in capitals stays as it is."""
+    return " ".join(w if len(w) > 1 and w.isupper() else w.lower() for w in words_of(name)) or name
+
+
+def _other_number(word: str, endings: Sequence[tuple[str, str]]) -> list[str]:
+    """The singular or plural forms of one word, by the ending rules "plural:singular" of the settings."""
+    out = []
+    for plural, singular in endings:
+        if word.endswith(plural) and len(word) > len(plural):
+            out.append(word[: -len(plural)] + singular)
+        if word.endswith(singular) and len(word) > len(singular):
+            out.append(word[: len(word) - len(singular)] + plural)
+    return out
+
+
+def table_forms(label: str, settings: Settings) -> tuple[str, ...]:
+    """What people may call a table: its spoken name first, the name as written, without a usual prefix (dim_, fact_, tbl_),
+    and each in singular and plural. A form two tables share names neither (ask back)."""
+    full = spoken(label)
+    bases = [full]
+    parts = full.split(" ")
+    if len(parts) > 1 and parts[0].casefold() in settings.table_prefixes:
+        bases.append(" ".join(parts[1:]))
+    forms = [full, label]
+    for base in bases:
+        head, _, last = base.rpartition(" ")
+        forms.append(base)
+        forms += [f"{head} {w}".strip() for w in _other_number(last, settings.plural_endings)]
+    return tuple(dict.fromkeys(forms))
+
+
+def _one_of(label: str, settings: Settings) -> str:
+    """The spoken table name for one row of it: "orders" -> "order", "invoice" stays."""
+    head, _, last = label.rpartition(" ")
+    one = next((w for w in _other_number(last, settings.plural_endings) if len(w) < len(last)), last)
+    return f"{head} {one}".strip()
+
+
+def _has(name: str, vocabulary: Collection[str]) -> bool:
+    folded = {w.casefold() for w in words_of(name)} | {name.casefold()}
+    return bool(folded & set(vocabulary))
+
+
+def is_personal(column: str, settings: Any) -> bool:
+    """Whether a column's name says it holds something personal (the setting `personal_words`): never usable without the admin."""
+    return _has(column, settings.personal_words)
+
+
+def _ident(*parts: str) -> str:
+    return _IDENT.sub("_", "_".join((_PREFIX, *parts))).strip("_").lower()
+
+
+def base_type(declared: str | None) -> str:
+    return mg._base_type(declared or "")  # noqa: SLF001
+
+
+def _is_date(info: discovery.ColumnInfo, settings: Settings) -> bool:
+    return base_type(info.type_name) in settings.time_types
+
+
+def _is_number(info: discovery.ColumnInfo) -> bool:
+    return mg.is_numeric_type(info.type_name)
+
+
+def _value_evidence(info: discovery.ColumnInfo) -> bool:
+    """Evidence from the KIND of values (never a value): a numeric declared type, checked, no mixed kinds, more than one value."""
+    return (_is_number(info) and info.checked and not info.type_inference_mixed and not info.not_comparable
+            and (info.distinct_count is None or info.distinct_count > 1))
+
+
+def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mapping[tuple[str, str], discovery.ColumnInfo],
+             keys: Mapping[str, list[tuple[str, ...]]], links: Sequence[mg.Link], decisions: Sequence[Any], taken: Collection[str],
+             time_picks: Mapping[str, str], *, config_service: ConfigService, hidden_names: Collection[str] = ()) -> Generated:
+    """`names`/`usable`/`keys`/`links`: as `answer_model.build_answer_model` computed them (only usable columns, hidden names out).
+    `decisions`: the admin's Confirmations of kind "measure" (others are ignored). `taken`: normalised pack names (fields, KPI ids,
+    KPI names and glossary words): a generated name or word equal to one is dropped (the pack wins). `time_picks`: plan table ->
+    the admin's table-level date column choice."""
+    settings = Settings.read(config_service)
+    if not settings.enabled:
+        return Generated((), (), (), {})
+    chosen = {d.subject: d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN)}
+    kept = kept_hidden(decisions)
+    listable, usable = usable, {p: i for p, i in usable.items() if p not in kept}  # a kept-hidden column enters nothing
+    labels = {plan: info.name for plan, info in names.values()}
+    keyed = {(t, c) for t, sets in keys.items() for k in sets for c in k}
+    proven = [l for l in links if l.accepted]  # an open link proves nothing and takes no sum away
+    linked = {(l.child_table, l.child_column) for l in proven} | {(l.parent_table, l.parent_column) for l in proven}
+    # a column name used by measure columns in two tables: names carry the table, the short name belongs to several figures
+    candidates = [(t, c) for (t, c), i in usable.items() if (_is_number(i) or _is_date(i, settings)) and not i.not_comparable]
+    shared = Counter(spoken(c).casefold() for _, c in candidates)
+    measures: list[mg.Measure] = []
+    specs: list[GeneratedSpec] = []
+    proposals: list[Proposal] = []
+    time_choices: dict[str, str] = {}
+    for plan, info in names.values():
+        table = labels[plan]
+        forms = table_forms(table, settings)
+        currency = next((c.name for c in info.columns if _has(c.name, settings.currency_words)
+                         and (plan, c.name) not in kept and not _hidden(c.name, hidden_names)), None)
+        dated = tuple(c.name for c in info.columns if (plan, c.name) in usable and _is_date(usable[(plan, c.name)], settings))
+        for c in info.columns:
+            decision = chosen.get(f"{plan}.{c.name}")
+            if decision is not None and decision.time_column and decision.time_column in dated and plan not in time_picks:
+                time_choices.setdefault(plan, decision.time_column)
+        time = time_picks.get(plan) or time_choices.get(plan) or (dated[0] if len(dated) == 1 else None)
+        date_words = _date_words(config_service, plan, time, dated, usable)
+        status = _status_column(plan, info, usable, settings)
+        status_words = _text(config_service, "MEA-DEF-STATUS", status=status) if status else ""
+        row_column = _row_column(plan, info, usable, keys)
+        if row_column is not None:  # G2: number of rows, answers at once
+            ident = _ident(plan, _ROLE_ROWS)  # ids from the plan name: the same table name in two schemas never shares one
+            definition = (_text(config_service, "MEA-DEF-ROWS-STATUS", table=table, status=status) if status
+                          else _text(config_service, "MEA-DEF-ROWS", table=table)) + date_words
+            measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name,
+                                       generated=True))
+            names_of = [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
+            specs.append(GeneratedSpec(ident, names_of[0], f"COUNT({ident})", tuple(dict.fromkeys(names_of[1:])), definition, READY,
+                                       plan, row_column, RANK_COUNT))
+        for column in sorted({c for t, c in linked if t == plan and (t, c) in usable and (t, c) not in keyed}):
+            ident = _ident(plan, column, _ROLE_KEYS)  # G2: different values of a PROVEN key (the child side of an accepted link)
+            measures.append(mg.Measure(ident, plan, column, additivity=_NON_ADDITIVE, column_type=usable[(plan, column)].type_name,
+                                       generated=True))
+            shown = _shown(config_service, "MEA-NAME-KEYS", column, forms, shared)
+            specs.append(GeneratedSpec(ident, shown[0], f"COUNT(DISTINCT {ident})", shown[1:],
+                                       _text(config_service, "MEA-DEF-KEYS", column=column, table=table) + date_words, READY, plan,
+                                       column, RANK_COUNT))
+        for c in info.columns:
+            place = (plan, c.name)
+            column_info = listable.get(place)
+            if column_info is None or place in keyed or place in linked or column_info.not_comparable:
+                continue
+            if _has(c.name, settings.no_measure_words):
+                continue  # ids, codes, years, phone and postal numbers: no measure
+            date, number = _is_date(column_info, settings), _is_number(column_info)
+            if not (date or number):
+                continue
+            subject = f"{plan}.{c.name}"
+            decision = chosen.get(subject)
+            if decision is not None and decision.choice == HIDDEN:
+                proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision,
+                                           currency=currency))
+                continue
+            base = _ident(plan, c.name)
+            kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(column_info.type_name)
+            confirmed = decision.choice if decision is not None and kind_ok else ""
+            allowed = _allowed(c.name, settings, number)
+            if confirmed and confirmed not in allowed:
+                confirmed = ""  # a choice the rules forbid (sum of a rate) is never used, whatever is stored
+            additivity = _ADDITIVE if confirmed in (SUM, AVG) else _NON_ADDITIVE
+            measures.append(mg.Measure(base, plan, c.name, additivity=additivity, column_type=column_info.type_name, generated=True))
+            offset = base_type(column_info.type_name) in _OFFSET_TYPES
+            extra = status_words + (_text(config_service, "MEA-DEF-OFFSET", column=c.name) if offset else "")
+            own = decision if confirmed else None
+            proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
+                                 currency)
+            proposals.append(proposal)
+            for role, key in (("MIN", "MEA-NAME-MIN-DATE" if date else "MEA-NAME-MIN"), ("MAX", "MEA-NAME-MAX-DATE" if date else "MEA-NAME-MAX")):
+                shown = _shown(config_service, key, c.name, forms, shared, own, bare_words=confirmed == USE)
+                definition = _text(config_service, f"MEA-DEF-{role}", column=c.name, table=table) + extra
+                specs.append(GeneratedSpec(f"{base}_{role.lower()}", shown[0], f"{role}({base})", shown[1:], definition,
+                                           READY if confirmed else WAITING, plan, c.name, RANK_EXTREME))
+            for choice, key, formula_of in ((SUM, "MEA-NAME-SUM", "SUM({})"), (AVG, "MEA-NAME-AVG", "AVG({})"),
+                                            (LAST, "MEA-NAME-LAST", "SUM({})")):
+                if choice not in allowed or (confirmed and confirmed != choice):
+                    continue  # a choice the rules forbid is never offered; once decided, the other choices are not waiting
+                ident = f"{base}_{_ROLE_LAST}" if choice == LAST else f"{base}_{choice}"
+                state = READY if confirmed == choice else WAITING
+                if choice == LAST and state == READY:
+                    measures.append(mg.Measure(ident, plan, c.name, additivity=_SEMI_LAST, column_type=column_info.type_name,
+                                               generated=True))
+                measure_name = ident if choice == LAST else base
+                shown = _shown(config_service, key, c.name, forms, shared, own)
+                definition = (_text(config_service, f"MEA-DEF-{choice.upper()}", column=c.name, table=table)
+                              + status_words + date_words)
+                specs.append(GeneratedSpec(f"{base}_{choice}", shown[0], formula_of.format(measure_name), shown[1:], definition,
+                                           state, plan, c.name, RANK_OWN))
+            if confirmed == SUM and proposal.kind == P_AMOUNT:  # an amount that may be summed also has its average per row
+                short = _shown(config_service, "MEA-NAME-AVG", c.name, forms, shared, own)
+                per = _text(config_service, "MEA-NAME-AVG-PER", column=str(own.name or spoken(c.name)), table=_one_of(forms[0], settings))
+                definition = (_text(config_service, "MEA-DEF-AVG", column=c.name, table=table) + status_words + date_words)
+                specs.append(GeneratedSpec(f"{base}_{AVG}", per, f"AVG({base})", short, definition, READY, plan, c.name, RANK_OWN))
+        for c in info.columns:  # G8: hidden by the privacy rule "few values": a proposal, never used before the admin's review
+            if ((plan, c.name) not in usable and c.sensitive and c.sensitive_reason == _FEW_VALUES_REASON
+                    and not _hidden(c.name, hidden_names)):  # a hidden name is never named, not even in the admin list
+                decided = chosen.get(f"{plan}.{c.name}")
+                offer = (USE, HIDDEN) if _is_number(c) or _is_date(c, settings) else ()  # a text of few values stays hidden
+                proposals.append(Proposal(f"{plan}.{c.name}", plan, c.name, P_FEW_VALUES, "", DOUBTFUL,
+                                          _text(config_service, "MEA-WHY-FEW-VALUES"), offer, spoken(c.name),
+                                          decision=decided.choice if decided is not None else ""))
+    listed = {p.subject for p in proposals}
+    for plan, info in names.values():  # K1: every other column the model may use is offered too: use it or keep it hidden
+        for c in info.columns:
+            subject, place = f"{plan}.{c.name}", (plan, c.name)
+            if subject in listed or place not in listable:
+                continue
+            proposals.append(_plain_proposal(config_service, settings, plan, labels[plan], listable[place], place in keyed or
+                                             place in linked, chosen.get(subject)))
+    specs = _drop_taken(specs, taken)
+    measures = _checked(measures, specs)
+    checked = {m.id for m in measures}
+    specs = [replace(s, metric_id=_FIGURE + s.metric_id[len(_PREFIX):]) for s in specs
+             if s.state == WAITING or _formula_names(s.formula) <= checked]  # figure ids never equal a measure id
+    return Generated(tuple(measures), tuple(specs), tuple(sorted(proposals, key=lambda p: p.subject)), time_choices)
+
+
+def kept_hidden(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
+    """(plan table, column) of every column the administrator keeps hidden. The one rule for "Keep hidden": whatever the kind of
+    values became meanwhile, the column stays hidden until the administrator says otherwise."""
+    return frozenset(tuple(d.subject.rsplit(".", 1)) for d in decisions  # type: ignore[misc]
+                     if getattr(d, "kind", "") == Q_MEASURE and d.choice == HIDDEN)
+
+
+def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
+    """(plan table, column) of every column the administrator confirmed for use."""
+    return frozenset(tuple(d.subject.rsplit(".", 1)) for d in decisions  # type: ignore[misc]
+                     if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN, HIDDEN))
+
+
+def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
+                    decision: Any) -> Proposal:
+    column = info.name
+    if is_personal(column, settings):
+        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
+    elif is_key or _has(column, settings.no_measure_words):
+        kind, proposal, certainty, why = P_KEY, USE, CLEAR, "MEA-WHY-KEY"
+    elif mg._base_type(info.type_name or "") in settings.group_types:  # noqa: SLF001
+        kind, proposal, certainty, why = P_GROUP, USE, CLEAR, "MEA-WHY-GROUP"
+    else:
+        kind, proposal, certainty, why = P_OTHER, USE, CLEAR, "MEA-WHY-OTHER"
+    stored = decision.choice if decision is not None else ""
+    return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, column=column, table=table),
+                    (USE, HIDDEN), (decision.name if decision is not None and decision.name else spoken(column)), (), stored,
+                    getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
+                    info.type_name or "")
+
+
+def _hidden(name: str, hidden_names: Collection[str]) -> bool:
+    from autorag.engine import knowledge_model as km  # the one hidden-name rule (answer_model.usable_columns uses the same)
+
+    hidden = tuple(hidden_names)
+    return bool(hidden) and km.redact_hidden(name, hidden) != name
+
+
+def _formula_names(formula: str) -> set[str]:
+    return set(re.findall(rf"\b{_PREFIX}_[a-z0-9_]+\b", formula))
+
+
+def _checked(measures: list[mg.Measure], specs: list[GeneratedSpec]) -> list[mg.Measure]:
+    """Every formula through the existing formula check (the same as pack formulas); a measure only used by refused formulas goes."""
+    by_id = {m.id: m for m in measures}
+    good: set[str] = set()
+    for spec in specs:
+        if spec.state != READY:
+            continue
+        check = fa.check_formula(spec.formula, measures=by_id, dimensions={})
+        if check.ok:
+            good |= _formula_names(spec.formula)
+    return [m for m in measures if m.id in good]
+
+
+def _row_column(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, str], discovery.ColumnInfo],
+                keys: Mapping[str, list[tuple[str, ...]]]) -> str | None:
+    """The column a row count counts: a column of the first proven key (never empty), else a usable column that is never empty."""
+    for key in keys.get(plan, ()):
+        for column in key:
+            if (plan, column) in usable:
+                return column
+    for c in info.columns:
+        if (plan, c.name) in usable and not usable[(plan, c.name)].not_comparable and (
+                not c.nullable or (c.fill_rate is not None and c.fill_rate >= 1)):
+            return c.name
+    return None
+
+
+def _status_column(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, str], discovery.ColumnInfo],
+                   settings: Settings) -> str | None:
+    """The first status-like column. In a table that holds an address, a column about "state" is a region, never a status."""
+    address = any(_has(c.name, settings.address_words) for c in info.columns)
+    for c in info.columns:
+        if (plan, c.name) in usable and _has(c.name, settings.status_words):
+            if not (address and _has(c.name, settings.region_words)):
+                return c.name
+    return None
+
+
+def _date_words(service: ConfigService, plan: str, time: str | None, dated: Sequence[str],
+                usable: Mapping[tuple[str, str], discovery.ColumnInfo]) -> str:
+    """G5: the definition names the date column used; several without a choice = "all dates" (a period question is refused)."""
+    if time:
+        offset = base_type(usable[(plan, time)].type_name) in _OFFSET_TYPES if (plan, time) in usable else False
+        return _text(service, "MEA-DEF-DATE", column=time) + (_text(service, "MEA-DEF-OFFSET", column=time) if offset else "")
+    if len(dated) > 1:
+        return _text(service, "MEA-DEF-ALL-DATES", columns=", ".join(dated))
+    return ""
+
+
+def _allowed(column: str, settings: Settings, number: bool = True) -> tuple[str, ...]:
+    """Dates and stored averages: smallest / largest only. Rates, percentages, ratios, scores, prices: never a sum. Balances and
+    stock: last value, never a sum over time."""
+    if not number or _has(column, settings.average_words):
+        return (USE, HIDDEN)
+    if _has(column, settings.rate_words):
+        return (AVG, USE, HIDDEN)
+    if _has(column, settings.stock_words):
+        return (LAST, AVG, USE, HIDDEN)
+    return (SUM, AVG, LAST, USE, HIDDEN)
+
+
+def _proposal(service: ConfigService, settings: Settings, plan: str, table: str, column: str, info: discovery.ColumnInfo,
+              dated: Sequence[str], shared: Counter[str], decision: Any = None, kind_ok: bool = True,
+              currency: str | None = None) -> Proposal:
+    evidence = _value_evidence(info)
+    number = _is_number(info) and not _is_date(info, settings)
+    money = _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES
+    if not kind_ok:
+        kind, proposal, certainty, why = P_KIND_CHANGED, "", DOUBTFUL, "MEA-WHY-KIND-CHANGED"
+    elif _has(column, settings.personal_words):
+        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
+    elif not number:
+        kind, proposal, certainty, why = P_DATE, USE, CLEAR, "MEA-WHY-DATE"
+    elif _has(column, settings.average_words):
+        kind, proposal, certainty, why = P_STORED_AVG, "", DOUBTFUL, "MEA-WHY-STORED-AVG"
+    elif _has(column, settings.doubtful_words):
+        kind, proposal, certainty, why = P_DOUBT, "", DOUBTFUL, "MEA-WHY-DOUBT"
+    elif _has(column, settings.rate_words):
+        kind, proposal, certainty, why = P_RATE, AVG, DOUBTFUL, "MEA-WHY-RATE"
+    elif currency and money:
+        kind, proposal, certainty, why = P_CURRENCY, "", DOUBTFUL, "MEA-WHY-CURRENCY"
+    elif _has(column, settings.stock_words):
+        kind, proposal = P_STOCK, LAST
+        certainty, why = (CLEAR, "MEA-WHY-STOCK") if evidence and len(dated) == 1 else (DOUBTFUL, "MEA-WHY-STOCK-DATES")
+    elif _has(column, settings.amount_words) and evidence:
+        kind, proposal, certainty, why = P_AMOUNT, SUM, CLEAR, "MEA-WHY-AMOUNT"
+    else:
+        kind, proposal, certainty, why = P_UNKNOWN, "", DOUBTFUL, "MEA-WHY-UNKNOWN"
+    name = spoken(column)
+    if shared[name.casefold()] > 1:
+        name = _text(service, "MEA-IN-TABLE", name=name, table=spoken(table))
+    stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN) and kind_ok else ""
+    words = {"column": column, "currency": currency} if why == "MEA-WHY-CURRENCY" else {"column": column}
+    return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
+                    _allowed(column, settings, number),
+                    (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
+                    stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
+                    info.type_name or "")
+
+
+def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],
+           decision: Any = None, *, bare_words: bool = True) -> tuple[str, ...]:
+    """(name, *other words) of a figure: the spoken column name, the form with the table, the raw spellings and the other table
+    forms. A column name two tables share: the form with the table is the name; the short form is a word of several figures."""
+    named = str(getattr(decision, "name", "") or "") if decision is not None else ""
+    said = _text(service, key, column=named or spoken(column))
+    raw = [] if named else [_text(service, key, column=column)]
+    short = _once(said)  # a column called Total: never "total total", and the bare word "total" would swallow any "total ..."
+    bare = short != said
+    shorts = list(dict.fromkeys((said, *raw) if bare else (short, *raw)))
+    full = [_text(service, "MEA-IN-TABLE", name=s, table=form) for form in forms
+            for s in ((short, *shorts) if bare else shorts)]
+    typed = tuple(getattr(decision, "words", ()) or ()) if decision is not None else ()
+    others = (*(_text(service, key, column=w) for w in typed), *(typed if bare_words else ()))  # "total sales", "sales"
+    ordered = (full[0], *shorts) if bare or (shared[spoken(column).casefold()] > 1 and not named) else (*shorts, *full)
+    return tuple(dict.fromkeys((*ordered, *full, *others)))
+
+
+def _once(name: str) -> str:
+    """The name without a first word said twice."""
+    first, _, rest = name.partition(" ")
+    return rest if rest and first.casefold() == rest.split(" ")[0].casefold() else name
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\W+", "_", text.casefold()).strip("_")
+
+
+def _drop_taken(specs: list[GeneratedSpec], taken: Collection[str]) -> list[GeneratedSpec]:
+    """The pack wins: a generated figure whose NAME is a pack term goes; a generated other word equal to a pack term is dropped."""
+    blocked = {_norm(t) for t in taken}
+    out = []
+    for spec in specs:
+        if _norm(spec.name) in blocked or spec.metric_id in blocked:
+            continue
+        out.append(replace(spec, aliases=tuple(a for a in spec.aliases if _norm(a) not in blocked)))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- functions for the page
+
+def decision(subject: str, choice: str, *, by: str, table: str = "", column: str = "", column_type: str = "", name: str = "",
+             words: Sequence[str] = (), time_column: str = "", now: _dt.datetime | None = None) -> Any:
+    """One admin decision as the existing store's record (`answer_model.Confirmation`, kind "measure")."""
+    from autorag.engine import answer_model as am  # late: answer_model imports this module
+
+    if choice not in (*CHOICES, WITHDRAWN):
+        raise ValueError(choice)
+    at = (now or _dt.datetime.now(_dt.timezone.utc)).isoformat(timespec="seconds")
+    return am.Confirmation(Q_MEASURE, subject, choice, table=table, column=column, name=name.strip(),
+                           words=tuple(w.strip() for w in words if w and w.strip()), time_column=time_column,
+                           column_kind=base_type(column_type), by=by, at=at)
+
+
+def current_build(store: Any, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any] | None = None,
+                  hidden_names: Sequence[str] = (), generation: int | None = None) -> Any:
+    """The answer model of the active generation exactly as the answers build it (`answer_factory.GenerationModels`: structure
+    snapshot, G5 tags with the admin's accepted review, stored admin decisions, binding proof, hidden names). None = no build yet."""
+    from autorag.engine import answer_model as am  # late imports: these modules import this one
+    from autorag.engine import knowledge_build as kb
+    from autorag.engine import source_review as sr
+
+    if generation is None:
+        generation = store.active_generation()
+    if generation is None:
+        return None
+    snapshot = kb.read_structure(store, generation, source_id)
+    if snapshot is None:
+        return None
+    with store.reader_for(generation) as reader:
+        items = reader.read_items()
+    accepted = sr.accepted(items, source_id)
+    review = sr.read_reviews(store, generation).get(source_id) or {}
+    classes = sr.classes(store, generation, source_id, snapshot, accepted.get("columns"), new=frozenset(review.get(sr.NEW_KEY) or ()))
+    hidden = tuple(sorted({*hidden_names, *kb.read_hidden_names(store, generation)}))
+    return am.build_answer_model(items, snapshot, classes, pack or {}, (*sr.confirmations(accepted), *kb.confirmations_from_items(items)),
+                                 config_service=config_service, hidden_names=hidden, proof=kb.read_proof(store, generation))
+
+
+def list_proposals(build: Any) -> tuple[Proposal, ...]:
+    """The admin page's list: `build` = `answer_model.build_answer_model(...)` of the active generation."""
+    return tuple(getattr(build, "proposals", ()) or ())
+
+
+def _save(store: Any, records: Sequence[Any], audit: Any, config_service: ConfigService | None, action: str, by: str) -> Any:
+    from autorag.engine import knowledge_build as kb  # late import: the build module imports the answer model
+
+    result = kb.save_confirmations(store, records)
+    if audit is not None:
+        service = config_service or ConfigService()
+        audit.record_event(kind="measure_decision", rule_id=str(service.engine_setting(_SECTION, "audit_rule_id")), pid=os.getpid(),
+                           protocol="SQLITE", remote_ip=str(service.safety_floor("network.engine_host")),
+                           remote_port=int(service.engine_setting("audit", "sentinel_no_port")),
+                           details={"action": action, "by": by, "subjects": [r.subject for r in records],
+                                    "choices": [r.choice for r in records]})  # names and choices only, never a data value
+    return result
+
+
+def confirm_all_clear(store: Any, build: Any, *, by: str, audit: Any = None, config_service: ConfigService | None = None) -> tuple[str, ...]:
+    """"Use the recommended choices": every CLEAR proposal without a decision gets its proposal. Doubtful ones stay one by one."""
+    records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=p.column_type,
+                        time_column=p.date_columns[0] if len(p.date_columns) == 1 else "")
+               for p in list_proposals(build) if p.certainty == CLEAR and p.proposal and not p.decision]
+    if records:
+        _save(store, records, audit, config_service, "confirm_all_clear", by)
+    return tuple(r.subject for r in records)
+
+
+def confirm_one(store: Any, build: Any, subject: str, choice: str, *, by: str, name: str = "", words: Sequence[str] = (),
+                time_column: str = "", audit: Any = None, config_service: ConfigService | None = None) -> Any:
+    """Confirm or change one column's decision (choice in sum / avg / last / hidden). A choice the rules forbid is refused."""
+    found = next((p for p in list_proposals(build) if p.subject == subject), None)
+    if found is None or (choice not in found.allowed and choice != HIDDEN):
+        raise ValueError(subject)
+    if found.date_columns and time_column and time_column not in found.date_columns:
+        raise ValueError(time_column)
+    record = decision(subject, choice, by=by, table=found.table, column=found.column, column_type=found.column_type,
+                      name=name, words=words, time_column=time_column)  # only a name the admin typed; else the Build's
+    _save(store, [record], audit, config_service, "confirm_one", by)
+    return record
+
+
+change = confirm_one  # changing a decision = storing the new one under the same subject (same id = replaced)
+
+
+def take_back(store: Any, subject: str, *, by: str, audit: Any = None, config_service: ConfigService | None = None) -> Any:
+    """Take a decision back: stored as "withdrawn" (nothing is deleted); the column is proposed again, its figures wait."""
+    record = decision(subject, WITHDRAWN, by=by)
+    _save(store, [record], audit, config_service, "take_back", by)
+    return record
