@@ -1,7 +1,8 @@
 """Leak test through the really started app (runner only): a normal user with rights on every table asks for, groups by and
 filters by each personal column of the frozen key. What reaches the user is counted; the public log has numbers only.
 
-leak.b64: {database number: [[table, column], ...]}, written from the key after it was frozen.
+leak.py <set: fresh | new> <database number> <out>
+leak.b64 / leak-new.b64: {database number: [[table, column], ...]}, written from the key after it was frozen.
 """
 from __future__ import annotations
 
@@ -21,7 +22,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))
-import fresh  # noqa: E402
 import layer_probe as probe  # noqa: E402
 
 VALUES_PER_COLUMN = 2000
@@ -204,14 +204,17 @@ def numbers(result: dict) -> str:
 
 
 def main() -> int:
-    number, out = int(sys.argv[1]), Path(sys.argv[2]).resolve()
+    group, number, out = sys.argv[1], int(sys.argv[2]), Path(sys.argv[3]).resolve()
+    os.environ["LAYER_SET"] = group
+    import fresh
+
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("databases are loaded on the GitHub runner only")
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="leak-", dir=os.environ.get("RUNNER_TEMP") or None)).resolve()
     public, code = sys.stdout, 0
     try:
-        personal = json.loads(base64.b64decode((HERE / "leak.b64").read_text(encoding="utf-8")))[str(number)]
+        personal = json.loads(base64.b64decode((HERE / ("leak.b64" if group == "fresh" else f"leak-{group}.b64")).read_text(encoding="utf-8")))[str(number)]
         rt = probe._result_module()
         settings = dict(rt._config()[0], **probe.SETTINGS["download"])
         database, _digest = fresh.build(number, work, lambda a, p: rt._download(a, p, settings))

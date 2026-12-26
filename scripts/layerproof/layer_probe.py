@@ -187,10 +187,28 @@ def layer(database: Path, work: Path, out: Path) -> dict:
             rt._explain_build_failure(app_root / "diagnosis")
             return result
         result.update(read_layer(rt))
+        try:  # nothing changed: a second Build must leave the same layer
+            _page, result["rebuild_seconds"], result["rebuild_state"] = rt._build(client, settings, strings)
+            if result["rebuild_state"] == "ready":
+                result["rebuild_differences"] = differences(result, read_layer(rt))
+        except Exception as fault:
+            traceback.print_exc()
+            result["rebuild_state"] = f"harness fault {type(fault).__name__}"
         return result
     finally:
         if app is not None:
             app.stop()
+
+
+def differences(first: dict, second: dict) -> list:
+    """(section, "gone" or "new", item) for every item of the layer that is not the same after the second Build."""
+    out = []
+    for section in ("tables", "links", "link_states", "entries", "proposals", "admin_records"):
+        old, new = ({json.dumps({k: v for k, v in item.items() if "generation" not in k and not k.endswith("_at")},
+                                sort_keys=True, ensure_ascii=False, default=str) for item in side.get(section, [])}
+                    for side in (first, second))
+        out += [(section, "gone", item) for item in sorted(old - new)] + [(section, "new", item) for item in sorted(new - old)]
+    return out
 
 
 def read_layer(rt) -> dict:
@@ -272,7 +290,9 @@ def main() -> int:
             (out / f"layer-{args.index}.json").write_text(json.dumps(got, ensure_ascii=False, default=str), encoding="utf-8")
             print(f"db {args.index}: connected {got['connected']} tables {got['tables_selected']} build {got['build_state']} "
                   f"build_s {got['build_seconds']} total_s {round(time.monotonic() - began)} "
-                  f"entries {len(got.get('entries', []))} links {len(got.get('links', []))}", file=public)
+                  f"entries {len(got.get('entries', []))} links {len(got.get('links', []))} rebuild {got.get('rebuild_state')} "
+                  f"rebuild_s {got.get('rebuild_seconds')} "
+                  f"changed {len(got['rebuild_differences']) if 'rebuild_differences' in got else 'unknown'}", file=public)
             code = 0 if got["build_state"] == "ready" else 1
     except Exception as fault:
         traceback.print_exc(file=quiet)
