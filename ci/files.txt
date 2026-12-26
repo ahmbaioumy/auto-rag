@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-catalog-1 (from app-catalog 90f1b84e033ac7c7b325a2e204f705a61f078bf0)
+ALL
