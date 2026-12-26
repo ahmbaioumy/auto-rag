@@ -1,0 +1,854 @@
+"""Admin routes and controller for source setup and manual knowledge builds."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import logging
+import tempfile
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+from autorag.engine import app_sources, answer_model, discovery, knowledge_build as kb
+from autorag.engine.sql_connector import ReadOnlySqlConnector, SqliteCatalogReader
+from autorag.ui import sources_view
+from autorag.ui.admin_pages import AdminContext, done, guard, refused, rights_notice
+from autorag.ui.server import _local_time, _text
+
+
+_SERVICE_SEPARATOR = ":"
+_WINDOWS_STUB_DATA_ERROR = 1783  # what CredWrite answers when the password is longer than Windows stores; a fixed Windows error code, not a setting
+_LOG = logging.getLogger("autorag.ui.sources")
+
+
+class SourceOperationError(ValueError):
+    def __init__(self, message_id: str, cause: Exception | None = None) -> None:
+        super().__init__(message_id)
+        self.message_id = message_id
+        self.cause = cause
+
+
+def safe_failure_log_record(error: Exception, reason: str | None = None) -> dict[str, str]:
+    return {"reason": reason or getattr(error, "message_id", "UI-SOURCE-CHANGE-REFUSED"),
+            "error_type": type(getattr(error, "cause", None) or error).__name__}
+
+
+class SourceTestRequired(ValueError):
+    """The exact values have not passed the connection test."""
+
+
+class SourcesController:
+    """Uses the app settings, credential vault, SQL connector and knowledge builder already in use."""
+
+    def __init__(self, config_service: Any, *, vault: Any = None, probe: Any = None, egress: Any = None,
+                 audit: Any = None, store: Any = None, pack: Mapping[str, Any] | None = None,
+                 on_published: Any = None, on_unavailable: Any = None, auth_store: Any = None,
+                 data_root: Path | None = None, protected_roots: Sequence[Path] = ()) -> None:
+        self.svc, self.vault, self.probe = config_service, vault, probe
+        self.egress, self.audit, self.store, self.pack = egress, audit, store, pack
+        self.on_published, self.on_unavailable, self.auth_store = on_published, on_unavailable, auth_store
+        self.data_root = Path(data_root) if data_root is not None else (Path(store.root).parent if store is not None else Path.cwd())
+        self.protected_roots = tuple(Path(path) for path in protected_roots)
+        self._verified: dict[str, bool] = {}
+        self._lock = threading.RLock()
+        self._run_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._tables: list[dict[str, Any]] = []
+        if self.store is not None:
+            kb.recover_interrupted_build(self.store)
+        self._state = self._read_state()
+
+    def _restore_previous(self, previous: Any) -> bool:
+        if self.store is None or previous is None:
+            return True
+        try:
+            old_generation = int(previous)
+            if self.store.active_generation() != old_generation:
+                self.store.activate(old_generation)
+            return True
+        except Exception:
+            return False
+
+    def _configured_connections(self) -> list[dict[str, Any]]:
+        cfg = self.svc.load()
+        limit = int(self.svc.engine_setting("sources_admin", "connection_limit"))
+        return [{key: value for key, value in dict(item).items() if key != "password"}
+                for item in (cfg.get("sources.sql_connections") or [])[:limit] if isinstance(item, Mapping)]
+
+    def _connections(self) -> list[dict[str, Any]]:
+        checks = self._state.get("connection_checks") or {}
+        output = []
+        configured = self._configured_connections()
+        primary_id = str(configured[0].get("id") or "") if configured else ""
+        for row in configured:
+            check = checks.get(str(row.get("id") or ""), {})
+            row["tested"] = bool(check.get("ok"))
+            row["last_reading"] = str(check.get("last_reading_at") or "")
+            row["last_tested"] = str(check.get("at") or "")
+            row["status_text"] = ("UI-SOURCE-TEST-OK" if check.get("ok") else
+                                  "UI-SOURCE-TEST-FAILED" if check else "UI-SOURCE-NOT-TESTED")
+            row["active"] = str(row.get("id") or "") == primary_id
+            row["needs_password_again"] = bool(getattr(self.svc, "legacy_connection_password_seen", False))
+            output.append(row)
+        return output
+
+    @staticmethod
+    def _fingerprint(values: Mapping[str, Any]) -> str:
+        cleaned = {str(k): str(v or "").strip() for k, v in values.items() if k in {
+            "id", "name", "dialect", "server", "port", "database", "username", "password", "tls_cafile", "expected_hostname"}}
+        return hashlib.sha256(json.dumps(cleaned, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def same_database(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+        if str(previous.get("dialect") or "").casefold() != str(current.get("dialect") or "").casefold():
+            return False
+        if str(current.get("dialect") or "").casefold() == "sqlite":
+            return os.path.normcase(str(Path(str(previous.get("database") or "")).resolve(strict=False))) == \
+                os.path.normcase(str(Path(str(current.get("database") or "")).resolve(strict=False)))
+        return (str(previous.get("server") or "").strip().casefold() == str(current.get("server") or "").strip().casefold()
+                and str(previous.get("port") or "") == str(current.get("port") or "")
+                and str(previous.get("database") or "").strip().casefold() ==
+                str(current.get("database") or "").strip().casefold())
+
+    def _vault_service(self, credential_id: str) -> str:
+        base = str(self.svc.engine_setting("discovery_report", "keyring_service"))
+        return base + _SERVICE_SEPARATOR + credential_id
+
+    def _vault_set(self, service: str, username: str, secret: str) -> None:
+        if self.vault is not None:
+            self.vault.set_password(service, username, secret)
+            return
+        import keyring
+        keyring.set_password(service, username, secret)
+
+    def _vault_delete(self, service: str, username: str) -> None:
+        if self.vault is not None:
+            if self.vault.get_password(service, username) is None:
+                return
+        else:
+            import keyring
+            if keyring.get_password(service, username) is None:
+                return
+        if self.vault is not None:
+            self.vault.delete_password(service, username)
+            return
+        keyring.delete_password(service, username)
+
+    def _connector(self, entry: Mapping[str, Any], password: str | None = None) -> ReadOnlySqlConnector:
+        if entry.get("dialect") == "sqlite":
+            path = self.validate_sqlite_path(str(entry.get("database") or ""))
+            return ReadOnlySqlConnector.for_sqlite(path, allowed_tables=(),
+                                                    config_service=self.svc, audit_store=self.audit, egress_guard=self.egress)
+        secret = password
+        username = str(entry.get("username") or "")
+        credential_id = str(entry.get("credential_id") or entry.get("id") or "")
+        if secret is None:
+            if self.vault is not None:
+                secret = self.vault.get_password(self._vault_service(credential_id), username)
+            else:
+                import keyring
+                secret = keyring.get_password(self._vault_service(credential_id), username)
+        return ReadOnlySqlConnector.for_sql_server(
+            host=str(entry.get("server") or ""), database=str(entry.get("database") or ""), username=username,
+            password=secret, allowed_tables=list(self.svc.engine_setting("discovery_catalog", "sqlserver_tables")),
+            port=int(entry["port"]) if entry.get("port") else None, tls_cafile=entry.get("tls_cafile"),
+            expected_hostname=entry.get("expected_hostname"), config_service=self.svc, audit_store=self.audit,
+            egress_guard=self.egress)
+
+    def validate_sqlite_path(self, value: str | Path) -> Path:
+        try:
+            return app_sources.validate_sqlite_source_path(value, self.svc, data_root=self.data_root,
+                                                           protected_roots=self.protected_roots)
+        except app_sources.SourceRefused as exc:
+            raise SourceOperationError(exc.message_id, exc) from exc
+
+    def test_connection(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            if self.probe is not None:
+                raw = self.probe(dict(values))
+            else:
+                password = str(values.get("password") or "")
+                if not password and values.get("id"):
+                    existing = next((row for row in self._configured_connections()
+                                     if str(row.get("id") or "") == str(values.get("id"))), None)
+                    if existing and existing.get("dialect") == "sql_server":
+                        password = self._saved_password(existing)
+                if values.get("dialect") == "sql_server" and not password:
+                    return {"ok": False, "error_code": "AUTHENTICATION_FAILED"}
+                connector = self._connector(values, password if values.get("dialect") == "sql_server" else None)
+                try:
+                    status = connector.test_connection()
+                    raw = {"ok": status.ok, "error_code": status.error_code}
+                finally:
+                    connector.close()
+        except Exception as exc:
+            raw = {"ok": False, "error_code": getattr(exc, "error_code", None) or type(exc).__name__}
+        safe = {"ok": bool(raw.get("ok")), "error_code": str(raw.get("error_code") or "")}
+        fingerprint = self._fingerprint(values)
+        with self._lock:
+            self._verified[fingerprint] = safe["ok"]
+            self._state["test_result"] = sources_view.connection_result(safe)
+            ident = str(values.get("id") or re.sub(r"[^a-z0-9_-]+", "-", str(values.get("name") or "").casefold()).strip("-"))
+            checks = dict(self._state.get("connection_checks") or {})
+            checks[ident] = {"ok": safe["ok"], "at": datetime.now(timezone.utc).isoformat()}
+            self._state["connection_checks"] = checks
+            self._write_state()
+        return safe
+
+    def _saved_password(self, entry: Mapping[str, Any]) -> str:
+        username = str(entry.get("username") or "")
+        credential_id = str(entry.get("credential_id") or entry.get("id") or "")
+        if self.vault is not None:
+            return str(self.vault.get_password(self._vault_service(credential_id), username) or "")
+        import keyring
+        return str(keyring.get_password(self._vault_service(credential_id), username) or "")
+
+    def test_and_save(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        submitted = dict(values)
+        if submitted.get("dialect") == "sqlite":
+            submitted["database"] = str(self.validate_sqlite_path(str(submitted.get("database") or "")))
+        existing = next((row for row in self._configured_connections()
+                         if str(row.get("id") or "") == str(submitted.get("id") or "")), None)
+        keep_saved_password = submitted.get("dialect") == "sql_server" and not submitted.get("password") and existing is not None
+        if keep_saved_password:
+            submitted["password"] = self._saved_password(existing)
+        if submitted.get("dialect") == "sql_server" and not submitted.get("password"):
+            raise SourceOperationError("UI-SOURCE-PW-MISSING")
+        result = self.test_connection(submitted)
+        if not result["ok"]:
+            raise SourceOperationError(sources_view.connection_result(result))
+        guard = self.store.coordination_lock() if self.store is not None else contextlib.nullcontext()
+        with guard, self._lock:
+            return self._save_connection(submitted, keep_saved_password=keep_saved_password)
+
+    def test_saved_connection(self, ident: str) -> dict[str, Any]:
+        entry = next((row for row in self._configured_connections() if str(row.get("id") or "") == ident), None)
+        if entry is None:
+            raise SourceOperationError("UI-SOURCE-NAME-TAKEN")
+        connector = self._connector(entry)
+        try:
+            status = connector.test_connection()
+            result = {"ok": bool(status.ok), "error_code": str(status.error_code or "")}
+        finally:
+            connector.close()
+        with self._lock:
+            checks = dict(self._state.get("connection_checks") or {})
+            checks[ident] = {"ok": result["ok"], "at": datetime.now(timezone.utc).isoformat()}
+            self._state["connection_checks"] = checks
+            self._state["test_result"] = sources_view.connection_result(result)
+            self._write_state()
+        return result
+
+    def save_connection(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        guard = self.store.coordination_lock() if self.store is not None else contextlib.nullcontext()
+        with guard, self._lock:
+            return self._save_connection(values)
+
+    def _save_connection(self, values: Mapping[str, Any], *, keep_saved_password: bool = False) -> dict[str, Any]:
+        fingerprint = self._fingerprint(values)
+        with self._lock:
+            if not self._verified.get(fingerprint):
+                raise SourceTestRequired()
+        name = str(values.get("name") or "").strip()
+        ident = str(values.get("id") or re.sub(r"[^a-z0-9_-]+", "-", name.casefold()).strip("-"))
+        if not ident or not name:
+            raise ValueError("connection_name_required")
+        entry: dict[str, Any] = {"id": ident, "name": name, "dialect": str(values.get("dialect") or ""),
+                                 "server": str(values.get("server") or "").strip(),
+                                 "database": str(values.get("database") or "").strip()}
+        for field in ("port", "username", "tls_cafile", "expected_hostname"):
+            value = str(values.get(field) or "").strip()
+            if value:
+                entry[field] = int(value) if field == "port" else value
+        connections = self._configured_connections()
+        had_connections = bool(connections)
+        active_before = str(connections[0].get("id") or "") if connections else ""
+        previous = next((item for item in connections if str(item.get("id") or "") == ident), None)
+        if previous is not None and not values.get("id") and str(previous.get("name") or "").casefold() != name.casefold():
+            raise SourceOperationError("UI-SOURCE-NAME-TAKEN")
+        if previous is not None and previous.get("domain_pack") and self.same_database(previous, entry):
+            entry["domain_pack"] = previous["domain_pack"]  # the pack stays with its database, never with another one
+        connection_limit = int(self.svc.engine_setting("sources_admin", "connection_limit"))
+        if previous is None and len(connections) >= connection_limit:
+            raise SourceOperationError("UI-SOURCE-ONE-DATABASE")
+        if previous is not None:
+            connections.remove(previous)
+        secret = str(values.get("password") or "")
+        if entry["dialect"] == "sql_server" and (not entry.get("username") or not secret):
+            raise SourceOperationError("UI-SOURCE-PW-MISSING")
+        credential_id = (str(previous.get("credential_id") or previous.get("id") or "") if keep_saved_password and previous
+                         else secrets.token_urlsafe() if entry["dialect"] == "sql_server" else "")
+        if credential_id:
+            entry["credential_id"] = credential_id
+        if entry["dialect"] == "sqlite":
+            entry["server"] = "local"
+        if entry["dialect"] == "sql_server" and not keep_saved_password:
+            try:
+                self._vault_set(self._vault_service(credential_id), str(entry["username"]), secret)
+            except Exception as exc:  # nothing is saved yet: the old connection stays as it was
+                too_long = getattr(exc, "winerror", None) == _WINDOWS_STUB_DATA_ERROR
+                raise SourceOperationError("UI-SOURCE-PW-TOO-LONG" if too_long else "UI-SOURCE-PW-STORE-FAILED", exc) from exc
+        connections.append(entry)
+        was_active = bool(previous is not None and str(previous.get("id") or "") == active_before)
+        same_database = bool(previous is not None and self.same_database(previous, entry))
+        try:
+            selected = list(self.svc.load().get("sources.selected_tables") or [])
+            if not had_connections and not selected:
+                selected = [app_sources.NO_TABLES_SELECTED]
+            self.svc.save({"sources": {"sql_connections": connections, "selected_tables": selected}})
+        except Exception as exc:
+            if entry["dialect"] == "sql_server" and not keep_saved_password:
+                self._vault_delete(self._vault_service(credential_id), str(entry["username"]))
+            raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
+        if not had_connections and selected == [app_sources.NO_TABLES_SELECTED]:
+            self._choose_all_tables(str(entry["id"]))
+        if was_active and same_database and self.on_published:
+            try:
+                cfg = self.svc.load()
+                source = app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress,
+                                                      entry=entry, data_root=self.data_root,
+                                                      protected_roots=self.protected_roots)
+                self.on_published(source)
+            except Exception as exc:
+                _LOG.warning("source_reconnect_failed error_type=%s", type(exc).__name__)
+                if self.on_unavailable:
+                    self.on_unavailable()
+                raise SourceOperationError("UI-SOURCE-RECONNECT-FAILED", exc) from exc
+        elif was_active and self.on_unavailable:
+            self.on_unavailable()
+        if previous and previous.get("dialect") == "sql_server" and previous.get("username") and not keep_saved_password:
+            old_key = str(previous.get("credential_id") or previous.get("id") or "")
+            self._vault_delete(self._vault_service(old_key), str(previous["username"]))
+        with self._lock:
+            self._verified.pop(fingerprint, None)
+        return entry
+
+    def _choose_all_tables(self, ident: str) -> None:
+        """A first connection starts with all its tables chosen, up to the limit; more than that, or a list that cannot be
+        read, leaves the choice to the admin. The names are stored: a table added later is not taken by itself."""
+        try:
+            names = sorted(str(row["name"]) for row in self.list_tables(ident))
+            if 0 < len(names) <= int(self.svc.engine_setting("sources_admin", "new_connection_table_limit")):
+                self.save_tables(names, ident)
+        except Exception as exc:  # noqa: BLE001 - the connection is saved; the page asks for the tables
+            _LOG.warning("source_table_choice_left_open error_type=%s", type(exc).__name__)
+
+    def assign_pack(self, ident: str, name: str) -> None:
+        """The admin assigns the industry pack named in the settings to one database, or takes it away ("")."""
+        cfg = self.svc.load()
+        if name and name != str(cfg.get("knowledge.active_domain_pack") or ""):
+            raise SourceOperationError("UI-SOURCE-CHANGE-REFUSED")
+        connections = self._configured_connections()
+        entry = next((item for item in connections if str(item.get("id") or "") == ident), None)
+        if entry is None:
+            raise SourceOperationError("UI-SOURCE-CHANGE-REFUSED")
+        entry.pop("domain_pack", None)
+        if name:
+            entry["domain_pack"] = name
+        self.svc.save({"sources": {"sql_connections": connections}})
+        if ident == str(connections[0].get("id") or "") and self.on_published:
+            self.on_published(app_sources.knowledge_source(self.svc.load(), self.svc, audit=self.audit, egress=self.egress,
+                                                           entry=entry, data_root=self.data_root,
+                                                           protected_roots=self.protected_roots))
+
+    def remove_connection(self, ident: str) -> None:
+        guard = self.store.coordination_lock() if self.store is not None else contextlib.nullcontext()
+        with guard, self._lock:
+            self._remove_connection(ident)
+
+    def _remove_connection(self, ident: str) -> None:
+        connections = self._configured_connections()
+        was_active = bool(connections and str(connections[0].get("id") or "") == ident)
+        removed = next((item for item in connections if str(item.get("id") or "") == ident), None)
+        if removed is None:
+            raise ValueError("connection_not_found")
+        connections = [item for item in connections if str(item.get("id") or "") != ident]
+        try:
+            self.svc.save({"sources": {"sql_connections": connections,
+                                       "selected_tables": [app_sources.NO_TABLES_SELECTED]}})
+        except Exception as exc:
+            raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
+        if was_active and self.on_unavailable:
+            self.on_unavailable()
+        if removed.get("dialect") == "sql_server" and removed.get("username"):
+            old_key = str(removed.get("credential_id") or ident)
+            self._vault_delete(self._vault_service(old_key), str(removed["username"]))
+        self._state.get("table_choices", {}).pop(ident, None)
+        self._write_state()
+
+    def list_tables(self, ident: str) -> list[dict[str, Any]]:
+        entry = next((item for item in self._connections() if str(item.get("id") or "") == ident), None)
+        if entry is None:
+            raise ValueError("connection_not_found")
+        connector = self._connector(entry)
+        try:
+            status = connector.test_connection()
+            if not status.ok:
+                raise ValueError("connection_test_failed")
+            if entry.get("dialect") == "sqlite":
+                catalog = SqliteCatalogReader(connector)
+                rows = []
+                for schema in catalog.list_schemas():
+                    for obj in catalog.list_objects(schema):
+                        if obj.kind == "table":
+                            rows.append({"name": answer_model.physical_name("sqlite", schema, obj.name),
+                                         "columns": len(catalog.list_columns(obj.name, schema))})
+                return rows
+            objects: dict[int, dict[str, Any]] = {}
+            cursor = 0
+            page_rows = int(self.svc.engine_setting("discovery_catalog", "catalog_page_rows"))
+            while True:
+                statements = discovery.sqlserver_catalog_statements(page_rows, cursor, self.svc)
+                current = connector.execute_query(statements["objects"])
+                for row in current:
+                    oid = int(row["oid"])
+                    table_type = str(self.svc.engine_setting("discovery_catalog", "object_type_table"))
+                    if str(row["typ"]).strip() == table_type:
+                        objects[oid] = {"name": str(row["sch"]) + "." + str(row["nm"]),
+                                        "columns": int(row["columns"])}
+                    cursor = max(cursor, oid)
+                if len(current) < page_rows:
+                    break
+            return [objects[key] for key in sorted(objects)]
+        finally:
+            connector.close()
+
+    def preview_tables(self, ident: str, search: str = "", page: int = 0, selection: str = "") -> dict[str, Any]:
+        rows = self.list_tables(ident)
+        query = search.casefold().strip()
+        filtered = [row for row in rows if query in str(row["name"]).casefold()]
+        page_size = int(self.svc.engine_setting("discovery_catalog", "catalog_page_rows"))
+        page_count = max(1, math.ceil(len(filtered) / page_size))
+        current_page = min(max(page, 0), page_count - 1)
+        start = current_page * page_size
+        selected = set(self.selected_for(ident))
+        if selected == {app_sources.NO_TABLES_SELECTED}:
+            selected = set()
+        elif not selected and ident == self.active_id():
+            selected = {str(row["name"]) for row in rows}
+        visible_names = {str(row["name"]) for row in filtered[start:start + page_size]}
+        if selection == "all":
+            selected.update(visible_names)
+        elif selection == "none":
+            selected.difference_update(visible_names)
+        return {"tables": filtered[start:start + page_size], "selected": selected, "total": len(rows),
+                "page": current_page, "page_count": page_count, "chosen_count": len(selected)}
+
+    def save_tables(self, names: Sequence[str], source_id: str = "") -> None:
+        with self._lock:
+            chosen = [str(name) for name in names]
+            active = self.active_id()
+            if source_id and source_id == active:
+                try:
+                    self.svc.save({"sources": {"selected_tables": chosen or [app_sources.NO_TABLES_SELECTED]}})
+                except Exception as exc:
+                    raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
+            choices = dict(self._state.get("table_choices") or {})
+            choices[source_id] = chosen
+            self._state["table_choices"] = choices
+            self._write_state()
+
+    def save_visible_choice(self, ident: str, visible: Sequence[str], selected: Sequence[str]) -> int:
+        previous = set(self.selected_for(ident))
+        if previous == {app_sources.NO_TABLES_SELECTED}:
+            previous.clear()
+        elif not previous:
+            previous = {str(row["name"]) for row in self.list_tables(ident)}
+        chosen = (previous - {str(name) for name in visible}) | {str(name) for name in selected}
+        self.save_tables(sorted(chosen), ident)
+        return len(chosen)
+
+    def active_id(self) -> str:
+        connections = self._configured_connections()
+        return str(connections[0].get("id") or "") if connections else ""
+
+    def selected_for(self, source_id: str) -> list[str]:
+        choices = self._state.get("table_choices") or {}
+        if source_id in choices:
+            return [str(name) for name in choices[source_id]]
+        if source_id == self.active_id():
+            return [str(name) for name in (self.svc.load().get("sources.selected_tables") or [])]
+        return []
+
+    def state(self) -> dict[str, Any]:
+        with self._lock:
+            result = dict(self._state)
+        if result.get("state") == "running" and result.get("started_at"):
+            result["elapsed_seconds"] = self._elapsed(result)
+        return result
+
+    @staticmethod
+    def _elapsed(state: Mapping[str, Any]) -> int:
+        """Whole seconds since the build started, a started second counted; 0 when the start time can not be read."""
+        try:
+            started = datetime.fromisoformat(str(state.get("started_at")))
+            return max(0, math.ceil((datetime.now(timezone.utc) - started).total_seconds()))
+        except (ValueError, TypeError):
+            return 0
+
+    def tables(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._tables)
+
+    def _read_state(self) -> dict[str, Any]:
+        if self.store is None:
+            return {}
+        path = self._state_path()
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write_state(self) -> None:
+        if self.store is None:
+            return
+        path = self._state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(self._state, ensure_ascii=False))
+            os.replace(temp_name, path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
+            raise
+
+    def _state_path(self) -> Path:
+        root = self.store.root if self.store is not None else Path.cwd()
+        return Path(root) / kb.BUILD_STATE_FILE
+
+    def start_build(self, admin_id: str = "") -> None:
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("build_already_running")
+        try:
+            self._stop.clear()
+            with self._lock:
+                kept = {key: self._state[key] for key in ("connection_checks", "table_choices") if key in self._state}
+                self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
+                               "done": 0, "total": len(kb.STEPS), "tables_done": 0, "tables_total": 0, "figures": 0,
+                               "started_at": datetime.now(timezone.utc).isoformat(),
+                               "previous_generation": self.store.active_generation() if self.store is not None else None,
+                               "started_by": admin_id}
+                self._write_state()
+            threading.Thread(target=self._run_build, daemon=True).start()
+        except Exception:
+            self._run_lock.release()
+            raise
+
+    def request_stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            if self._state.get("state") == "running":
+                self._state["step_text"] = "UI-SOURCE-BUILD-STOPPING"
+                self._write_state()
+
+    def stop_and_wait(self, timeout_seconds: float) -> bool:
+        self.request_stop()
+        completed = self._run_lock.acquire(timeout=float(timeout_seconds))
+        if completed:
+            self._run_lock.release()
+        return completed
+
+    def _run_build(self) -> None:
+        from autorag.engine.knowledge_refresh import source_operation_lock
+
+        try:
+            if self.store is None:
+                raise SourceOperationError("UI-SOURCE-BUILD-FAILED")
+            with source_operation_lock(self.store):
+                self._run_build_locked()
+        except Exception as exc:
+            self._finish_build_failure(exc)
+        finally:
+            self._run_lock.release()
+
+    def _run_build_locked(self) -> None:
+        previous_generation = None
+        try:
+            previous_generation = self.store.active_generation() if self.store is not None else None
+            cfg = self.svc.load()
+            entries = self._configured_connections()
+            table_count = figure_count = 0
+            completed_connections = 0
+            last_source = None
+            chosen = list(cfg.get("sources.selected_tables") or [])
+            table_total = 0 if chosen == [app_sources.NO_TABLES_SELECTED] else len(chosen)
+            if not chosen and entries:
+                table_total = len(self.list_tables(str(entries[0].get("id") or "")))
+            with self._lock:
+                self._state.update({"tables_done": 0, "tables_total": table_total})
+                self._write_state()
+            for entry in entries:
+                if self._stop.is_set():
+                    break
+                source = app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
+                                                     data_root=self.data_root, protected_roots=self.protected_roots)
+
+                def progress(step: str, _done: int, _total: int) -> None:
+                    if self._stop.is_set():
+                        raise RuntimeError("build_cancelled")
+                    label = {"scan": "UI-SOURCE-BUILD-READING", "joins": "UI-SOURCE-BUILD-CHECKING",
+                             "import": "UI-SOURCE-BUILD-PROVING", "publish": "UI-SOURCE-BUILD-PROVING",
+                             "bindings": "UI-SOURCE-BUILD-PROVING", "done": "UI-SOURCE-BUILD-READY"}.get(
+                        step, "UI-SOURCE-BUILD-CHECKING")
+                    with self._lock:
+                        self._state.update({"state": "running", "step": step, "step_text": label,
+                                            "done": _done, "total": _total, "reason": ""})
+                        if step == "joins":
+                            self._state["tables_done"] = table_total
+                        self._write_state()
+
+                result = kb.build_knowledge(source, store=self.store, config_service=self.svc, config=cfg,
+                                            audit_store=self.audit, progress=progress,
+                                            pack=app_sources.assigned_pack(self.svc.load(), self.svc, self.pack) or None)
+                last_source = source
+                completed_connections += 1
+                table_count += len(result.snapshot.tables)
+                figure_count += len({record.subject for record in result.proof.bound}) if result.proof is not None else 0
+                with self._lock:
+                    self._state.update({"tables_done": table_count, "tables_total": table_total or table_count,
+                                        "figures": figure_count})
+                    checks = dict(self._state.get("connection_checks") or {})
+                    ident = str(entry.get("id") or "")
+                    check = dict(checks.get(ident, {}))
+                    check["last_reading_at"] = datetime.now(timezone.utc).isoformat()
+                    checks[ident] = check
+                    self._state["connection_checks"] = checks
+                    self._write_state()
+            if last_source is not None and self.on_published is not None:
+                self.on_published(last_source)
+            with self._lock:
+                terminal = "failed" if not entries else "ready" if last_source is not None else "stopped"
+                self._state.update({"state": terminal, "step": terminal,
+                                    "step_text": ("UI-SOURCE-BUILD-FAILED" if not entries else
+                                                  "UI-SOURCE-BUILD-READY" if terminal == "ready" else "UI-SOURCE-BUILD-STOPPED"),
+                                    "connections": completed_connections, "tables": table_count, "figures": figure_count,
+                                    "elapsed_seconds": self._elapsed(self._state),
+                                    "reason": "UI-SOURCE-BUILD-NO-CONNECTIONS" if not entries else ""})
+                self._write_state()
+            if not entries:
+                self._record_build_failure(SourceOperationError("UI-SOURCE-BUILD-NO-CONNECTIONS"),
+                                           reason="UI-SOURCE-BUILD-NO-CONNECTIONS")
+        except Exception as exc:
+            restore_ok = self._restore_previous(previous_generation)
+            stopped = self._stop.is_set() and restore_ok and previous_generation is not None
+            with self._lock:
+                self._state.update({"state": "stopped" if stopped else "failed", "step": "stopped" if stopped else "failed",
+                                    "step_text": "UI-SOURCE-BUILD-STOPPED" if stopped else "UI-SOURCE-BUILD-FAILED",
+                                    "reason": ("UI-SOURCE-BUILD-STOPPED-KEPT" if stopped else
+                                               "UI-SOURCE-BUILD-NO-BASE" if previous_generation is None else
+                                               "UI-SOURCE-BUILD-STOPPED-KEPT" if restore_ok else "UI-SOURCE-BUILD-RESTORE-FAILED"),
+                                    "elapsed_seconds": self._elapsed(self._state),
+                                    "error_type": type(exc).__name__})
+                reason = str(self._state["reason"])
+                self._write_state()
+            self._record_build_failure(exc, reason=reason)
+
+    def _finish_build_failure(self, exc: Exception) -> None:
+        reason = str(getattr(exc, "message_id", "UI-SOURCE-BUILD-FAILED"))
+        with self._lock:
+            self._state.update({"state": "failed", "step": "failed", "step_text": "UI-SOURCE-BUILD-FAILED",
+                                "reason": reason})
+            self._state["error_type"] = type(exc).__name__
+            self._write_state()
+        self._record_build_failure(exc, reason=reason)
+
+    def _record_build_failure(self, exc: Exception, *, reason: str) -> None:
+        _LOG.error("source_build_failed reason=%s error_type=%s", reason, type(exc).__name__)
+        admin_id = str(self._state.get("started_by") or "")
+        if self.auth_store is not None and admin_id:
+            with contextlib.suppress(Exception):
+                self.auth_store.audit_admin_action(admin_id, "source_build_failed", reason)
+
+
+def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | None) -> None:
+    if controller is None:
+        return
+
+    def failure(request: Request, token: str, admin: str, action: str, exc: Exception,
+                fallback: str = "UI-SOURCE-CHANGE-REFUSED", *, values: Mapping[str, Any] | None = None) -> Response:
+        record = safe_failure_log_record(exc, getattr(exc, "message_id", fallback))
+        _LOG.warning("source_refused reason=%s error_type=%s", record["reason"], record["error_type"])
+        with contextlib.suppress(Exception):
+            ctx.auth.audit_admin_action(admin, action, record["reason"])
+        return render(request, token, form_values=values, form_error=record["reason"])
+
+    def render(request: Request, token: str, *, form_values: Mapping[str, Any] | None = None,
+               form_error: str = "", test_result: str | None = None, admin_id: str = "") -> Response:
+        state = controller.state()
+        cfg = ctx.config.load()
+        state["sql_policy_text"] = ("UI-SOURCE-SQL-LOCAL-ONLY" if
+                                    cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled") else
+                                    "UI-SOURCE-SQL-LOCKED")
+        if test_result:
+            state["test_result"] = test_result
+        active_id = controller.active_id()
+        query = request.query_params
+        ident = str(query.get("connection") or active_id)
+        search = str(query.get("search") or "")
+        try:
+            page_number = int(query.get("page") or 0)
+        except ValueError:
+            page_number = 0
+        preview: dict[str, Any] = {"tables": [], "selected": controller.selected_for(ident), "total": 0,
+                                   "page": 0, "page_count": 1, "chosen_count": 0}
+        table_error = ""
+        if ident:
+            try:
+                preview = controller.preview_tables(ident, search, page_number, str(query.get("select") or ""))
+            except Exception as exc:
+                record = safe_failure_log_record(exc, "UI-SOURCE-TABLES-FAILED")
+                _LOG.warning("source_refused reason=%s error_type=%s", record["reason"], record["error_type"])
+                table_error = record["reason"]
+                if admin_id:
+                    with contextlib.suppress(Exception):
+                        ctx.auth.audit_admin_action(admin_id, "source_tables_failed", record["reason"])
+        state["table_error"] = table_error
+        poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll"))
+        connections = controller._connections()
+        for row in connections:  # this computer's local date and time, as everywhere in the pages
+            for key in ("last_reading", "last_tested"):
+                row[key] = _local_time(ctx.config, row[key])
+        state["pack_name"] = str(cfg.get("knowledge.active_domain_pack") or "")
+        state["notice"] = rights_notice(ctx)
+        html = sources_view.build_page(
+            connections, preview["tables"], preview["selected"], state,
+            lambda key, **values: _text(ctx.config, key, **values), request.cookies.get("csrf", ""),
+            active_id=active_id, chosen_count=preview["chosen_count"], total_count=preview["total"],
+            form_values=form_values, form_error=form_error, page=preview["page"], page_count=preview["page_count"],
+            search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds,
+            kind=str(query.get("kind") or ""), add=bool(query.get("add")))
+        result = ctx.page(html, 200)
+        ctx.keep_session(result, token)
+        return result
+
+    @app.get("/admin/sources")
+    async def sources_get(request: Request) -> Response:
+        checked = await guard(ctx, request, post=False)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data = checked
+        return await run_in_threadpool(render, request, token, admin_id=admin)
+
+    @app.get("/admin/sources/state")
+    async def sources_state(request: Request) -> Response:
+        checked = await guard(ctx, request, post=False)
+        if isinstance(checked, Response):
+            return checked
+        _admin, token, _data = checked
+        state = controller.state()
+        poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll"))
+        html = sources_view.progress_html(state, lambda key, **values: _text(ctx.config, key, **values),
+                                          poll_seconds=poll_seconds)
+        # only the progress fragment: the whole page is loaded again once, when the build has ended (buttons and reason)
+        result = HTMLResponse(html, headers={"Cache-Control": "no-store",
+                                             **({} if state.get("state") == "running" else {"HX-Refresh": "true"})})
+        ctx.keep_session(result, token)
+        return result
+
+    @app.post("/admin/sources/connect")
+    async def sources_connect(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        try:
+            entry = await run_in_threadpool(controller.test_and_save, data)
+        except Exception as exc:
+            return failure(request, token, admin, "source_connect_failed", exc, values=data)
+        ctx.auth.audit_admin_action(admin, "source_connect", str(entry.get("id") or ""))
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/test-saved")
+    async def sources_test_saved(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        try:
+            result = await run_in_threadpool(controller.test_saved_connection, data.get("id", ""))
+            ctx.auth.audit_admin_action(admin, "source_test", str(data.get("id") or ""))
+            return await run_in_threadpool(render, request, token, test_result=sources_view.connection_result(result))
+        except Exception as exc:
+            return failure(request, token, admin, "source_test_failed", exc)
+
+    @app.post("/admin/sources/remove")
+    async def sources_remove(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        try:
+            if data.get("confirmed") != "yes":
+                raise SourceOperationError("UI-SOURCE-REMOVE-NEEDS-CONFIRMATION")
+            await run_in_threadpool(controller.remove_connection, data.get("id", ""))
+        except Exception as exc:
+            return failure(request, token, admin, "source_remove_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_remove", data.get("id", ""))
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/choice")
+    async def sources_choice(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        try:
+            visible = [key.removeprefix("visible:") for key in data if key.startswith("visible:")]
+            chosen = [key.removeprefix("chosen:") for key, value in data.items()
+                      if key.startswith("chosen:") and value == "1"]
+            await run_in_threadpool(controller.save_visible_choice, data.get("id", ""), visible, chosen)
+        except Exception as exc:
+            return failure(request, token, admin, "source_choice_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_tables", str(data.get("id") or ""))
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/pack")
+    async def sources_pack(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        try:
+            await run_in_threadpool(controller.assign_pack, data.get("id", ""), data.get("pack", ""))
+        except Exception as exc:
+            return failure(request, token, admin, "source_pack_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_pack", str(data.get("id") or ""))
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/build")
+    async def sources_build(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data = checked
+        try:
+            controller.start_build(admin)
+        except RuntimeError:
+            exc = SourceOperationError("UI-SOURCE-BUILD-RUNNING")
+            return failure(request, token, admin, "source_build_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_build", "knowledge")
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/stop")
+    async def sources_stop(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data = checked
+        controller.request_stop()
+        ctx.auth.audit_admin_action(admin, "source_build_stop", "knowledge")
+        return done(ctx, token, "/admin/sources")

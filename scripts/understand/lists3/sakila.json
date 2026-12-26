@@ -1,0 +1,839 @@
+{
+ "database": "sakila",
+ "entries": [
+  {
+   "id": "actor",
+   "kind": "table",
+   "table": "actor",
+   "name": "actor",
+   "meaning": "One line per actor.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "actor.actor_id",
+   "kind": "column",
+   "table": "actor",
+   "name": "actor id",
+   "meaning": "A number or code that identifies: actor id of each actor.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "address",
+   "kind": "table",
+   "table": "address",
+   "name": "address",
+   "meaning": "One line per addres.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "address.address",
+   "kind": "column",
+   "table": "address",
+   "name": "address",
+   "meaning": "The address of each addres, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "address.district",
+   "kind": "column",
+   "table": "address",
+   "name": "district",
+   "meaning": "The district of each addres, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "address.city_id",
+   "kind": "column",
+   "table": "address",
+   "name": "city id",
+   "meaning": "A number or code that identifies: city id of each addres.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "address.postal_code",
+   "kind": "column",
+   "table": "address",
+   "name": "postal code",
+   "meaning": "The postal code of each addres, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "category",
+   "kind": "table",
+   "table": "category",
+   "name": "category",
+   "meaning": "One line per category.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "category.category_id",
+   "kind": "column",
+   "table": "category",
+   "name": "category id",
+   "meaning": "A number or code that identifies: category id of each category.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "category.name",
+   "kind": "column",
+   "table": "category",
+   "name": "name",
+   "meaning": "The name of each category, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "city",
+   "kind": "table",
+   "table": "city",
+   "name": "city",
+   "meaning": "One line per city.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "city.city_id",
+   "kind": "column",
+   "table": "city",
+   "name": "city id",
+   "meaning": "A number or code that identifies: city id of each city.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "city.city",
+   "kind": "column",
+   "table": "city",
+   "name": "city",
+   "meaning": "The city of each city, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "city.country_id",
+   "kind": "column",
+   "table": "city",
+   "name": "country id",
+   "meaning": "A number or code that identifies: country id of each city.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "country",
+   "kind": "table",
+   "table": "country",
+   "name": "country",
+   "meaning": "One line per country.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "country.country_id",
+   "kind": "column",
+   "table": "country",
+   "name": "country id",
+   "meaning": "A number or code that identifies: country id of each country.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "country.country",
+   "kind": "column",
+   "table": "country",
+   "name": "country",
+   "meaning": "The country of each country, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "customer",
+   "kind": "table",
+   "table": "customer",
+   "name": "customer",
+   "meaning": "One line per customer.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "create_date"
+  },
+  {
+   "id": "customer.customer_id",
+   "kind": "column",
+   "table": "customer",
+   "name": "customer id",
+   "meaning": "A number or code that identifies: customer id of each customer.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "create_date"
+  },
+  {
+   "id": "customer.create_date",
+   "kind": "column",
+   "table": "customer",
+   "name": "create date",
+   "meaning": "The date create date of each customer.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "create_date"
+  },
+  {
+   "id": "film",
+   "kind": "table",
+   "table": "film",
+   "name": "film",
+   "meaning": "One line per film.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film.film_id",
+   "kind": "column",
+   "table": "film",
+   "name": "film id",
+   "meaning": "A number or code that identifies: film id of each film.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film.title",
+   "kind": "column",
+   "table": "film",
+   "name": "title",
+   "meaning": "The title of each film, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "film.description",
+   "kind": "column",
+   "table": "film",
+   "name": "description",
+   "meaning": "The description of each film, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film.release_year",
+   "kind": "column",
+   "table": "film",
+   "name": "release year",
+   "meaning": "A number or code that identifies: release year of each film.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "film.language_id",
+   "kind": "column",
+   "table": "film",
+   "name": "language id",
+   "meaning": "A number or code that identifies: language id of each film.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film.rental_duration",
+   "kind": "column",
+   "table": "film",
+   "name": "rental duration",
+   "meaning": "The rental duration of each film; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film.rental_rate",
+   "kind": "column",
+   "table": "film",
+   "name": "rental rate",
+   "meaning": "The rental rate of each film, a price or rate: never added up.",
+   "role": "price_or_rate",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film.length",
+   "kind": "column",
+   "table": "film",
+   "name": "length",
+   "meaning": "The length of each film; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film.replacement_cost",
+   "kind": "column",
+   "table": "film",
+   "name": "replacement cost",
+   "meaning": "The replacement cost of each film, an amount.",
+   "role": "amount",
+   "operations": [
+    "different",
+    "sum",
+    "average",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film.rating",
+   "kind": "column",
+   "table": "film",
+   "name": "rating",
+   "meaning": "The rating of each film, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "film.special_features",
+   "kind": "column",
+   "table": "film",
+   "name": "special features",
+   "meaning": "The special features of each film, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "film_actor",
+   "kind": "table",
+   "table": "film_actor",
+   "name": "film actor",
+   "meaning": "One line per film actor.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film_actor.actor_id",
+   "kind": "column",
+   "table": "film_actor",
+   "name": "actor id",
+   "meaning": "A number or code that identifies: actor id of each film actor.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film_actor.film_id",
+   "kind": "column",
+   "table": "film_actor",
+   "name": "film id",
+   "meaning": "A number or code that identifies: film id of each film actor.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film_category",
+   "kind": "table",
+   "table": "film_category",
+   "name": "film category",
+   "meaning": "One line per film category.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film_category.film_id",
+   "kind": "column",
+   "table": "film_category",
+   "name": "film id",
+   "meaning": "A number or code that identifies: film id of each film category.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "film_category.category_id",
+   "kind": "column",
+   "table": "film_category",
+   "name": "category id",
+   "meaning": "A number or code that identifies: category id of each film category.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "inventory",
+   "kind": "table",
+   "table": "inventory",
+   "name": "inventory",
+   "meaning": "One line per inventory.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "inventory.inventory_id",
+   "kind": "column",
+   "table": "inventory",
+   "name": "inventory id",
+   "meaning": "A number or code that identifies: inventory id of each inventory.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "inventory.film_id",
+   "kind": "column",
+   "table": "inventory",
+   "name": "film id",
+   "meaning": "A number or code that identifies: film id of each inventory.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "language",
+   "kind": "table",
+   "table": "language",
+   "name": "language",
+   "meaning": "One line per language.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "language.language_id",
+   "kind": "column",
+   "table": "language",
+   "name": "language id",
+   "meaning": "A number or code that identifies: language id of each language.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "language.name",
+   "kind": "column",
+   "table": "language",
+   "name": "name",
+   "meaning": "The name of each language, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "payment",
+   "kind": "table",
+   "table": "payment",
+   "name": "payment",
+   "meaning": "One line per payment.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "payment_date"
+  },
+  {
+   "id": "payment.payment_id",
+   "kind": "column",
+   "table": "payment",
+   "name": "payment id",
+   "meaning": "A number or code that identifies: payment id of each payment.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "payment_date"
+  },
+  {
+   "id": "payment.customer_id",
+   "kind": "column",
+   "table": "payment",
+   "name": "customer id",
+   "meaning": "A number or code that identifies: customer id of each payment.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "payment_date"
+  },
+  {
+   "id": "payment.rental_id",
+   "kind": "column",
+   "table": "payment",
+   "name": "rental id",
+   "meaning": "A number or code that identifies: rental id of each payment.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "payment_date"
+  },
+  {
+   "id": "payment.amount",
+   "kind": "column",
+   "table": "payment",
+   "name": "amount",
+   "meaning": "The amount of each payment, an amount.",
+   "role": "amount",
+   "operations": [
+    "different",
+    "sum",
+    "average",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "last"
+   ],
+   "group": false,
+   "date": "payment_date"
+  },
+  {
+   "id": "payment.payment_date",
+   "kind": "column",
+   "table": "payment",
+   "name": "payment date",
+   "meaning": "The date payment date of each payment.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "payment_date"
+  },
+  {
+   "id": "rental",
+   "kind": "table",
+   "table": "rental",
+   "name": "rental",
+   "meaning": "One line per rental.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "rental_date"
+  },
+  {
+   "id": "rental.rental_id",
+   "kind": "column",
+   "table": "rental",
+   "name": "rental id",
+   "meaning": "A number or code that identifies: rental id of each rental.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "rental_date"
+  },
+  {
+   "id": "rental.rental_date",
+   "kind": "column",
+   "table": "rental",
+   "name": "rental date",
+   "meaning": "A number or code that identifies: rental date of each rental.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "rental_date"
+  },
+  {
+   "id": "rental.inventory_id",
+   "kind": "column",
+   "table": "rental",
+   "name": "inventory id",
+   "meaning": "A number or code that identifies: inventory id of each rental.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "rental_date"
+  },
+  {
+   "id": "rental.customer_id",
+   "kind": "column",
+   "table": "rental",
+   "name": "customer id",
+   "meaning": "A number or code that identifies: customer id of each rental.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "rental_date"
+  },
+  {
+   "id": "rental.return_date",
+   "kind": "column",
+   "table": "rental",
+   "name": "return date",
+   "meaning": "The date return date of each rental.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "rental_date"
+  }
+ ]
+}
