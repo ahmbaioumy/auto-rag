@@ -187,25 +187,31 @@ ai:
     default: false
     recommended: false
     range: [true, false]
-    topic: "AI model"
+    topic: "AI"
   words_results_timeout_ms:
     name: "AI result wording time limit"
-    default: 1200
-    recommended: 1200
-    range: [100, 10000]
-    topic: "AI model"
+    default: 30000
+    recommended: 30000
+    range: [1000, 120000]
+    topic: "AI"
   words_results_max_sentences:
     name: "AI result wording sentence limit"
     default: 4
     recommended: 4
     range: [1, 4]
-    topic: "AI model"
+    topic: "AI"
   words_results_retry_limit:
     name: "AI result wording repair attempts"
     default: 0
     recommended: 0
     range: [0, 1]
-    topic: "AI model"
+    topic: "AI"
+  words_results_fact_rows:
+    name: "AI result wording rows told to the AI"
+    default: 8
+    recommended: 8
+    range: [2, 30]
+    topic: "AI"
   waiting_limit:
     name: "Questions that may wait for the AI"
     default: 3

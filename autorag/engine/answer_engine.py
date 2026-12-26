@@ -368,6 +368,8 @@ class _Call:
     loop: bool = False
     latest_forced: bool = False
     claims: list[av.ClaimRecord] = field(default_factory=list)  # the released figures of the core (for the loop's cells)
+    additive: set[str] = field(default_factory=set)  # measures whose groups add up (a share may be said)
+    summable: set[str] = field(default_factory=set)  # measures of which "total" may be said
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -652,49 +654,42 @@ class AnswerEngine:
                 timeout_ms=int(ai_path.setting(self._service, "words_results_timeout_ms")),
                 max_sentences=int(ai_path.setting(self._service, "words_results_max_sentences")),
                 retry_limit=int(ai_path.setting(self._service, "words_results_retry_limit")),
+                fact_rows=int(ai_path.setting(self._service, "words_results_fact_rows")),
             )
-            verifier_settings = av.VerifierSettings.from_config(self._config)
-            claims = tuple(call.claims)
-            rows = tuple({"label": claim.label or claim.metric_id, "value": av._shown(claim, verifier_settings),
-                          "raw_value": claim.raw_value, "unit": claim.unit} for claim in claims if claim.raw_value is not None)  # noqa: SLF001
-            if not rows:
-                return out
-            item = rw.ResultInput(
-                plan={"certificates": tuple(claim.plan_certificate_id for claim in claims)}, rows=rows, unit="",
-                period=out.source_lines[0].period if out.source_lines else "", source=out.source_text, plain_answer=out.text,
-                verifier_settings=verifier_settings,
-            )
-            def verify_fact(name: str, sentence: str) -> bool:
-                row_claims = tuple(c for c in claims if c.raw_value is not None)
-                index_match = re.fullmatch(r"(?:row_|rank_high_|rank_low_|share_)(\d+)", name)
-                difference_match = re.fullmatch(r"difference_(\d+)_(\d+)", name)
-                if name in ("period", "source"):
-                    return True
-                if index_match is not None:
-                    index = int(index_match.group(1))
-                    claim = row_claims[index]
-                    if name.startswith("share_"):
-                        total = sum((Decimal(str(row.raw_value)) for row in row_claims), Decimal())
-                        if total <= Decimal():
-                            return False
-                        claim = replace(claim, raw_value=Decimal(str(claim.raw_value)) / total * av._HUNDRED,
-                                        unit="percent")
-                elif difference_match is not None:
-                    left, right = (int(value) for value in difference_match.groups())
-                    claim = replace(row_claims[left], raw_value=abs(Decimal(str(row_claims[left].raw_value)) -
-                                                                      Decimal(str(row_claims[right].raw_value))))
-                else:
-                    return False
-                return av.verify(sentence, (claim,), settings=verifier_settings, sensitive=self._sensitive,
-                                 restricted_values=self._hidden(), known_values=self._values(call), clock=self._clock,
-                                 scope_shown=True, today=self._today().isoformat()).ok
-
-            result = rw.word_result(adapter, item, settings, verify_fact=verify_fact)
+            item = self._wording_input(out, call)
+            result = rw.word_result(adapter, item, settings)
             return replace(out, worded_text=result.text) if result is not None else out
         except EgressBlockedError:
             raise
         except Exception:
             return out
+
+    def _wording_input(self, out: Answer, call: _Call) -> rw.ResultInput:
+        """Only what the released answer already shows: its figures, names, period and filters."""
+        verifier_settings = av.VerifierSettings.from_config(self._config)
+        claims = tuple(call.claims)
+        rows = tuple({"label": claim.label or claim.metric_id, "value": av._shown(claim, verifier_settings),  # noqa: SLF001
+                      "raw_value": claim.raw_value, "unit": claim.unit, "metric": claim.metric_id,
+                      "additive": claim.metric_id in call.additive, "summable": claim.metric_id in call.summable}
+                     for claim in claims)
+        periods = []
+        for span in {claim.period for claim in claims if claim.period is not None}:
+            start, end = (_dt.date.fromisoformat(day) for day in span)
+            month = av._calendar_month(span)  # noqa: SLF001
+            if month:
+                periods.append(f"{month.capitalize()} {start.year}")
+            if start.month == 1 and start.day == 1 and end == _dt.date(start.year + 1, 1, 1):
+                periods.append(str(start.year))
+        kinds = {note.kind for note in out.answer_notes}
+        line = out.source_lines[0] if out.source_lines else None
+        return rw.ResultInput(
+            rows=rows, period=line.period if line else "", source=line.source if line else "",
+            verifier_settings=verifier_settings, periods=tuple(periods),
+            measures=tuple(dict.fromkeys(entry.measure for entry in out.source_lines)),
+            filters=tuple(str(value) for _, value in (out.filters or ())), groups=tuple(call.group_by),
+            row_limited=out.row_limited, cut="group_rows_limited" in kinds or bool(call.masked),
+            partial=any(kind.startswith("partial") or kind in ("period_not_over", "completeness_unconfirmed")
+                        for kind in kinds))
 
     def _database_gone(self) -> bool:
         """Step C2: asked only after a failure; a probe that itself fails leaves the failure as it is."""
@@ -2283,6 +2278,11 @@ class AnswerEngine:
             raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
             rows = self._release(raw, built.decision, grouped)
             label = spec.name or spec.metric_id
+            tree = sqlglot.parse_one(spec.formula, dialect=self._connector.dialect)
+            if isinstance(tree, exp.Sum) or (isinstance(tree, exp.Count) and not tree.find(exp.Distinct)):
+                call.additive.add(spec.metric_id)
+            if isinstance(tree, (exp.Sum, exp.Count)):
+                call.summable.add(spec.metric_id)
             if call.group_by:
                 shown = [(before.get(built.decision.columns[0]), after) for before, after in zip(raw, rows)
                          if _is_number(after.get(mg.VALUE_COLUMN))]
