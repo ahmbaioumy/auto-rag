@@ -130,6 +130,20 @@ class FaultsFromOutside(unittest.TestCase):
         self.assertEqual({f["column"] for f in _plans("What is the total?", entries)}, {"bills.net", "bills.gross"})
 
 
+class ReadingsThatGaveAnotherNumber(unittest.TestCase):
+    def test_a_price_in_each_group_is_no_total_of_lines(self) -> None:
+        entries = [_entry("track", "unknown", ["rows"], kind="table"), _entry("track.UnitPrice", "amount", ("avg", "max")),
+                   _child("line.UnitPrice*Quantity", kind="product", parents=("track",))]
+        entries[1]["parents"] = entries[0]["parents"] = ()
+        self.assertEqual(plan_way._per("What is the average track price in each genre?", entries, WORDS), "")
+
+    def test_the_payments_per_customer_are_no_totals_per_customer(self) -> None:
+        entries = [_entry("customer", "unknown", ["rows"], kind="table"), _entry("payment", "unknown", ["rows"], kind="table"), _child("payment.amount", parents=("customer",))]
+        entries[0]["parents"], entries[1]["parents"] = (), ("customer",)
+        self.assertEqual(plan_way._per("What is the average payment per customer?", entries, WORDS), "")
+        self.assertEqual(plan_way._per("What is the average amount per customer?", entries, WORDS), "customer")
+
+
 class FollowUpRulings(unittest.TestCase):
     def test_a_period_from_today_is_read_as_real_dates(self) -> None:
         today = _dt.date(2026, 1, 15)

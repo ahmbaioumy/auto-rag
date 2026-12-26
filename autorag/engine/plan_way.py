@@ -83,12 +83,17 @@ def _per(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str
         said = " ".join(_tokens(question))
         if not noun or not re.search(rf"(?<![\w-]){re.escape(noun)}(?![\w-])", said):
             continue
-        if re.search(rf"\b(?:each|every|by) {re.escape(noun)}\b", said) or re.search(rf"\b{re.escape(noun)} (?:date|detail|line|item)\b", said):
+        if re.search(rf"\b(?:each|every|by) (?:[^\W_]+ )?{re.escape(noun)}\b", said) or re.search(rf"\b{re.escape(noun)} (?:date|detail|line|item)\b", said):
             continue
         own = {t for e in entries if e["table"] == table["table"] and e["kind"] != gm.TABLE and e["role"] != gm.R_DATE
                for t in _tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))}
-        if own & set(_tokens(" ".join(w for w in words["figure_words"] if _said(text, [w])))):
-            continue  # the table holds that figure itself (an invoice's Total)
+        figure = bool(_said(text, words["figure_words"]))
+        if own & (set(_tokens(question)) - set(noun.split())):
+            continue  # the table holds that figure itself (an invoice's Total, a track's price)
+        lines = {" ".join(_tokens(" ".join(gm.words_of(e["name"])))) for e in entries
+                 if e["kind"] == gm.TABLE and parent in e.get("parents", ())}
+        if not figure and any(n != noun and re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", said) for n in lines):
+            continue  # "payment per customer": the payments are averaged, for each customer
         return parent
     return ""
 
@@ -297,17 +302,23 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         top = next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
     # group columns the question names: the column's own words, or its table for the column that labels the table
     named: list[tuple[float, str]] = []
+    persons = {e["table"] for e in usable if {"first", "name"} <= set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))))}
     for e in usable:
         if not e["group"]:
             continue
         column = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))))
         of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
-        label = bool({"name", "title"} & column) or column <= (of_table | {"name", "title"})
+        naming = {"name"} if e["table"] in persons else {"name", "title"}  # a person's title names nobody
+        label = bool(naming & column) and not column - naming - of_table - set(words["label_words"]) \
+            or column <= (of_table | naming)
         own = column - {"name", "title"} - of_table
         if own and {_stem(w) for w in own} <= asked_stems:
             named.append((2.0, e["id"]))
         elif label and of_table and of_table <= asked_words:
             named.append((1.5, e["id"]))
+        elif len(column) > 1 and gm.words_of(e["id"].split(".")[-1])[-1].casefold() in asked_words - of_table \
+                and column & set(words["place_words"]):
+            named.append((1.0, e["id"]))  # "by country": also the country an order was shipped to
     named.sort(key=lambda item: -item[0])
 
     # a question the core would answer with another figure: no reading at all, and the reason
@@ -329,7 +340,13 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         top = top or next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
         asked = [op for op in asked if op not in (gm.OP_MAX, gm.OP_MIN)]
 
-    bare_total = False
+    said_tables = {e["table"] for e in entries if e["kind"] == gm.TABLE
+                   and set(_tokens(" ".join(gm.words_of(e["name"])))) <= asked_words}
+    amounts = collections.Counter(e["table"] for e in usable if e["role"] == "amount" and e["kind"] != gm.PRODUCT)
+    if gm.OP_SUM in asked and len(asked) > 1 and any(
+            e["table"] in said_tables and _tokens(" ".join(gm.words_of(e["id"].split(".")[-1]))) == ["total"] for e in usable):
+        asked = [op for op in asked if op != gm.OP_SUM]  # "the highest invoice total": Total is the column's name
+    deductions = set(words["deduction_words"]) - asked_words
     ranked = []
     for e in usable:
         if per:  # the totals of a parent thing: only what is added up per line below it
@@ -339,14 +356,18 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             ranked.append((_score(asked_words, e, tables.get(e["table"], e["table"]), ()) + (e["kind"] == gm.PRODUCT), e,
                            _per_words(question, per, entries, words)))
             continue
+        if e["kind"] == gm.COLUMN and deductions & set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1])))):
+            continue  # what is taken off a figure is never offered in its place
         explained = tuple(_said(text, words["roles"].get(e["role"], ())))
+        only = e["role"] == "amount" and e["table"] in said_tables and amounts[e["table"]] == 1 and e["kind"] != gm.PRODUCT \
+            and bool(set(asked) & set(_SECOND)) and not named
         if e["kind"] != gm.TABLE:  # the table's name alone names no column of it
             own = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1].replace("*", " ")))))
             of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
             mine = {_stem(w) for w in own - of_table}  # one shared word of a long name ("order") names nothing
             named_itself = len(mine & asked_stems) * 2 > len(mine)
             # "units on order", "units in stock": a state, never what a word like "sold" means by itself
-            if not named_itself and (not explained or {"on", "in"} & own):
+            if not named_itself and not only and (not explained or {"on", "in"} & own):
                 continue
         score = _score(asked_words, e, tables.get(e["table"], e["table"]), explained)
         if score > 0:

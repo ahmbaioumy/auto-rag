@@ -746,6 +746,12 @@ answer:
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
     # words that name a thing's summed figure ("order value", "invoice total")
     figure_words: ["value", "total", "totals", "amount"]
+    # words beside "name" in a column that names a row ("CompanyName")
+    label_words: ["company", "full"]
+    # a column ending in one of these also splits "by country" (an order's "ShipCountry")
+    place_words: ["country", "city", "region"]
+    # columns taken off a figure: offered only when the question says the word
+    deduction_words: ["discount"]
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
     # words that carry no part of a calculation
