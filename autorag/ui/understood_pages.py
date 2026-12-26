@@ -4,6 +4,7 @@ through the ways that exist (the column choice, the link choice, `knowledge_buil
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import hashlib
 import re
@@ -97,11 +98,27 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
             if t.row_count and c.distinct_count == t.row_count and c.fill_rate == 1 and gm.base_type(c.type_name) in whole:
                 measured["ids"].add(key)
     measured["ids"] |= {f"{s.child}.{s.child_column}" for s in build.link_states}
+    words = gm.Settings.read(knowledge._svc)  # noqa: SLF001
+    judged: dict[str, Any] = {}  # table -> the one table judgement (`table_judgment.judge`)
+    growing: set[str] = set()  # column ids whose numbers only ever grow: adding them up over time would be wrong
+    mixed: set[str] = set()  # tables that name a currency or a unit
+    for t in snapshot.tables:
+        name = am.physical_name(snapshot.dialect, t.schema_name, t.name)
+        judged[name] = t.table_judgment
+        growing |= {f"{name}.{c}" for x in t.table_judgment.get("conflicts", ()) if x.get("code") == "cumulative_candidate"
+                    for c in x.get("columns", ())}
+        if gm._mixed(t, words):  # noqa: SLF001
+            mixed.add(name)
     message = knowledge._svc.get_message  # noqa: SLF001
+    for subject in growing & entries.keys():
+        if entries[subject].state not in (kl.CONFIRMED, kl.REJECTED):
+            entries[subject] = dataclasses.replace(entries[subject], state=kl.DOUBTFUL, evidence=message(
+                "LAYER-EV-GROWING", column=entries[subject].column))
     when = lambda raw: pdf_library.date_time_text(raw, message) if raw else ""  # noqa: E731
     data: dict[str, Any] = {
         "documents": [e for e in build.layer if e.kind == gm.DOCUMENT], "when": when,
         "generation": generation, "entries": entries, "protected": protected, "proposals": proposals, "unique": unique,
+        "judged": judged, "growing": growing, "mixed": mixed,
         **measured, "columns": dict(asked_columns),  # the Confirm data page's own list, for its fold of possibly personal columns
         "decisions": decisions, "tables": tables,
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
@@ -162,12 +179,27 @@ def _mark(entry: Any, choice: str) -> str:
 
 def _per_table(data: dict[str, Any], doubts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One proposal per table: the figures whose column name says what they are (one Yes, single points under "Change").
-    A doubtful figure - two columns put together, or nothing says what it holds - stays a question of its own."""
+    A doubtful figure - nothing says what it holds, or its numbers only ever grow - stays a question of its own. Price times
+    quantity joins that Yes, named in the sentence, when nothing else about its columns is open."""
     out: list[dict[str, Any]] = []
     groups: dict[str, dict[str, Any]] = {}
-    for d in doubts:
+
+    def named(d: dict[str, Any]) -> bool:
         e = data["entries"][d["subject"]]
-        if d["cause"] != "sums" or e.kind == gm.PRODUCT or not (e.role == gm.R_STOCK or e.basis in _NAMED):
+        return d["cause"] == "sums" and e.kind == gm.COLUMN and e.id not in data["growing"] \
+            and (e.role == gm.R_STOCK or e.basis in _NAMED)
+
+    alone = {d["subject"] for d in doubts if not named(d)}  # open points of their own
+
+    def joins(d: dict[str, Any]) -> bool:
+        e = data["entries"][d["subject"]]
+        if d["cause"] != "sums" or e.kind != gm.PRODUCT or e.table in data["mixed"]:  # several currencies: asked by itself
+            return False
+        return not {f"{e.table}.{c}" for c, _ in e.parts} & (alone | data["growing"])
+
+    for d in sorted(doubts, key=lambda d: data["entries"][d["subject"]].kind == gm.PRODUCT):  # the product is said last
+        e = data["entries"][d["subject"]]
+        if not (named(d) or joins(d)):
             out.append(d)
             continue
         group = groups.get(e.table)

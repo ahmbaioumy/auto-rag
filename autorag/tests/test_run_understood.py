@@ -74,15 +74,27 @@ class ReadOnlyTest(_Case):
 
 
 class AnswerTest(_Case):
-    def test_yes_to_a_product_confirms_it_as_yours(self) -> None:
-        doubt = self.product()  # two columns put together: a question of its own, never inside a table's proposal
-        self.assertEqual(self.answer(doubt["key"], "yes"), "saved")
-        found = self.entry(doubt["subject"])
+    def test_the_one_yes_of_a_table_covers_price_times_quantity_and_names_it(self) -> None:
+        group = next(d for d in self.data()["doubts"] if any("*" in i["subject"] for i in d.get("items", ())))
+        product = next(i["subject"] for i in group["items"] if "*" in i["subject"])
+        sentence = self.page().split('data-doubt="{}"'.format(group["key"]))[1].split("<form")[0]
+        self.assertIn(self.entry(product).name, sentence)
+        fields = {**self.form_of(group, tick=""), **{f"t_{p}": "1" for p in range(len(group["items"]))}}
+        self.assertEqual(up.answer_sums(self.admin, "admin", fields), "saved")
+        found = self.entry(product)
         self.assertEqual((found.state, found.origin), (kl.CONFIRMED, kl.ADMIN))
-        self.assertNotIn(doubt["subject"], self.asked())
+        self.assertNotIn(product, self.asked())
 
-    def product(self) -> dict[str, Any]:
-        return next(d for d in self.data()["doubts"] if d["cause"] == "sums" and "*" in d["subject"])
+    def test_price_times_quantity_is_its_own_question_when_its_columns_have_one(self) -> None:
+        data = self.data()
+        group = next(d for d in data["doubts"] if any("*" in i["subject"] for i in d.get("items", ())))
+        product = next(i["subject"] for i in group["items"] if "*" in i["subject"])
+        entry = data["entries"][product]
+        first = f"{entry.table}.{entry.parts[0][0]}"
+        single = [{**i, "key": "sums|" + i["subject"], "cause": "sums"} for i in group["items"]]
+        for changed in ({**data, "growing": {first}}, {**data, "mixed": {entry.table}}):
+            found = up._per_table(changed, single)  # noqa: SLF001
+            self.assertIn(product, [d["subject"] for d in found if "items" not in d])
 
     def group(self) -> dict[str, Any]:
         return next(d for d in self.data()["doubts"] if "items" in d)
@@ -105,7 +117,6 @@ class AnswerTest(_Case):
         item = group["items"][0]
         page = self.page()
         self.assertIn('action="/admin/understood/sums"', page)
-        self.assertNotIn("*", "".join(i["subject"] for d in groups for i in d["items"]))
         stale = {k: ("x" if k.startswith("m_") else v) for k, v in self.form_of(group, item["subject"]).items()}
         self.assertEqual(up.answer_sums(self.admin, "admin", stale), "UI-LINKS-CHANGED")
         self.assertEqual(up.answer_sums(self.admin, "admin", self.form_of(group, tick="")), "UI-UNDERSTOOD-NONE-TICKED")

@@ -227,7 +227,7 @@ class _View:
             ticks.append('<label class="u-tick"><input type="checkbox" name="t_{0}" value="1" checked> {1}</label>'
                          '<input type="hidden" name="s_{0}" value="{2}"><input type="hidden" name="m_{0}" value="{3}">'
                          .format(place, self.name(entry), escape(entry.id), escape(item["mark"])))
-            stored = entry.column or entry.id.split(".")[-1]
+            stored = self.joined([c for c, _ in entry.parts]) if entry.kind == gm.PRODUCT else entry.column
             after = "UI-UNDERSTOOD-AFTER-" + ("click" if item.get("click") else
                                               "last" if item["adding"] == gm.LAST else "sums")
             reasons.append("<li><strong>{}</strong> ({}): {}. {}</li>".format(
@@ -291,6 +291,10 @@ class _View:
             self.say("UI-UNDERSTOOD-ROW", row=self.row_of(table.table)),
             self.tag(table.row_from, kl.CONFIRMED if table.row_from == kl.ADMIN else kl.DOUBTFUL)
             if table.row_from in (kl.ADMIN, kl.AI, kl.LEARNED) else ""))
+        judged = self.data["judged"].get(table.table) or {}
+        if judged.get("kind"):  # what the one table judgement reads this table as, and whether it is sure
+            unsure = " " + self.say("UI-UNDERSTOOD-NOT-SURE") if judged.get("state") == "doubtful" else ""
+            out.append('<p class="muted">{}{}</p>'.format(self.say("UI-UNDERSTOOD-KIND-" + judged["kind"]), unsure))
         out.append(self.source(table))
         out.append(self.meaning(table))
         if self.names(table):
@@ -300,6 +304,8 @@ class _View:
             out.append("<p>{} {}</p>".format(self.say("UI-UNDERSTOOD-DATES"), ", ".join(
                 self.name(e) + (" <strong>({})</strong>".format(self.say("UI-UNDERSTOOD-USUAL")) if e.id == table.date else "")
                 + (self.tag(e.origin, e.state) if e.state == kl.DOUBTFUL else "") for e in dates)))
+            if len(dates) > 1 and not table.date:  # the judgement did not dare to pick one
+                out.append('<p class="muted">{}</p>'.format(self.say("UI-UNDERSTOOD-NO-USUAL")))
         for label, op in (("UI-UNDERSTOOD-ADDED", gm.OP_SUM), ("UI-UNDERSTOOD-LATEST", gm.OP_LAST)):
             found = []
             for e in columns:
