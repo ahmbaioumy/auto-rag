@@ -133,7 +133,7 @@ def build_release(checkout: Path, staging: Path, output: Path) -> Path:
             for path in sorted(work.rglob("*")):
                 if path.is_file():
                     archive.write(path, Path(defaults["package"]["folder_name"]) / path.relative_to(work))
-    archive_temp.replace(output_file)
+        archive_temp.replace(output_file)
     return output_file
 
 
