@@ -736,7 +736,7 @@ def _page_offers(client: HttpPerson, strings: dict[str, str]) -> tuple[str, dict
 
 
 def _chat(client: HttpPerson, question: dict[str, Any], settings: dict[str, Any],
-          trail: dict[str, str] | None = None) -> tuple[dict[str, Any], bool, str, float, str]:
+          trail: dict[str, str] | None = None, choice: int = 0) -> tuple[dict[str, Any], bool, str, float, str]:
     page = client.get("/chat")
     parsed = parse(page)
     form = _find_form(parsed, "/ask")
@@ -756,6 +756,11 @@ def _chat(client: HttpPerson, question: dict[str, Any], settings: dict[str, Any]
                         not any(field["name"] == "question" and field["type"] == "textarea"
                                 for field in candidate["fields"])), None)
     if asked_back and choice_form:
+        # run-ask-plan: the buttons stand in one form each; the last of a list of readings is "None of these"
+        buttons = [button for form in asks for button in form["buttons"] if button.get("name") == "question"]
+        readings = [f for f in asks if any(b.get("name") == "question" for b in f["buttons"])]
+        place = choice if choice < max(len(buttons) - 1, 1) else 0
+        choice_form = readings[place] if place < len(readings) else choice_form
         first = choice_form["buttons"][0]
         if trail is not None:
             trail.update(asked_card=card, offered=[button.get("value", "") for form in asks for button in form["buttons"]
@@ -994,6 +999,21 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
                     strings["verdict_refused_correctly"], strings["verdict_refused_answerable"],
                     strings["verdict_refused_other"])), judged[0])
                 verdict = accepted["verdict"]
+                # run-ask-plan: the first reading is what one blind click gives; a person picks the right one of up to three
+                offered = [v for v in trail.get("offered", []) if v != "None of these"]
+                right = (strings["verdict_right"], strings["verdict_right_not_named"])
+                picked, first_verdict = (1 if asked_back and verdict in right else 0), verdict
+                for place in range(1, min(len(offered), 3)):
+                    if verdict in right:
+                        break
+                    again = _chat(client, question, settings, {}, place)
+                    other = [grade(question, again[0], own_rows) for own_rows in own_alternatives]
+                    better = next((item for item in other if item["verdict"] in right), None)
+                    if better:
+                        verdict, picked = better["verdict"], place + 1
+                        reply, _, answer, seconds, message_id = again
+                print(f"CHOICE q={number} asked_back={asked_back} offered={len(offered)} right_choice={picked} "
+                      f"first={first_verdict} best={verdict}", flush=True)
                 records.append(public_record(number, question, verdict, seconds, answer, asked_back=asked_back,
                                               precision=int(settings["seconds_precision_digits"]), message_id=message_id))
                 private_rows.append({"question_number": number, "question": question["question"],
