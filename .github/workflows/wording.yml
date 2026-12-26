@@ -1,0 +1,49 @@
+name: wording-measurement
+# Result wording through the really started app (scripts/wording/measure_app.py) and the four test files.
+on:
+  push:
+    branches: ['ci/wording-*']
+permissions:
+  contents: read
+jobs:
+  ai:
+    name: wording ${{ matrix.database }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [chinook, northwind, sakila, clinic, farm]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+      - run: python scripts/wording/measure_app.py ${{ matrix.database }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wording-${{ matrix.database }}
+          path: |
+            wording-output/*.json
+            wording-output/*.log
+  tests:
+    name: named test files
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+      - run: python -B -m unittest autorag.tests.test_result_wording autorag.tests.test_web_ui autorag.tests.test_ai_wire autorag.tests.test_app6_integrated autorag.tests.test_number_text autorag.tests.test_g4_verifier autorag.tests.test_g4_strings autorag.tests.test_loop_control autorag.tests.test_config autorag.tests.test_g8_slice2
