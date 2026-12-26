@@ -50,6 +50,20 @@ class _Rig:
 
 
 class TestDeadline(unittest.TestCase):
+    def test_expired_refusal_survives_locked_audit_and_logs_failed_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rig = _Rig(Path(tmp), lambda _r: httpx.Response(200, json=_OK), _slot())
+            rig.audit.busy_timeout_sec = 0
+            lock = sqlite3.connect(rig.audit.db_path, timeout=0)
+            lock.execute("BEGIN EXCLUSIVE")
+            try:
+                with self.assertLogs("autorag.engine.model_adapter", level="ERROR"):
+                    with self.assertRaises(ModelDeadlineError):
+                        rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=time.monotonic() - 1)
+            finally:
+                lock.rollback()
+                lock.close()
+
     def test_deadline_helper_uses_max_answer_sec(self) -> None:
         cfg = ConfigService().load()
         now = time.monotonic()

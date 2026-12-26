@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from autorag.engine import answer_factory as af  # noqa: E402
+from autorag.engine import answer_model as am  # noqa: E402
+from autorag.engine import knowledge_build as kb  # noqa: E402
 from autorag.engine import generated_measures as gm  # noqa: E402
 from autorag.engine import knowledge_store as ks  # noqa: E402
 from autorag.engine.audit import AuditStore  # noqa: E402
@@ -58,6 +60,10 @@ def confirm(world: World, *, everything: bool) -> None:
     gm.confirm_all_clear(world.store, world.model(), by="admin")
     if not everything:
         return
+    links = [am.Confirmation("link", s.subject, "accept", by="admin") for s in world.model().link_states
+             if s.clear or s.state == am.L_UNCONFIRMED]
+    if links:
+        kb.save_confirmations(world.store, links)
     build = world.model()
     roles = {e.id: e.role for e in build.entries}
     records = []

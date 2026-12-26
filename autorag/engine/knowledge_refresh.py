@@ -629,6 +629,7 @@ class RefreshCoordinator:
         self._binding_prover = binding_prover
         # run-speed: (source id, structure, column classes, hidden names) -> that source's value store, or None (not this source)
         self._value_preparer = value_preparer
+        self._not_storable: list[tuple[str, ...]] = []  # columns the last preparation found may not be stored
         self._config_service = config_service or ConfigService()
         self._hidden_names_loader = hidden_names_loader
         self._mark_secrets = mark_secrets or MarkSecrets(store.root)
@@ -1487,13 +1488,13 @@ class RefreshCoordinator:
             raw_values = read_active_file(vs.VALUES_FILE)
             if raw_values is not None:
                 try:
-                    values_file = {sid: doc for sid, doc in vs.decode(raw_values).items() if sid not in updated_ids}
+                    values_file = {sid: doc for sid, doc in vs.load(self.store, raw_values).items() if sid not in updated_ids}
                 except (ValueError, UnicodeDecodeError) as exc:
                     _LOG.error("values_unreadable err=%s", type(exc).__name__)
             values_file.update(self._prepare_values(captures, classification_rows, merged_items, payload, read_active_file,
                                                     {*hide_now, *also_hidden}))
             if values_file or raw_values is not None:  # once made, the file is part of every later generation
-                payload[vs.VALUES_FILE] = vs.encode(values_file)
+                payload[vs.VALUES_FILE] = vs.save(self.store, values_file)
             # Every other file of the active generation is carried (read here, under the commit lock): binding proof, source
             # reviews, hidden names, discovery snapshot and any later file survive a refresh. The two privacy files are checked.
             owned = {_SNAPSHOTS_FILE_NAME, _SOURCE_CLASSIFICATIONS_NAME, _STRUCTURE_SNAPSHOTS_NAME, vs.VALUES_FILE}  # written (or emptied) above
@@ -1569,6 +1570,8 @@ class RefreshCoordinator:
         except (OSError, ValueError, KeyError, sqlite3.Error, ks.StoreRefusedError) as exc:
             # The generation is already published and unknown sources still refuse; only the admin note is missing.
             _LOG.error("classification_refusals_unrecorded err=%s", type(exc).__name__, extra={"run_id": run_id})
+        refused, self._not_storable = self._not_storable, []
+        vs.purge_quietly(self.store, refused)  # older files lose what may not be stored; unused files go
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
 
     def _prepare_values(self, captures: Sequence[rc.SourceCapture], classification_rows: Mapping[str, Any],
@@ -1579,7 +1582,9 @@ class RefreshCoordinator:
         out: dict[str, Any] = {}
         if self._value_preparer is None:
             return out
-        from autorag.engine import source_review as sr  # late import: the review module imports this one
+        from autorag.engine import answer_model as am  # late imports: these modules import this one
+        from autorag.engine import knowledge_build as kb
+        from autorag.engine import source_review as sr
 
         names = {str(n) for n in hidden}
         raw_names = read_active_file(_HIDDEN_NAMES_NAME)
@@ -1599,6 +1604,19 @@ class RefreshCoordinator:
                     tag = tags.get(path, TAG_UNCHECKED) if usable else TAG_UNCHECKED
                     tag = tag if tag in COLUMN_TAGS else TAG_UNCHECKED
                     classes[(table.schema_name, table.name, column.name)] = accepted.get(path, tag) if tag == TAG_UNCHECKED else tag
+            # what may not be stored (now): hidden, personal, kept hidden by the admin. Taken out of older files too.
+            kept = am.kept_hidden_columns(kb.confirmations_from_items(items))
+            for table in cap.structure.tables:
+                plan = am.physical_name(cap.structure.dialect, table.schema_name, table.name)
+                for column in table.columns:
+                    key = (table.schema_name, table.name, column.name)
+                    if (plan, column.name) in kept:
+                        classes[key] = TAG_UNCHECKED
+            usable_now = am.usable_columns(cap.structure, classes, tuple(names))[1]
+            for table in cap.structure.tables:
+                plan = am.physical_name(cap.structure.dialect, table.schema_name, table.name)
+                self._not_storable += [vs.column_path(cap.source_id, plan, column.name) for column in table.columns
+                                       if (plan, column.name) not in usable_now]
             try:
                 document = self._value_preparer(cap.source_id, cap.structure, classes, names)
             except Exception as exc:

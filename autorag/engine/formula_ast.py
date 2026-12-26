@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from autorag.engine.config import _G1_PATHS_CONFIG, ConfigError, ConfigService, EngineConfig, _resolve_repo_path, get_message
-from autorag.tools.config_loader import load_proof_config
+from autorag.tools.config_loader import load_proof_config, shared_proof_config
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 
 REASON_EMPTY = "EMPTY"
@@ -84,9 +86,25 @@ class FormulaCheck:
 _CONTEXT: dict[str, tuple[EngineConfig, frozenset[str], frozenset[str]]] = {}
 
 
+_PINNED: ContextVar[tuple[EngineConfig, frozenset[str], frozenset[str]] | None] = ContextVar("formula_context", default=None)
+
+
+@contextmanager
+def one_context() -> Iterator[None]:
+    """Many formulas checked in one piece of work read the schema and the defaults file once, not once each."""
+    token = _PINNED.set(_context())
+    try:
+        yield
+    finally:
+        _PINNED.reset(token)
+
+
 def _context() -> tuple[EngineConfig, frozenset[str], frozenset[str]]:
     """Default config, schema function superset and dialect list; reused only while the schema and defaults file contents are unchanged."""
-    paths = load_proof_config(_G1_PATHS_CONFIG)["paths"]
+    pinned = _PINNED.get()
+    if pinned is not None:
+        return pinned
+    paths = shared_proof_config(_G1_PATHS_CONFIG)["paths"]  # read only: a copy of the whole file per formula check was slow
     stamp = sha256_hex(
         "".join(hashlib.sha256(_resolve_repo_path(paths[k]).read_bytes()).hexdigest() for k in ("schema_path", "defaults_path"))
     )

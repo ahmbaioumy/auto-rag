@@ -11,6 +11,7 @@ Idea known from semantic layers (Cube, MetricFlow: entities, dimensions, measure
 
 from __future__ import annotations
 
+import calendar
 import datetime as _dt
 import json
 from dataclasses import dataclass, replace
@@ -23,7 +24,7 @@ from autorag.engine import metric_guards as mg
 YEAR, MONTH = "year", "month"
 NONE = "none"
 _TIME_SPLITS = (YEAR, MONTH)
-_MONTHS = 12
+_MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _PLAN_ID = "plan_figure"
 _PLAN_MEASURE = "gm_plan"
 _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM: "SUM({})", gm.OP_AVG: "AVG({})",
@@ -153,6 +154,8 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
         columns = [c for c, _ in e.parts] if e.kind == gm.PRODUCT else [e.column]
         if not all(allowed(e.table, c) for c in columns):
             continue
+        if e.role == gm.R_PERSONAL and not any(ready for _, ready in e.operations):
+            continue  # personal and waiting for the admin: not offered, not in the AI's list
         out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
                     "operations": [op for op, ready in e.operations if ready],
                     "waiting": [op for op, ready in e.operations if not ready],

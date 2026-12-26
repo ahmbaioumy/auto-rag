@@ -84,6 +84,8 @@ class Settings:
     identity_words: frozenset[str] = frozenset()
     person_tables: frozenset[str] = frozenset()
     person_columns: frozenset[str] = frozenset()
+    key_words: frozenset[str] = frozenset()
+    thing_words: frozenset[str] = frozenset()
     score_words: frozenset[str] = frozenset()
     quantity_words: frozenset[str] = frozenset()
     price_words: frozenset[str] = frozenset()
@@ -106,7 +108,8 @@ class Settings:
                    words("table_prefixes"), endings,  # type: ignore[arg-type]
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")),
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "dimension_types")),
-                   words("identity_words"), words("person_tables"), words("person_columns"), words("score_words"),
+                   words("identity_words"), words("person_tables"), words("person_columns"),
+                   words("key_words"), words("thing_words"), words("score_words"),
                    words("quantity_words"), words("price_words"), words("discount_words"), words("bookkeeping_date_words"),
                    words("yesno_types"), words("integer_types_without_fraction"))
 
@@ -233,10 +236,13 @@ def is_personal(column: str, settings: Any, table: str = "", address_values: boo
     Such a column is never usable without the admin; in doubt it waits."""
     if _has(column, settings.personal_words) or address_values:
         return True
+    words = words_of(column)
+    if words and words[-1].casefold() in settings.key_words:
+        return False  # a key points at a row; what that row says is judged on its own columns
     parts = _name_parts(column)
     if parts & settings.identity_words:
         return True
-    if not table or not parts & settings.person_columns:
+    if not table or not parts & settings.person_columns or parts & settings.thing_words:
         return False
     persons = _name_parts(table.rsplit(".", 1)[-1])
     persons |= {form for word in persons for form in _other_number(word, settings.plural_endings)}
@@ -461,7 +467,7 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     confirmed = confirmed if confirmed in allowed else ""
     for choice, operation in ((SUM, OP_SUM), (AVG, OP_AVG), (LAST, OP_LAST)):
         if choice in allowed:
-            amount = choice == AVG and confirmed == SUM and role == R_AMOUNT
+            amount = choice == AVG and confirmed == SUM  # what the admin lets add up is an amount
             found.append((operation, confirmed == choice or amount))
     found += [(OP_MIN, bool(confirmed)), (OP_MAX, bool(confirmed))]
     return tuple(found)
