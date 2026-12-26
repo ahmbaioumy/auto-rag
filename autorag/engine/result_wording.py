@@ -486,7 +486,7 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
 
     def counted(value: Decimal) -> str:
         written = amount(value)
-        return written + (" " + unit.removesuffix("s") if unit and value == 1 else after)
+        return written if value == 1 else written + after  # never a guessed singular ("1 films in categorie")
 
     def points(value: Decimal) -> str:
         return amount(value) + " points" if percent else counted(value)
@@ -581,11 +581,10 @@ def code_sentence(item: ResultInput) -> str:
         name = _lower_first(row.label)
         unit = _things(row, name)
         if unit:
-            sentence = _say("ONE-COUNT-SINGLE", value=row.shown, unit=unit.removesuffix("s")) if row.raw == 1 \
-                else _say("ONE-COUNT", value=row.shown, unit=unit)
-        else:
-            many = name.endswith("s") and not name.endswith("ss")  # "invoice sales are", "total fee is"
-            sentence = _say("ONE-MANY" if many else "ONE", measure=name, value=row.shown)
+            sentence = _say("ONE-COUNT", value=row.shown, unit=unit)
+        if not unit or row.raw == 1:  # "The number of customers is 1"
+            many = not unit and name.endswith("s") and not name.endswith("ss")  # "invoice sales are", "total fee is"
+            sentence = _say("ONE-MANY" if many else "ONE", measure=_COUNT_OF + unit if unit else name, value=row.shown)
         out.append(sentence + (_say("FOR", filters=named) if named else "") + ".")
     return " ".join(out)
 

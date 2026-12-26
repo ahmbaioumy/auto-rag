@@ -162,7 +162,7 @@ class ResultWordingTests(unittest.TestCase):
         self.assertEqual(facts_of(self.item, "Which region has the fewest orders?")[0].text, "East has the fewest orders: 5")
         self.assertEqual(facts_of(self.item, "How many are there altogether?")[0].kind, "total")
         one = {f.kind: f.text for f in facts_of(_item(("North", 13), ("South", 12), ("East", 1)))}
-        self.assertEqual(one["gap"], "North is 1 order ahead of South")
+        self.assertEqual(one["gap"], "North is 1 ahead of South")
         self.assertNotIn("half", one)
         mean = {f.kind: f.text for f in facts_of(_item(("North", 13), ("South", 12), unit="", additive=False))}
         self.assertEqual(mean["gap"], "North is 1 higher than South")
@@ -174,7 +174,7 @@ class ResultWordingTests(unittest.TestCase):
     def test_time_facts_say_only_what_the_rows_say(self) -> None:
         item = _item(("2024", 10), ("2025", 14), ("2026", 9), groups=("year",))
         said = {f.kind: f.text for f in facts_of(item, "How many orders were there by year?")}
-        self.assertEqual(said["overall"], "from 2024 to 2026, orders fell by 1 order")
+        self.assertEqual(said["overall"], "from 2024 to 2026, orders fell by 1")
         self.assertEqual(said["turn"], "orders turned down after 2025")
         self.assertEqual(said["step"], "the biggest single change was a fall of 5 orders from 2025 to 2026")
         self.assertNotIn("share", said)
@@ -200,7 +200,7 @@ class ResultWordingTests(unittest.TestCase):
 
     def test_one_number_is_worded_by_code(self) -> None:
         self.assertEqual(code_sentence(_item(("Customers", 59), unit="customers")), "There are 59 customers.")
-        self.assertEqual(code_sentence(_item(("Customers", 1), unit="customers")), "There is 1 customer.")
+        self.assertEqual(code_sentence(_item(("Customers", 1), unit="customers")), "The number of customers is 1.")
         self.assertEqual(code_sentence(_item(("Invoice sales", 12), unit="", filters=("March",))),
                          "The invoice sales are 12 for March.")
         self.assertEqual(code_sentence(_item(("Customers", 0), unit="customers")), "")
