@@ -190,8 +190,8 @@ class UsersAndRights(unittest.TestCase):
     def test_an_older_right_on_the_whole_source_becomes_rights_on_its_tables(self) -> None:
         self.world.app.auth.grant_resource("clerk", [SRC])
         page = self.admin.get("/admin/users", headers=_HOST).text
-        fieldset = page.split("<legend>clerk</legend>", 1)[1].split("</fieldset>", 1)[0]
-        self.assertEqual(fieldset.count(" checked"), len(_TABLES))
+        role = page.split("<summary>Role clerk:", 1)[1].split("<details", 1)[0]  # the folded role, its table boxes
+        self.assertEqual(role.count(" checked"), len(_TABLES))
         self.world.post(self.admin, "/admin/rights", {"role": "clerk", **{f"r:{path}": "on" for path in _TABLES}})
         self.assertEqual(self._allowed(), _TABLES)
 
