@@ -52,6 +52,7 @@ from autorag.engine.app_model import AppModelService
 from autorag.engine import ai_reasons
 from autorag.engine.ai_path import AiRunner
 from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
+from autorag.engine.source_stores import SourceStores
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
 from autorag.engine.rights import AuthAcl, AuthPolicySource
@@ -89,6 +90,7 @@ class AppParts:
     data_root: Path | None = None
     update_service: Any = None
     model_service: Any = None
+    stores: Any = None  # one knowledge store per source (`store` is the served source's)
 
 
 ServerFactory = Callable[[AppParts], Server]
@@ -825,8 +827,8 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
     hidden_names = kb.read_hidden_names(store, generation) if generation is not None else ()
     snapshot = kb.read_structure(store, generation, source.source_id)
     entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=config_service)
-    connector = source.connect(list(src.answer_tables(config, snapshot, hidden_names)))
-    pack = src.assigned_pack(config_service.load(), config_service, pack)
+    connector = source.connect(list(src.answer_tables(config, snapshot, hidden_names, source.source_id)))
+    pack = src.assigned_pack(config_service.load(), config_service, pack, source.source_id)
     kl.attach(store, source.source_id, config_service, pack, workbook=source.workbook,
               hidden=lambda: (*hidden_names, *entrypoint.current_hidden_names()))
     kl.refresh(store)  # another program version or an older generation: the layer is made before the first question
@@ -856,8 +858,10 @@ class AppStatus:
                "failed": "UI-MODEL-AI-FAILED"}.get(state, "UI-MODEL-AI-NOT-CHOSEN")
         return self._text(key, model=name or self._text("UI-ADMIN-MODEL-COMPANY"))
 
-    def set_source(self, source: kb.KnowledgeSource | None) -> None:
+    def set_source(self, source: kb.KnowledgeSource | None, store: KnowledgeStore | None = None) -> None:
         self._source = source
+        if store is not None:
+            self._store = store
 
     def get_status(self, principal_id: str) -> dict[str, Any]:
         generation = self._store.active_generation()
@@ -887,18 +891,21 @@ class WebServer:
                            parts.answers.model_state)
         from autorag.ui.sources_pages import SourcesController
 
+        stores = parts.stores or SourceStores(parts.store)
+
         def source_ready(source: kb.KnowledgeSource) -> None:
+            served = stores.for_source(source.source_id)
             engine, entrypoint, admin = build_source_components(
-                source, store=parts.store, config=parts.config_service.load(), config_service=parts.config_service,
+                source, store=served, config=parts.config_service.load(), config_service=parts.config_service,
                 pack=parts.pack or {}, egress=parts.egress, audit=parts.audit, gate=parts.gate, auth=parts.auth)
             parts.answers.replace_engine(engine, entrypoint)
-            parts.entrypoint, parts.source = entrypoint, source
+            parts.entrypoint, parts.source, parts.store = entrypoint, source, served
             parts.admin = admin
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = parts.admin
-                self.app.state.status_provider.set_source(source)
+                self.app.state.status_provider.set_source(source, served)
             if parts.update_service is not None:
-                parts.update_service.set_source(source)
+                parts.update_service.set_source(source, served)
 
         def source_unavailable() -> None:
             parts.answers.disconnect("UI-SOURCE-NOT-CONNECTED")
@@ -909,7 +916,7 @@ class WebServer:
             if parts.update_service is not None:
                 parts.update_service.set_source(None)
 
-        data_root = parts.data_root or parts.store.root.parent
+        data_root = parts.data_root or stores.home.root.parent
         protected_roots = (
             data_root,
             _under(data_root, parts.config.get("logging.folder")),
@@ -917,7 +924,7 @@ class WebServer:
             _under(data_root, parts.config_service.engine_setting(_APP, "auth_file")).parent,
         )
         source_controller = SourcesController(parts.config_service, egress=parts.egress, audit=parts.audit,
-                                              store=parts.store, pack=parts.pack, on_published=source_ready,
+                                              store=stores.home, stores=stores, pack=parts.pack, on_published=source_ready,
                                               on_unavailable=source_unavailable, auth_store=parts.auth,
                                               data_root=data_root, protected_roots=protected_roots)
         self._source_controller = source_controller
@@ -1073,7 +1080,8 @@ def confirm_source_review(config_service: ConfigService | None = None, *, data_d
     `source_review.MSG_NO_REVIEW` when there is no proposal. A server route must call this same function."""
     svc = config_service or ConfigService()
     cfg = svc.load()
-    if store is None:  # the command line: the app's store from the settings; the admin page passes the running app's store
+    command_line = store is None
+    if command_line:  # the command line: the app's store from the settings; the admin page passes the running app's store
         root = Path(data_dir) if data_dir is not None else app_root(svc)
         settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
         store = KnowledgeStore(settings)
@@ -1082,6 +1090,8 @@ def confirm_source_review(config_service: ConfigService | None = None, *, data_d
         if entry is None:
             return src_review.MSG_NO_REVIEW
         source_id = src.source_id_of(entry)
+    if command_line:
+        store = SourceStores(store).for_source(source_id)
     try:  # sr.confirm republishes under the store's commit lock (expected generation checked there)
         src_review.confirm(store, source_id, expected_fingerprint=expected_fingerprint, also=also)
     except src_review.ReviewMissing:
@@ -1134,9 +1144,21 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             auth = AuthStore(root / str(svc.engine_setting(_APP, "auth_file")), cfg, config_service=svc, codec=_codec(keys, cfg, svc), audit_store=audit,
                              ledger_vault=keys)
             settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
-            store = KnowledgeStore(settings)
-            auth.deny_listener = lambda resources: value_store.purge_quietly(store, [value_store.resource_path(r) for r in resources])
-            source_recovery_ready = kb.recover_interrupted_build(store)
+            home = KnowledgeStore(settings)
+            stores = SourceStores(home)
+            source_ids = [src.source_id_of(entry) for entry in src.configured_entries(cfg, svc)]
+            stores.adopt(source_ids)  # today's one store is taken over where it is
+            served_id = source_ids[0] if source_ids else ""
+
+            def purge_denied(resources: Any) -> None:
+                paths = [value_store.resource_path(r) for r in resources]
+                for each in stores.all():
+                    value_store.purge_quietly(each, paths)
+
+            auth.deny_listener = purge_denied
+            source_recovery_ready = kb.recover_interrupted_build(home, stores, served_id)
+            stores.recover(source_ids)
+            store = stores.for_source(served_id)  # the served source's own store
             step_done(step)
             step = STEPS[4]
             pack, _pack_dir = pack_loader(cfg)
@@ -1156,7 +1178,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             if source is not None and store.active_generation() is None:  # first start: build once; a failure keeps nothing half-made
                 try:
                     kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit,
-                                       pack=src.assigned_pack(cfg, svc, pack) or None)
+                                       pack=src.assigned_pack(cfg, svc, pack, source.source_id) or None)
                 except kb.BuildFailed as exc:
                     _LOG.error("build_failed step=%s error_type=%s", exc.step, exc.error_type)
             step_done(step)
@@ -1183,7 +1205,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
                               max_records=int(svc.engine_setting(_APP, "release_records_max")),
                               config_service=svc, documents_index_path=pdf_library.pdf_index_path(root, svc),
-                              pdf_selection=lambda: pdf_library.pdf_selection(Path(store.root), svc),
+                              pdf_selection=lambda: pdf_library.pdf_selection(Path(home.root), svc),
                               pdf_changed=lambda: pdf_updater.request())
             update_service = create_update_service(store=store, source=source, pack=pack or None,
                                                    config_service=svc, audit=audit)
@@ -1193,13 +1215,13 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             stack.callback(answers.close_engines)
             from autorag.engine.pdf_library import PdfDailyUpdater
 
-            pdf_updater = PdfDailyUpdater(store=store, config_service=svc, data_root=root)
+            pdf_updater = PdfDailyUpdater(store=home, config_service=svc, data_root=root)
             if update_service is not None:
                 update_service.also = pdf_updater
             stack.callback(pdf_updater.stop)
             pdf_updater.start()
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
-                             pack, gate, entrypoint, root, update_service, model_service)
+                             pack, gate, entrypoint, root, update_service, model_service, stores)
             server = server_factory(parts)
             stack.callback(server.shutdown)
             if update_service is not None:

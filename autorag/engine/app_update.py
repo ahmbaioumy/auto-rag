@@ -390,11 +390,12 @@ class AppUpdateService:
                                            max_attempts_per_day=int(config_service.engine_setting("update", "retry_max_tries_per_day")),
                                            failure_handler=self._record_unhandled_failure)
 
-    def _pack_now(self) -> Any:
+    def _pack_now(self, source_id: str = "") -> Any:
         """The pack of the database in use now (None = none)."""
         from autorag.engine import app_sources
 
-        return app_sources.assigned_pack(self.config_service.load(), self.config_service, self.pack) or None
+        source_id = source_id or (self.source.source_id if self.source is not None else "")
+        return app_sources.assigned_pack(self.config_service.load(), self.config_service, self.pack, source_id) or None
 
     def _offer_new_columns(self, source_id: str) -> None:
         """The data is already updated; a failure here only means the new columns are offered at the next update (they stay
@@ -466,7 +467,7 @@ class AppUpdateService:
                 source, runner = self.source, self.runner
                 if source is None or runner is None:
                     return False
-                with source.network():
+                with self.store.coordination_lock(), source.network():  # the served source's store may be another one now
                     run = self.scheduler.run_refresh(source.source_id, runner, trigger=trigger, daily_time=daily_time,
                                                      cancelled=cancelled, after_publish=self._offer_new_columns,
                                                      schedule=schedule)
@@ -527,16 +528,17 @@ class AppUpdateService:
     def reset_schedule(self) -> bool:
         return self.set_schedule({key: self.config_service.setting_default("refresh." + key) for key in SCHEDULE_KEYS})
 
-    def set_source(self, source: kb.KnowledgeSource | None) -> None:
+    def set_source(self, source: kb.KnowledgeSource | None, store: KnowledgeStore | None = None) -> None:
         """The last call wins. Source and runner change at once, so a thread still waiting for the shared lock can only start
         the newest source, or nothing after a removal; the running update is cancelled and never waited for."""
         coordinator, runner = None, None
+        store = store or self.store
         if source is not None:
-            pack = self._pack_now()
-            coordinator = kb.production_coordinator(self.store, self.config_service, source=source, pack=pack)
-            runner = build_source_runner(source, self.store, self.config_service, self.audit, pack, coordinator)
+            pack = self._pack_now(source.source_id)
+            coordinator = kb.production_coordinator(store, self.config_service, source=source, pack=pack)
+            runner = build_source_runner(source, store, self.config_service, self.audit, pack, coordinator)
         with self._pending_guard:
-            self.source, self.runner, self._pending = source, runner, (source, coordinator)
+            self.source, self.runner, self._pending = source, runner, (source, coordinator, store)
             self.supervisor.cancel_current()
         threading.Thread(target=self._apply_under_lock, daemon=True).start()
 
@@ -551,11 +553,15 @@ class AppUpdateService:
             if pending is None:
                 return
             self.supervisor.clear_cancel()
-        source, coordinator = pending
+        source, coordinator, store = pending
         if source is None:
             self.supervisor.set_enabled(False)
             self.supervisor.clear_structure_block()
             return
+        if store is not self.store:  # another source is served: its own store and its own update history
+            self.store, self._lost = store, None
+            self.scheduler = RefreshScheduler(store, coordinator, config_service=self.config_service,
+                                              history_limit=int(self.config_service.engine_setting("update", "history_limit")))
         self.scheduler.coordinator = coordinator
         now = datetime.now().astimezone()
         self._restore_history(source.source_id, now)
