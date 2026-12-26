@@ -45,7 +45,7 @@ def one_round(name: str, source: Path, number: int) -> None:
     os.environ["LOCALAPPDATA"] = str(work / "localappdata")
     loaded = real.write_settings({"sources": {"sql_connections": []}})
     from autorag import app_main
-    from autorag.engine import app_sources as src, knowledge_build as kb, knowledge_layer as kl
+    from autorag.engine import app_sources as src, knowledge_build as kb, knowledge_layer as kl, source_review as sr
     from autorag.engine.config import ConfigService
 
     url = f"http://127.0.0.1:{int(loaded.get('network.engine_port'))}"
@@ -65,6 +65,12 @@ def one_round(name: str, source: Path, number: int) -> None:
                 page = client.get("/login")
                 client.submit(page, rt._find_form(rt.parse(page), "/login"), {"username": user, "password": password})  # noqa: SLF001
             yield client
+        except Exception:
+            log = work / "server.log"
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else []
+            found = [x for x in lines if re.search(r"Error|error|Traceback|WARNING|refus|failed|MSG-", x)]
+            print("SERVER LOG", *[x[:600] for x in found[-40:]], sep="\n  ", flush=True)
+            raise
         finally:
             app.stop()
 
@@ -97,13 +103,18 @@ def one_round(name: str, source: Path, number: int) -> None:
         for part, a, b in zip(("items", "layer", "hidden names"), old, new):
             assert a == b, f"{label}: {part} changed " + str([x for x in a if x not in b][:2] if not isinstance(a, dict) else "")
 
+    def review_columns() -> set:
+        _svc, store, sid = app_data()
+        review = sr.read_reviews(store, store.active_generation()).get(sid) or {}
+        return {str(path).casefold() for path in review.get("columns") or ()}
+
     def kept(label: str, saved: set) -> None:
         lost = saved - confirmed()
         assert not lost, f"{label}: {len(lost)} of {len(saved)} confirmations lost, e.g. {sorted(lost)[:1]}"
 
     def build(client) -> None:
         _page, _seconds, status = rt._build(client, SETTINGS, STRINGS)  # noqa: SLF001
-        assert status == "ready", f"Build {status}"
+        assert status == "ready", f"Build {status}: {real.build_state()}"
 
     def update(client) -> None:
         _svc, store, _sid = app_data()
@@ -112,8 +123,11 @@ def one_round(name: str, source: Path, number: int) -> None:
         client.submit(page, rt._find_form(rt.parse(page), "/admin/update/run"), {})  # noqa: SLF001
         end = time.monotonic() + 900
         while store.active_generation() == before:
-            assert time.monotonic() < end, "no update:\n" + client.get("/admin/update")[-2000:]
+            assert time.monotonic() < end, "no update: " + plain(client.get("/admin/update"))[:1500]
             time.sleep(5)
+
+    def plain(page: str) -> str:
+        return " ".join(" ".join(rt.parse(page).text_parts).split())
 
     def ask(client, question: str) -> tuple[list, str]:
         reply, _asked, text, _sec, message = rt._chat(client, {"question": question}, SETTINGS)  # noqa: SLF001
@@ -203,9 +217,13 @@ def one_round(name: str, source: Path, number: int) -> None:
     with session() as client:
         update(client)
         number_right(client, "column added", table, question)
-    assert (table.casefold(), ADDED) in layer_columns(), "the added column is not in the layer"
+        page = plain(client.get("/admin/understood")).casefold()
+    # a new column answers nothing by itself: it is listed for the admin's Yes, on Confirm data and on the layer page
+    assert any(path.endswith(f"{table.casefold()}/{ADDED}") for path in review_columns()), "new column not on Confirm data"
+    assert ADDED.replace("_", " ") in page, "new column not named on the layer page"
     kept("update with a new column", saved)
 
+    assert table.casefold() in {t for t, _ in layer_columns()}, f"{table} is not in the layer"
     hidden = next(t for t in reversed(tables) if t != table and words(t) != words(table))
     with session() as client:
         choose_without(client, hidden)
