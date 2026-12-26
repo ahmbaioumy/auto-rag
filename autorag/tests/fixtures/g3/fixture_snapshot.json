@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "content_sha256": "fdf920b6b429aa37e3b63aab585ce339000f43dc2e3d85573fb63288f692ed28",
+  "content_sha256": "cc3aa1aee3199c8ad16f79564dc7bea223e5403207fa6d593c5e875a28c21311",
   "hash_source": "scan",
   "dialect": "sqlite",
   "tables": [
@@ -27,7 +27,9 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true,
+          "cleared": true
         },
         {
           "name": "account_id",
@@ -48,7 +50,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "snapshot_date",
@@ -69,7 +72,8 @@
           "declared_type_name": "TEXT",
           "type_inferred": true,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "period_key",
@@ -88,9 +92,11 @@
           "max_value": null,
           "comment": null,
           "declared_type_name": null,
+          "date_form": "month",
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "balance",
@@ -111,7 +117,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         }
       ],
       "primary_key": [
@@ -182,7 +189,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true
         },
         {
           "name": "store_id",
@@ -330,6 +338,7 @@
           "max_value": null,
           "comment": null,
           "declared_type_name": null,
+          "date_form": "month",
           "type_inferred": false,
           "type_inference_mixed": false,
           "type_inference_shares": {}
@@ -418,7 +427,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true
         },
         {
           "name": "core_day",
@@ -573,7 +583,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true
         },
         {
           "name": "store_id",
@@ -728,7 +739,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true
         },
         {
           "name": "store_id",
@@ -935,7 +947,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true
         },
         {
           "name": "order_id",
@@ -1090,7 +1103,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true
         },
         {
           "name": "store_id",
@@ -1132,7 +1146,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "looks": "code"
         },
         {
           "name": "placed_at",
@@ -1297,7 +1312,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true
         },
         {
           "name": "sku",
@@ -1434,7 +1450,9 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true,
+          "cleared": true
         },
         {
           "name": "store_id",
@@ -1455,7 +1473,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "month_key",
@@ -1476,7 +1495,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "target_amount",
@@ -1497,7 +1517,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         }
       ],
       "primary_key": [
@@ -1563,7 +1584,9 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true,
+          "cleared": true
         },
         {
           "name": "store_id",
@@ -1584,7 +1607,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "segment",
@@ -1605,7 +1629,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "valid_from",
@@ -1626,7 +1651,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "valid_to",
@@ -1647,7 +1673,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         }
       ],
       "primary_key": [
@@ -1713,7 +1740,9 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "running": true,
+          "cleared": true
         },
         {
           "name": "store_code",
@@ -1734,7 +1763,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "region",
@@ -1755,7 +1785,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         },
         {
           "name": "channel",
@@ -1776,7 +1807,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cleared": true
         }
       ],
       "primary_key": [

@@ -183,7 +183,8 @@ class Catalogue:
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
     read_at: str = ""  # when the source was last read for this generation (ISO); told with an unknown word
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
-    protected: tuple[tuple[str, str], ...] = ()  # (table, column) of the protected columns: asked for, the answer says only so
+    protected: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # (table, column, everyday names) of the protected columns
+    person_amounts: tuple[tuple[str, str, str], ...] = ()  # (table, column, key of the person): opened by the admin, groups only
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
     # (word, measure name, ACL paths of every table of the proposed binding) of measures that wait for the admin's source review
     # (WO-APP5 2): asked by a user with rights on all those tables = MSG-KNW-04; anybody else = the unknown-word reply; never a number
@@ -706,25 +707,36 @@ class AnswerEngine:
                  for item in getattr(lang, name) if isinstance(item, str)]
         known += [e.column for e in cat.entries if e.role != gm.R_PERSONAL] + [e.name for e in cat.entries if e.role != gm.R_PERSONAL]
         known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
-        known = {w for text in known for w in split(text)}
+        known = {w for text in (*known, *cat.dimension_values) for w in split(text)}
         said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
         least = float(self._service.engine_setting("generated_measures", "protected_word_similarity"))
         source = cat.source_id
-        for table, column in cat.protected:
+
+        def alike(text: str, target: str) -> bool:
+            return text == target or (len(target) >= 5 and difflib.SequenceMatcher(None, text, target).ratio() >= least)
+
+        for table, column, everyday in cat.protected:
             words = split(column)
-            target = "".join(words)
             things = set(split(table.split(".")[-1]))
             things |= {w.rstrip("s") for w in things}
-            for size in {1, len(words)}:
-                for at in range(len(said) - size + 1):
-                    window = said[at:at + size]
-                    text = "".join(window)
-                    beside = {w.rstrip("s") for w in said[:at] + said[at + size:]} & things
-                    close = text == target or (len(target) >= 5 and (beside or not set(window) <= known)
-                                               and difflib.SequenceMatcher(None, text, target).ratio() >= least)
-                    if close and (beside or not set(window) <= known) \
-                            and self._gate.check(principal_id, tuple(mb.table_paths((table,), source))).allowed:
-                        return True
+            found = False
+            for name in (column, *everyday):  # the whole name, as stored or as people say it
+                parts = split(name)
+                target = "".join(parts)
+                for size in {1, len(parts)}:
+                    for at in range(len(said) - size + 1):
+                        window = said[at:at + size]
+                        beside = {w.rstrip("s") for w in said[:at] + said[at + size:]} & things
+                        fits_open = set(window) <= known and not beside
+                        found = found or (not fits_open and alike("".join(window), target))
+            # one word of the name ("phone"): only when no open column, table or value fits that word
+            found = found or any(alike(word, part) for part in words if len(part) >= 3 for word in said if word not in known)
+            if found and self._gate.check(principal_id, tuple(mb.table_paths((table,), source))).allowed:
+                if cat.member_reader is not None:  # a word that is a value this person may see is that value
+                    values = {w for _, value in cat.member_reader(principal_id) for w in split(str(value))}
+                    if values & {w for w in said if w not in known} and not {w for w in said if w not in known} - values:
+                        continue
+                return True
         return False
 
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
@@ -2843,6 +2855,7 @@ class AnswerEngine:
         """A place, category or status of persons groups and filters totals only: a group (or a filtered total) of fewer persons
         than the setting `min_persons_in_group` is not shown. What cannot be counted is not shown either."""
         crowd = {(d.table, d.column): d.persons for d in self._catalogue.model.dimensions if d.persons}
+        crowd.update({(table, column): key for table, column, key in self._catalogue.person_amounts})
         plan = built.decision.plan
         if not crowd or plan is None:
             return list(raw), list(rows)
