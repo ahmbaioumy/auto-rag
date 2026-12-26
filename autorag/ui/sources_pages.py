@@ -266,7 +266,6 @@ class SourcesController:
         except app_sources.SourceRefused as exc:
             raise SourceOperationError(exc.message_id, exc) from exc
         except Exception as exc:
-            _LOG.warning("excel debug", exc_info=True)
             raise SourceOperationError("UI-SOURCE-EXCEL-PUBLISH-FAILED", exc) from exc
         with self._lock:
             self._excel_pending.pop(pending_id, None)
@@ -731,7 +730,8 @@ class SourcesController:
         fd, temp_name = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=str(path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(self._state, ensure_ascii=False))
+                handle.write(json.dumps({key: value for key, value in self._state.items() if key != "excel_preview"},
+                                        ensure_ascii=False))  # rows of a file are never written to disk here
             os.replace(temp_name, path)
         except Exception:
             with contextlib.suppress(OSError):

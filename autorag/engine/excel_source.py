@@ -330,6 +330,12 @@ def _xlsx_sheets(content: bytes, max_rows: int, max_columns: int) -> tuple[list[
     return sheets, hidden_sheets
 
 
+def _shown(row: Sequence[Any]) -> list[str]:
+    """A preview row as text (the page and its state hold no date objects)."""
+    return ["" if value is None else _date_value(value, "") if isinstance(value, (date, datetime)) else str(value)
+            for value in row]
+
+
 def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int) -> dict[str, Any] | None:
     from openpyxl.utils import range_boundaries
 
@@ -364,8 +370,8 @@ def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int) -> di
             "range": f"rows {header_row}-{populated[-1][0]}, columns 1-{sheet['width']}", "header_row": header_row,
             "total_row": None, "total_candidate": totals[0] if totals else None, "total_rows": totals,
             "columns": columns, "hidden_rows": sorted(sheet["hidden_rows"]),
-            "preview_first": [row for _number, row in data[:preview_rows]],
-            "preview_last": [row for _number, row in data[-preview_rows:]]}
+            "preview_first": [_shown(row) for _number, row in data[:preview_rows]],
+            "preview_last": [_shown(row) for _number, row in data[-preview_rows:]]}
 
 
 def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_bytes: int, preview_rows: int) -> dict[str, Any]:
