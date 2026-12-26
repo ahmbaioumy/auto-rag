@@ -119,6 +119,7 @@ _NOTE_IDS = {
     "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
     "stock_by_date_refused": MSG_STOCK_BY_DATE,  # AI loop: the split was refused, the answer says so
     **ai_reasons.NOTE_IDS,  # ai-wire W1: the AI was not used, and why (one line)
+    "source_refreshing": "UI-SOURCE-EXCEL-REFRESHING",
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -129,6 +130,7 @@ _ROW_LIMITED = "MSG-SEM-16"
 # line is given as structured fields only (`Answer.source_lines`) and `Answer.source_text` stays "" (no text in code, OWN-10).
 # Proposed text: "{measure}: source {source}, tables {tables}, period {period}, filters {filters}, read at {read_at}."
 MSG_SOURCE_LINE = "MSG-SEM-18"
+MSG_SOURCE_REFRESHING = "UI-SOURCE-EXCEL-REFRESHING"
 _ADMIN_PARAMETER = "MSG-SEM-07-ADMIN"
 _ADMIN_TYPE = "MSG-SEM-08-ADMIN"
 # M1 rule 8: two accepted ways = refusal plus this admin record. The kit text is only proposed (M1 report); until the kit step adds it,
@@ -260,6 +262,39 @@ class SourceLine:
     period: str
     filters: str
     read_at: str
+
+
+def _source_refresh_notes(connector: Any) -> tuple[AnswerNote, ...]:
+    consume = getattr(connector, "consume_refresh_notice", None)
+    if callable(consume) and consume():
+        return (AnswerNote("source_refreshing", (), MSG_SOURCE_REFRESHING),)
+    return ()
+
+
+def _excel_source_details(service: ConfigService, source_id: str,
+                          table_names: Sequence[str]) -> tuple[str, tuple[str, ...], str] | None:
+    """Resolve a managed spreadsheet source to its private workbook metadata for answer citations."""
+    try:
+        configured = service.load().get("sources.sql_connections") or ()
+        entry = next((item for item in configured if isinstance(item, Mapping) and
+                      str(item.get("id") or item.get("name") or item.get("database") or "") == source_id), None)
+        if entry is None or str(entry.get("dialect") or "") != "sqlite":
+            return None
+        database = Path(str(entry.get("database") or ""))
+        metadata = json.loads(database.with_suffix(".source.json").read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict) or not metadata.get("file_name"):
+            return None
+        choices = metadata.get("choices") or {}
+        structure = metadata.get("structure") or {}
+        output_to_sheet: dict[str, str] = {}
+        for table in structure.get("tables", ()):
+            key = str(table.get("name") or "")
+            choice = choices.get(key) or {}
+            output_to_sheet[str(choice.get("name") or key)] = str(table.get("sheet") or key)
+        sheets = tuple(dict.fromkeys(output_to_sheet[name] for name in table_names if name in output_to_sheet))
+        return str(metadata["file_name"]), sheets, str(metadata.get("read_at") or "")
+    except (AttributeError, OSError, TypeError, ValueError, StopIteration):
+        return None
 
 
 def _filters_text(out: Answer) -> str:
@@ -1073,6 +1108,9 @@ class AnswerEngine:
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
         self._tls.probe_rows = {}  # n9: probe rows of THIS answer attempt only
+        consume_refresh_notice = getattr(self._connector, "consume_refresh_notice", None)
+        if callable(consume_refresh_notice):
+            consume_refresh_notice()
         plan = call.plan
         # a measure that waits for the admin's source review (WO-APP5 2): never routed (it is not in the measure list); told only
         # to a user with rights on its tables. A plan was checked against the catalogue already.
@@ -1265,6 +1303,7 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
         answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
         answer_notes = (*answer_notes, *call.probe_notes)
+        answer_notes = (*answer_notes, *_source_refresh_notes(self._connector))
         all_empty = any(note.kind == "inputs_all_empty" for note in answer_notes)
         answer_notes = tuple(note for note in answer_notes if note.kind != "inputs_all_empty")
         if all_empty:  # n10 point B / n11 K5: every entry of every input empty is no data, never 0
@@ -1364,7 +1403,17 @@ class AnswerEngine:
         for spec, built in builds:
             plan = built.decision.plan
             tables = sorted({self._clean(t.name) for t in plan.find_all(exp.Table)}) if plan is not None else []
-            lines.append(SourceLine(self._clean(spec.name or spec.metric_id), self._catalogue.source_id, tuple(tables), "", "", read_at))
+            source_id = self._catalogue.source_id
+            excel_details = _excel_source_details(self._service, source_id, tables)
+            if excel_details is not None:
+                file_name, sheets, source_read_at = excel_details
+                source_name = self._clean(file_name)
+                source_tables = tuple(self._clean(sheet) for sheet in sheets) or tuple(tables)
+                lines.append(SourceLine(self._clean(spec.name or spec.metric_id), source_name,
+                                        source_tables, "", "", source_read_at or read_at))
+            else:
+                lines.append(SourceLine(self._clean(spec.name or spec.metric_id), source_id,
+                                        tuple(tables), "", "", read_at))
         return tuple(lines)
 
     def _prepare(self, keyed: str, principal_id: str, sources: tuple[str, ...], tables: tuple[str, ...], kind: str) -> rc.AnswerHandoff:

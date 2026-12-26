@@ -96,6 +96,87 @@ sources_admin:
     topic: source_admin
     screen: Sources > Build progress
     help: UI-SOURCE-PROGRESS-POLL-HELP
+  excel_max_rows:
+    name: "Maximum workbook rows to read"
+    type: int
+    default: 100000
+    recommended: 100000
+    range: [1, 1000000]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-LIMIT
+  excel_preview_rows:
+    name: "Rows shown from each end of a table"
+    type: int
+    default: 3
+    recommended: 3
+    range: [1, 20]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-CONFIRM
+  excel_max_columns:
+    name: "Maximum workbook columns to read"
+    type: int
+    default: 512
+    recommended: 512
+    range: [1, 16384]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-LIMIT
+  excel_max_file_bytes:
+    name: "Maximum workbook file size"
+    type: int
+    default: 52428800
+    recommended: 52428800
+    range: [1, 524288000]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-TOO-LARGE
+  excel_upload_body_bytes:
+    name: "Maximum upload request size"
+    type: int
+    default: 75000000
+    recommended: 75000000
+    range: [65536, 524353536]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-TOO-LARGE
+  excel_managed_folder:
+    name: "Managed workbook folder"
+    type: str
+    default: excel_sources
+    recommended: excel_sources
+    range: one folder name
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-MANAGED-FOLDER-HELP
+  excel_question_wait_seconds:
+    name: "Wait for a workbook read before using the last saved data"
+    type: float
+    default: 3
+    recommended: 3
+    range: [0.1, 30]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-QUESTION-WAIT-HELP
+  excel_picker_timeout_seconds:
+    name: "Time allowed to choose a workbook"
+    type: int
+    default: 60
+    recommended: 60
+    range: [1, 300]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-PICKER-TIMEOUT-HELP
+  excel_picker_buffer_chars:
+    name: "Windows file path buffer"
+    type: int
+    default: 32768
+    recommended: 32768
+    range: [260, 32768]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-PICKER-TIMEOUT-HELP
 app_main:
   build_shutdown_wait_seconds:
     type: int
