@@ -734,8 +734,10 @@ answer:
   question_plan_ai_seconds: 180
   # Topic: answers. Plain name: "Longest reading form of the model (tokens)". Default 400, recommended 400, range 100-2000.
   question_plan_ai_tokens: 400
-  # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 1024, recommended 1024, range 64-4096.
-  question_plan_think_tokens: 1024
+  # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 256, recommended 256, range 64-4096.
+  question_plan_think_tokens: 256
+  # Topic: answers. Plain name: "Longest wait for a reading with thinking (seconds)". Default 60, recommended 60, range 5-600.
+  question_plan_think_seconds: 60
   # Topic: answers. Plain names: first and last year, most filters, splits and unknown words, longest filter value, largest
   # "top" number of the model's form. Range: year 1900-2100; counts 1-20; value_length 10-200; top_most 1-1000.
   question_plan_limits: {year_first: 1995, year_last: 2040, most_filters: 3, most_splits: 2, most_unknown: 6, value_length: 60,

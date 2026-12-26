@@ -363,7 +363,8 @@ class PlanWay:
             tokens = int(self._set("question_plan_ai_tokens")) + (int(self._set("question_plan_think_tokens")) if think else 0)
             began = time.monotonic()
             form = planner.plan_form(question, principal_id, system_prompt=system, schema=schema, think=think,
-                                     seconds=float(self._set("question_plan_ai_seconds")), max_tokens=tokens)
+                                     seconds=float(self._set("question_plan_think_seconds" if think
+                                                             else "question_plan_ai_seconds")), max_tokens=tokens)
             explained = None if form is None else accepted(question, form, seen, words)
             _LOG.warning("PLAN-MODEL think=%s seconds=%.1f result=%s", think, time.monotonic() - began,  # no words, no names
                          "none" if form is None else "rejected" if explained is None else "reading")

@@ -139,7 +139,7 @@ class TheModelReads(_Offer):
     def setUp(self) -> None:
         super().setUp()
         settings = {"question_plan_choices": 3, "release_records_max": 10, "question_plan_thinking": "automatic",
-                    "question_plan_ai_seconds": 1, "question_plan_ai_tokens": 1, "question_plan_think_tokens": 1,
+                    "question_plan_ai_seconds": 1, "question_plan_think_seconds": 1, "question_plan_ai_tokens": 1, "question_plan_think_tokens": 1,
                     "question_plan_limits": {"year_first": 2000, "year_last": 2030, "most_filters": 1, "most_splits": 1,
                                              "most_unknown": 1, "value_length": 9, "top_most": 9}}
         self.way.engine._service = SimpleNamespace(engine_setting=lambda s, k: settings.get(k, WORDS),
