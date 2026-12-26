@@ -1602,6 +1602,11 @@ generated_measures:
     recommended: [discount, rebate, deduction, reduction, remise, rabais, rabatt, skonto, descuento, sconto, desconto, korting, rabat]
     range: "words"
     topic: measures
+  amounts_addition_words:
+    default: [tax, vat, gst, mwst, ust, steuer, iva, tva, taxe, impuesto, imposta, freight, shipping, delivery, postage, carriage, fracht, versand, porto, flete, envio, fee, fees, surcharge, charge, tip, handling, duty, insurance, frais, gebuehr, spese]
+    recommended: [tax, vat, gst, mwst, ust, steuer, iva, tva, taxe, impuesto, imposta, freight, shipping, delivery, postage, carriage, fracht, versand, porto, flete, envio, fee, fees, surcharge, charge, tip, handling, duty, insurance, frais, gebuehr, spese]
+    range: "words"
+    topic: measures
   amounts_whole_words:
     default: [total, amount, grand total, sum, revenue, sales, turnover, montant, gesamt, betrag, importe]
     recommended: [total, amount, grand total, sum, revenue, sales, turnover, montant, gesamt, betrag, importe]

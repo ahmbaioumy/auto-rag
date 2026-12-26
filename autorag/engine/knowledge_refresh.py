@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from autorag.engine import amount_evidence as amounts
 from autorag.engine import discovery
 from autorag.engine import item_gate
 from autorag.engine import knowledge_import as ki
@@ -1512,6 +1513,8 @@ class RefreshCoordinator:
                         raise ks.StoreRefusedError(_MSG_PRIVACY)
                 elif carried == _DISCOVERY_SNAPSHOT_NAME:
                     discovery.read_snapshot(carried_bytes)
+                elif carried == amounts.FILE:
+                    carried_bytes = amounts.marked_old(carried_bytes, updated_ids)
                 elif carried == _BINDING_PROOF_NAME:
                     carried_bytes, proof_source, waiting = self._carried_proof(carried_bytes, updated_ids, fresh_proofs)
                 payload[carried] = carried_bytes

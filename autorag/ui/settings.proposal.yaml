@@ -194,6 +194,60 @@ generated_measures:
     recommended: 0.5
     range: [0.0, 1.0]
     topic: "Measures"
+  amounts_rows:
+    name: "Rows looked at to see which figure contains which"
+    default: 1000
+    recommended: 1000
+    range: [100, 100000]
+    topic: "Measures"
+  amounts_strong_share:
+    name: "Share of rows on which a sum or product must hold"
+    default: 0.98
+    recommended: 0.98
+    range: [0.9, 1.0]
+    topic: "Measures"
+  amounts_min_rows:
+    name: "Fewest rows before a sum or product counts"
+    default: 30
+    recommended: 30
+    range: [10, 100000]
+    topic: "Measures"
+  amounts_min_distinct:
+    name: "Fewest different totals before a sum or product counts"
+    default: 10
+    recommended: 10
+    range: [3, 100000]
+    topic: "Measures"
+  amounts_max_combinations:
+    name: "Most column combinations tried per table"
+    default: 100000
+    recommended: 100000
+    range: [100, 10000000]
+    topic: "Measures"
+  amounts_max_decimals:
+    name: "Most decimals used for rounding"
+    default: 6
+    recommended: 6
+    range: [0, 9]
+    topic: "Measures"
+  amounts_deduction_words:
+    name: "Words of figures taken off a total"
+    default: [discount, rebate, deduction, reduction, remise, rabais, rabatt, skonto, descuento, sconto, desconto, korting, rabat]
+    recommended: [discount, rebate, deduction, reduction, remise, rabais, rabatt, skonto, descuento, sconto, desconto, korting, rabat]
+    range: words
+    topic: "Measures"
+  amounts_addition_words:
+    name: "Words of figures added to a total"
+    default: [tax, vat, gst, mwst, ust, steuer, iva, tva, taxe, impuesto, imposta, freight, shipping, delivery, postage, carriage, fracht, versand, porto, flete, envio, fee, fees, surcharge, charge, tip, handling, duty, insurance, frais, gebuehr, spese]
+    recommended: [tax, vat, gst, mwst, ust, steuer, iva, tva, taxe, impuesto, imposta, freight, shipping, delivery, postage, carriage, fracht, versand, porto, flete, envio, fee, fees, surcharge, charge, tip, handling, duty, insurance, frais, gebuehr, spese]
+    range: words
+    topic: "Measures"
+  amounts_whole_words:
+    name: "Words that mean the whole amount (never offered for a part)"
+    default: [total, amount, grand total, sum, revenue, sales, turnover, montant, gesamt, betrag, importe]
+    recommended: [total, amount, grand total, sum, revenue, sales, turnover, montant, gesamt, betrag, importe]
+    range: words
+    topic: "Measures"
   rate_words:
     name: "Words of rates and prices (never added up)"
     default: [rate, pct, percent, percentage, ratio, share, score, price, avg, average, mean]

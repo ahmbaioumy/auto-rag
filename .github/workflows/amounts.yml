@@ -21,7 +21,7 @@ jobs:
       - run: |
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
-      - run: python -m unittest autorag.tests.test_amount_evidence autorag.tests.test_run_layer autorag.tests.test_run_layer_c autorag.tests.test_run_measures autorag.tests.test_app3_build autorag.tests.test_core_purity autorag.tests.test_config
+      - run: python -m unittest autorag.tests.test_amount_evidence autorag.tests.test_run_layer autorag.tests.test_run_layer_c autorag.tests.test_run_measures autorag.tests.test_app3_build autorag.tests.test_core_purity autorag.tests.test_config autorag.tests.test_app8_settings_file autorag.tests.test_web_ui autorag.tests.test_literal_scan autorag.tests.test_g5_refresh
   practice:
     runs-on: windows-latest
     timeout-minutes: 60

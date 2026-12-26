@@ -10,8 +10,9 @@ ONE proposal line per table (never a decision, never a Yes).
 Costs: rows C(n,k)*2^(k-1) for k = 3..5 numeric columns (12 columns: 17,512 tries, each given up after the first 2 % of misses);
 products n^3 (and n^4 with a discount); both stop at `amounts_max_combinations` (the longer sums are not searched then).
 
-Where the words of a column are used: only to choose the SIDE of an equation that has a deduction (gross = net + discount is read
-as net = gross - discount) and never to claim one.
+One equation can be read several ways (gross = net + x is also net = gross - x). The words of the columns only choose the side,
+never claim an equation: at most one part may be neither a known addition (tax, freight) nor a known deduction (discount), else
+the readings are equal and there is no evidence. Findings are measured at a Build; a data update marks them old.
 """
 
 from __future__ import annotations
@@ -44,19 +45,23 @@ class Settings:
     max_decimals: int = 6
     deduction_words: frozenset[str] = frozenset()
     whole_words: frozenset[str] = frozenset()
+    addition_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: Any) -> Settings:
         get = lambda key: service.engine_setting(_SECTION, "amounts_" + key)  # noqa: E731
         words = lambda key: frozenset(str(w).casefold() for w in get(key))  # noqa: E731
         return cls(int(get("rows")), float(get("strong_share")), int(get("min_rows")), int(get("min_distinct")),
-                   int(get("max_combinations")), int(get("max_decimals")), words("deduction_words"), words("whole_words"))
+                   int(get("max_combinations")), int(get("max_decimals")), words("deduction_words"), words("whole_words"),
+                   words("addition_words"))
 
 
 @dataclass(frozen=True)
 class Identity:
     """`whole` = the sum of `plus` minus the sum of `minus`; PRODUCT: whole = factors (`plus`) less the discount (`minus`, a
-    rate when `rate` is 1 or 100); LINES: whole = sum over `child` rows of `plus`."""
+    rate when `rate` is 1 or 100); LINES: whole = sum over `child` rows of `plus` (one column, or two factors, less the
+    discount `minus`; empty = the lines make it up, but the numbers do not say from which columns). `old`: measured before the
+    last data update."""
     kind: str
     table: str
     whole: str
@@ -64,6 +69,7 @@ class Identity:
     minus: tuple[str, ...] = ()
     child: str = ""
     rate: int = 0
+    old: bool = False
 
 
 Columns = Mapping[str, Sequence[float | None]]
@@ -105,6 +111,17 @@ def _holds(rows: Sequence[tuple[float, ...]], test: Callable[[tuple[float, ...]]
 
 def _complete(columns: Columns, names: Sequence[str]) -> list[tuple[float, ...]]:
     return [row for row in zip(*(columns[n] for n in names)) if None not in row]  # type: ignore[misc]
+
+
+def _may(columns: Columns, names: Sequence[str], test: Callable[[tuple[float, ...]], bool], settings: Settings) -> bool:
+    """A quick no, before the rows are put together: most tries fail within the first rows."""
+    left = _allowed(len(columns[names[0]]), settings)
+    for row in zip(*(columns[n] for n in names)):
+        if None not in row and not test(row):  # type: ignore[arg-type]
+            left -= 1
+            if left < 0:
+                return False
+    return True
 
 
 def _varying(columns: Columns) -> list[str]:
@@ -165,18 +182,22 @@ def _derived(one: dict[str, int], found: Sequence[dict[str, int]]) -> bool:
 
 
 def _side(terms: Mapping[str, int], columns: Columns, settings: Settings) -> str:
-    """The figure the others make up; "" = the numbers do not say which."""
-    taken = [n for n in terms if gm._has(n, settings.deduction_words)  # noqa: SLF001
-             and sum(1 for v in columns[n] if v is not None and v < 0) == 0]
+    """The figure the others make up; "" = the numbers and the words do not say which."""
+    has = gm._has  # noqa: SLF001
+    taken = [n for n in terms if has(n, settings.deduction_words) and not any(v is not None and v < 0 for v in columns[n])]
+    whole = ""
     if taken:
         signs = {terms[n] for n in taken}
         rest = [n for n, s in terms.items() if s in signs and n not in taken]
-        return rest[0] if len(signs) == 1 and len(rest) == 1 else ""
-    for sign in (1, -1):
-        side = [n for n, s in terms.items() if s == sign]
-        if len(side) == 1:
-            return side[0]
-    return ""
+        whole = rest[0] if len(signs) == 1 and len(rest) == 1 else ""
+    else:
+        for sign in (1, -1):
+            side = [n for n, s in terms.items() if s == sign]
+            if len(side) == 1:
+                whole = side[0]
+                break
+    unknown = [n for n in terms if n != whole and n not in taken and not has(n, settings.addition_words)]
+    return whole if len(unknown) <= 1 else ""  # two unnamed parts: one of them may as well be taken off
 
 
 def row_identities(table: str, columns: Columns, settings: Settings) -> list[Identity]:
@@ -212,8 +233,11 @@ def product_identities(table: str, columns: Columns, settings: Settings) -> list
         plain: list[Identity] = []
         for p, q in itertools.combinations(others, 2):
             spent += 1
+            if spent > settings.max_combinations or not _may(columns, (whole, p, q),
+                                                             lambda r: abs(r[1] * r[2] - r[0]) <= tol, settings):
+                continue
             rows = _complete(columns, (whole, p, q))
-            if spent > settings.max_combinations or not _enough(rows, 0, settings):
+            if not _enough(rows, 0, settings):
                 continue
             if (_holds(rows, lambda r: abs(r[1] * r[2] - r[0]) <= tol, settings)
                     and all(not _holds(rows, lambda r, i=i: abs(r[i] - r[0]) <= tol, settings) for i in (1, 2))):
@@ -223,14 +247,18 @@ def product_identities(table: str, columns: Columns, settings: Settings) -> list
                 spent += 1
                 if d in (p, q) or spent > settings.max_combinations:
                     continue
+                values = [(0, lambda r: r[1] * r[2] - r[3])]
+                if d in rates:
+                    values.append((rates[d], lambda r, k=rates[d]: r[1] * r[2] * (1 - r[3] / k)))
+                forms = [(rate, value) for rate, value in values
+                         if _may(columns, (whole, p, q, d), lambda r: abs(value(r) - r[0]) <= tol, settings)]
+                if not forms:
+                    continue
                 rows = _complete(columns, (whole, p, q, d))
                 if not _enough(rows, 0, settings):
                     continue
                 if math.fsum(abs(r[3]) for r in rows) >= math.fsum(abs(r[0]) for r in rows):
                     continue  # a discount is smaller than what is left: else the two only changed places
-                forms: list[tuple[int, Callable[[tuple[float, ...]], float]]] = [(0, lambda r: r[1] * r[2] - r[3])]
-                if d in rates:
-                    forms.append((rates[d], lambda r, k=rates[d]: r[1] * r[2] * (1 - r[3] / k)))
                 for rate, value in forms:
                     if (_holds(rows, lambda r: abs(value(r) - r[0]) <= tol, settings)
                             and not _holds(rows, lambda r: abs(r[1] * r[2] - r[0]) <= tol, settings)
@@ -241,33 +269,80 @@ def product_identities(table: str, columns: Columns, settings: Settings) -> list
     return out
 
 
-def line_identities(table: str, header: Mapping[Any, Mapping[str, float | None]], child: str,
-                    lines: Mapping[Any, Sequence[Mapping[str, float | None]]], settings: Settings) -> list[Identity]:
+Line = Mapping[str, "float | None"]
+_Term = tuple[tuple[str, ...], tuple[str, ...], int]  # (plus, minus, rate) of one line: a column, a product, a discounted product
+
+
+def _value(line: Line, term: _Term) -> float | None:
+    plus, minus, rate = term
+    found = [line.get(c) for c in (*plus, *minus)]
+    if None in found:
+        return None
+    if len(plus) == 1:
+        return found[0]
+    value = found[0] * found[1]  # type: ignore[operator]
+    if not minus:
+        return value
+    return value * (1 - found[2] / rate) if rate else value - found[2]  # type: ignore[operator]
+
+
+def _line_terms(lines: Sequence[Line], settings: Settings) -> list[_Term]:
+    names = sorted({c for line in lines for c in line})
+    seen = {c: {line.get(c) for line in lines} - {None} for c in names}
+    pairs = [p for p in itertools.combinations([c for c in names if seen[c]], 2) if any(len(seen[c]) > 1 for c in p)]
+    terms: list[_Term] = [((c,), (), 0) for c in names if len(seen[c]) > 1]
+    terms += [(p, (), 0) for p in pairs]
+    for p, d in itertools.product(pairs, names):
+        if d in p or len(seen[d]) < 2 or min(seen[d]) < 0:  # type: ignore[type-var]
+            continue
+        top = max(seen[d])  # type: ignore[type-var]
+        if top <= 100:
+            terms.append((p, (d,), 1 if top <= 1 else 100))
+        terms.append((p, (d,), 0))
+    return terms[:settings.max_combinations]
+
+
+def line_identities(table: str, header: Mapping[Any, Line], child: str, lines: Mapping[Any, Sequence[Line]],
+                    settings: Settings) -> list[Identity]:
     """`header`: {key: {column: value}}; `lines`: {key: the line rows of it, whole (never cut)}."""
-    head_columns = sorted({c for row in header.values() for c in row})
-    line_columns = sorted({c for rows in lines.values() for row in rows for c in row})
+    every = [line for rows in lines.values() for line in rows]
+    terms = _line_terms(every, settings)
     out = []
-    for h in head_columns:
-        matches = []
-        for c in line_columns:
-            pairs = []
-            for key, row in header.items():
-                found = [r.get(c) for r in lines.get(key, ())]
-                if row.get(h) is not None and found and None not in found:
-                    pairs.append((row[h], math.fsum(found), found))
-            if len(pairs) < settings.min_rows or sum(1 for p in pairs if len(p[2]) > 1) < settings.min_rows:
-                continue  # one line per header is a copy, not a sum
-            if len({p[0] for p in pairs}) < settings.min_distinct:
-                continue
-            places = max(_decimals([p[0] for p in pairs], settings.max_decimals),
-                         _decimals([v for p in pairs for v in p[2]], settings.max_decimals))
+    for h in sorted({c for row in header.values() for c in row}):
+        keys = [k for k, row in header.items() if row.get(h) is not None and lines.get(k)]
+        if (sum(1 for k in keys if len(lines[k]) > 1) < settings.min_rows  # one line per header is a copy, not a sum
+                or len({header[k][h] for k in keys}) < settings.min_distinct):
+            continue
+        heads = _decimals([header[k][h] for k in keys], settings.max_decimals)
+        matches: list[_Term] = []
+        for term in terms:
+            places = max(heads, _decimals([line.get(c) for k in keys[:50] for line in lines[k] for c in term[0]],
+                                          settings.max_decimals))
             unit = 0.5 * 10.0 ** -places if places else 0.0
-            if _holds(pairs, lambda p: abs(p[0] - p[1]) <= unit * (len(p[2]) + 1) + _SLACK, settings):  # type: ignore[arg-type]
-                matches.append(c)
-        if len(matches) == 1:
-            out.append(Identity(LINES, table, h, (matches[0],), child=child))
-    taken = [i.plus for i in out]
-    return [i for i in out if taken.count(i.plus) == 1]  # two header figures for one line column: a copy, no evidence
+            left, used = _allowed(len(keys), settings), 0
+            for k in keys:
+                found = [_value(line, term) for line in lines[k]]
+                if None in found:
+                    continue
+                used += 1
+                if abs(header[k][h] - math.fsum(found)) > unit * (len(found) + 1) + _SLACK:  # type: ignore[operator, arg-type]
+                    left -= 1
+                    if left < 0:
+                        break
+            if left >= 0 and used >= settings.min_rows:
+                matches.append(term)
+        if not matches:
+            continue
+        figures = {tuple(None if v is None else round(v, 6) for v in (_value(line, m) for line in every)) for m in matches}
+        single = [m for m in matches if len(m[0]) == 1]
+        if len(figures) != 1 or len(single) > 1:
+            continue  # two different line figures, or two copies of one column
+        unsure = any(len({line.get(c) for line in every}) == 1 for m in matches for c in m[0])  # a factor that is always 1
+        chosen = ((), (), 0) if unsure else single[0] if single else matches[0] if len(matches) == 1 else ((), (), 0)
+        out.append(Identity(LINES, table, h, chosen[0], chosen[1], child, chosen[2]))
+    taken = [(i.plus, i.minus, i.rate) for i in out if i.plus]
+    # two header figures for one line figure: a copy, no evidence
+    return [i for i in out if not i.plus or taken.count((i.plus, i.minus, i.rate)) == 1]
 
 
 # ------------------------------------------------------------------------------------------------ reading the rows, at Build time
@@ -300,7 +375,8 @@ def measure(connect: Callable[[Sequence[str]], Any], snapshot: Any, build: Any, 
         info = next((c for c in tables[e.table].columns if c.name == e.column), None)
         if info is not None and not info.sensitive and not info.unreadable and gm.mg.is_numeric_type(info.type_name):
             numeric.setdefault(e.table, []).append(e.column)
-    links = [s for s in build.link_states if s.state == am.L_CONFIRMED and s.child_column and s.parent_column
+    links = [s for s in build.link_states if (s.state == am.L_CONFIRMED or (s.state == am.L_UNCONFIRMED and s.why == am.W_DECLARED))
+             and s.child_column and s.parent_column
              and s.child != s.parent and s.child in tables and s.parent in tables and s.parent in numeric and s.child in numeric]
     wanted = sorted({*(t for t, cols in numeric.items() if len(cols) >= 3), *(s.child for s in links), *(s.parent for s in links)})
     if not wanted:
@@ -371,6 +447,16 @@ def stored(store: Any, generation: int, source_id: str) -> list[Identity]:
         return []
 
 
+def marked_old(raw: bytes, updated: Sequence[str]) -> bytes:
+    """A data update: what was measured for an updated source is kept, but said to be old (the next Build measures again)."""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        return json.dumps({s: [{**d, "old": d.get("old", False) or s in updated} for d in found] for s, found in doc.items()},
+                          sort_keys=True).encode("utf-8")
+    except Exception:  # noqa: BLE001 - unreadable: nothing is kept as evidence
+        return b"{}"
+
+
 # ------------------------------------------------------------------------------------------------ what the finding says
 
 def apply(build: Any, found: Sequence[Identity], service: Any) -> Any:
@@ -398,17 +484,22 @@ def apply(build: Any, found: Sequence[Identity], service: Any) -> Any:
             if down:
                 formula = say("AMT-RATE" if identity.rate else "AMT-LESS", formula=formula, discount=down[0])
         else:
-            formula = say("AMT-LINES", column=up[0], table=gm.spoken(identity.child.split(".")[-1]))
+            of = gm.spoken(identity.child.split(".")[-1])
+            figure = " x ".join(up)
+            if down:
+                figure = say("AMT-RATE" if identity.rate else "AMT-LESS", formula=figure, discount=down[0])
+            formula = say("AMT-LINES", column=figure, table=of) if up else say("AMT-LINES-ANY", table=of)
         key = {SUM: "AMT-EV-CONTAINS", PRODUCT: "AMT-EV-PRODUCT", LINES: "AMT-EV-LINES"}[identity.kind]
-        said.setdefault(whole, []).append(say(key, whole=name, formula=formula))
+        old = " " + say("AMT-OLD") if identity.old else ""
+        said.setdefault(whole, []).append(say(key, whole=name, formula=formula) + old)
         if identity.kind != PRODUCT:
-            for part in plus:
-                said.setdefault(part, []).append(say("AMT-EV-PART", whole=name))
-                wholes.setdefault(part, set()).add(name.casefold())
-            for part in minus if identity.kind == SUM else ():
-                said.setdefault(part, []).append(say("AMT-EV-TAKEN", whole=name))
+            goes_in = "AMT-EV-PART" if identity.kind == SUM or len(plus) == 1 else "AMT-EV-FACTOR"
+            for part, said_key in (*((p, goes_in) for p in plus), *((m, "AMT-EV-TAKEN") for m in minus)):
+                said.setdefault(part, []).append(say(said_key, whole=name) + old)
                 wholes.setdefault(part, set()).add(name.casefold())
         rank = {SUM: 0, LINES: 1, PRODUCT: 2}[identity.kind]
+        if identity.old:
+            continue  # nothing is recommended from old figures
         proposals.setdefault(identity.table, []).append(
             (rank, -len(up) - len(down), whole, say("AMT-PROPOSE", whole=name, formula=formula)))
     if not said:
