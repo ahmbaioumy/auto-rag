@@ -98,7 +98,8 @@ def folded(entry: Mapping[str, Any]) -> bool:
 
 
 def hidden_fold(cards: list[str], say: Callable[..., str]) -> str:
-    return "<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-HIDDEN", n=len(cards)), "".join(cards))
+    key = "UI-COLUMNS-HIDDEN-ONE" if len(cards) == 1 else "UI-COLUMNS-HIDDEN"
+    return "<details><summary>{}</summary>{}</details>".format(say(key, n=len(cards)), "".join(cards))
 
 
 def hidden_columns(entries: list[Mapping[str, Any]], start: int, say: Callable[..., str], form_guard: str, *,

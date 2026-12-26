@@ -486,6 +486,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         row, row_from = next(((c["one"], c.get("origin", AI)) for c in suggested.get(entry.id, ())
                               if c.get("one") and len(c["one"].split()) <= short and not set(".,;:") & set(c["one"])),
                              (entry.one, CODE))
+        if row_from in (AI, LEARNED):  # "a product": the sentences bring their own article
+            head, _, rest = row.partition(" ")
+            row = rest if rest and head.casefold() in ("a", "an", "the", "one") else row
         own_row = said_text.get((Q_ROW, entry.id))
         if own_row:
             row, row_from = own_row, ADMIN

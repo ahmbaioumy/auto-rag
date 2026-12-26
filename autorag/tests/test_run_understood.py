@@ -174,6 +174,20 @@ class JoinedWordsTest(_Case):
         self.assertNotIn("One row is one Information", self.page())
         self.assertNotEqual(self.entry("trips").row, long)
 
+    def test_a_short_form_takes_the_learned_name_and_a_learned_row_loses_its_article(self) -> None:
+        from autorag.engine import knowledge_build as kb
+
+        kb.republish(self.admin.store, self.admin.store.active_generation(),
+                     add_items=[kl.suggestion_item("trips", one="a trip")])
+        self.assertEqual(self.entry("trips").row, "trip")
+        view = uv._View(self.data(), str, "", "")  # noqa: SLF001
+        short = gm.Entry("t.tax_amt", gm.COLUMN, "t", "tax_amt", "tax amt", "", gm.R_AMOUNT, ())
+        self.assertEqual(view.plain(short), "tax amount")
+        import dataclasses
+
+        learned = dataclasses.replace(short, names=(("tax charged", kl.AI, kl.DOUBTFUL),))
+        self.assertEqual(view.plain(learned), "tax charged")
+
     def test_one_link_is_said_in_the_singular(self) -> None:
         data = self.data()
         data["links"] = 1

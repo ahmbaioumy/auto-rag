@@ -149,7 +149,7 @@ def run(out: Path) -> None:
             state = build(admin)
             check(state == "ready", "database and PDF files: Build ends ready", state)
             body = understood(admin, "1-database-and-pdf")
-            check("sales" in body, "the database table is on the page", body[:900])
+            check("sales" in body.lower(), "the database table is on the page", body[:900])
             pdf_list(admin, body, "database and PDF files")
             one(admin, "ul.u-docs", "1-pdf-list")
 

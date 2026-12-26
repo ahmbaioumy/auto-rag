@@ -54,7 +54,8 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     if newer:
         out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-NEWER")))
     if data["waiting"]:
-        out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING", number=data["waiting"])))
+        one = "-ONE" if data["waiting"] == 1 else ""
+        out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING" + one, number=data["waiting"])))
     meanings = data.get("meanings")
     if meanings and meanings["done"]:
         out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
@@ -87,9 +88,15 @@ class _View:
             escape(origin), escape(state), self.say("UI-UNDERSTOOD-ORIGIN-" + origin), self.say("UI-UNDERSTOOD-STATE-" + state))
 
     def plain(self, entry: Any) -> str:
-        """The name shown: the admin's own word, else the stored name read out; the stored name stays in the folds."""
+        """The name shown: the admin's own word; for a stored name with a short form ("tax amt") the learned everyday
+        name, else the form written out. The stored name stays in the folds."""
         own = next((w for w, origin, state in entry.names if origin == kl.ADMIN and state == kl.CONFIRMED), "")
-        return own or self.data["readable"](gm.spoken(entry.column) if entry.kind == gm.COLUMN else entry.name)
+        stored = gm.spoken(entry.column) if entry.kind == gm.COLUMN else entry.name
+        written = self.data["readable"](stored)
+        if not own and written != stored:
+            own = next((w for w, origin, state in entry.names
+                        if origin in (kl.AI, kl.LEARNED) and state != kl.REJECTED), "")
+        return own or written
 
     def name(self, entry: Any) -> str:
         return escape(self.plain(entry))
