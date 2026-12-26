@@ -1147,6 +1147,11 @@ class EgressGuard:
         self.allowlisted_ports.add(int(port))
         self.socket_guard.allowlist.add((self.engine_host, int(port)))
 
+    def revoke_loopback_port(self, port: int) -> None:
+        """Remove the temporary model-server permission when that server stops."""
+        self.allowlisted_ports.discard(int(port))
+        self.socket_guard.allowlist.discard((self.engine_host, int(port)))
+
     def open_web_listener(self, port: int) -> socket.socket:
         """Bind the app's web port (engine host only) for exclusive use and register this very socket: the watchdog
         accepts what the server accepts on it. Nothing else can bind the port meanwhile, so it is never a source port of

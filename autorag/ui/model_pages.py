@@ -38,7 +38,7 @@ async def model_body(ctx: AdminContext, request: Request) -> str:
     if snapshot.get("reason_id"):
         reason = "<p class=\"error-card\">{}</p>".format(_t(
             ctx, snapshot["reason_id"], file=str(ctx.config.engine_setting("app_main", "settings_file")),
-            **{k: _mb(v) for k, v in snapshot.get("reason_values", {}).items()}))
+            **{k: _mb(v) if isinstance(v, int) else v for k, v in snapshot.get("reason_values", {}).items()}))
         if snapshot["state"] == "ready":
             reason = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-OLD-KEPT")) + reason
     selected = snapshot.get("selected", {})
