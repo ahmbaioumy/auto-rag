@@ -397,7 +397,7 @@ class PlanWay:
             unknown = [w for w in _nothing_called(question, entries, words) if e._clean(w) == w]  # noqa: SLF001
             if not unknown:
                 return None
-            message_id, fields = "PLAN-SAY-NOT-FOUND", {"words": ", ".join(unknown)}
+            message_id, fields = "PLAN-SAY-NOT-FOUND", {}  # the words are not repeated: they may be a hidden table's
         else:
             return None
         said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
