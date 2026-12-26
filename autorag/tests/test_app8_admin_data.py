@@ -111,6 +111,15 @@ class ConfirmData(unittest.TestCase):
         actions = [(k, d.get("action"), d.get("target")) for k, d in self.world.audit() if k == "admin_action"]
         self.assertIn(("admin_action", "data_confirm", SRC), actions)
 
+    def test_the_admin_says_all_the_data_is_there_and_takes_it_back(self) -> None:
+        admin = self.world.signed_in("ada")
+        self.assertIn('id="complete"', admin.get("/admin/data", headers=_HOST).text)
+        self.assertEqual(self.world.knowledge.completeness(), "open")
+        self.assertEqual(self.world.post(admin, "/admin/data/complete", {"complete": "yes"}).status_code, 303)
+        self.assertEqual(self.world.knowledge.completeness(), "complete")
+        self.assertEqual(self.world.post(admin, "/admin/data/complete", {"complete": ""}).status_code, 303)
+        self.assertEqual(self.world.knowledge.completeness(), "open")
+
     def test_a_proposal_that_changed_meanwhile_is_not_confirmed(self) -> None:
         admin = self.world.signed_in("ada")
         sent = self._confirm(admin, "not-what-the-admin-saw")
