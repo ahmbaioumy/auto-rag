@@ -1,4 +1,4 @@
-"""One command for one bench run on GitHub:  python -s scripts/bench/push.py <commit> [--model 8b] [--way N]
+"""One command for one bench run on GitHub:  python -s scripts/bench/push.py <commit> [--model 8b] [--way N] [--name x]
 
 The pushed commit = the product files of <commit> + scripts/bench from this folder (sentences.json as committed) + the
 bench workflow as the only workflow. Made with a private index: no checkout, the working tree is not touched. It goes to
@@ -71,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--way", default=str(SETTINGS["way"]["default"]))
     parser.add_argument("--set", action="append", default=[], metavar="answer_setting=value", dest="extra")
     parser.add_argument("--subset", default=str(SETTINGS["subset"]["default"]))
+    parser.add_argument("--name", default="", help="own branch suffix, so that this run cancels no other one")
     parser.add_argument("--dry-run", action="store_true", help="make the commit, do not push")
     args = parser.parse_args(argv)
 
@@ -89,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     config = {"product_commit": product, "model": args.model, "way": args.way, "subset": args.subset,
               "overrides": overrides, "databases": SETTINGS["databases"]["default"],
               "shards": SETTINGS["shards_per_database"]["default"]}
-    branch = f"ci/bench-{args.model}-w{args.way}"
+    branch = f"ci/bench-{args.model}-w{args.way}" + (f"-{args.name}" if args.name else "")
     on_origin = _run(["git", "ls-remote", "origin", f"refs/heads/{branch}"])
     if on_origin:
         _run(["git", "fetch", "-q", "origin", branch])

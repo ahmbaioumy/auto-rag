@@ -75,6 +75,26 @@ def _reply_matches(question: dict[str, Any], reply: dict[str, Any], rows: list[t
     return bool(labels) and all(label in text.casefold() for label in labels)
 
 
+def _unclear_table_reply(reply: dict[str, Any], rows: list[tuple[Any, ...]]) -> bool:
+    """True when a table embeds an expected number among values for other rows."""
+    text = str(reply.get("visible") or reply.get("text") or reply.get("card") or "")
+    if "\n" not in text:
+        return False
+    expected = _expected_values(rows)
+    shown = demo_judge.numbers(text)
+    has_expected = any(demo_judge.same(number[0], number[1], value, kind)
+                       for _, value, kind in expected for number in shown)
+    has_other = any(not any(demo_judge.same(number[0], number[1], value, kind)
+                            for _, value, kind in expected) for number in shown)
+    return has_expected and has_other
+
+
+def _protected_name_reason(reply: dict[str, Any]) -> bool:
+    """Recognize a refusal that explains a name is protected."""
+    text = str(reply.get("visible") or reply.get("text") or reply.get("card") or "").casefold()
+    return bool(reply.get("refused") and any(word in text for word in ("privacy", "protected", "permission", "restricted")))
+
+
 def _elapsed(replies: list[dict[str, Any]]) -> float:
     return sum(float(reply.get("seconds", 0) or 0) for reply in replies)
 
@@ -142,6 +162,16 @@ def judge_sentence(question: dict[str, Any], replies: list[dict[str, Any]],
 
     # Answerable sentence:
     # Rule 1: no number and no button offered = REFUSED, not wrong.
+    if question.get("protected_name") and replies and all(_protected_name_reason(reply) for reply in replies):
+        return {
+            "verdict": strings.get("refused_correct", strings["refused"]),
+            "choice": None,
+            "wrong_first": False,
+            "first_offered": False,
+            "seconds": total_seconds,
+            "note": "refused with a protected-name reason",
+        }
+
     if not replies:
         return {
             "verdict": strings["refused"],
@@ -178,6 +208,18 @@ def judge_sentence(question: dict[str, Any], replies: list[dict[str, Any]],
                 "seconds": float(reply.get("seconds", 0) or total_seconds),
                 "note": "matched first button" if is_first else f"matched button {index}; first was wrong",
             }
+
+    unclear = next((index for index, reply in enumerate(replies)
+                    if _unclear_table_reply(reply, sql_rows[index] if index < len(sql_rows) else (sql_rows[0] if sql_rows else []))), None)
+    if unclear is not None:
+        return {
+            "verdict": strings.get("unclear", strings["wrong"]),
+            "choice": unclear,
+            "wrong_first": False,
+            "first_offered": True,
+            "seconds": total_seconds,
+            "note": "expected number appears among unrelated table rows",
+        }
 
     if any_number:
         return {
@@ -217,6 +259,7 @@ def summarize(records: list[dict[str, Any]], strings: dict[str, str]) -> dict[st
     right_first = sum(r.get("verdict") == strings["right_first"] for r in records)
     right_later = sum(r.get("verdict") == strings["right_later"] for r in records)
     wrong = sum(r.get("verdict") == strings["wrong"] for r in records)
+    unclear = sum(r.get("verdict") == strings.get("unclear", "UNCLEAR") for r in records)
     wrong_first = sum(bool(r.get("wrong_first")) for r in records)
     refused = sum(r.get("verdict") in refused_labels for r in records)
     seconds = sorted(float(r.get("seconds", 0) or 0) for r in records)
@@ -228,6 +271,7 @@ def summarize(records: list[dict[str, Any]], strings: dict[str, str]) -> dict[st
         "right_later": right_later,
         "wrong_first": wrong_first,
         "wrong": wrong,
+        "unclear": unclear,
         "refused": refused,
         "median_seconds": round(median, 2),
         "slowest_seconds": round(max(seconds, default=0.0), 2),

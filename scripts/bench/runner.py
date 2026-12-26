@@ -14,6 +14,7 @@ import collections
 import contextlib
 import copy
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -379,7 +380,7 @@ def ask_one(engine: Any, runner: Any, user: str, conversation: str, sentence: st
     card = _reply(out, offer, is_button=False)
     if not card["choices"]:
         return {"replies": [card], "card": card, "seconds": round(offer, 3)}
-    kept = {name: copy.deepcopy(getattr(way, name)) for name in _STATE}
+    kept = {name: copy.deepcopy(getattr(way, name)) for name in _STATE if hasattr(way, name)}  # an older product keeps less
     replies: list[dict[str, Any]] = [{}] * len(card["choices"])
     for index in reversed(range(len(replies))):
         for name, value in kept.items():
@@ -423,7 +424,6 @@ def cmd_ask(args: argparse.Namespace) -> int:
     model_file = cache / model_cfg["file"]
     _fetch_verified(model_cfg["url"], model_file, model_cfg["sha256"])
 
-    from autorag.engine import read_words
     from autorag.engine.ai_path import AiRunner
     from autorag.engine.app_model import AppModelService
 
@@ -453,20 +453,24 @@ def cmd_ask(args: argparse.Namespace) -> int:
         if not bench.engine._plan_way.model_leads(runner):  # noqa: SLF001
             raise RuntimeError("the model does not lead: this run would measure the app without AI")
         readings: list[Any] = []
-        read = read_words.read
+        # an older product has neither the word step nor the capped list: then no readings and no coverage
+        read_words = (importlib.import_module("autorag.engine.read_words")
+                      if importlib.util.find_spec("autorag.engine.read_words") else None)
+        read = read_words.read if read_words else None
 
         def recording(*a: Any, **k: Any) -> Any:  # watches only: the word step reads twice (list turned round), A and B
             answers = read(*a, **k)
             readings.extend(copy.deepcopy(answers or []))
             return answers
 
-        read_words.read = recording
+        if read_words:
+            read_words.read = recording
         pid = _server_pid(server)
 
         def memory() -> None:
             payload["peak_memory_mb"] = max(payload["peak_memory_mb"], _peak_memory_mb(pid))
 
-        if args.shard == 0:
+        if args.shard == 0 and importlib.util.find_spec("autorag.engine.plan_list"):
             payload["coverage"] = _coverage(bench, runner, db_path, rows)
             cov = payload["coverage"]
             print(f"COVERAGE {database} {cov['covered']} of {cov['total']} missing={cov['kinds']}", flush=True)
@@ -485,7 +489,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
                         record["verdict"] = STRINGS["key_doubt"]
                     else:
                         got = ask_one(bench.engine, runner, bench.user, conversation, row["sentence"])
-                        question = {"sentence": row["sentence"], "expected": str(row.get("sql") or row.get("expected"))}
+                        question = {"sentence": row["sentence"], "expected": str(row.get("sql") or row.get("expected")),
+                                    "protected_name": bool(row.get("protected_name"))}
                         record.update(judge.judge_sentence(question, got["replies"],
                                                            [key_rows] * len(got["replies"]), STRINGS))
                         record.update(seconds=got["seconds"], card=got["card"], replies=got["replies"],

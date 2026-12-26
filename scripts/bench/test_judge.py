@@ -12,6 +12,7 @@ STRINGS = {
     "right_first": "RIGHT FIRST",
     "right_later": "RIGHT LATER",
     "wrong": "WRONG",
+    "unclear": "UNCLEAR",
     "wrong_first": "WRONG FIRST",
     "refused": "REFUSED",
     "refused_correct": "REFUSED CORRECTLY",
@@ -157,7 +158,22 @@ def test_summary_counts_first_later_wrong_first_wrong_refused() -> None:
         "right_later": 1,
         "wrong_first": 2,
         "wrong": 1,
+        "unclear": 0,
         "refused": 3,
         "median_seconds": 7.0,
         "slowest_seconds": 12.0,
     }
+
+
+def test_table_with_expected_number_under_other_rows_is_unclear() -> None:
+    question = {"sentence": "How many root beer brands are available in cans?", "expected": "SELECT COUNT(*) FROM rootbeerbrand"}
+    judged = judge.judge_sentence(question, [_reply("FALSE 20\nTRUE 4", is_button=True)], [[(4,)]], STRINGS)
+    assert judged["verdict"] == "UNCLEAR"
+    assert judged["choice"] == 0
+
+
+def test_protected_name_refusal_with_reason_is_refused_correctly() -> None:
+    question = {"sentence": "Who has paid us the most money?", "expected": "SELECT customerName FROM customers", "protected_name": True}
+    judged = judge.judge_sentence(question, [_reply("I cannot show the customer's name because of privacy restrictions.", refused=True)], [[("Protected Customer",)]], STRINGS)
+    assert judged["verdict"] == "REFUSED CORRECTLY"
+    assert judged["choice"] is None
