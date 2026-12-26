@@ -1,0 +1,213 @@
+"""run-catalog: one catalogue per database, a plan calculated on the guarded path, personal columns recognised.
+
+RED FIRST (what fails on 84cb8c7): names, addresses and postal codes are offered as groups (`is_personal` knows no name part and
+takes no table), there is no catalogue and no `engine.calculate`, and a right number is refused when its label holds ". " or
+when it has eight digits before the point that read as a calendar day.
+
+Real SQLite file, real build, real rights, real engine, no pack. Every expected number comes from handwritten SQL on the file.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from autorag.engine import value_store as vs
+from autorag.engine import answer_verifier as av
+from autorag.engine import catalogue as cg
+from autorag.engine import generated_measures as gm
+from autorag.engine.config import ConfigService, get_message
+from autorag.tests import test_app3_rights as tr
+from autorag.tests import test_run_measures as trm
+
+setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
+tearDownModule = tr.tearDownModule  # noqa: N816
+
+# (table, column) as the four public practice databases name them
+_MUST_WAIT = {
+    "chinook": (("Customer", "FirstName"), ("Customer", "LastName"), ("Customer", "Address"), ("Customer", "PostalCode"),
+                ("Employee", "BirthDate"), ("Invoice", "BillingAddress"), ("Invoice", "BillingPostalCode")),
+    "northwind": (("Customers", "ContactName"), ("Customers", "Address"), ("Employees", "Notes"), ("Employees", "PhotoPath"),
+                  ("Orders", "ShipName"), ("Orders", "ShipAddress"), ("Orders", "ShipPostalCode")),
+    "sakila": (("actor", "first_name"), ("customer", "last_name"), ("customer", "email"), ("address", "address"),
+               ("address", "address2"), ("address", "postal_code"), ("staff", "first_name")),
+    "california_schools": (("schools", "Street"), ("schools", "StreetAbr"), ("schools", "Zip"), ("schools", "MailStreet"),
+                           ("schools", "MailStrAbr"), ("schools", "AdmFName1"), ("schools", "AdmLName1"),
+                           ("schools", "AdmEmail1")),
+}
+_MUST_STAY = {
+    "chinook": (("Customer", "Company"), ("Customer", "City"), ("Customer", "Country"), ("Album", "Title"), ("Artist", "Name"),
+                ("Genre", "Name"), ("Invoice", "BillingCity")),
+    "northwind": (("Customers", "CompanyName"), ("Suppliers", "CompanyName"), ("Shippers", "CompanyName"),
+                  ("Products", "ProductName"), ("Categories", "CategoryName"), ("Customers", "City"), ("Orders", "ShipCountry")),
+    "sakila": (("country", "country"), ("city", "city"), ("category", "name"), ("film", "title"), ("film", "rating"),
+               ("customer", "address_id"), ("address", "address_id")),
+    "california_schools": (("schools", "County"), ("schools", "District"), ("schools", "School"), ("schools", "City"),
+                           ("frpm", "School Name"), ("frpm", "District Name"), ("satscores", "cname")),
+}
+
+
+class PersonalColumnsTest(unittest.TestCase):
+    def test_names_addresses_and_mail_wait_and_things_stay(self) -> None:
+        settings = gm.Settings.read(ConfigService())
+        for database, columns in _MUST_WAIT.items():
+            for table, column in columns:
+                with self.subTest(database=database, column=f"{table}.{column}"):
+                    self.assertTrue(gm.is_personal(column, settings, table))
+        for database, columns in _MUST_STAY.items():
+            for table, column in columns:
+                with self.subTest(database=database, column=f"{table}.{column}"):
+                    self.assertFalse(gm.is_personal(column, settings, table))
+
+
+class ClearDateTest(unittest.TestCase):
+    def test_a_date_column_is_chosen_only_when_it_is_clear(self) -> None:
+        settings = gm.Settings.read(ConfigService())
+        self.assertEqual(gm.clear_date("orders", ["order_date"], settings), "order_date")
+        self.assertEqual(gm.clear_date("orders", ["order_date", "ship_date"], settings), "order_date")
+        self.assertIsNone(gm.clear_date("shipments", ["order_date", "due_date"], settings))
+
+
+class VerifierReadsRightNumbersTest(unittest.TestCase):
+    def _ok(self, rows: list[dict[str, Any]], text: str | None = None) -> bool:
+        settings = av.VerifierSettings.from_config(ConfigService().load())
+        claims = av.bind(rows, metric_id="m", unit="", label_column="g", label="x", certificate_id="c")
+        return av._assertions_ok(text or av.render(claims, settings), claims, settings, (), True, "2026-12-26")  # noqa: SLF001
+
+    def test_a_full_stop_inside_a_label_does_not_split_the_sentence(self) -> None:
+        rows = [{"g": "St. Martin", "value": 0.99}, {"g": "Queen", "value": 1.5}]
+        self.assertTrue(self._ok(rows))
+        self.assertFalse(self._ok(rows, "St. Martin: 1.50; Queen: 0.99"))
+
+    def test_a_line_the_code_writes_is_right_although_its_digits_look_like_a_day_or_a_data_value(self) -> None:
+        for label, value in (("Brazil", 46250121.5465), ("enrollment k 12", 6199569.0), ("Alpine", 17)):
+            settings = av.VerifierSettings.from_config(ConfigService().load())
+            claims = av.bind([{"g": label, "value": value}], metric_id="m", unit="", label_column="g", label="x", certificate_id="c")
+            line = av.render(claims, settings)
+            self.assertTrue(av._assertions_ok(line, claims, settings, ("12", "K", "17"), True, "2026-12-26"), line)  # noqa: SLF001
+            self.assertFalse(av._assertions_ok(line + " for K", claims, settings, ("K",), True, "2026-12-26"), line)  # noqa: SLF001
+
+
+def _shop(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, region TEXT NOT NULL)")
+        conn.executemany("INSERT INTO customers VALUES (?, ?, ?)",
+                         [(i, ("Ann", "Ben", "Cy")[i % 3], ("West", "East")[i % 2]) for i in range(1, 41)])
+        conn.execute("CREATE TABLE order_lines (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), "
+                     "status TEXT NOT NULL, unit_price REAL NOT NULL, quantity INTEGER NOT NULL, amount INTEGER NOT NULL, "
+                     "order_date DATE NOT NULL)")
+        conn.executemany("INSERT INTO order_lines VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         [(i, (i * 7) % 40 + 1, ("open", "paid")[i % 2], (i % 9) + 0.5, i % 4 + 1, (i * 13) % 97 + 1,
+                           f"{2025 + i % 2}-{(i % 3) + 1:02d}-{(i % 27) + 1:02d}") for i in range(1, 201)])
+    return path
+
+
+class _Shop(trm._World):  # noqa: SLF001
+    def __init__(self, case: unittest.TestCase) -> None:
+        super().__init__(case)
+        self.db = _shop(self.root / "lines.sqlite")
+        self.svc = trm._service(self.db)  # noqa: SLF001
+        self.cfg = self.svc.load()
+        self.hidden = ()
+
+
+def _plan(operation: str, column: str, **more: Any) -> dict[str, Any]:
+    return {"operation": operation, "column": column, "filters": [], "split": [], "year": 0, "month": 0, "top": 0, **more}
+
+
+class CalculateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.world = _Shop(self)
+        self.auth = tr._auth(self)  # noqa: SLF001 - ann (analyst, rights), bob (viewer, no rights)
+        self.auth.grant_resource("analyst", [trm.SRC])
+        self.world.build()
+
+    def _calculate(self, plan: dict[str, Any], user: str = "ann") -> Any:
+        return self.world.engine(self.auth).calculate(plan, user)
+
+    def _rows(self, plan: dict[str, Any]) -> dict[tuple[str, ...], Decimal]:
+        result = self._calculate(plan)
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        self.assertTrue(result.read_at)
+        return {labels: Decimal(str(value)) for labels, value in result.rows}
+
+    def _sql(self, query: str) -> dict[tuple[str, ...], Decimal]:
+        with sqlite3.connect(self.world.db) as conn:
+            return {tuple(str(v) for v in r[:-1]): Decimal(str(r[-1])) for r in conn.execute(query)}
+
+    def _close(self, got: dict, want: dict) -> None:
+        self.assertEqual(set(got), set(want))
+        for key, value in want.items():
+            self.assertAlmostEqual(float(got[key]), float(value), places=2, msg=key)
+
+    def test_counts_split_filter_period_top_and_share_against_sql(self) -> None:
+        self._close(self._rows(_plan("rows", "order_lines")), self._sql("SELECT COUNT(*) FROM order_lines"))
+        self._close(self._rows(_plan("rows", "order_lines", split=["customers.region"], year=2026, month=2)),
+                    self._sql("SELECT c.region, COUNT(*) FROM order_lines o JOIN customers c ON c.id=o.customer_id "
+                              "WHERE o.order_date LIKE '2026-02%' GROUP BY 1"))
+        self._close(self._rows(_plan("rows", "order_lines", split=["year"])),
+                    self._sql("SELECT substr(order_date,1,4), COUNT(*) FROM order_lines GROUP BY 1"))
+        self._close(self._rows(_plan("share", "order_lines", filters=[{"column": "order_lines.status", "value": "paid"}])),
+                    self._sql("SELECT 100.0*SUM(status='paid')/COUNT(*) FROM order_lines"))
+
+    def _refused(self, plan: dict[str, Any], message: str, user: str = "ann") -> None:
+        """An operation that is refused names its reason inside CAT-REFUSE-OPERATION."""
+        result = self._calculate(plan, user)
+        if result.answer.message_id == cg.OPERATION:
+            self.assertIn(get_message(message), result.answer.message)
+        else:
+            self.assertEqual(result.answer.message_id, message, result.answer.message)
+        self.assertEqual(result.rows, ())
+
+    def test_sum_and_product_only_after_the_confirmation(self) -> None:
+        for column, name in (("order_lines.amount", "order_lines.amount"),
+                             ("order_lines.unit_price*quantity", "order_lines.unit_price*quantity")):
+            with self.subTest(column=column):
+                self._refused(_plan("sum", column), "CAT-REFUSE-CONFIRM")
+                records = [gm.decision(name, gm.SUM, by="admin")]
+                gm._save(self.world.store, records, None, self.world.svc, "confirm_one", "admin")  # noqa: SLF001
+        self._close(self._rows(_plan("sum", "order_lines.amount")), self._sql("SELECT SUM(amount) FROM order_lines"))
+        self._close(self._rows(_plan("average", "order_lines.amount")), self._sql("SELECT AVG(amount) FROM order_lines"))
+        self._close(self._rows(_plan("sum", "order_lines.unit_price*quantity", split=["customers.region"])),
+                    self._sql("SELECT c.region, SUM(o.unit_price*o.quantity) FROM order_lines o "
+                              "JOIN customers c ON c.id=o.customer_id GROUP BY 1"))
+
+    def test_refusals_carry_the_true_reason(self) -> None:
+        for plan, message in (
+                (_plan("sum", "order_lines.unit_price"), "CAT-REFUSE-NEVER-SUM"),
+                (_plan("rows", "order_lines", split=["customers.first_name"]), "CAT-REFUSE-GROUP"),
+                (_plan("rows", "order_lines", filters=[{"column": "order_lines.status", "value": "lost"}]), "CAT-REFUSE-VALUE"),
+                (_plan("rows", "nothing"), "CAT-REFUSE-UNKNOWN")):
+            with self.subTest(message=message):
+                self._refused(plan, message)
+
+    def test_a_person_without_the_right_learns_nothing(self) -> None:
+        for column in ("order_lines.unit_price", "nothing"):
+            result = self._calculate(_plan("sum", column), "bob")
+            self.assertEqual(result.answer.message_id, "CAT-REFUSE-UNKNOWN")
+            self.assertEqual(result.rows, ())
+
+    def test_the_listing_names_personal_columns_without_a_group(self) -> None:
+        catalogue = self.world.engine(self.auth).catalogue_now()
+        roles = {e.id: e.role for e in catalogue.entries}
+        self.assertEqual(roles["customers.first_name"], gm.R_PERSONAL)
+        self.assertNotIn(("customers", "first_name"), {(d.table, d.column) for d in catalogue.model.dimensions})
+        listed = [e["id"] for e in cg.listing(catalogue, lambda table, column: True)]
+        self.assertIn("customers.region", listed)
+        self.assertNotIn("customers.first_name", listed)
+
+    def test_no_value_of_a_personal_column_is_stored_anywhere_in_the_generation(self) -> None:
+        generation = self.world.store.active_generation()
+        folders = (Path(self.world.store.gen_dir(generation)), Path(self.world.store.root) / vs.FOLDER)  # run-speed: values apart
+        stored = b"".join(p.read_bytes() for folder in folders for p in folder.rglob("*") if p.is_file())
+        self.assertIn(b"West", stored)  # a group's values are kept for the word search
+        for name in (b"Ann", b"Ben"):
+            self.assertIsNone(re.search(rb"\b" + name + rb"\b", stored), name)
+
+
+if __name__ == "__main__":
+    unittest.main()
