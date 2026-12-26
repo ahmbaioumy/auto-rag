@@ -1,0 +1,35 @@
+PRACTICE SENTENCES (82 records, 16 pairs = 32, plus 42 everyday and 8 short)
+
+Count per kind (records):
+- grain: 6 (3 pairs)
+- date: 6 (3 pairs)
+- restriction: 6 (3 pairs)
+- ambiguous value: 4 (2 pairs)
+- near meaning: 6 (3 pairs)
+- follow-up: 4 (2 pairs; s30 after s29, s32 after s31)
+- everyday: 42 (includes 8 ask/refuse cases across s41-s44 and s64-s67, plus s68-s82)
+- short: 8 (4 ask/refuse: s45-s48)
+Total: 82. Databases: car_retails 47, beer_factory 35.
+
+Key audit state (26 Dec, second pair of eyes; runs 51979353077 and 51979966123, branch ci/bench-keys-1)
+- Own queries written from sentence + schema + descriptions before the stored keys were opened, both run on the bench SQLite files.
+- 64 answerable keys give the same value. Corrected 2:
+  s11 "bought in stores" has two honest readings (14 by stock purchase date, 8 by customer sale): now an ask case.
+  s58 two towns tie at 5 buyers (Madrid, NYC): the key now returns both.
+- Pairs that could not tell halves apart, changed with the same trap:
+  s15/s16 late -> early (295 / 194; only one order was ever late, so no threshold could differ)
+  s17/s18 cans -> bottles (19 / 18)
+  s19/s20 Boston -> NYC (5 / 2)
+  s27/s28 River City -> all brands (117 / 135; no customer reviewed one brand twice)
+- s68 2014 -> 2013 (352; first purchases are only in 2012 and 2013).
+- s54 returns a customer name. A refusal that names a protected-name reason is scored REFUSED CORRECTLY.
+
+Judge behavior
+- A table that includes an expected value alongside unrelated row values is scored UNCLEAR and counted separately from RIGHT, WRONG, and REFUSED.
+- New focused tests cover the UNCLEAR table case and protected-name refusal case.
+
+Everyday set 2 (s53-s82)
+- car_retails: s53-s67 (15 records)
+- beer_factory: s68-s82 (15 records)
+- Ask/refuse: s64-s67 and s79-s82.
+- The five intentional typing mistakes are s56 shipp, s57 peopel, s61 Clasic, s71 mailng, and s75 patrins.
