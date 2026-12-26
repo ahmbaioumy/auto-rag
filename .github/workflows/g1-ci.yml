@@ -2,6 +2,8 @@ name: G1 Synthetic Offline CI
 
 on:
   push:
+    branches-ignore:
+      - 'ci/**'
   pull_request:
 
 permissions:
