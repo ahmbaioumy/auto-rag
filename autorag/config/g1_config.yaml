@@ -886,8 +886,23 @@ answer:
     splits_tried: 5
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    # Topic: answers. Plain name: "Words that only state where data lies". Editable phrases; ignored only when no layer name or condition is attached.
+    # Topic: answers. Plain name: "Words that only say the data holds something". Editable phrases; one of them is ignored only
+    # when none of its words is a name of the data or a stored value said. Everything beside it still has to be explained.
+    location_words: ["stored", "recorded", "listed", "registered", "in the system", "in the database", "in the sheet",
+      "in the file", "in our catalogue", "in our catalog", "do we have", "happened", "took place"]
+    # Topic: answers. Plain name: "Words meaning records after a table's name". Editable words.
+    row_words: ["rows", "records", "entries"]
+    # Topic: answers. Plain name: "Words meaning records after the name of a table with nothing below it". Editable words.
+    part_row_words: ["lines", "items"]
+    # Topic: answers. Plain name: "Words that join a thing to its records" ("how many different customers have an invoice").
+    link_words: ["have", "has", "had", "with", "place", "places", "placed", "placing"]
+    # Topic: answers. Plain name: "Words that may open the joining words". Editable words.
+    link_openers: ["who", "that", "which"]
+    # Topic: answers. Plain name: "Words that may stand before the records". Never a number word. Editable words.
+    link_articles: ["a", "an", "any", "the", "at least one"]
     # words that carry no part of a calculation
-    harmless: ["single", "place", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
+    harmless: ["single", "place", "are there", "there are", "in total", "placed", "made", "issued", "number",
       "database", "data", "system", "generated", "across", "split", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
