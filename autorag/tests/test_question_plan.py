@@ -52,6 +52,15 @@ class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
 
 
 class TheCoreSaysWhichWordsAreUsed(unittest.TestCase):
+    def test_where_the_data_is_kept_is_no_condition(self) -> None:
+        words = {**WORDS, "containers": ["database"]}
+        table = ENTRIES[0]["table"]
+        plain = "Total invoices in March 2012"
+        before = qp.unused(plain, RIGHT, ENTRIES, words)
+        self.assertEqual(qp.unused(plain + f" in our {table} database", RIGHT, ENTRIES, words), before)
+        self.assertEqual(qp.unused(plain + " in the database", RIGHT, ENTRIES, words), before)
+        self.assertIn("london", " ".join(qp.unused(plain + " in the London database", RIGHT, ENTRIES, words)).casefold())
+
     def test_a_word_no_part_of_the_plan_accounts_for_is_left_over(self) -> None:
         question = "What was the total of unpaid invoices in Canada in March 2012?"
         self.assertEqual(qp.unused(question, RIGHT, ENTRIES, WORDS), ("unpaid",))

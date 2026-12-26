@@ -113,6 +113,13 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         names += [str(form["year"]), *words["time"]]
     if form["month"] and form["month"] in _months_named(question):
         names.append(language.load().months[form["month"] - 1])
+    # "in the rental database" says where the data is, it is no condition: only words naming a table may stand in between
+    tables = {f.casefold() for e in entries for f in _forms(e["table"])}
+    holders = "|".join(re.escape(w) for w in words.get("containers", ()))
+    if holders:
+        for found in re.finditer(rf"\b(?:in|of) (?:the|our|this|my) ((?:\w+ )*?)(?:{holders})\b", question, re.IGNORECASE):
+            if set(found[1].casefold().split()) <= tables:
+                names.append(found[0])
     # THE word rule of the app: names only as they stand letter for letter; what is understood by meaning or harmless never
     # explains a condition word (`answer.condition_words`)
     rest = language.unused_words(question, used=language.phrase_spans(question, names, []),

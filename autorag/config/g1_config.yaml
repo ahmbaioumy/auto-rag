@@ -823,6 +823,8 @@ answer:
       "is", "are", "was", "were", "do", "does", "did", "can"]
     # words with no effect besides the usual filler words
     harmless: ["same", "one", "ones"]
+    # words for the place the data is kept: "in the database", "in our system" is no condition of the question
+    containers: ["database", "system", "data"]
     top_words: ["top", "biggest", "largest", "highest", "most", "best"]
     # asked with a number they would keep the smallest groups, which a plan can not: refused
     bottom_words: ["bottom", "smallest", "lowest", "least", "worst", "fewest"]
