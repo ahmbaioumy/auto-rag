@@ -98,7 +98,8 @@ def _counted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
     own = plan_list.reach(entries, entry["table"], False)
     goal = next((t for t in used if t not in own), "")
     if goal:
-        through = [t for t, e in tables.items() if entry["table"] in e.get("many", {}) and (t == goal or goal in e["parents"])]
+        # only what stands above the pieces (books per branch): never turn a split by the pieces' own column into a reading
+        through = [t for t, e in tables.items() if entry["table"] in e.get("many", {}) and t != goal and goal in e["parents"]]
         if len(through) == 1:
             return entry["table"], through[0], tables[through[0]]["many"][entry["table"]]
         return "", "", ""
@@ -108,6 +109,11 @@ def _counted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
     things = [(p, c) for p, c in entry.get("many", {}).items()
               if p in tables and p not in used and _names_table(question, tables[p])]
     return (things[0][0], entry["table"], things[0][1]) if len(things) == 1 else ("", "", "")
+
+
+def counts_already(form: Mapping[str, Any], thing: str, entries: Sequence[Mapping[str, Any]]) -> bool:
+    """This reading is the count of the records of `thing` itself."""
+    return form["operation"] == gm.ROWS and any(e["id"] == form["column"] == thing and e["kind"] == gm.TABLE for e in entries)
 
 
 def pieces(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],

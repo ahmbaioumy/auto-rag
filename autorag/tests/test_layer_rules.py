@@ -63,6 +63,11 @@ class ThingOrPieces(unittest.TestCase):
     def test_a_plain_count_of_the_thing_stays_one(self) -> None:
         self.assertEqual(_said("How many books are there?", _form("book")), [("book", "")])
 
+    def test_a_split_by_the_pieces_own_column_makes_no_new_reading(self) -> None:
+        # "books per branch": the branch stands above the copy. A split by the copy's own column is not such a way:
+        # the plan stays as it is (refused by the calculation), never turned into another one.
+        self.assertEqual(_said("How many books are in each copy state?", _form("book", split=["copy.state"])), [("book", "")])
+
     def test_the_two_sentences_differ(self) -> None:
         said = [qp.plan_words(f, _library()) for f in
                 plan_rules.pieces("How many books are at each branch?", _form("book", split=["branch.name"]), _library(), WORDS)]

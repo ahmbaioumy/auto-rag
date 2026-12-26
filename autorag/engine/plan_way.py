@@ -688,6 +688,8 @@ class PlanWay:
         for place, (first, explained) in enumerate(plans[: most * most]):
             # a count with two meanings is offered as both of them or not at all
             readings = plan_rules.pieces(question, first, entries, words)
+            if len(readings) > 1 and any(plan_rules.counts_already(f, readings[0]["of"], entries) for f, _ in shown.values()):
+                readings = [first]  # the thing is offered already, counted from its own table: no second pair beside it
             if len(shown) + len(readings) > most:
                 if shown:
                     break
