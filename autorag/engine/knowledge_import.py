@@ -21,7 +21,7 @@ from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine.config import ConfigService, EngineConfig, get_message
-from autorag.engine.join_evidence import JoinEdge, JoinEvidence
+from autorag.engine.join_evidence import HIDDEN_LINK_ONLY, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
 from autorag.engine.pack_validator import validate_pack
 
 CODE_PACK_INVALID = "PACK_INVALID"
@@ -40,8 +40,8 @@ _SNAPSHOT_AUTHORITY = "data_evidence"
 _GRAIN_TRUST = "inferred"
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _KIND_PACK = "pack"
-_KIND_SNAPSHOT = "snapshot"
-_KIND_RELATION = "relationship"
+_KIND_SNAPSHOT = km.SOURCE_KIND_SNAPSHOT
+_KIND_RELATION = km.SOURCE_KIND_RELATION
 _KIND_GRAIN = "grain_candidate"
 _KIND_METRIC = "metric"
 _KIND_MEASURE = "measure"
@@ -315,6 +315,7 @@ def _snapshot_items(
         if table.primary_key:
             keysets.append(tuple(table.primary_key))
         keysets.extend(tuple(k) for k in table.unique_keys)
+        keysets = list(dict.fromkeys(keysets))  # a key declared twice (primary key and unique) is one grain item
         subject = f"{table.schema_name}.{table.name}"
         for keys in keysets:
             if any(hidden.is_hidden_column(table.name, k) for k in keys):
@@ -340,7 +341,7 @@ def _relation_id(rel_id: str, refs: list[str], hidden: _Hidden) -> str:
 
 
 def _edge_item(
-    edge: JoinEdge, *, snapshot: discovery.Snapshot | None, label: str, hidden: _Hidden, result: ImportResult
+    edge: JoinEdge, *, snapshot: discovery.Snapshot | None, label: str, hidden: _Hidden, result: ImportResult, wait: bool
 ) -> None:
     if hidden.is_hidden_table(edge.from_table) or hidden.is_hidden_table(edge.to_table):
         return
@@ -349,7 +350,8 @@ def _edge_item(
     for ident in hidden.ids_for_columns(edge.to_table, edge.to_cols):
         if ident not in refs:
             refs.append(ident)
-    usable = edge.accepted and trust != km.TRUST_LEVELS[-1] and not refs
+    accepted = edge.accepted and not (wait and "declared_fk" not in edge.sources)
+    usable = accepted and trust != km.TRUST_LEVELS[-1] and not refs
     if refs:
         reason = get_message(MSG_HIDDEN)
     elif usable:
@@ -362,21 +364,28 @@ def _edge_item(
         "from": f"{edge.from_schema}.{edge.from_table}",
         "to": f"{edge.to_schema}.{edge.to_table}",
         "cardinality": edge.cardinality,
-        "accepted": edge.accepted,
+        "accepted": accepted,
         "sources": list(edge.sources),
     }
     if refs:
         content.pop("rel_id")
         content["hidden_refs"] = refs
+        content["hidden_edge"] = km.sha256_hex(f"hidden-edge:{edge.rel_id}")  # finds the measured edge; not its id
+        if HIDDEN_LINK_ONLY in edge.corroboration_flags:  # offered to the admin as a connection only; no name is written
+            content["link_only"] = True
+            content["parent_key_origin"] = edge.parent_key_origin
     else:
         content["from_cols"] = list(edge.from_cols)
         content["to_cols"] = list(edge.to_cols)
+        # what the link search measured (no value of the data): the app builds its answers from the published items alone
+        content["edge"] = edge.model_dump(mode="json", exclude={"evidence", "status_text"})
+    content["ruled_out"] = edge.dropped or edge.trust_level == REJECTED
     ident = _relation_id(edge.rel_id, refs, hidden)
     inputs: list[tuple[str, bytes | str, str | None]] = []
     if snapshot is not None:
         inputs.append((label, str(snapshot.content_sha256), snapshot.hash_source))
     inputs.append((ident, km.sha256_hex(km.canonical_json(content if refs else doc)), _COMPUTED))
-    src = km.ItemSource(kind=_KIND_RELATION, locator=ident.split(':', 1)[1], hidden_refs=refs)
+    src = km.ItemSource(kind=_KIND_RELATION, locator=ident.split(':', 1)[1], file=label, hidden_refs=refs)
     try:
         result.items.append(
             km.build_item(
@@ -559,8 +568,9 @@ def import_knowledge(
     if snapshot is not None:
         _snapshot_items(snapshot, snapshot_label, hidden=hidden, result=result)
     if relationships is not None:
-        for edge in relationships.edges:
-            _edge_item(edge, snapshot=snapshot, label=snapshot_label, hidden=hidden, result=result)
+        wait = found_needs_confirmation(service)
+        for edge in [*relationships.edges, *relationships.undecided()]:
+            _edge_item(edge, snapshot=snapshot, label=snapshot_label, hidden=hidden, result=result, wait=wait)
     for pack in pack_dirs:
         _pack_items(Path(pack), config=config, service=service, dimensions=dims, hidden=hidden, result=result, measures_out=measures)
     for path in item_files:
