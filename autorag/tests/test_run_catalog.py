@@ -16,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import answer_model as am
 from autorag.engine import answer_verifier as av
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
@@ -194,6 +195,52 @@ class PlainCalculationsTest(unittest.TestCase):
                 self.assertEqual(self._calculate(_plan("sum", column)).rows, ())
         self._save("trips.unit_price*quantity", gm.HIDDEN)
         self.assertEqual(self._calculate(_plan("sum", "trips.unit_price*quantity")).rows, ())
+
+
+def _library(path: Path) -> Path:
+    """Two ways from a loan to a town: the reader's own town, and the town of the reader's branch (a table of two rows)."""
+    towns = [f"town {chr(65 + i)}" for i in range(12)]
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE towns (town_id INTEGER PRIMARY KEY, town TEXT NOT NULL)")
+        conn.executemany("INSERT INTO towns VALUES (?, ?)", list(enumerate(towns, 1)))
+        conn.execute("CREATE TABLE branches (branch_id INTEGER PRIMARY KEY, town_id INTEGER NOT NULL REFERENCES towns(town_id))")
+        conn.executemany("INSERT INTO branches VALUES (?, ?)", [(1, 2), (2, 5)])
+        conn.execute("CREATE TABLE readers (reader_id INTEGER PRIMARY KEY, town_id INTEGER NOT NULL REFERENCES towns(town_id), "
+                     "branch_id INTEGER NOT NULL REFERENCES branches(branch_id))")
+        conn.executemany("INSERT INTO readers VALUES (?, ?, ?)", [(i, (i * 5) % 12 + 1, i % 2 + 1) for i in range(1, 61)])
+        conn.execute("CREATE TABLE loans (loan_id INTEGER PRIMARY KEY, reader_id INTEGER NOT NULL REFERENCES readers(reader_id), "
+                     "days INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO loans VALUES (?, ?, ?)", [(i, (i * 7) % 60 + 1, i % 21 + 1) for i in range(1, 301)])
+    return path
+
+
+class _Library(trm._World):  # noqa: SLF001
+    def __init__(self, case: unittest.TestCase) -> None:
+        super().__init__(case)
+        self.db = _library(self.root / "library.sqlite")
+        self.svc = trm._service(self.db)  # noqa: SLF001
+        self.cfg = self.svc.load()
+        self.hidden = ()
+
+
+class DeclaredLinksTest(unittest.TestCase):
+    """P2: a declared link that measured clean belongs to "Accept all recommended", also over a chain."""
+
+    def test_a_chain_of_declared_links_is_confirmed_and_usable_after_accept_all(self) -> None:
+        world = _Library(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        am.accept_recommended(world.store, world.model, by="admin")
+        states = {(s.child, s.parent): s.state for s in world.model().link_states}
+        for pair, state in states.items():
+            self.assertNotEqual(state, am.L_UNCONFIRMED, pair)
+        result = world.engine(auth).calculate(_plan("rows", "loans", split=["towns.town"]), "ann")
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        with sqlite3.connect(world.db) as conn:
+            want = dict(conn.execute("SELECT t.town, COUNT(*) FROM loans l JOIN readers r ON r.reader_id=l.reader_id "
+                                     "JOIN towns t ON t.town_id=r.town_id GROUP BY 1"))
+        self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, want)
 
 
 class CalculateTest(unittest.TestCase):

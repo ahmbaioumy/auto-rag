@@ -58,6 +58,7 @@ def confirm(world: World, *, everything: bool) -> None:
     """"Use the recommended choices"; `everything`: the admin then confirms each other column that is not personal for what it
     may be used for (amount: total, price or score: average, a product: total), one by one as on the page."""
     gm.confirm_all_clear(world.store, world.model(), by="admin")
+    am.accept_recommended(world.store, world.model, by="admin")
     if not everything:
         return
     links = [am.Confirmation("link", s.subject, "accept", by="admin") for s in world.model().link_states

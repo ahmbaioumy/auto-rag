@@ -535,6 +535,25 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     return out, joined
 
 
+def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
+    """The links one click may confirm: those nothing speaks against, and every declared one whose values all have a parent."""
+    return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))
+
+
+def accept_recommended(store: Any, build: Any, *, by: str) -> int:
+    """The link half of "use the recommended choices": the links, then the usual way wherever one declared way is the shortest.
+    `build()`: the answer model as it is now. Returns how many links were confirmed."""
+    from autorag.engine import knowledge_build as kb  # late import: the build module imports this one
+
+    links = [Confirmation(Q_LINK, s.subject, ACCEPT, by=by) for s in recommended_links(build().link_states)]
+    if links:
+        kb.save_confirmations(store, links)
+    ways = [Confirmation(Q_WAY, subject, key, by=by) for subject, key in mg.recommended_ways(build().model)]
+    if ways:
+        kb.save_confirmations(store, ways)
+    return len(links)
+
+
 def _share(item: km.KnowledgeItem, edge: JoinEdge | None) -> float | None:
     value = item.content.get("inclusion")
     if value is None and edge is not None:

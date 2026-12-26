@@ -681,10 +681,7 @@ class AdminKnowledge:
         id. Doubtful and personal ones stay as they are."""
         try:
             figures = len(gm.confirm_all_clear(self.store, self._build(), by=by, config_service=self._svc))
-            links = [am.Confirmation(am.Q_LINK, s.subject, am.ACCEPT) for s in self._build().link_states if s.clear]
-            if links:
-                kb.save_confirmations(self.store, links)
-            return figures + len(links)
+            return figures + am.accept_recommended(self.store, self._build, by=by)
         except StoreRefusedError as exc:
             return exc.message_id
         except ValueError:
