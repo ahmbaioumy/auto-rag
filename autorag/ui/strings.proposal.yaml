@@ -450,6 +450,8 @@ UI-ADMIN-MODEL-COMPANY-ENDPOINT: "Enter an approved HTTPS company server address
 UI-ADMIN-MODEL-COMPANY-KEY: "Enter the company server key. It is stored only in the password vault."
 UI-ADMIN-MODEL-MEMORY-LOW: "The model needs {required} MB of memory including the reserve; this PC has {available} MB free. Choose a smaller model or close other apps."
 UI-ADMIN-MODEL-CRASHED: "The model server stopped. Check the model file and available memory, then test it again."
+UI-ADMIN-MODEL-NOT-ANSWERING: "The AI did not answer its check at {checked_at}. The app will answer questions without AI until a check succeeds."
+UI-ADMIN-MODEL-FILE-CHANGED: "This model file is not the one that passed the test: it changed, or it was never tested here. Choose it and press Test and use this AI."
 UI-ADMIN-MODEL-EMPTY-CONTENT: "The model returned no answer content. Check that its thinking option supports the required answer format."
 UI-ADMIN-MODEL-THINKING: "Thinking and answer display settings"
 UI-ADMIN-MODEL-THINKING-HELP: "Thinking choices are Automatic, Fast or Deep. Users cannot choose unless you allow it. These settings work only while AI answers questions is switched on."
