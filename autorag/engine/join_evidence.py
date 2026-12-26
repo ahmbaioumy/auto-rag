@@ -1688,6 +1688,8 @@ class _Joiner:
                 rel_id=rel_id, from_schema=pair.child_schema, from_table=pair.child_table, from_cols=pair.child_cols,
                 to_schema=pair.parent_schema, to_table=pair.parent_table, to_cols=pair.parent_cols,
                 cardinality="many_to_one", trust_level=INFERRED, accepted=False, parent_key_origin=pair.parent_key_origin,
+                # the column counts were read with the tables: only the match is unmeasured, the key is not called repeating
+                unique_parent_key=pair.parent_key_origin is not None,
                 status_text=self.msg(f"MSG-JOIN-STATUS-{INFERRED}"), sources=["inference"],
                 corroboration_flags=["not_checked"], evidence=[Evidence(kind="not_checked", ok=False)],
             ))

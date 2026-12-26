@@ -98,6 +98,7 @@ class FoundLink:
 # the one state of a link, exactly as this build uses it (the Confirm data page lists these, never a second calculation)
 L_CONFIRMED, L_UNCONFIRMED, L_WAITING, L_REJECTED = "confirmed", "unconfirmed", "waiting", "rejected"
 W_DECLARED, W_FOUND, W_CONFIRMED, W_REJECTED, W_HIDDEN = "declared", "found", "confirmed", "rejected", "hidden"
+W_NOT_CHECKED = "not_checked"  # the match could not be measured (time, right): said so, never called proven or wrong
 W_CHANCE, W_HIDDEN_WEAK = "chance", "hidden_weak"  # nothing but the values points there: listed folded, never recommended
 WEAK = (W_CHANCE, W_HIDDEN_WEAK)
 _STATE_ORDER = (L_CONFIRMED, L_UNCONFIRMED, L_REJECTED, L_WAITING)  # one link listed by two items: the first of these stands
@@ -538,6 +539,8 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             clear = (liftable and link.evidenced and not link.chance and edge is not None and not edge.orphan_rows
                      and (declared_key or edge.accepted) and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
             why = W_CHANCE if liftable and link.chance and not link.evidenced else reason
+            if liftable and "not_checked" in edge.corroboration_flags:
+                why, clear = W_NOT_CHECKED, False
             asked.append((link, LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=liftable, clear=clear)))
         elif reason == R_NOT_PROVEN and not item.admin_conflict and _only_values_point_there(edge):
             why = W_CHANCE if DENSE_OVERLAP in edge.corroboration_flags else reason

@@ -474,7 +474,7 @@ class TestGuardRules(_Base):
         engine._catalogue = ae.Catalogue((spec,), model, {}, "pack", "1", "source")
         with self.assertRaises(ae._Stop) as refused:
             engine._claims([(spec, mb.Built(decision, {"certificate_id": "cert"}))], None, {}, ae._Call())
-        self.assertEqual(refused.exception.answer.message_id, mg.MSG_LINK_UNCONFIRMED)
+        self.assertEqual(refused.exception.answer.message_id, ae.MSG_KEY_REPEATS)  # the true reason, not "not confirmed"
         self.assertIn("facts.customer_id -> customers.customer_id", refused.exception.answer.admin_record["missing_link"])
         conn.close()
 
