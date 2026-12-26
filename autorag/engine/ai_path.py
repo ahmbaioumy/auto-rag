@@ -293,11 +293,11 @@ class AiRunner:
             self._tokens.setdefault(principal_id, set()).add(token)
         try:
             self._wait_turn(ticket, token)
-            form = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
+            reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
                                          schema_name="query_form", schema=schema, deadline=time.monotonic() + seconds,
                                          cancel=token, call_timeout_sec=seconds, retry_limit=0, max_tokens=max_tokens,
                                          template_args={"enable_thinking": think})
-            return None if token.is_cancelled() else form
+            return None if token.is_cancelled() else reply["parsed"]
         except EgressBlockedError:
             raise
         except Exception:  # late, busy, a broken form, a model that died: no model reading
