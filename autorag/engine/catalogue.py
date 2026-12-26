@@ -42,6 +42,7 @@ _NEVER_SUM = frozenset({gm.R_PRICE, gm.R_SCORE, gm.R_ID})
 BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REFUSE-OPERATION"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
+WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
 GROUP, VALUE, PERIOD = "CAT-REFUSE-GROUP", "CAT-REFUSE-VALUE", "CAT-REFUSE-PERIOD"
 SHARE, TOP, TOO_MANY, NO_DATE = "CAT-REFUSE-SHARE", "CAT-REFUSE-TOP", "CAT-REFUSE-TOO-MANY", "CAT-REFUSE-NO-DATE"
 
@@ -144,6 +145,7 @@ class Prepared:
     per: tuple[str, ...] = ()  # (table, column, declared type) the first step sums by
     numbered: tuple[tuple[int, str], ...] = ()  # (place among the groups, what one is called): groups named by number
     extra: tuple[mg.Dimension, ...] = ()  # the key dimensions of those groups
+    text: bool = False  # different values of a text: the answer says when only capitals or blanks tell two apart
     overlap: bool = False  # a thing may be in several groups: each counts it once
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
@@ -157,6 +159,11 @@ class Prepared:
     def build_groups(self) -> tuple[str, ...]:
         """The extra group of the first step of two ("" when there is one step only)."""
         return (_PER_GROUP,) if self.per and not self.range_only else ()
+
+    def folded(self) -> "Prepared":
+        """The same count with letter case and outer blanks ignored (only to name the second number)."""
+        return replace(self, text=False, automatic=False,
+                       measures=tuple(replace(m, aggregate=mg.FOLDED) for m in self.measures))
 
     def second_step(self, built: mb.Built) -> mb.Built:
         """The first step (a sum for each row of the `per` table) wrapped in the second (average, smallest, largest)."""
@@ -342,7 +349,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         if operation == gm.OP_LAST:
             additivity = mg._SEMI_PREFIX + mg._SEMI_LAST  # noqa: SLF001
         measures = (mg.Measure(_PLAN_MEASURE, entry.table, column, additivity=additivity, column_type=column_type, generated=True,
-                               aggregate=mg.FOLDED if operation == gm.DIFFERENT and str(column_type).split("(")[0].strip().lower() in _TEXT_TYPES else None),)
+                               ),)
         inner = _PLAN_MEASURE
     name, meaning, per = entry.name, entry.meaning, ()
     if plan.per:
@@ -371,4 +378,6 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
                     numbered=tuple(numbered), extra=tuple(keys), overlap=over is not None,
+                    text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
+                    in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated)

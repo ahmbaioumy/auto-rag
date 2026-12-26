@@ -456,12 +456,15 @@ class CalculateTest(unittest.TestCase):
             self.assertEqual(result.answer.message_id, message, result.answer.message)
         self.assertEqual(result.rows, ())
 
-    def test_different_values_do_not_count_a_second_spelling(self) -> None:
+    def test_a_second_spelling_is_counted_as_stored_and_both_numbers_are_named(self) -> None:
         with sqlite3.connect(self.world.db) as conn:
             conn.execute("UPDATE order_lines SET status='Paid ' WHERE id=1")
         self.world.build()
-        self._close(self._rows(_plan("different", "order_lines.status")),
-                    self._sql("SELECT COUNT(DISTINCT LOWER(TRIM(status))) FROM order_lines"))
+        result = self._calculate(_plan("different", "order_lines.status"))
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        self.assertEqual(int(result.rows[0][1]), 3)
+        self.assertIn("3 different values (2 if differences in capitals and blanks are ignored)",
+                      " ".join(result.answer.note_texts))
 
     def test_refusals_carry_the_true_reason(self) -> None:
         for plan, message in (

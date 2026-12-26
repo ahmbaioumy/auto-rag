@@ -99,6 +99,7 @@ MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose new
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_GROUPS_OVERLAP = "CAT-NOTE-OVERLAP"  # a thing in several groups is counted in each
+MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and without capitals and blanks
 MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed by the admin
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
@@ -110,7 +111,7 @@ _NOTE_IDS = {
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
-    "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP,
+    "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
@@ -169,6 +170,7 @@ class Catalogue:
     dimension_values: tuple[str, ...] = ()  # known member names, so an unapplied filter in a question is noticed
     glossary_terms: tuple[str, ...] = ()  # pack glossary terms and their English synonyms: words the question may use
     hidden_names: tuple[str, ...] = ()
+    confirmable: frozenset[frozenset[str]] = frozenset()  # table pairs with a link that waits for the admin's Yes
     kept_paths: tuple[str, ...] = ()  # ACL paths of the columns the administrator keeps hidden
     members: tuple[tuple[str, str], ...] = ()  # (dimension id, member value): a member named in the question is that filter
     # the members ONE principal may see (row rule applied, hidden columns never read); when set it replaces `members`, per answer,
@@ -775,9 +777,21 @@ class AnswerEngine:
             if asked.time_split:
                 return self._over_time(prepared, principal_id)
             out, call = self._calculate_one(prepared, principal_id, cg.span(asked.year, asked.month))
+            if prepared.text and not prepared.groups and out.message_id is None:
+                out = self._both_numbers(out, call.rows, prepared, principal_id, cg.span(asked.year, asked.month))
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
+
+    def _both_numbers(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], prepared: cg.Prepared, principal_id: str,
+                      period: tuple[_dt.date, _dt.date] | None) -> Answer:
+        """Counted as the database stores it; values that differ only by capitals or outer blanks are never merged silently."""
+        other, folded = self._calculate_one(prepared.folded(), principal_id, period)
+        if other.message_id or not rows or not folded.rows or rows[0][1] == folded.rows[0][1]:
+            return out
+        notes = (*out.answer_notes, AnswerNote("spellings", (("stored", rows[0][1]), ("folded", folded.rows[0][1])),
+                                               MSG_SPELLINGS))
+        return replace(out, answer_notes=notes, note_texts=note_sentences(notes))
 
     def _refusal(self, refused: cg.Refused, principal_id: str) -> Answer:
         fields = dict(refused.fields)
@@ -2498,11 +2512,17 @@ class AnswerEngine:
                     record = {_ADMIN_KEY: _ADMIN_PATH, **dict(built.decision.details)}
                 message = self._incomplete_text(dict(built.decision.details)) if built.decision.message_id == mg.MSG_INCOMPLETE \
                     else built.decision.message
+                message_id = built.decision.message_id
+                if call.plan is not None and message_id == mg.MSG_LINK_UNCONFIRMED:
+                    details = dict(built.decision.details)
+                    ends = frozenset((details.get("table_a", ""), details.get("table_b", "")))
+                    if ends not in cat.confirmable:  # no link waits for a Yes: never send the admin to look for one
+                        message_id, message = cg.WAY, get_message(cg.WAY, table_a=details.get("table_a", ""),
+                                                                  table_b=details.get("table_b", ""))
                 for other in cat.metrics:  # an internal figure id is never shown: its readable name stands for it
                     message = message and message.replace(other.metric_id, other.name or other.metric_id) \
                         if other.built_by_app else message
-                raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=message,
-                                   admin_record=record))
+                raise _Stop(Answer(route.kind, message_id=message_id, message=message, admin_record=record))
             if call.plan is not None and call.plan.build_groups:
                 built = call.plan.second_step(built)
             builds.append((spec, built))
