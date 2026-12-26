@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-ownwords-one-2 (from one-measure-e84a370e01 e84a370e0154674948b3daa615ed68d1d3ce3304)
+ALL
