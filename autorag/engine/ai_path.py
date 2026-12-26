@@ -196,6 +196,8 @@ class AiRunner:
         self._closing = False  # the app is closing: nothing more is read in advance
         self._warm: CancelToken | None = None  # the advance reading of a list, stopped by the first real question
         self._warm_ticket: object | None = None
+        self._learning: CancelToken | None = None  # the background learning's running call, stopped by a question too
+        self.gave_way = 0  # how often a question stopped it: the learning asks that table again later
         self.before_learning: Callable[[], None] | None = None  # set by the app: a list still to be read in advance goes first
 
     # ---- state ----------------------------------------------------------------------------------------------------------
@@ -409,6 +411,8 @@ class AiRunner:
             if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
                 return None
             self._stop_warm()
+            if not answering:
+                self._learning = token
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
         trace: list[dict[str, Any]] = []
@@ -428,7 +432,7 @@ class AiRunner:
         except EgressBlockedError:
             raise
         except Exception:  # late, busy, a broken form, a model that died: no model reading
-            if token.is_cancelled():
+            if answering and token.is_cancelled():
                 self._stopped_why(token)  # leaving the page or signing out ends the question (AiStopped)
             return None
         finally:
@@ -439,6 +443,8 @@ class AiRunner:
                              time.monotonic() - began, len(raw), sum(c.isspace() for c in raw), " ".join(f"{k}={v}" for k, v in sorted(times.items()) if isinstance(v, (int, float))))
             with self._turn:
                 self._line.remove(ticket)
+                if self._learning is token:
+                    self._learning = None
                 self._tokens.get(principal_id, set()).discard(token)
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
@@ -464,9 +470,13 @@ class AiRunner:
             return {"id_slot": slots - 1} if self._places and len(self._places) < slots else {}
 
     def _stop_warm(self) -> None:
-        """Called with the line held: a question never waits for an advance reading."""
+        """Called with the line held: a question never waits for an advance reading or for the background learning."""
         if self._warm is not None:
             self._warm.cancel()
+        if self._learning is not None:
+            self._learning.cancel()
+            self._learning = None
+            self.gave_way += 1
 
     def server_starts(self) -> int:
         """How often the model server was started: a new one has read nothing."""

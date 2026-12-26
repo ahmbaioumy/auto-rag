@@ -181,6 +181,36 @@ class TheLearningGivesWay(unittest.TestCase):
         self.assertEqual((idle, order, seen), ([True], [1], [("warm", 0), ("table_words", 3)]))
 
 
+    def test_a_question_stops_a_running_learning_call(self) -> None:
+        world, _auth = trm._ready(self)  # noqa: SLF001
+        started = threading.Event()
+
+        class Model:
+            def complete_json(self, question: str, keys: set[str], **more: Any) -> dict[str, Any]:
+                if more["schema_name"] != "table_words":
+                    return {"parsed": {"operation": "sum"}}
+                started.set()
+                until = time.monotonic() + 10
+                while not more["cancel"].is_cancelled() and time.monotonic() < until:
+                    time.sleep(0.01)
+                return {"parsed": {"late": True}}
+
+        adapter = Model()
+        runner = AiRunner(SimpleNamespace(get_adapter=lambda: adapter), world.svc)
+        runner.enabled = lambda: True  # type: ignore[method-assign]
+        learned: list[Any] = []
+        learning = threading.Thread(target=lambda: learned.append(runner.learn_form(
+            "table", system_prompt="learn", schema={"required": []}, think=False, seconds=20, max_tokens=8)))
+        learning.start()
+        self.assertTrue(started.wait(5))
+        began = time.monotonic()
+        form = runner.plan_form("q", "ann", system_prompt="list", schema={"required": ["operation"]}, think=False,
+                                seconds=20, max_tokens=8)
+        learning.join(5)
+        self.assertLess(time.monotonic() - began, 6)
+        self.assertEqual((form, learned, runner.gave_way, runner.idle()), ({"operation": "sum"}, [None], 1, True))
+
+
 class AQuestionNeverWaits(unittest.TestCase):
     def test_a_question_stops_the_advance_reading(self) -> None:
         world, _auth = trm._ready(self)  # noqa: SLF001
