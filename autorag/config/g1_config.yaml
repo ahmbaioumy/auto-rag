@@ -729,8 +729,9 @@ answer:
   # Topic: answers. Plain name: "Thinking while reading a question into a plan". Default automatic (without thinking first;
   # with thinking after "None of these" or when the checks reject the plan). Range: automatic | always | off.
   question_plan_thinking: "automatic"
-  # Topic: answers. Plain name: "Longest wait for the model's reading (seconds)". Default 90, recommended 90, range 5-600.
-  question_plan_ai_seconds: 90
+  # Topic: answers. Plain name: "Longest wait for the model's reading (seconds)". Default 180, recommended 180, range 5-600. The first
+  # question after a start is slow: the model reads the list once.
+  question_plan_ai_seconds: 180
   # Topic: answers. Plain name: "Longest reading form of the model (tokens)". Default 400, recommended 400, range 100-2000.
   question_plan_ai_tokens: 400
   # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 1024, recommended 1024, range 64-4096.

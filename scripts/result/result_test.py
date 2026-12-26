@@ -1091,6 +1091,8 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
             said = (app_root / "server.log").read_text(encoding="utf-8", errors="replace")
             for line in re.findall(r"PLAN-MODEL [^\r\n]*", said):
                 print(line, flush=True)
+            if reveal:  # the public practice data only: why a question with the model did not give a page
+                print(said[-int(settings["log_tail_chars"]):], flush=True)
         _write_database_report(out, dataset.name, summary, records, strings)
         (private / "full-result.json").write_text(json.dumps(private_rows, indent=2, default=str), encoding="utf-8")
         if reveal and dataset.resolve().is_relative_to((RESULT_DIR / "tuning").resolve()):
