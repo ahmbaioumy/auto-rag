@@ -4,10 +4,12 @@ and `many` (parent table -> the column of this table by which several of its row
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
+from autorag.engine import language
 from autorag.engine import plan_list
 from autorag.engine import question_plan as qp
 from autorag.engine.config import get_engine_setting
@@ -67,6 +69,101 @@ def undefined(question: str, entries: Sequence[Mapping[str, Any]], values: Seque
     said = _said(question, get_engine_setting("answer", "state_words"))
     known = [name for e in entries for name, _ in plan_list.every_name(e)] + list(values)
     return [w for w in said if not any(plan_list.found(name, w) for name in known)]
+
+
+def asked_operations(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> list[str]:
+    """The calculations the question's words ask for. A share word inside a column's own name ("fill percentage", "the
+    average share") is that column, not the calculation - "percentage of ...", "share does ..." stays the calculation. A
+    share is the whole calculation: a "total" or "how many" beside it says what is shared out."""
+    text = question
+    shares = {s for w in words["operations"][gm.SHARE] for s in plan_list.stems(w)}
+    for entry in entries:
+        name = " ".join(gm.words_of(entry["id"].split(".")[-1]))
+        held = set(plan_list.stems(name))
+        said = plan_list.found(text, name) if entry["kind"] == gm.COLUMN and held & shares else ""
+        if said:
+            follows = "" if len(held) > 1 else r"(?!\s+(?:of|does|do)\b)"
+            text = re.sub(rf"(?<![\w-]){re.escape(said)}(?![\w-]){follows}", " ", text, flags=re.IGNORECASE)
+    asked = [op for op, group in words["operations"].items() if _said(text, group)]
+    return [gm.SHARE] if gm.SHARE in asked else asked
+
+
+def shared_out(entries: Sequence[Mapping[str, Any]], group: str) -> list[Mapping[str, Any]]:
+    """The tables whose records a share over this group counts when the question names no things: the group's own table;
+    for the column that names a thing (a depot), the records that belong to it (its parcels)."""
+    known = {e["id"]: e for e in entries}
+    table = known[group]["table"]
+    tables = [e for e in entries if e["kind"] == gm.TABLE]
+    below = [e for e in tables if table in e.get("parents", ())]
+    return below if below and plan_list.name_column(entries, table) == group else [e for e in tables if e["table"] == table]
+
+
+_FIGURES = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK)
+
+
+@dataclass(frozen=True)
+class NoSubstitute:
+    """The figure the words fit best can not be calculated for this person: only `allowed` figures (their own or a confirmed
+    name fits too) may be offered beside it."""
+
+    target: Mapping[str, Any]
+    why: str  # waits | unseen | not_summable
+    word: str  # what the person called it
+    operation: str
+    figures: frozenset[str]
+    allowed: frozenset[str]
+
+
+def _figure(entry: Mapping[str, Any]) -> bool:
+    return entry["kind"] == gm.PRODUCT or (entry["kind"] == gm.COLUMN and entry["role"] in _FIGURES)
+
+
+def _own_name(question: str, entry: Mapping[str, Any], words: Mapping[str, Any]) -> str:
+    """The word of the question that the figure's own name, or a name somebody confirmed or taught, holds; else ""."""
+    table = " ".join((entry["table"], " ".join(gm.words_of(entry["table"]))))
+    plain = set(plan_list.stems(" ".join((table, " ".join(words["figure_words"]), *language.load().filler_words))))
+    names = [entry.get("name", ""), *(" ".join(gm.words_of(p)) for p in entry["id"].split(".")[-1].split("*"))]
+    names += [w for w, origin, state in entry.get("names", ()) if state == "confirmed" or origin in ("learned", "admin")]
+    held = {s for name in names for s in plan_list.stems(name)} - plain
+    return next((w for w in re.findall(r"[^\W\d_]+", question) if set(plan_list.stems(w)) <= held), "")
+
+
+def no_substitute(question: str, everything: Sequence[Mapping[str, Any]], entries: Sequence[Mapping[str, Any]],
+                  words: Mapping[str, Any]) -> NoSubstitute | None:
+    """None: nothing to hold back. `everything`: the entries of the whole catalogue, `entries`: the person's part of it."""
+    asked = [op for op, group in words["operations"].items() if _said(question, group)]
+    if set(asked) & {gm.ROWS, gm.DIFFERENT}:
+        return None
+    operation = next((op for op in asked), gm.OP_SUM)
+    figures = [e for e in everything if _figure(e)]
+
+    def fit(entry: Mapping[str, Any]) -> tuple[bool, bool, bool]:
+        role = bool(_said(question, words["roles"].get(entry["role"], ())))
+        return bool(_own_name(question, entry, words)), role, entry["kind"] == gm.PRODUCT
+
+    best = max((fit(e) for e in figures), default=(False, False, False))
+    if not best[0] and not best[1]:
+        return None
+    mine = {e["id"]: e for e in entries}
+
+    def can(entry: Mapping[str, Any]) -> bool:
+        ready, click, _ = plan_list.operations_of(mine[entry["id"]])
+        return operation in (*ready, *click)
+
+    for target in (e for e in figures if fit(e) == best):
+        if target["id"] not in mine:
+            why = "unseen"
+        elif can(target):
+            continue
+        else:
+            _, _, needs = plan_list.operations_of(mine[target["id"]])
+            why = "waits" if operation in needs else "not_summable"
+        said = _said(question, words["roles"].get(target["role"], ()))
+        allowed = frozenset(e["id"] for e in figures
+                            if e["id"] in mine and can(e) and _own_name(question, e, words))
+        return NoSubstitute(target, why, said[0] if said else _own_name(question, target, words), operation,
+                            frozenset(e["id"] for e in figures), allowed)
+    return None
 
 
 def ordered(code: Sequence[Any], read: Sequence[Any]) -> list[Any]:

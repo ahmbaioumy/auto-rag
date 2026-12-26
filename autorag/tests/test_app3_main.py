@@ -226,10 +226,12 @@ class AppMainTests(unittest.TestCase):
 
         store, source, gate, auth = Mock(layer_sources={}), Mock(source_id="sales"), Mock(), Mock()
         store.active_generation.return_value = 4
+        store.layer_sources = {}  # the knowledge layer registers each source on the store
         engine = Mock()
         engine._catalogue_for = Mock()
         with patch.object(app_main.kb, "read_hidden_names", return_value=()), \
                 patch.object(app_main.kb, "read_structure", return_value=None), \
+                patch.object(app_main.kl, "refresh"), \
                 patch.object(app_main, "AuthAcl", return_value=Mock()), \
                 patch.object(app_main.kref, "AnswerOrchestrator", return_value=Mock()), \
                 patch.object(app_main.af, "build_engine", return_value=engine):

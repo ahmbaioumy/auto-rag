@@ -348,10 +348,11 @@ class BuildKnowledge(unittest.TestCase):
             text = shown(question)
             for name in ("password", "reachline", "example.com", "word-"):
                 self.assertNotIn(name, text, question)
-        for name in ("password", "reachline"):
-            for form in ("What is total {}?", "What is total gross by {}?", "How many {} are there?"):
-                asked, unknown = shown(form.format(name)), shown(form.format("zebrafish"))
-                self.assertEqual(asked.replace(name, "zebrafish"), unknown, form.format(name))
+        for form in ("What is total {}?", "What is total gross by {}?", "How many {} are there?"):
+            asked, unknown = shown(form.format("password")), shown(form.format("zebrafish"))
+            self.assertEqual(asked.replace("password", "zebrafish"), unknown, form.format("password"))  # a secret stays unknown
+            # L2c: a column of contact data is named for what it is, never by its name or a value
+            self.assertIn("cat-refuse-protected", shown(form.format("reachline")), form)
 
     def test_allowed_tables_come_from_the_snapshot(self) -> None:
         result = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)

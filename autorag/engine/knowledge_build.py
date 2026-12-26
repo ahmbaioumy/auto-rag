@@ -388,11 +388,11 @@ def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirm
     from autorag.engine import layer_changes as lc  # late import: it imports the answer model
 
     generation = store.active_generation()
-    answered: list[km.KnowledgeItem] = []
+    closed_changes: list[km.KnowledgeItem] = []
     if generation is not None:  # run-layer L6: a new decision answers what a change left open
         with store.reader_for(generation) as reader:
-            answered = lc.resolve(reader.read_items(), confirmations)
-    return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *answered])
+            closed_changes = lc.resolve(reader.read_items(), confirmations)
+    return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes])
 
 
 def read_structure(store: KnowledgeStore, generation: int | None, source_id: str) -> discovery.Snapshot | None:

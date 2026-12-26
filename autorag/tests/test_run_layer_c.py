@@ -47,11 +47,11 @@ def _db(path: Path) -> Path:
         conn.execute("CREATE TABLE tenant (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, surname TEXT NOT NULL, sal TEXT, "
                      "home_town TEXT NOT NULL, sex TEXT NOT NULL, home_lat REAL NOT NULL, home_lon REAL NOT NULL, "
                      "b_year INTEGER NOT NULL, b_month INTEGER NOT NULL, b_day INTEGER NOT NULL, mobile TEXT NOT NULL, "
-                     "rent_amount INTEGER NOT NULL, trade_of TEXT NOT NULL)")
-        conn.executemany("INSERT INTO tenant VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+                     "rent_amount INTEGER NOT NULL, trade_of TEXT NOT NULL, village TEXT NOT NULL, salary REAL NOT NULL)")
+        conn.executemany("INSERT INTO tenant VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
             (i, *_name(i), ("Mr", "Mrs", "Dr")[i % 3], _town(i), "fm"[i % 2], 48.0 + i / 997.0, 11.0 + i / 991.0,
              1940 + i % 61, 1 + i % 12, 1 + i % 28, f"+49 151 {i:07d}", 300 + (i * 37) % 700,
-             f"trade {i % 90}")
+             f"trade {i % 90}", "Overbeck" if i <= 6 else f"Ort{chr(97 + i % 26)}{chr(97 + i % 5)}", 1000.5 + i)
             for i in range(1, _PEOPLE + 1)])
         conn.execute("CREATE TABLE blocks (id INTEGER PRIMARY KEY, block_name TEXT NOT NULL, keeper_first TEXT NOT NULL, "
                      "keeper_last TEXT NOT NULL, keeper_phone TEXT NOT NULL, town TEXT NOT NULL, postcode TEXT NOT NULL, "
@@ -74,6 +74,65 @@ class _Homes(trm._World):  # noqa: SLF001
         self.svc = trm._service(self.db)  # noqa: SLF001
         self.cfg = self.svc.load()
         self.hidden = ()
+
+
+_COUNTIES = ["Nordkreis", "Sudkreis", "Ostkreis", "Westkreis", "Altkreis"]
+
+
+def _depots(path: Path) -> Path:
+    """Things with a responsible person, their figures in a second table, and the visits persons get."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE depots (code INTEGER PRIMARY KEY, depot TEXT NOT NULL, head_first TEXT NOT NULL, "
+                     "head_last TEXT NOT NULL, county TEXT NOT NULL, address TEXT NOT NULL)")
+        conn.executemany("INSERT INTO depots VALUES (?, ?, ?, ?, ?, ?)", [
+            (i, f"{_BLOCKS[i % 12]} Depot {i}", _FIRST[(i * 3) % 20], _LAST[(i * 7) % 20],
+             "Altkreis" if i == 5 else _COUNTIES[i % 4], f"{i + 1} Long Road") for i in range(48)])
+        conn.execute("CREATE TABLE figures (code INTEGER PRIMARY KEY REFERENCES depots(code), site_name TEXT NOT NULL, "
+                     "county_name TEXT NOT NULL, fill_percent REAL NOT NULL)")
+        conn.executemany("INSERT INTO figures VALUES (?, ?, ?, ?)", [
+            (i, f"{_BLOCKS[i % 12]} {i}", "Altkreis" if i == 5 else _COUNTIES[i % 4], (i % 37) / 40.0) for i in range(48)])
+        conn.execute("CREATE TABLE customer (id INTEGER PRIMARY KEY, contact TEXT NOT NULL, town TEXT NOT NULL)")
+        conn.executemany("INSERT INTO customer VALUES (?, ?, ?)",
+                         [(i, " ".join(_name(i)), _TOWNS[i % 8]) for i in range(1, 101)])
+        conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customer(id), "
+                     "placed DATETIME NOT NULL, ship_name TEXT NOT NULL, ship_land TEXT NOT NULL, boxes INTEGER NOT NULL, "
+                     "unit_price REAL NOT NULL, quantity INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+            (i, i % 100 + 1, f"{2024 + i % 2}-{i % 12 + 1:02d}-{i % 27 + 1:02d} 00:00:00", " ".join(_name(i % 100 + 1)),
+             _COUNTIES[i % 4], i % 9 + 1, (i % 13) + 0.75, 1) for i in range(1, 501)])
+    return path
+
+
+class ThingsStayThingsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.world = _Homes(self)
+        self.world.db = _depots(self.world.root / "depots.sqlite")
+        self.world.svc = trm._service(self.world.db)  # noqa: SLF001
+        self.world.cfg = self.world.svc.load()
+        self.auth = tr._auth(self)  # noqa: SLF001
+        self.auth.grant_resource("analyst", [trm.SRC])
+        self.world.build()
+
+    def _calculate(self, plan: dict[str, Any]) -> Any:
+        result = self.world.engine(self.auth).calculate(plan, "ann")
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        return result
+
+    def test_every_county_of_a_thing_stays_in_an_average(self) -> None:
+        result = self._calculate(trc._plan("average", "figures.fill_percent", split=["figures.county_name"]))  # noqa: SLF001
+        self.assertEqual({labels[0] for labels, _ in result.rows}, set(_COUNTIES))
+        self._calculate(trc._plan("rows", "depots", split=["depots.depot"]))  # noqa: SLF001 - its own name
+
+    def test_a_table_of_what_persons_do_keeps_its_usual_date(self) -> None:
+        self.assertEqual(len(self._calculate(trc._plan("rows", "orders", split=["year"])).rows), 2)  # noqa: SLF001
+        self._calculate(trc._plan("rows", "orders", year=2024))  # noqa: SLF001
+
+    def test_the_one_click_of_the_recommended_choices_takes_a_product_and_a_quantity_of_ones(self) -> None:
+        self._calculate(trc._plan("sum", "orders.quantity"))  # noqa: SLF001
+        gm.confirm_all_clear(self.world.store, self.world.model(), by="admin", config_service=self.world.svc)
+        self._calculate(trc._plan("sum", "orders.unit_price*quantity"))  # noqa: SLF001
+        listed = {e["id"] for e in cg.listing(self.world.engine(self.auth).catalogue_now(), lambda t, c: True)}
+        self.assertIn("depots.county", listed)  # accepting never hides anything
 
 
 class ThreeStatesTest(unittest.TestCase):
@@ -142,12 +201,29 @@ class ThreeStatesTest(unittest.TestCase):
                                      ("This is protected information.", "", ""))
         for asked in ("how many tenants", "how many repairs by trade"):
             self.assertNotEqual(engine.answer(asked, "ann").message_id, cg.PROTECTED, asked)
+        for asked in ("show the phone of each block", "list every phone", "the keeper of each block"):
+            self.assertEqual(engine.answer(asked, "ann").message_id, cg.PROTECTED, asked)
         self.assertNotEqual(engine.answer("how many different surname", "bob").message_id, cg.PROTECTED)  # no right at all
+
+    def test_a_place_of_many_different_values_is_still_counted(self) -> None:
+        self._value(trc._plan("rows", "tenant", filters=[{"column": "tenant.village", "value": "Overbeck"}]),  # noqa: SLF001
+                    "SELECT COUNT(*) FROM tenant WHERE village = 'Overbeck'")
+
+    def test_pay_is_protected_until_the_admin_opens_it_and_then_totals_of_enough_persons_only(self) -> None:
+        plan = trc._plan("sum", "tenant.salary", split=["tenant.home_town"])  # noqa: SLF001
+        self.assertEqual(self._calculate(plan).answer.message_id, cg.PROTECTED)
+        gm._save(self.world.store, [gm.decision("tenant.salary", gm.SUM, by="admin")], None, self.world.svc,  # noqa: SLF001
+                 "confirm_one", "admin")
+        result = self._calculate(plan)
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        self.assertEqual({labels[0] for labels, _ in result.rows}, set(_TOWNS))
+        few = self._calculate(trc._plan("sum", "tenant.salary", filters=[{"column": "tenant.home_town", "value": "Rarity"}]))  # noqa: SLF001
+        self.assertEqual(few.answer.message_id, "CAT-REFUSE-TOO-FEW")
 
     def test_protected_is_not_asked(self) -> None:
         proposals = gm.list_proposals(self.world.model())
         asked = [p.subject for p in proposals if p.kind in (gm.P_PERSONAL, gm.P_NAMES) and p.certainty == gm.DOUBTFUL]
-        self.assertEqual(asked, ["tenant.*persons"])  # hidden only for its table, and a grouping: one question
+        self.assertEqual(asked, [])
         self.assertIn("tenant.*names", [p.subject for p in proposals])  # still one click away
 
     def test_a_whole_amount_with_the_name_and_the_facts_is_offered_with_a_click(self) -> None:

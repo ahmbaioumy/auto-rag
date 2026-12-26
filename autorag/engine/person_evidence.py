@@ -104,10 +104,10 @@ def _explicit(column: str, settings: Any) -> bool:
 def _own_name(table: str, column: str, settings: Any) -> bool:
     """"name", "title", "school_name" of the table "school": the name of the thing one row is."""
     words = set(_words(column))
-    if not words & settings.name_words or _explicit(column, settings):
-        return False
     said = set(_words(table))
     said |= {form for word in said for form in gm._other_number(word, settings.plural_endings)}  # noqa: SLF001
+    if not words or _explicit(column, settings) or not words & (settings.name_words | said):
+        return False
     return words - settings.name_words <= said
 
 
@@ -214,13 +214,23 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                                      or (pair and FULL_NAME in own[c.name]))}
             near = {i + step for i, c in enumerate(t.columns) if c.name in pair for step in (-1, 1)}
             held |= {c.name for i, c in enumerate(t.columns)
-                     if i in near and c.name not in titles and own[c.name] & {MAIL, PHONE, NAME_LIKE, FULL_NAME}}
+                     if i in near and c.name not in titles and (own[c.name] & {MAIL, PHONE, FULL_NAME}
+                                                               or (NAME_LIKE in own[c.name] and distinct[c.name]))}
             things[place] = held
             continue
         named = [k for k in own.values() if k & {FULL_NAME, NAME_LIKE}]
-        if (by_name or any(gm._name_parts(c.name) & settings.identity_words for c in t.columns)  # noqa: SLF001
+        # one column such as a mail beside codes makes no person: a name, a birthday or a second such column is needed
+        identity = sum(bool(gm._name_parts(c.name) & (settings.identity_words - settings.address_words)) for c in t.columns)  # noqa: SLF001
+        if (by_name or (identity and (named or born or identity >= 2))
                 or (named and any(k & {MAIL, PHONE} for k in own.values())) or (named and born) or len(single) >= 2):
             persons.add(place)
+    by_name = {place for place, t in at.items() if gm.about_persons(t.name, settings)}
+    for a, b in links:
+        child = at.get(a[:2])
+        if (child is not None and a[:2] in persons and a[:2] not in by_name and b[:2] in persons and a[:2] != b[:2]
+                and child.primary_key != (a[2],) and not any(_born(c, rules) for c in child.columns)
+                and sum(_explicit(c.name, settings) for c in child.columns) < 2):
+            persons.discard(a[:2])
     one_to_one = [(a[:2], b[:2]) for a, b in links
                   if a[:2] in at and b[:2] in at and at[a[:2]].primary_key == (a[2],)]
     while True:  # a table that shares its key with a person table is one too
@@ -247,7 +257,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             small = distinct_count is not None and 0 < distinct_count <= rules.list_max and rows >= distinct_count * rules.repeat
             shared = bool(distinct_count) and rows >= distinct_count * rules.repeat
             texts = [v.strip() for v in values.get(key, ()) if isinstance(v, str) and v.strip()]
-            text = bool(texts) and not c.type_inferred and not c.date_form
+            text = bool(texts) and not c.type_inferred and not c.date_form and gm.base_type(c.type_name) not in settings.time_types
             c.looks = _looks(values.get(key, ()), rows, distinct_count or 0, rules) if text else ""
             # a key is a code, not a person, unless its values read like names
             code = key in keys and FULL_NAME not in found and not (
@@ -265,12 +275,17 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             elif not why and person:
                 # a part of a name stands beside the names and is short (a title, a suffix), however few the values are
                 pair_beside = any(set(two) <= names for two in ((i - 2, i - 1), (i - 1, i + 1), (i + 1, i + 2)))
-                part = text and pair_beside and max(map(len, texts)) <= rules.part and not code
+                few = small or (shared and bool(distinct_count) and distinct_count <= rules.list_max)
+                part = text and pair_beside and few and max(map(len, texts)) <= rules.part and not code
+                repeats = bool(distinct_count) and distinct_count <= rules.distinct * rows
+                # one of two name columns in a language nobody listed: many different words beside another such column
+                beside_names = bool(found & {NAME_LIKE, FULL_NAME}) and (distinct_count or 0) > rules.list_max and any(
+                    0 <= j < len(t.columns) and j in names and not _explicit(t.columns[j].name, settings) for j in (i - 1, i + 1))
                 if part or (text and (_explicit(c.name, settings) or FULL_NAME in found) and not code):
                     why = NAME_PART
                 elif text and FREE_TEXT in found:
                     why = FREE_TEXT
-                elif shared and not gm._has(c.name, settings.personal_words):  # noqa: SLF001 - a place, category, status
+                elif repeats and not beside_names and not gm._has(c.name, settings.personal_words):  # noqa: SLF001 - a place, category, status
                     c.crowd = c.cleared = True
                 elif text and not code and not small:
                     why = PERSON_TABLE

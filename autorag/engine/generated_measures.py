@@ -504,7 +504,11 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     entries = _catalogue(config_service, settings, names, usable, listable, keys, keyed, linked, chosen, shared)
     found_alone = {e.id for e in entries if e.automatic}
     for entry in [e for e in entries if e.kind == PRODUCT]:
-        proposals.append(_product_proposal(config_service, settings, entry, chosen.get(entry.id)))
+        price_times_count = _product_proposal(config_service, settings, entry, chosen.get(entry.id))
+        if _product_agrees(entry, usable, entries, _mixed(next(i for p, i in names.values() if p == entry.table), settings),
+                           settings):
+            price_times_count = replace(price_times_count, certainty=CLEAR)
+        proposals.append(price_times_count)
         found = _product_figures(entry, chosen.get(entry.id))
         measures += found[0]
         specs += found[1]
@@ -607,7 +611,7 @@ def role_basis(column: str, info: discovery.ColumnInfo, settings: Settings, role
     words = settings.quantity_words if role == R_QUANTITY else (*settings.amount_words, *settings.money_words)
     if not _has(column, words):
         return "facts"
-    return "name" if missing_facts(info, settings, rows, few) else "both"
+    return "name" if missing_facts(info, settings, rows, few, role) else "both"
 
 
 def _blocks(info: discovery.ColumnInfo, linked: bool, rows: int | None, service: ConfigService) -> bool:
@@ -619,13 +623,14 @@ def _blocks(info: discovery.ColumnInfo, linked: bool, rows: int | None, service:
     return info.person == "person_table" and bool(info.distinct_count) and info.distinct_count < share * (rows or 0)
 
 
-def missing_facts(info: discovery.ColumnInfo, settings: Settings, rows: int | None, few: int) -> tuple[str, ...]:
+def missing_facts(info: discovery.ColumnInfo, settings: Settings, rows: int | None, few: int,
+                  role: str = "") -> tuple[str, ...]:
     """What the measured facts do not confirm of an amount or a quantity its name claims (ids of texts); () = they agree."""
     whole = base_type(info.type_name) in settings.integer_discount_types
     missing = []
     if not rows or rows < few:
         missing.append("LAYER-FACT-ROWS")
-    if info.distinct_count is not None and info.distinct_count < 2:
+    if role != R_QUANTITY and info.distinct_count is not None and info.distinct_count < 2:
         missing.append("LAYER-FACT-DIFFERS")
     if whole and info.negative:
         missing.append("LAYER-FACT-NOT-NEGATIVE")
@@ -779,6 +784,18 @@ def _product_figures(entry: Entry, decision: Any) -> tuple[list[mg.Measure], lis
     spec = GeneratedSpec(f"{_ident(entry.table, entry.column)}_{SUM}", entry.name, f"SUM({product_formula([m.id for m in measures])})",
                          tuple(getattr(decision, "words", ()) or ()), entry.meaning, READY, entry.table, entry.column, RANK_OWN)
     return measures, [spec]
+
+
+def _product_agrees(entry: Entry, usable: Mapping[tuple[str, str], discovery.ColumnInfo], entries: Sequence[Entry],
+                    mixed: bool, settings: Settings) -> bool:
+    """Name and measured facts agree on both factors: the quantity counts (`role_basis` "both"), the price is money or has
+    decimals, is never negative, is no list or planned price, and no second currency or unit stands beside it."""
+    (price, price_type), (quantity, _) = entry.parts[0], entry.parts[1]
+    counted = next((e for e in entries if e.id == f"{entry.table}.{quantity}"), None)
+    found = usable[(entry.table, price)]
+    return (not mixed and counted is not None and counted.basis == "both" and not found.negative
+            and not _has(price, settings.doubtful_words - settings.unit_words)  # a "unit price" is the price
+            and base_type(price_type) not in settings.integer_discount_types)
 
 
 def _product_proposal(service: ConfigService, settings: Settings, entry: Entry, decision: Any) -> Proposal:
@@ -1058,7 +1075,7 @@ def confirm_all_clear(store: Any, build: Any, *, by: str, audit: Any = None, con
     """"Use the recommended choices": every CLEAR proposal without a decision gets its proposal. Doubtful ones stay one by one."""
     records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=p.column_type,
                         time_column=p.date_columns[0] if len(p.date_columns) == 1 else "")
-               for p in list_proposals(build) if p.certainty == CLEAR and p.proposal and not p.decision]
+               for p in list_proposals(build) if p.certainty == CLEAR and p.proposal not in ("", HIDDEN) and not p.decision]  # never hides
     if records:
         _save(store, records, audit, config_service, "confirm_all_clear", by)
     return tuple(r.subject for r in records)

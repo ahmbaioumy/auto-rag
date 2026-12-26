@@ -587,15 +587,32 @@ class GenerationModels:
                                         group_words=build.group_words, kept_paths=build.kept_paths,
                                         waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values,
                                         entries=build.entries)
-            protected = [(e.table, e.column) for e in build.entries
+            protected = [(e.table, e.column, tuple(n[0] for n in e.names)) for e in build.entries
                          if e.role == gm.R_PERSONAL and not any(ready for _, ready in e.operations)]
             listed = {(e.table, e.column) for e in build.entries}
             snapshot = kb.read_structure(self._store, generation, self._source_id)
+            reach_tags = {str(r) for r in self._service.engine_setting("column_tags", "contact_data")}
+            secrets = tuple(str(t) for key in ("secret_name_tokens", "secret_whole_tokens")
+                            for t in self._service.engine_setting("sensitive_floor", key))
             for table in snapshot.tables:
                 plan = am.physical_name(snapshot.dialect, table.schema_name, table.name)
-                protected += [(plan, c.name) for c in table.columns if c.sensitive and (plan, c.name) not in listed
-                              and c.sensitive_reason not in ("too_few_values", "not_checked", "value_check_failed", "binary_value")]
+                # of the columns hidden at the scan, only those about a person are "protected information"; a secret stays unknown
+                protected += [(plan, c.name, ()) for c in table.columns if c.sensitive and (plan, c.name) not in listed
+                              and (re.sub(r"_\d+$", "", c.sensitive_reason or "") in reach_tags
+                                   or (c.sensitive_reason == "name" and not any(
+                                       w.casefold().startswith(secrets) for w in gm.words_of(c.name))))]
+            # an amount about persons the admin opened: its totals only over groups of enough persons
+            opened = {(e.table, e.column) for e in build.entries if e.role == gm.R_PERSONAL
+                      and any(ready and op in (gm.OP_SUM, gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) for op, ready in e.operations)}
+            keys = {am.physical_name(snapshot.dialect, t.schema_name, t.name): t for t in snapshot.tables}
+            amounts = []
+            for plan, column in opened:
+                t = keys[plan]
+                links = [k.child_column for k in build.model.links if k.child_table == plan and k.accepted]
+                key = links[0] if links else t.primary_key[0] if len(t.primary_key) == 1 else "*"
+                amounts.append((plan, column, key))
             catalogue = dataclasses.replace(catalogue, layer=build.layer, protected=tuple(dict.fromkeys(protected)),
+                                            person_amounts=tuple(amounts),
                                             confirmable=frozenset(
                 frozenset((s.child, s.parent)) for s in build.link_states
                 if s.state == am.L_UNCONFIRMED or (s.state == am.L_WAITING and s.can_accept)))

@@ -425,7 +425,8 @@ class OneClickNeverSumsUnitCosts(unittest.TestCase):
         proposals = {p.column: p for p in gm.list_proposals(world.model()) if p.table == "items"}
         for column in _COST_COLUMNS:
             with self.subTest(column=column):
-                self.assertEqual((proposals[column].certainty, proposals[column].proposal), (gm.DOUBTFUL, ""))
+                want = (gm.CLEAR, gm.HIDDEN) if column == "salary_amount" else (gm.DOUBTFUL, "")  # pay is protected, not asked
+                self.assertEqual((proposals[column].certainty, proposals[column].proposal), want)
         self.assertEqual(proposals["amount"].certainty, gm.CLEAR)
         self.assertEqual({s for s in gm.confirm_all_clear(world.store, world.model(), by="admin") if s.startswith("items.")},
                          {"items.amount", "items.id"})  # the key too: "use" as a group or filter, never summed
@@ -605,7 +606,7 @@ class PlainNames(unittest.TestCase):
         self.assertNotIn("total total", names)
         self.assertNotIn("total", names)  # the bare word would swallow "total <another column>"
         waiting = engine.answer("What is the total box weight in invoice?", "ann")
-        self.assertEqual(waiting.message_id, ae.MSG_UNCONFIRMED, waiting)
+        self.assertEqual(waiting.message_id, "CAT-REFUSE-PROTECTED", waiting)  # "weight" may be a person's: hidden, not asked
 
 
 class ForbiddenTablesStayUnnamed(unittest.TestCase):

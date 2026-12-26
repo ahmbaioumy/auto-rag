@@ -257,7 +257,9 @@ def attach(store: Any, source_id: str, config_service: ConfigService, pack: Mapp
            hidden: Callable[[], Collection[str]] = lambda: (), confirm_groups: bool | None = None,
            workbook: Callable[[], Mapping[str, Any]] = dict) -> None:
     """From now on every publish of `store` writes the layer of this source into the new generation."""
-    sources = store.layer_sources
+    sources = getattr(store, "layer_sources", None)
+    if not isinstance(sources, dict):  # no real store (a stand-in in a test): nothing is ever published
+        return
     sources[source_id] = _Source(config_service, pack or {}, hidden,
                                  confirm_groups_setting(config_service) if confirm_groups is None else confirm_groups,
                                  workbook)
@@ -286,7 +288,7 @@ def refresh(store: Any) -> bool:
     from autorag.engine import knowledge_build as kb
 
     generation = store.active_generation()
-    if generation is None or store.derive is None:
+    if generation is None or store.derive is None or not isinstance(getattr(store, "layer_sources", None), dict):
         return False
     try:
         path = store.gen_dir(generation) / FILE
@@ -459,7 +461,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                 entry.basis, "LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME"), column=entry.column)
             if entry.basis == "name":  # which facts the data does not confirm
                 missing = gm.missing_facts(info, settings, tables[entry.table].row_count,
-                                           int(config_service.load().get("auto_build.min_value_check_rows")))
+                                           int(config_service.load().get("auto_build.min_value_check_rows")), entry.role)
                 why = "; ".join([why, *(say(key) for key in missing)])
         meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning, personal)
         guessed = next((c["role"] for c in suggested.get(entry.id, ()) if c.get("role")), "")

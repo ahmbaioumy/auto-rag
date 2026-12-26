@@ -1153,7 +1153,7 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
         summary["links"] = measures["links_confirmed"] if measures else 0
         if model and (app_root / "server.log").exists():
             said = (app_root / "server.log").read_text(encoding="utf-8", errors="replace")
-            for line in re.findall(r"PLAN-MODEL [^\r\n]*", said):
+            for line in re.findall(r"(?:PLAN-MODEL |model_not_answering )[^\r\n]*", said):
                 print(line, flush=True)
             if reveal:  # the public practice data only: why a question with the model did not give a page
                 print(said[-int(settings["log_tail_chars"]):], flush=True)

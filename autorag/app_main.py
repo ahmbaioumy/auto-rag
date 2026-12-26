@@ -52,6 +52,8 @@ from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.app_update import create_update_service
 from autorag.engine.app_model import AppModelService
 from autorag.engine import ai_reasons
+from autorag.engine import ai_path
+from autorag.engine import result_wording as rw
 from autorag.engine.ai_path import AiRunner
 from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
@@ -217,6 +219,7 @@ class Answers:
         self._documents_index_path = Path(documents_index_path) if documents_index_path is not None else None
         self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
         self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
+        self._to_word: collections.OrderedDict[tuple[str, str], tuple] = collections.OrderedDict()
         self._lock = threading.Lock()
         self._dropped: list[Callable[[str, str], None]] = []  # B7: told when a record goes (the history drops its turn)
         # n12 F6: the fixed catalogue text of a "shown once" refusal, shown instead of it on every later display
@@ -264,6 +267,7 @@ class Answers:
 
     def ask(self, principal_id: str, conversation_id: str, question: str, *, without_ai: bool = False,
             thinking: str | None = None, search_documents: bool = False) -> ae.Answer:
+        self.end_wording(principal_id)
         with self._lock:
             engine, entrypoint, refusal, ai = self._engine, self._entry, self._refusal, self._ai
             if engine is not None:
@@ -336,6 +340,10 @@ class Answers:
                                                                   tuple(c.value for c in getattr(out, "choices", ())),
                                                                   access, kept,
                                                                   getattr(out, "quoted", ()))
+            if getattr(out, "wording", None) is not None and self._ai is not None:
+                self._to_word[(principal_id, release_id)] = out.wording
+                while len(self._to_word) > self.max_records:
+                    self._to_word.popitem(last=False)
             fixed = _fixed_form(out) if once else ""
             if fixed:
                 self._fixed[(principal_id, release_id)] = fixed
@@ -350,6 +358,43 @@ class Answers:
                 with contextlib.suppress(Exception):
                     listener(*key)
         return dataclasses.replace(out, release_id=release_id)
+
+    def end_wording(self, principal_id: str) -> None:
+        if self._ai is not None:
+            self._ai.end_wording(principal_id)
+
+    def wording_waits(self, release_id: str, principal_id: str) -> bool:
+        runner = self._ai
+        with self._lock:
+            waits = (principal_id, release_id) in self._to_word
+        return waits and runner is not None and runner.ready_adapter() is not None
+
+    def word(self, principal_id: str, release_id: str) -> str:
+        """The text of one released answer, written by the local model now; "" for none. The caller checks the rights to the
+        answer before and after; names hidden now are checked here."""
+        key = (principal_id, release_id)
+        with self._lock:
+            waiting = self._to_word.pop(key, None)
+        runner = self._ai
+        if waiting is None or runner is None:
+            return ""
+        item, settings, question = waiting
+        result = runner.word(principal_id, lambda adapter: rw.word_result(
+            adapter, item, settings, question, still_on=runner.words_on))
+        if result is None or not runner.words_on():  # switched off while it was written: no text
+            return ""
+        try:
+            hidden = tuple(self._entry.current_hidden_names()) if self._entry is not None else ()
+        except Exception:
+            return ""
+        if hidden and kref.redact_answer_text(result.text, hidden) != result.text:
+            return ""
+        with self._lock:
+            record = self._released.get(key)
+            if record is None:
+                return ""
+            self._released[key] = dataclasses.replace(record, texts=(*record.texts, result.text))
+        return result.text
 
     def _pdf_index_ready(self) -> bool:
         return (self._documents_index_path is not None and self._documents_index_path.is_file()
@@ -590,7 +635,7 @@ def _fixed_form(out: ae.Answer) -> str:
 
 def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
     """The texts the web layer may show for an answer: its text, else its message, else the catalogue text of its id."""
-    texts = [t for t in (out.text, out.message) if t]
+    texts = [t for t in (out.text, out.message, out.worded_text, *out.exact_values) if t]
     if out.message_id:
         texts.append(out.message_id)
         with contextlib.suppress(Exception):
