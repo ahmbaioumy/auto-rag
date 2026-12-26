@@ -584,6 +584,18 @@ def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
     return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))
 
 
+def listed_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
+    """"Probably right" on the Confirm data page, accepted by its own button after the admin saw the list: the clear waiting
+    links, and a link the search found by itself only when every row matches AND the column carries the same name on both sides
+    AND that name names the parent table (never "id" to "id")."""
+    def fits(s: LinkState) -> bool:
+        column = s.child_column.casefold()
+        return column == s.parent_column.casefold() and s.parent.split(".")[-1].casefold().rstrip("s") in column
+
+    return tuple(s for s in states if (s.clear and s.state == L_WAITING)
+                 or (s.state == L_UNCONFIRMED and s.can_accept and s.share == 1 and fits(s)))
+
+
 def accept_recommended(store: Any, build: Any, *, by: str) -> int:
     """The link half of "use the recommended choices": the links, then the usual way wherever one declared way is the shortest.
     `build()`: the answer model as it is now. Returns how many links were confirmed."""

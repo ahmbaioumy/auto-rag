@@ -1,8 +1,8 @@
 """The "How your tables belong together" part of the Confirm data page: one line per link with the one state the answers use.
 
-Pure HTML from `app_main.AdminKnowledge.links()`: names, states and shares only, never a value. Plain forms, no script. Links that
-wait and are doubtful come first; the clear ones and those that need no decision are folded with their number, but are in the
-page. All texts are catalogue ids."""
+Pure HTML from `app_main.AdminKnowledge.links()`: names, states and shares only, never a value. Plain forms, no script. Open on
+the page: "Probably right" (the clear ones, with one button for exactly these) and "Please decide" (only links that need a
+person). Folded with their number: "In use", and "Unlikely" (values only, not usable, rejected). All texts are catalogue ids."""
 
 from __future__ import annotations
 
@@ -41,8 +41,8 @@ def _item(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]
     buttons = []
     if row["state"] == "waiting":
         buttons = (["accept"] if row["can_accept"] else []) + ["reject"]
-    elif row["state"] == "unconfirmed" and row["can_accept"]:  # found by the search: the app's own figures wait for a yes
-        buttons = ["accept", "reject"]
+    elif row["state"] == "unconfirmed":  # found by the search: the app's own figures wait for a yes; else it can be switched off
+        buttons = (["accept"] if row["can_accept"] else []) + ["reject"]
     elif row["state"] == "confirmed":
         buttons = ["reject"]
     elif row["state"] == "rejected":
@@ -53,7 +53,7 @@ def _item(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]
         '<button type="submit">{}</button></form>'.format(guard, escape(row["reference"]), generation, choice,
                                                           say("UI-LINKS-YES" if choice == "accept" else "UI-LINKS-NO"))
         for choice in buttons)
-    return '<li data-state="{}" data-reference="{}"><p>{}</p><p class="muted">{}: {}{}</p>{}</li>'.format(
+    return '<li data-state="{}" data-reference="{}"><p>{}</p><p class="muted">{}: {}{}</p><div class="button-row">{}</div></li>'.format(
         row["state"], escape(row["reference"]), _line(row, say, t), say(_STATE_KEYS[row["state"]]),
         say("UI-LINKS-WHY-" + row["why"]), share, forms)
 
@@ -93,27 +93,24 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
         return heading + "<p>{}</p>".format(say("UI-LINKS-NOTHING"))
     item = lambda row: _item(row, say, t, form_guard, generation)  # noqa: E731
     waiting = [r for r in rows if r["state"] == "waiting"]
-    doubtful = [item(r) for r in waiting if r["can_accept"] and not r["clear"] and not r["weak"]]
-    weak = [item(r) for r in waiting if r["can_accept"] and r["weak"]]
-    clear = [item(r) for r in waiting if r["clear"]]
-    unusable = [item(r) for r in waiting if not r["can_accept"]]
-    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"]]
-    doubtful += [item(r) for r in found]
-    done = [item(r) for r in rows if r["state"] in ("confirmed", "unconfirmed") and r not in found]
-    rejected = [item(r) for r in rows if r["state"] == "rejected"]
+    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"]]  # no figure goes over it before a yes
+    clear = [item(r) for r in rows if r["listed"]]
+    decide = [item(r) for r in waiting if r["can_accept"] and not r["listed"] and not r["weak"]]
+    decide += [item(r) for r in found if not r["listed"]]
+    in_use = [item(r) for r in rows if r["state"] in ("confirmed", "unconfirmed") and r not in found]
+    unlikely = [item(r) for r in waiting if not r["listed"] and (r["weak"] or not r["can_accept"])]
+    unlikely += [item(r) for r in rows if r["state"] == "rejected"]
     out = [heading, "<p>{}</p>".format(say("UI-LINKS-HELP"))]
     if clear:
-        out.append('<form method="post" action="/admin/data/recommended">{}<button type="submit">{}</button></form>'
-                   '<p class="muted">{}</p>'.format(form_guard, say("UI-COLUMNS-ALL"), say("UI-COLUMNS-ALL-HELP")))
-    if doubtful:
-        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-DECIDE", count=len(doubtful)), "".join(doubtful)))
+        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-PROBABLE", count=len(clear)), "".join(clear)))
+        out.append('<form method="post" action="/admin/data/links/recommended">{}<input type="hidden" name="generation" value="{}">'
+                   '<button type="submit">{}</button></form><p class="muted">{}</p>'.format(
+                       form_guard, generation, say("UI-LINKS-ACCEPT-ALL", count=len(clear)), say("UI-LINKS-ACCEPT-ALL-HELP")))
+    if decide:
+        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-DECIDE", count=len(decide)), "".join(decide)))
     if ways:
         out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-WAYS", count=len(ways)), "".join(
             _way(n, way, say, t, form_guard, generation) for n, way in enumerate(ways, 1))))
-    out.append(_fold(say("UI-LINKS-CLEAR", count=len(clear)), clear))
-    if rejected:
-        out.append("<h3>{}</h3><ul>{}</ul>".format(say("UI-LINKS-REJECTED", count=len(rejected)), "".join(rejected)))
-    out.append(_fold(say("UI-LINKS-WEAK", count=len(weak)), weak))
-    out.append(_fold(say("UI-LINKS-IN-USE", count=len(done)), done))
-    out.append(_fold(say("UI-LINKS-UNUSABLE", count=len(unusable)), unusable))
+    out.append(_fold(say("UI-LINKS-IN-USE", count=len(in_use)), in_use))
+    out.append(_fold(say("UI-LINKS-UNLIKELY", count=len(unlikely)), unlikely))
     return "".join(out)

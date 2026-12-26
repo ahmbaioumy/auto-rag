@@ -3,7 +3,9 @@ refuses accordingly; two certain ways are asked once and never chosen silently. 
 
 from __future__ import annotations
 
+import re
 import sqlite3
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
+from autorag.tests.test_nokeys_links import _same_names
 from autorag.ui import links_view
 
 setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
@@ -94,6 +97,87 @@ class OneStatePerLink(unittest.TestCase):
         self.assertIn('data-state="unconfirmed"', html)
         self.assertIn("Orders belong to buyers", html)
         self.assertIn("declared in the database", html)
+
+
+def _made(reference: str, state: str, *, clear: bool = False, can: bool = True, weak: bool = False, why: str = "found") -> dict[str, Any]:
+    return {"reference": reference, "state": state, "why": why, "weak": weak, "child": "main.orders", "child_column": "a",
+            "parent": "main.buyers", "parent_column": "b", "can_accept": can, "clear": clear, "percent": 100, "listed": clear}
+
+
+class Groups(unittest.TestCase):
+    """PM reading of pages2: one group per kind of link; "Please decide" holds only what really needs a person."""
+
+    ROWS = [_made("clear", "waiting", clear=True), _made("doubt", "waiting"), _made("search", "unconfirmed"),
+            _made("yes", "confirmed", why="confirmed"), _made("declared", "unconfirmed", can=False, why="declared"),
+            _made("weak", "waiting", weak=True, why="chance"), _made("unusable", "waiting", can=False, why="parent_not_unique"),
+            _made("no", "rejected", why="rejected")]
+
+    def html(self) -> str:
+        data = {"generation": 1, "links": self.ROWS, "ways": []}
+        return links_view.links_section(data, lambda key, **values: key, "")
+
+    def group(self, title: str) -> str:
+        """From the group's title to the next title."""
+        rest = self.html().split(title, 1)[1]
+        return re.split("<h3>|<summary>", rest, maxsplit=1)[0]
+
+    def references(self, title: str) -> list[str]:
+        return re.findall('data-reference="([^"]*)"', self.group(title))
+
+    def buttons(self, reference: str) -> list[str]:
+        item = self.html().split(f'data-reference="{reference}"', 1)[1].split("</li>", 1)[0]
+        return re.findall('name="choice" value="([^"]*)"', item)
+
+    def test_please_decide_holds_only_what_needs_a_person(self) -> None:
+        self.assertEqual(self.references("UI-LINKS-DECIDE"), ["doubt", "search"])
+
+    def test_probably_right_is_first_and_lists_its_links_above_its_button(self) -> None:
+        page = self.html()
+        self.assertLess(page.index("UI-LINKS-PROBABLE"), page.index("UI-LINKS-DECIDE"))
+        self.assertEqual(self.references("UI-LINKS-PROBABLE"), ["clear"])
+        self.assertIn('action="/admin/data/links/recommended"', self.group("UI-LINKS-PROBABLE"))
+
+    def test_links_in_use_have_their_own_folded_group_and_can_be_switched_off(self) -> None:
+        self.assertEqual(self.references("UI-LINKS-IN-USE"), ["yes", "declared"])
+        self.assertIn("<details><summary>UI-LINKS-IN-USE", self.html())
+        for reference in ("yes", "declared"):
+            self.assertEqual(self.buttons(reference), ["reject"], reference)
+
+    def test_noise_unusable_and_rejected_are_folded_under_unlikely(self) -> None:
+        self.assertEqual(self.references("UI-LINKS-UNLIKELY"), ["weak", "unusable", "no"])
+        self.assertIn("<details><summary>UI-LINKS-UNLIKELY", self.html())
+        self.assertEqual(self.buttons("weak"), ["accept", "reject"])
+        self.assertEqual(self.buttons("unusable"), ["reject"])
+        self.assertEqual(self.buttons("no"), ["accept"])
+        self.assertIn("UI-LINKS-WHY-parent_not_unique", self.group("UI-LINKS-UNLIKELY"))
+
+
+def _state(child: str, parent: str, column: str, parent_column: str, share: float, state: str = "unconfirmed") -> am.LinkState:
+    return am.LinkState(f"{child}.{column}>{parent}", child, column, parent, parent_column, state, "found", share, can_accept=True)
+
+
+class WhatIsListed(unittest.TestCase):
+    def test_a_found_link_is_listed_only_when_every_row_matches_and_the_name_names_the_parent(self) -> None:
+        good = _state("main.track", "main.genres", "genre_id", "genre_id", 1.0)
+        others = [_state("main.track", "main.genres", "genre_id", "genre_id", 0.99),
+                  _state("main.track", "main.genre", "id", "id", 1.0),
+                  _state("main.staff", "main.buyers", "last_name", "last_name", 1.0),
+                  _state("main.orders", "main.clients", "cust_ref", "client_no", 1.0),
+                  _state("main.track", "main.genres", "genre_id", "genre_id", 1.0, "confirmed")]
+        self.assertEqual(am.listed_links([good, *others]), (good,))
+
+
+class AcceptTheListed(unittest.TestCase):
+    def test_every_listed_link_is_stored_at_once_and_an_old_page_stores_nothing(self) -> None:
+        with mock.patch.object(sys.modules[__name__], "_shop", _same_names):  # found links: these wait and are clear
+            ready = _Ready(self)
+        with mock.patch.object(am, "found_needs_confirmation", lambda _service: True):
+            clear = [r for r in ready.data()["links"] if r["clear"]]
+            self.assertTrue(clear)
+            self.assertEqual(ready.admin.accept_listed_links("0", by="ada"), "UI-LINKS-CHANGED")
+            self.assertEqual(len([r for r in ready.data()["links"] if r["clear"]]), len(clear))
+            self.assertEqual(ready.admin.accept_listed_links(str(ready.data()["generation"]), by="ada"), len(clear))
+            self.assertFalse([r for r in ready.data()["links"] if r["clear"]])
 
 
 class TwoCertainWays(unittest.TestCase):
