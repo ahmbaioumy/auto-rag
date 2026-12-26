@@ -82,6 +82,29 @@ class ResultWordingTests(unittest.TestCase):
         self.assertFalse(validate_wording("Orders rose by 4 from 2024 to 2025.", _item(
             ("2024", 10), ("2025", 14), groups=("year",), partial=True), 4))
 
+    def test_sentences_the_local_model_wrote(self) -> None:
+        months = _item(("2005-05", 1156), ("2005-06", 2311), ("2005-07", 6709), ("2005-08", 5686), groups=("month",))
+        said = ('The highest value is "2005-07" with 6709, and the lowest is "2005-05" with 1156. From "2005-05" to "2005-06", '
+                'the value rose by 1155.00, then increased by 4398.00 to "2005-07", but fell by 1023.00 to "2005-08".')
+        self.assertTrue(validate_wording(said, months, 4))
+        self.assertFalse(validate_wording(said.replace("4398", "4397"), months, 4))
+        self.assertFalse(validate_wording(said.replace("but fell", "but rose"), months, 4))
+        right = ('North accounts for 60.00% of the total, making it the largest contributor.',
+                 'North is more than South by 15 and more than East by 25.', 'North accounts for 60%, while East accounts for 10%.')
+        for text in right:
+            with self.subTest(text=text):
+                self.assertTrue(validate_wording(text, self.item, 4))
+        wrong = ('East accounts for 10.00% of the total, making it the largest contributor.',
+                 'North is more than South by 15 and more than East by 15.', 'South is more than East by 10 and more than North by 15.')
+        for text in wrong:
+            with self.subTest(text=text):
+                self.assertFalse(validate_wording(text, self.item, 4))
+        years = _item(("2012", 83), ("2013", 80), groups=("year",))
+        self.assertTrue(validate_wording('The value for "2013" is the lowest at 80, showing a decrease of 3 from "2012".', years, 4))
+        self.assertTrue(validate_wording("2013 fell by 3 from 2012.", years, 4))
+        self.assertFalse(validate_wording("2012 fell by 3 from 2013.", years, 4))
+        self.assertFalse(validate_wording("2013 rose by 3 from 2012.", years, 4))
+
     def test_no_share_or_rank_where_it_is_not_proven(self) -> None:
         average = _item(("North", 30), ("South", 10), additive=False, groups=("region",))
         self.assertFalse(validate_wording("North accounts for 75.00% of the total.", average, 4))
