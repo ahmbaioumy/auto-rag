@@ -69,6 +69,11 @@ class NoDeclaredKeys(unittest.TestCase):
         self.admin.recommended(by="ada")  # the one click never takes a link that only the values show
         row = self._row("orders", "cust_ref", "clients")
         self.assertEqual(row["state"], "waiting")
+        # the name in a table of persons waits for its own Yes (run-catalog personal rule), as on the Confirm data page
+        name = next(e["proposal"] for _, entries in self.admin.columns("ada")["tables"] for e in entries
+                    if e["proposal"].column == "client_name")
+        self.assertEqual(self.admin.choose(name.subject, "use", by="ada", name=name.name, words=(), time_column=""), "saved")
+        row = self._row("orders", "cust_ref", "clients")
         self.assertEqual(self.admin.choose_link(row["reference"], am.ACCEPT, str(self.admin.links()["generation"])), "saved")
         answer = self.world.engine(self.auth).answer(question, "ann")
         self.assertNotEqual(answer.kind, "refusal", f"{answer.message_id} {answer.message} {answer.text}")
