@@ -1,109 +1,152 @@
 # Help
 
-This page explains the buttons and messages in this version of the app.
+This page tells you what to do, step by step. Names in quotation marks are the names you see in the app.
 
 [Administration](#administration) · [Asking](#asking) · [Glossary](#glossary) · [When something does not work](#when-something-does-not-work)
 
 ## Administration
 
-### First steps for the admin
+Only an administrator can do these steps.
 
-- Connect data: open Administration, then Data sources. Add a database connection. Enter its details and select “Test and save”. The app checks that the connection works and that its account cannot change data.
-- Choose tables: open Choose tables. Select the connection, find the table names, tick the tables the app may read, then select “Save table choice”.
-- Build: select “Build the knowledge layer” and wait for the ready message. The app reads the chosen tables and checks how their information fits together. If a build fails, the last complete knowledge layer stays in use when one is available.
-- Confirm columns and links: open Confirm data. Review the columns and how tables are linked. A column is one kind of information in a table. A link tells the app how rows in two tables match. Check each proposal and select “Confirm this proposal” only when it is right. Users do not get new number answers from a proposal before you confirm it.
-- Add users and rights: open Users and rights. Select “Create a user”, choose a role, and set a temporary password. Give each role access only to the data its users need. The user must change the temporary password at their first sign-in.
-- Daily update: open Daily update and set a local time, or select “Update now”. If the computer is off at the chosen time, one update runs when the app starts again. The app cannot update while it is closed.
-- AI model: this version has no model picker on an app page. The model is set in the app settings. If answers are unavailable, open Status and check the model connection, or ask the app administrator for help.
+The very first time, the app shows “Create the first administrator”. The page names a file on this computer. Open it, copy the code into “Setup code”, choose a user name and a password, and select “Create administrator”. Then select “Sign in”.
 
-### Buttons you may see
+Open “Administration” from the “Chat” page. Then work in this order:
 
-Button: “Test and save”
+- Step 1: [choose the AI model](#choose-the-ai-model). You may skip this step. The app then calculates answers without AI.
+- Step 2: [connect your data](#connect-data), choose tables and build.
+- Step 3: [confirm the data](#confirm-data).
+- Step 4: [add users and rights](#users-and-rights).
+- Step 5: [ask a question](#asking).
+- Step 6: [keep the data up to date](#daily-update).
 
-Button: “Test again”
+## Choose the AI model
 
-Button: “Save connection”
+Open “AI model”.
 
-Button: “Search”
+- Ask your IT person to put a model file into the folder the page names.
+- Under “Local model file”, pick the file.
+- Select “Test and use this AI”. Wait until the page says “Status: Ready”.
 
-Button: “Select all shown”
+AI answering is switched off at first. Answers are then calculated without AI, even with a model chosen. The page tells your IT person how to switch it on. A company AI server is switched off for security.
 
-Button: “Select none”
+## Connect data
 
-Button: “Save table choice”
+Open “Data sources”. Follow the steps on the page.
 
-Button: “Build the knowledge layer”
+### Connect your database
 
-Button: “Stop after the current step”
+- Under “Database type”, select “Database file”.
+- Enter a “Connection name” and the “Database file path”.
+- Select “Test and save”. Wait for “Connection works and the account cannot write.”
 
-Button: “Confirm this proposal”
+This version connects a database file on this computer. To check it again later, select “Test again”.
 
-Button: “Create a user”
+<!-- JOINER: sql-server:start -->
+Coming later: connecting a “SQL Server”. It is switched off in this version.
+<!-- JOINER: sql-server:end -->
 
-Button: “Give a new temporary password”
+### Choose tables
 
-Button: “Block a user”
+- Pick the “Connection to use”.
+- Tick the tables the app may read. To find a table, type in “Search table names” and select “Search”. You can also use “Select all shown” or “Select none”.
+- Select “Save table choice”.
 
-Button: “Create a role”
+### Build
 
-Button: “Save”
+- Select “Build the knowledge layer”. The app reads the chosen tables.
+- Wait for “The knowledge layer is ready.”
+- To stop early, select “Stop after the current step”.
 
-Button: “Reset to default”
+## Confirm data
 
-Button: “Update now”
+Open “Confirm data”. The app shows what it understood. Check it before anyone relies on a number.
 
-Button: “Ask”
+- If you see “Confirm this proposal”, read the list and select it when it is right.
+- Under “How your tables belong together”, select “Yes” only when the link is true. Otherwise select “No”.
+- Under “Columns: use or keep hidden”, select “Use the recommended choices” for the clear ones.
+- Decide the other columns one by one, then select “Save”. “Keep hidden” means nobody can ask about that column.
+
+## Users and rights
+
+Open “Users and rights”.
+
+- To add a role, fill in the name and select “Create a role”.
+- To add a person, select “Create a user”. Give a role and a temporary password. The person changes it at the first sign-in.
+- To add many people, use “Add users from a CSV list”.
+- Under “What each role may see (tick a data source or a table)”, tick what each role may see. Then select “Save”.
+
+Do this for your own role too. Nobody sees a table without a tick.
+
+If someone forgets a password, select “Give a new temporary password”. To stop someone, select “Block a user”.
+
+## Daily update
+
+Open “Daily update”.
+
+- Set the “Daily update time” and select “Save”. “Reset to default” brings the first time back.
+- To update at once, select “Update now”.
+
+If the computer is off at that time, one update runs when the app starts again. If an update fails, the last good data stays in use.
+
+<!-- JOINER: app-update2:start -->
+Coming later: an update every few hours, on the weekdays you choose.
+<!-- JOINER: app-update2:end -->
 
 ## Asking
 
-Ask one clear question at a time. Name the figure and the period you mean. For example, if you need monthly sales, say which year you mean. Use the names your team uses for its figures.
+Open “Chat”. Type one clear question in English. Select “Ask”, or press Enter.
 
-The app may ask you to choose a meaning or add a detail before it can answer. Read the choices and select the one that matches your question. If none is right, make the question clearer and ask again.
+Name the figure and the period. Example: the total sales in March 2026. Use the names your team uses.
 
-“I did not answer” means the app could not safely give a number from the data and rights available. Read the message and any source details. Make the question more specific, or ask an administrator to check the data and your rights. A refusal is not a zero figure.
+- If the app is not sure, it shows “I need one more detail”. It may ask “Do you mean” and show your question in its words. Select “Yes”, “No, something else” or “None of these”.
+- If the app corrected a typing mistake, it says so. Select “Change” if it read you wrongly.
+- “I did not answer” means the app could not safely give a number. It is not a zero. Read the reason below it.
+- Under an answer, open “Sources” and “How I got this”. Check the source and the period.
 
-An answer may show Sources and “How I got this”. Open them to check which source and period the app used. If either is wrong, do not use the figure. Ask an administrator to check it.
+Select “New conversation” to start again. Select “Sign out” when you finish.
 
 <!-- JOINER: askplan:start -->
-Coming later: before answering, the app will show “I read your question as … Right?” Check its reading and confirm it with a click before the app continues.
+Coming later: before every answer, the app shows how it read your question. You confirm it with a click.
 <!-- JOINER: askplan:end -->
 
 ## Glossary
 
-- AI model: the app's answer tool. It does not receive the database password.
-- Build: read the selected tables and prepare their information for questions.
-- Column: one kind of information in a table, such as a date or amount.
-- Confirm: approve a proposal after checking it.
-- Figure: a named number the app can answer questions about.
-- Link: a checked way for the app to match rows in two tables.
-- Period: the dates covered by a figure.
-- Proposal: a suggested meaning or link that an administrator must review.
-- Reading: information the app has read from a connected source.
-- Refresh: check a source again and update the app's data.
-- Role: a named group of user rights.
-- Rights: which data a person may ask the app about.
-- Source: a connected database that the app can read.
-- Table: a named group of rows in a database.
-- Update: read the selected data again, at the set daily time or when an administrator selects “Update now”.
+- AI model: the part of the app that can help read a question.
+- Build: the app reads the chosen tables and gets ready for questions.
+- Column: one kind of information in a table, such as a date or an amount.
+- Confirm: you check what the app proposes and agree to it.
+- Data source: the database the app reads.
+- Figure: a named number you can ask about.
+- Knowledge layer: what the app learned from your tables during the Build.
+- Link: how rows in one table belong to rows in another.
+- Period: the dates a number covers.
+- Proposal: what the app suggests and you must check.
+- Role: a group of people with the same rights.
+- Rights: what a person may ask about.
+- Table: a list of rows in a database.
+- Update: the app reads the data again.
 
 ## When something does not work
 
-- “The table list could not be read. Check the connection and try again.” The app could not get the table names. Open Data sources, check the saved connection, select “Test and save”, then select Search again.
-- “The database name or user name and password were not accepted.” The saved sign-in details do not work. Check them with your database administrator, then select “Test and save”.
-- “The server could not be reached. Check its name, port and network access.” The app cannot reach the database. Check those details with IT, then select “Test and save”.
-- “The server certificate could not be trusted. Ask IT for the correct certificate file.” The app could not check the database's identity. Ask IT for the right certificate, then select “Test and save”.
-- “This account may change data. The connection was refused; ask for a read-only account.” The account has more access than this app allows. Ask your database administrator for a read-only account, then select “Test and save”.
-- “The build did not finish.” A read or check failed. Read the build status, check the connection and chosen tables, then select “Build the knowledge layer” again.
-- “A build is already running.” Another build is in progress. Wait for its status to change before starting another build.
-- “The proposal changed meanwhile, so nothing was confirmed. Open the page again and check the new proposal.” The data changed while the page was open. Open Confirm data, review the new proposal, then select “Confirm this proposal” if it is right.
-- “An update is already running. Wait for it to finish.” Another update is in progress. Wait for the current update; Daily update shows its result when it is done.
-- “The last update did not finish.” Read the reason on Daily update. Check the database connection, or open Confirm data if a table or column changed. Then select “Update now” when the problem is fixed.
-- “No data source connected.” Open Data sources, add and test a database connection, choose tables, and build the knowledge layer.
-- “No data source is connected yet, so there is nothing to give rights to.” Connect and build a data source before setting table rights. Open Data sources to begin.
-- “Some details are missing or not allowed. Check the form and try again.” A user or role form is incomplete or uses a name the app cannot accept. Correct the fields and submit the form again.
-- “This change was not made. The user may not exist, the password may be too short, or it would block the last administrator.” Check the user name and password, and keep at least one administrator active. Submit the change again after fixing the form.
-- “Only an administrator can open this page.” Ask an administrator to check your account and rights.
+Find the message. Do what is written after it.
 
-<!-- JOINER: app-update2:start -->
-Coming later: the app will support an hourly update as well as the daily update described above.
-<!-- JOINER: app-update2:end -->
+- “No data connected yet.” An administrator connects data and builds. Others ask the administrator.
+- “No data source connected.” See [connect your data](#connect-data).
+- “The server could not be reached. Check its name, port and network access.” Check that the database file path is right. Then select “Test and save”.
+- “This file path is not allowed. Choose a local file outside the app's protected folders.” Move the file to a normal folder on this computer and try again.
+- “The table list could not be read. Check the connection and try again.” Open “Data sources” and select “Test again”.
+- “The build did not finish.” Check the connection and the tables. Then select “Build the knowledge layer” again.
+- “A build is already running.” Wait until it ends.
+- “The proposal changed meanwhile, so nothing was confirmed. Open the page again and check the new proposal.” Open “Confirm data” again.
+- “The data or the list changed meanwhile. Open the page again and decide on what it shows now.” Do as it says.
+- “No data source is connected yet, so there is nothing to give rights to.” Connect and build first.
+- “Some details are missing or not allowed. Check the form and try again.” Correct the form and send it again.
+- “This change was not made. The user may not exist, the password may be too short, or it would block the last administrator.” Check the name and password. Keep one administrator active.
+- “An update is already running. Wait for it to finish.” Wait for it.
+- “The model did not pass the connection check.” Pick another model file and test again.
+- “Questions are currently supported in English only. Please rephrase your question in English.” Ask in English.
+- “You do not have permission to access the data required for this question.” Ask your administrator for the right.
+- “The question could not be sent. Check that the app is still running, then try again.” Start the app again if it was closed.
+- “Only an administrator can open this page.” Sign in as an administrator.
+
+If an error box shows “Copy details for IT”, select it and send the text to your IT person.

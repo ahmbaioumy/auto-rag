@@ -211,6 +211,35 @@ def may_stand(phrase: str, text: str, lowered: str) -> bool:
     return not (phrase.isascii() and text.isascii()) or phrase.lower() in lowered
 
 
+_LOOP_LISTS = ("loop_increase_words", "loop_decrease_words", "loop_highest_words", "loop_lowest_words", "loop_cause_question_words",
+               "loop_cause_claim_words")
+
+
+@dataclass(frozen=True)
+class LoopWords:
+    """The claim words of the model-led loop (LOOP-SPEC 3, 6), read from the same language file. Kept apart from `Language` so the
+    older answer path and its tests do not change; a missing list is the same clear start error (MSG-CFG-03)."""
+    increase: tuple[str, ...]
+    decrease: tuple[str, ...]
+    highest: tuple[str, ...]
+    lowest: tuple[str, ...]
+    cause_question: tuple[str, ...]
+    cause_claim: tuple[str, ...]
+
+
+def parse_loop_words(raw: Any) -> LoopWords:
+    if not isinstance(raw, dict):
+        raise _fail(_LOOP_LISTS[0])
+    return LoopWords(*(_words(raw.get(key), key) for key in _LOOP_LISTS))
+
+
+@functools.lru_cache(maxsize=None)
+def loop_words(path: str | None = None) -> LoopWords:
+    service = ConfigService()
+    target = Path(path) if path else service.strings_path.with_name(LANGUAGE_FILE)
+    return parse_loop_words(service._read_yaml_dict(target, "language"))
+
+
 def phrase_spans(text: str, phrases: Collection[str], taken: Sequence[Span] = ()) -> list[Span]:
     """Where the known phrases stand in `text`, by position: longest phrase first, whole words, any letter case, each occurrence once
     and never inside a span already taken (`taken`, or a longer phrase). Nothing is erased by text: two occurrences are two spans."""
@@ -248,9 +277,10 @@ class Leftovers:
     numbers: tuple[str, ...] = ()  # a token with no letter: a number, a date part, a time, a percentage value
     words: tuple[str, ...] = ()  # a word that is no known word (first spelling of each, in question order)
     signs: tuple[str, ...] = ()  # any other character that is no filler sign ("%", "/", ":", "-", an invisible character)
+    two: bool = False  # two questions in one (a reading by meaning only): ask for one at a time
 
     def __bool__(self) -> bool:
-        return bool(self.numbers or self.words or self.signs)
+        return bool(self.numbers or self.words or self.signs or self.two)
 
 
 def rest_of(text: str, *, words: Collection[str], signs: Collection[str], explained: Callable[[str], bool] = lambda token: False) -> Leftovers:
@@ -278,20 +308,52 @@ def rest_of(text: str, *, words: Collection[str], signs: Collection[str], explai
     return Leftovers(tuple(numbers), tuple(left), tuple(dict.fromkeys(marks)))
 
 
+def _two_questions(text: str) -> bool:
+    """A second question opening after a sentence mark or "and ..." in a text that already held one."""
+    openings, joiners = (load().alternatives(get_engine_setting("answer", key))
+                         for key in ("second_question_openings", "second_question_joiners"))
+    opening = rf"(?<![\w-])(?:{openings})(?![\w-])"
+    second = rf"(?:[?;.!]|(?<![\w-])(?:{joiners})(?![\w-]))\s*(?:(?:{joiners})(?![\w-])\s*)*{opening}"
+    first = re.search(opening, text, re.IGNORECASE)
+    return first is not None and re.compile(second, re.IGNORECASE).search(text, first.end()) is not None
+
+
 def unused_words(question: str, *, used: Sequence[Span] = (), names: Collection[str] = (), also: Collection[str] = (),
-                 documents: bool = False) -> Leftovers:
+                 documents: bool = False, meant: Collection[str] | None = None, as_typed: str = "") -> Leftovers:
     """THE word rule: every word of a question is (1) used in the calculation (`used` positions, `names`), (2) harmless (the
     language file's function words and politeness, the words for "newest" and "everything") or (3) left over. A left over word is
     named back to the user and then NO number is given, neither directly nor behind a confirmation. Words about documents are
     harmless only where a text is asked for too (`documents`). `also`: words the caller's own refusal or general question
-    already answers. Both the direct answer and the question back call this; so must any other way to a number."""
+    already answers. Both the direct answer and the question back call this; so must any other way to a number.
+
+    A way that reads a question BY MEANING gives `meant` (the words it understood by similarity, may be empty); `used` and
+    `names` then hold only what stands in the question letter for letter. A condition word (`answer.condition_words`) is
+    never explained by `meant`, `also` or the filler words, and two questions in one set `two`. `as_typed`: the question
+    before a spelling correction; its condition words and a second question in it still count."""
     lang = load()
     spans = list(used)
     spans += phrase_spans(question, names, spans)
     spans += phrase_spans(question, [w for w in lang.latest_words if " " in w], spans)  # "most recent", "so far"
     harmless = (*lang.filler_words, *lang.latest_words, *lang.all_scope_words, *also,
                 *(lang.document_words if documents else ()))
-    return rest_of(blank(question, spans), words=harmless, signs=lang.filler_signs)
+    if meant is None:
+        return rest_of(blank(question, spans), words=harmless, signs=lang.filler_signs)
+    conditions = tuple(w.casefold() for w in get_engine_setting("answer", "condition_words"))
+
+    def held(text: str, taken: Sequence[Span]) -> list[str]:
+        return [text[a:b] for a, b in sorted(phrase_spans(text, conditions, taken))]
+
+    literal = blank(question, spans)
+    missing = held(question, spans)
+    if as_typed:
+        named = {question[a:b].casefold() for a, b in spans}
+        missing += [w for w in held(as_typed, phrase_spans(as_typed, names))
+                    if not any(phrase_spans(text, [w]) for text in named)]
+    similar = [w for w in meant if w.strip().casefold() not in conditions]
+    rest = rest_of(blank(literal, phrase_spans(literal, similar)), words=harmless, signs=lang.filler_signs)
+    words = {w.casefold(): w for w in (*missing, *rest.words)}
+    return Leftovers(rest.numbers, tuple(words.values()), rest.signs,
+                     two=any(_two_questions(text) for text in (literal, as_typed) if text))
 
 
 def unexplained_words(question: str, *, phrases: Collection[str], words: Collection[str],

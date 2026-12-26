@@ -26,6 +26,7 @@ from autorag.ui.server import _text, create_app, serve
 
 _UI = Path(__file__).parents[1] / "ui"
 _STRINGS = yaml.safe_load((_UI / "strings.proposal.yaml").read_text(encoding="utf-8"))
+_PATH_LINE_ONLY = "<details><summary>How I got this</summary><p>Answered without AI</p></details>"
 _SETTINGS = yaml.safe_load((_UI / "settings.proposal.yaml").read_text(encoding="utf-8"))
 
 
@@ -312,7 +313,7 @@ class WebUiTests(unittest.TestCase):
         article = result.split("<article>", 1)[1].split("</article>", 1)[0]
         self.assertEqual(article.count(notes[0]), 1)
         self.assertLess(article.index("number-value"), article.index(_STRINGS["UI-ANSWER-NOTES"]))
-        self.assertNotIn("<details", article)
+        self.assertNotIn("<details", article.replace(_PATH_LINE_ONLY, ""))
         conversation_id = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', result).group(1)
         reloaded = self.client.get("/chat", params={"conversation_id": conversation_id}).text
         self.assertIn(notes[-1], reloaded)
@@ -450,13 +451,13 @@ class WebUiTests(unittest.TestCase):
         expected_routes = {
             ("GET", "/first-run"), ("POST", "/first-run"), ("GET", "/login"), ("POST", "/login"),
             ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
-            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"),
+            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
                        "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/update/run",
-                       "/admin/update/schedule")
-        admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status")
+                       "/admin/update/schedule", "/admin/model/test")
+        admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model")
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
                          for method in route.methods - {"HEAD", "OPTIONS"}}
@@ -468,7 +469,7 @@ class WebUiTests(unittest.TestCase):
         routes = (
             ("GET", "/chat", None), ("GET", "/status", None),
             ("GET", "/password-change", None),
-            ("POST", "/ask", {"question": "x"}),
+            ("POST", "/ask", {"question": "x"}), ("POST", "/ai/without", {}),
             ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),
             ("POST", "/logout", {}),
             ("GET", "/", None), *(("GET", path, None) for path in admin_gets), *(("POST", path, {}) for path in admin_posts),
@@ -755,6 +756,8 @@ class WebUiTests(unittest.TestCase):
         self.answers.answer = {"text": "things: 7"}
         page = self._ask_htmx("how many").text
         self.assertIn('<span class="number-value">7</span>', page)
+        self.assertIn(_PATH_LINE_ONLY, page)  # PM 25 Dec: every answer says which path answered, and nothing else
+        page = page.replace(_PATH_LINE_ONLY, "")
         for absent in ("Period", "Reading time", "Sources", "<details", "<dt>", "Not provided"):
             self.assertNotIn(absent, page)
 

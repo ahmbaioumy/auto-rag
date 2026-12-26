@@ -49,6 +49,7 @@ _KEY_SUFFIXES = ("_id", "_key")
 _TOLERATED = "orphans_tolerated"
 DENSE_OVERLAP = "dense_key_overlap"  # unnamed, unconfirmed and explainable by running numbers in one range
 _NOT_ASKED = "not_asked_no_name_evidence"
+NOT_ASKED = _NOT_ASKED  # read by the answer model: such a pair is listed on the link page for the administrator's yes
 _HOME_TABLE = "same_key_home_table"  # left out because the same key has a home table: not used, but still offered
 _AFTER_CONFIRMATION = "after_confirmation"
 # hidden for how its values look: the link may be counted and offered to the admin, the column stays hidden

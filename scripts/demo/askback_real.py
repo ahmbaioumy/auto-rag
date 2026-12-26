@@ -8,7 +8,10 @@ Reuses run_demo.py (users, rights, asking, reading a card, saved views, pictures
 Exit 1 = a wrong figure, a figure without its note, a difference that tells a forbidden name apart, or a step that failed.
 The app gets its own empty data folder, so the run before it on the same runner changes nothing.
 
-Usage: python scripts/demo/askback_real.py <out_dir>
+Usage: python scripts/demo/askback_real.py <out_dir> [ai-on | ai-model]
+  ai-on: the switch "AI answers questions" is On, no model.
+  ai-model: instead of 1 and 2, the real small model is chosen and tested on the admin page; the same questions are asked with
+  the switch Off and then On, and every figure is judged against own SQL (ai_proof.py).
 """
 from __future__ import annotations
 
@@ -31,12 +34,17 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "web"), str(HERE.parents[1])]
 import run_demo as demo  # noqa: E402 - sets the demo's names on real_start
 from judge import judge, numbers, same  # noqa: E402
 
+from autorag.engine.config import get_message  # noqa: E402
+
 rs, data, questions = demo.rs, demo.data, demo.questions
 
 _LIST = re.compile(r"I can answer questions about: ([^.]*)\.")
 READ_TOTL = "I read 'totl sales' as total sales."
 FAULTS: list[str] = []
 LINES: list[str] = []
+AI_ON = "ai-on"
+AI_MODEL = "ai-model"
+SAID_NO_MODEL: list[int] = []  # questions whose card said that no model is ready (switch On)
 
 
 def say(text: str) -> None:
@@ -159,6 +167,10 @@ def twenty(page, url: str, database: Path, asked: list[dict], out: Path) -> None
         got.update(demo.saved_views(page, url))
         found = judge(q, got)
         offered = buttons(page)
+        say(f"NUMBERS Q{number:02d} {numbers(got.get('text', ''))} {[label for _, label in offered]}")
+        say(f"TIME Q{number:02d} {got.get('seconds')} s {'refused' if got.get('refused') else 'answered'}")
+        if get_message("MSG-AI-02") in got.get("visible", ""):
+            SAID_NO_MODEL.append(number)
         both_sizes(page, out, f"q{number:02d}")
         check(found["verdict"] != "WRONG", f"Q{number:02d} {found['verdict']} {q['text']} | {got['shown'][:300]} {found['note']}")
         live, later = got.get("visible", ""), got.get("saved", "")
@@ -251,7 +263,7 @@ def owner_cases(page, url: str, database: Path, out: Path) -> None:
     check(page.locator("#answer article").count() >= 2, "after reload both turns stand in the conversation")
 
 
-def run(out: Path) -> None:
+def run(out: Path, ai_on: bool = False, ai_model: bool = False) -> None:
     from playwright.sync_api import sync_playwright
 
     work = Path(tempfile.mkdtemp(prefix="askback_", dir=os.environ.get("RUNNER_TEMP") or None))
@@ -275,6 +287,11 @@ def run(out: Path) -> None:
     if hasattr(app_main, "settings_path"):
         (work / "settings.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
         options = ["--settings", str(work / "settings.yaml")]
+        if ai_on:
+            from autorag.engine import ai_path
+
+            suffix = str(ai_path.setting(ConfigService(), "options_file_suffix"))
+            (work / ("settings.yaml" + suffix)).write_text(yaml.safe_dump({"ai.answers_questions": True}), encoding="utf-8")
     defaults = ConfigService().defaults_path
     original = defaults.read_bytes()  # the real start goes on after this script: its installs must not see the demo's source
     merged = yaml.safe_load(defaults.read_text(encoding="utf-8"))
@@ -308,7 +325,14 @@ def run(out: Path) -> None:
                 demo.submit(user, "button[type=submit]")
                 if "/login" in user.url:
                     demo.sign_in(user, url, rs.PLAIN_USER, passwords["chosen"])
-            for step in (lambda: twenty(user, url, database, asked, out), lambda: owner_cases(user, url, database, out)):
+            steps = (lambda: twenty(user, url, database, asked, out), lambda: owner_cases(user, url, database, out))
+            if ai_model:
+                import ai_proof
+
+                switch = work / ("settings.yaml" + ai_proof.options_suffix())
+                steps = (lambda: ai_proof.prove(sys.modules[__name__], admin, user, url, database, asked, out, work, switch,
+                                                passwords["chosen"]),)
+            for step in steps:
                 try:
                     step()
                 except Exception as exc:  # noqa: BLE001 - listed, never hidden; the other part still runs
@@ -325,11 +349,13 @@ def run(out: Path) -> None:
             print("  log| " + line)
 
 
-def main(out_dir: str) -> int:
+def main(out_dir: str, mode: str = "") -> int:
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     try:
-        run(out)
+        run(out, mode == AI_ON, mode == AI_MODEL)
+        if mode == AI_ON:
+            check(bool(SAID_NO_MODEL), f"switch On without a model: the cards say so ({SAID_NO_MODEL})")
     except Exception as exc:  # noqa: BLE001
         traceback.print_exc()
         check(False, rs.redact(f"the run stopped early: {type(exc).__name__}: {str(exc)[:400]}"))
@@ -339,4 +365,4 @@ def main(out_dir: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "askback-out"))
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "askback-out", sys.argv[2] if len(sys.argv) > 2 else ""))

@@ -9,6 +9,15 @@ from pathlib import Path
 
 _MANUAL = Path(__file__).with_name("manual.en.md")
 _LINK = re.compile(r"\[([^\]]+)\]\(#([a-z0-9-]+)\)")
+# the "?" of an admin page (/admin/<name>...) leads to this section
+HELP_SECTIONS = {"": "administration", "model": "choose-the-ai-model", "sources": "connect-data", "data": "confirm-data",
+                 "users": "users-and-rights", "roles": "users-and-rights", "rights": "users-and-rights",
+                 "update": "daily-update"}
+
+
+def help_section(path: str) -> str:
+    parts = path.split("/")
+    return HELP_SECTIONS.get(parts[2] if len(parts) > 2 else "", HELP_SECTIONS[""])
 
 
 def _inline(value: str) -> str:
