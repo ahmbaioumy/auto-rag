@@ -65,17 +65,17 @@ class ModelPageTests(unittest.TestCase):
         service = self.world.app.svc
         service.user_config_path = Path(folder.name) / "settings.yaml"
         self.sign_in("ada")
-        form = {"answers_questions": "on", "plan_thinking": "off", "plan_wait_seconds": "90",
+        form = {"answers_questions": "on", "plan_thinking": "always", "plan_wait_seconds": "90",
                 "plan_think_wait_seconds": "45", "csrf_token": self.client.cookies["csrf"]}
         self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_EVIL).status_code, 403)
         self.assertIsNone(stored_choice(service, "plan_thinking"))
         self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_POST).status_code, 303)
         self.assertEqual([stored_choice(service, key) for key in
                           ("answers_questions", "plan_thinking", "plan_wait_seconds", "plan_think_wait_seconds")],
-                         [True, "off", 90, 45])
+                         [True, "always", 90, 45])
         page = self.client.get("/admin/model?saved=1", headers=_HOST).text
         self.assertIn('value="90"', page)
-        self.assertIn('<option value="off" selected>', page)
+        self.assertIn('<option value="always" selected>', page)
         bad = dict(form, plan_wait_seconds="100000", answers_questions="off")
         self.assertEqual(self.client.post("/admin/model/settings", data=bad, headers=_POST).status_code, 400)
         self.assertIs(stored_choice(service, "answers_questions"), True)  # all or nothing

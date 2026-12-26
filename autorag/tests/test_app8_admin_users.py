@@ -119,19 +119,20 @@ class UsersAndRights(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         names = ["Connect the AI model", "Connect the data", "Build the knowledge", "Confirm", "Users and rights",
                  "Daily updates", "Chat"]
-        places = [page.text.index(f": {name}</h2>") for name in names]
+        places = [page.text.index(f"<h2>{name} <span") for name in names]
         self.assertEqual(places, sorted(places))
         self.assertEqual(page.text.count('class="button-link"'), len(names))  # one button each, none blocked
         for path in ("/admin/users", "/admin/data", "/admin/sources", "/admin/update", "/admin/model", "/chat"):
             self.assertIn(f'href="{path}"', page.text)
-        self.assertIn("Open: Connect the data", page.text)
+        self.assertIn('Connect the data <span class="mark">To do</span>', page.text)
+        self.assertIn('Chat <span class="mark">Not ready yet</span>', page.text)
 
     def test_a_connection_with_no_table_chosen_has_not_done_the_table_step(self) -> None:
         sources = mock.Mock(active_id=mock.Mock(return_value=SRC),
                             selected_for=mock.Mock(return_value=[app_sources.NO_TABLES_SELECTED]))
         with mock.patch.object(self.world.web.state.admin_context, "sources", sources):
             page = self.admin.get("/admin", headers=_HOST).text
-        self.assertIn("Open: Connect the data", page)
+        self.assertIn('Connect the data <span class="mark">To do</span>', page)
         self.assertIn("No table is chosen yet", page)
 
     def test_the_page_lists_users_and_one_box_per_source_and_table(self) -> None:

@@ -285,6 +285,7 @@ class App:
 def add_plain_user(page, url: str, password: str, submit) -> None:
     """The administrator's own pages, as a person does it: role, user with a temporary password, then the table boxes."""
     page.goto(url + "/admin/users")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
     role_form = "form[action='/admin/roles/create']"
     page.fill(role_form + " input[name=role]", ROLE)
     submit(page, role_form + " button[type=submit]")
@@ -304,6 +305,7 @@ def add_plain_user(page, url: str, password: str, submit) -> None:
 def set_right(page, url: str, table: str, granted: bool) -> None:
     """The administrator ticks or clears one table box of the role and saves."""
     page.goto(url + "/admin/users")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
     rights = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{ROLE}']"))
     box = rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}/{table}']")
     box.check() if granted else box.uncheck()

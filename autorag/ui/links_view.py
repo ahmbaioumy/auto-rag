@@ -28,7 +28,8 @@ def _end(table: str, column: str, say: Callable[..., str]) -> str:
 
 
 def line(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]) -> str:
-    child, parent = words(row["child"]), words(row["parent"])
+    child = row.get("child_one") or words(row["child"])
+    parent = row.get("parent_one") or words(row["parent"])
     said = escape(_sentence(t("UI-LINKS-BELONG", child=child, parent=parent)))
     return "<strong>{}</strong>: {} &rarr; {}".format(said, _end(row["child"], row["child_column"], say),
                                                      _end(row["parent"], row["parent_column"], say))
@@ -94,7 +95,8 @@ def _way(number: int, way: Mapping[str, Any], say: Callable[..., str], t: Callab
     options = '<option value="">{}</option>'.format(say("UI-LINKS-WAY-NONE")) + "".join(
         '<option value="{}"{}>{}</option>'.format(escape(o["key"]), " selected" if o["key"] == way["chosen"] else "",
                                                   _way_label(o["path"], say)) for o in way["options"])
-    question = escape(_sentence(t("UI-LINKS-WAY-QUESTION", start=words(way["start"]), goal=words(way["goal"]))))
+    question = escape(_sentence(t("UI-LINKS-WAY-QUESTION", start=way.get("start_one") or words(way["start"]),
+                                goal=way.get("goal_one") or words(way["goal"]))))
     return ('<li data-way="{}"><form method="post" action="/admin/data/way">{}<input type="hidden" name="subject" value="{}">'
             '<input type="hidden" name="generation" value="{}"><label for="{}">{}</label><div class="button-row"><select id="{}" name="choice">{}</select>'
             '<button type="submit">{}</button></div></form></li>').format(
@@ -112,13 +114,13 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
         return heading + "<p>{}</p>".format(say("UI-LINKS-NOTHING"))
     item = lambda row: _item(row, say, t, form_guard, generation)  # noqa: E731
     waiting = [r for r in rows if r["state"] == "waiting"]
-    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"]]  # no figure goes over it before a yes
+    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"] and not r["weak"]]  # no figure goes over it before a yes
     clear = [r for r in rows if r["listed"]]  # named in the recommendation above, accepted by its button
     decide = [item(r) for r in waiting if r["can_accept"] and not r["listed"] and not r["weak"]]
     decide += [item(r) for r in found if not r["listed"]]
-    in_use = [r for r in rows if r["state"] in ("confirmed", "unconfirmed") and r not in found]
+    in_use = [r for r in rows if r["state"] == "confirmed" or r["state"] == "unconfirmed" and not r["weak"] and r not in found]
     unlikely = [r for r in waiting if not r["listed"] and (r["weak"] or not r["can_accept"])]
-    unlikely += [r for r in rows if r["state"] == "rejected"]
+    unlikely += [r for r in rows if r["state"] == "rejected" or r["state"] == "unconfirmed" and r["weak"]]
     out = [heading, "<p>{}</p>".format(say("UI-LINKS-HELP"))]
     if decide:
         out.append("<h3>{}</h3>{}".format(say("UI-LINKS-DECIDE", count=len(decide)), _capped(decide, show, say)))

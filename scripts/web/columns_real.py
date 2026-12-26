@@ -143,6 +143,7 @@ def run(out: Path) -> None:
             pictures(admin, "1-before")
 
             admin.goto(url + "/admin/users")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             admin.fill("form[action='/admin/roles/create'] input[name=role]", ROLE)
             submit(admin, "form[action='/admin/roles/create'] button[type=submit]")
             form = "form[action='/admin/users/create'] "

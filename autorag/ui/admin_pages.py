@@ -140,9 +140,11 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
             _t(ctx, "UI-ADMIN-ONE-TABLE"), each) if tables else ""
         hidden = _hidden("csrf_token", request.cookies.get("csrf", "")) + _hidden("role", role)
         # Save is first (the one a press of Enter takes) and the only one marked submit: the test tools press that one
-        rights.append('<fieldset><legend>{}</legend><form method="post" action="/admin/rights">{}{}<p><button type="submit">{}'
-                      '</button></p>{}{}</form></fieldset>'.format(
-                          _escape(role), hidden, boxes, _t(ctx, "UI-SAVE"), everything, folded))
+        seen = sum(1 for path, _label in tables if whole or (role, path) in allowed)
+        rights.append('<details class="role"><summary>{}</summary><form method="post" action="/admin/rights">{}{}<p>'
+                      '<button type="submit">{}</button></p>{}{}</form></details>'.format(
+                          _t(ctx, "UI-ADMIN-ROLE-SUMMARY", role=role, seen=seen, total=len(tables)), hidden, boxes,
+                          _t(ctx, "UI-SAVE"), everything, folded))
     no_data = "" if tables else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA"))
     rights_note = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-RIGHTS-HIDDEN")) + _new_tables(ctx, source_id, tables, rules) if tables else ""
     head = "<h1>{}</h1>{}<h2>{}</h2>{}{}{}".format(_t(ctx, "UI-ADMIN-USERS"), table, _t(ctx, "UI-ADMIN-RIGHTS"),
@@ -266,6 +268,18 @@ def _doubtful(ctx: AdminContext, request: Request, review: dict[str, Any]) -> st
              "UI-PACK-ACCEPT")) for name, place in review["doubtful"])
 
 
+def _complete_box(ctx: AdminContext, request: Request) -> str:
+    """The place the note "It is not confirmed that the data is complete" leads to."""
+    state = ctx.knowledge.completeness()
+    if not state:
+        return ""
+    done_ = state == "complete"
+    return '<h2 id="complete">{}</h2><p>{}</p>{}'.format(
+        _t(ctx, "UI-COMPLETE-HEADING"), _t(ctx, "UI-COMPLETE-YES-SAID" if done_ else "UI-COMPLETE-ASK"),
+        form(ctx, request, "/admin/data/complete", _hidden("complete", "" if done_ else "yes"),
+             "UI-COMPLETE-TAKE-BACK" if done_ else "UI-COMPLETE-YES"))
+
+
 def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     """The open source review in simple words: each column with what it is now and what is proposed, each proposed binding, and
     one button. Names and tags only, never a value (hidden entries are left out by AdminKnowledge.review)."""
@@ -279,7 +293,7 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
             _t(ctx, "UI-ADMIN-DECIDE"), len(review["undecided"]), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
     links = _links_body(ctx, request)
     asked = "<h3>" in links  # a link or a way waits under its heading: "nothing to confirm" would not be true
-    listed = links + _columns_body(ctx, request, principal)
+    listed = links + _columns_body(ctx, request, principal) + _complete_box(ctx, request)
     head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal), _all_box(ctx, request))
     doubtful = _doubtful(ctx, request, review)
     if not (review["open"] and (review["columns"] or review["bindings"])):
@@ -347,9 +361,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             ("UI-SETUP-UPDATE", "/admin/update", bool(update_at), "UI-SETUP-UPDATE-HELP"),
             ("UI-SETUP-ASK", "/chat", built and rights, "UI-SETUP-ASK-HELP"),
         ]
-        cards = "".join('<li class="card"><h2>{}</h2><p>{}</p><p><a class="button-link" href="{}">{}</a></p></li>'.format(
-            _t(ctx, "UI-SETUP-STEP-DONE" if complete else "UI-SETUP-STEP-OPEN", step=_text(ctx.config, key)),
-            _t(ctx, note, at=update_at), href, _t(ctx, key)) for key, href, complete, note in steps)
+        def mark(key: str, complete: bool) -> str:
+            if key == "UI-SETUP-ASK":  # the chat is never "done": it can be used or not yet
+                return "UI-SETUP-READY" if complete else "UI-SETUP-NOT-READY"
+            return "UI-SETUP-DONE" if complete else "UI-SETUP-TODO"
+
+        cards = "".join('<li class="card"><h2>{} <span class="mark{}">{}</span></h2><p>{}</p>'
+                        '<p><a class="button-link" href="{}">{}</a></p></li>'.format(
+                            _t(ctx, key), " done" if complete else "", _t(ctx, mark(key, complete)),
+                            _t(ctx, note, at=update_at), href, _t(ctx, key)) for key, href, complete, note in steps)
         return "<h1>{}</h1><ol>{}</ol>".format(_t(ctx, "UI-ADMIN"), cards)
 
     @app.get("/admin")
@@ -579,6 +599,20 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post("/admin/data/link")
     async def admin_data_link(request: Request) -> Response:
         return await column_change(request, one_link)
+
+    @app.post("/admin/data/complete")
+    async def admin_data_complete(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        if ctx.knowledge is None:
+            return done(ctx, token, "/admin/data")
+        said = await run_in_threadpool(lambda: ctx.knowledge.set_completeness(data.get("complete") == "yes", by=admin))
+        if said != "saved":
+            return refused(ctx, request, token, said, 409)
+        ctx.auth.audit_admin_action(admin, "data_complete", ctx.knowledge.source_id)
+        return done(ctx, token, "/admin/data#complete")
 
     @app.post("/admin/data/way")
     async def admin_data_way(request: Request) -> Response:

@@ -95,7 +95,7 @@ class OneStatePerLink(unittest.TestCase):
         html = links_view.links_section(ready.data(), lambda key, **values: _text(svc, key, **values), "", 9)
         self.assertIn('data-state="rejected"', html)
         self.assertIn('data-state="unconfirmed"', html)
-        self.assertIn("Orders belong to buyers", html)
+        self.assertIn("Each order belongs to one buyer", html)
         self.assertIn("declared in the database", html)
 
 

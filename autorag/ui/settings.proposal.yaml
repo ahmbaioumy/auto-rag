@@ -6,7 +6,7 @@ web:
   csv_max_bytes: 65536
   csv_max_rows: 500
   # Confirm data page: how many questions of one kind stand open before the rest is folded.
-  confirm_open_items: 4
+  confirm_open_items: 3
 refresh:
   schedule_kind:
     name: "Update schedule"
@@ -417,7 +417,7 @@ ai:
     name: "Thinking while reading a question"
     default: "automatic"
     recommended: "automatic"
-    range: ["automatic", "always", "off"]
+    range: ["automatic", "always"]
     topic: "AI model"
   plan_wait_seconds:
     name: "Longest wait for the model (seconds)"

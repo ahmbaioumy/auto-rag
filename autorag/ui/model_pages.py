@@ -25,7 +25,7 @@ def _mb(value: Any) -> int:
 _PLAN_KEYS = {"plan_thinking": "question_plan_thinking", "plan_wait_seconds": "question_plan_ai_seconds",
               "plan_think_wait_seconds": "question_plan_think_seconds"}  # the engine setting used until the admin saves
 _WAITS = ("plan_wait_seconds", "plan_think_wait_seconds")
-_THINKING = ("automatic", "always", "off")
+_THINKING = ("automatic", "always")
 
 
 def setting_entries() -> dict[str, Any]:

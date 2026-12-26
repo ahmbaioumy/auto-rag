@@ -679,6 +679,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
             def render_turns() -> str:
                 rendered = []
+                said: set[str] = set()
                 for turn in conv.turns:
                     release_check = getattr(answers, "can_release", None)
                     try:
@@ -688,7 +689,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     question = shown_question(principal_id, turn.question)
                     if released:
                         rendered.append(_answer_html(question, turn.answer, config_service, current,
-                                                      request.cookies.get("csrf", ""), is_admin))
+                                                      request.cookies.get("csrf", ""), is_admin, said))
                     else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
                         fixed_getter = getattr(answers, "fixed_text", None)
                         try:
@@ -1012,7 +1013,7 @@ def _no_data_html(config: Any, is_admin: bool) -> str:
 
 
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "",
-                 is_admin: bool = False) -> str:
+                 is_admin: bool = False, said: set[str] | None = None) -> str:
     """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
     Empty fields are left out."""
     def t(key: str) -> str:
@@ -1023,9 +1024,17 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
     note_texts = tuple(dict.fromkeys(str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)))
+    # "not confirmed complete" is said once per conversation; the admin gets the place to confirm it
+    incomplete = _text(config, "MSG-SEM-22")
+    if said is not None and incomplete in note_texts:
+        if incomplete in said:
+            note_texts = tuple(item for item in note_texts if item != incomplete)
+        said.add(incomplete)
+    link = ' <a href="/admin/data#complete">{}</a>'.format(t("UI-COMPLETE-LINK")) if is_admin else ""
     notes_html = ('<section class="answer-notes"><h3>{}</h3><ul>{}</ul></section>').format(
                       t("UI-PLEASE-NOTE" if message_id and not source else "UI-ANSWER-NOTES"),
-                      "".join("<li>{}</li>".format(_escape(item)) for item in note_texts)) if note_texts else ""
+                      "".join("<li>{}{}</li>".format(_escape(item), link if item == incomplete else "")
+                              for item in note_texts)) if note_texts else ""
     id_html = ('<details class="for-it"><summary>{}</summary><p class="message-id"><code>{}</code></p></details>'.format(
         t("UI-DETAILS-IT"), _escape(message_id)) if message_id else "")
     buttons = ""
