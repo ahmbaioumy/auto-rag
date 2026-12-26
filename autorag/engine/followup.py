@@ -76,7 +76,7 @@ def _numbers(phrase: str) -> tuple[str, ...]:
     """A name in the singular and the plural."""
     if not phrase:
         return ()
-    one = phrase[:-3] + "y" if phrase.endswith("ies") else phrase.removesuffix("s")
+    one = phrase.removesuffix("ies") + "y" if phrase.endswith("ies") else phrase.removesuffix("s")
     return (phrase, one, one + "s", one[:-1] + "ies" if one.endswith("y") else one + "es")
 
 
