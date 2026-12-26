@@ -28,6 +28,7 @@ POST_ROUTES = {
     "/admin/users/block": {"username": "ann"},
     "/admin/roles/create": {"role": "viewers"},
     "/admin/rights": {"role": "clerk", f"r:{SRC}/refund": "on"},
+    "/admin/data/links/recommended": {},
     "/admin/users/import": {"csv": "username,role,temporary_password\nzed,user," + _TEMP},
 }
 
@@ -110,6 +111,12 @@ class UsersAndRights(unittest.TestCase):
         self.world = AdminWorld(self)
         self.admin = self.world.signed_in("ada")
 
+    def test_admin_home_points_to_the_first_open_setup_step(self) -> None:
+        page = self.admin.get("/admin", headers=_HOST)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('href="/admin/sources"', page.text)
+        self.assertIn("Continue: Connect a source", page.text)
+
     def test_the_page_lists_users_and_one_box_per_source_and_table(self) -> None:
         page = self.admin.get("/admin/users", headers=_HOST)
         self.assertEqual(page.status_code, 200)
@@ -118,6 +125,8 @@ class UsersAndRights(unittest.TestCase):
         for resource in (SRC, f"{SRC}/sale", f"{SRC}/refund"):
             self.assertIn(f'name="r:{resource}"', page.text)
         self.assertIn("<label", page.text)
+        self.assertIn("All tables of this source", page.text)
+        self.assertIn("Allow sale", page.text)
 
     def test_a_new_user_gets_a_temporary_password_and_must_change_it(self) -> None:
         page = self.world.post(self.admin, "/admin/users/create", POST_ROUTES["/admin/users/create"])
@@ -144,6 +153,22 @@ class UsersAndRights(unittest.TestCase):
         users = {u: active for u, active, _ in self.world.app.auth.policy_snapshot()[1]}
         self.assertTrue(users["ada"])
 
+    def test_rights_page_offers_source_wide_grant_and_hidden_column_notice(self) -> None:
+        page = self.admin.get("/admin/users", headers=_HOST)
+        self.assertIn('name="r:' + SRC + '"', page.text)
+        self.assertIn("All tables of this source", page.text)
+        self.assertIn("Hidden and personal columns stay hidden", page.text)
+
+    def test_source_button_grants_all_tables_without_exposing_a_normal_user(self) -> None:
+        result = self.world.post(self.admin, "/admin/rights", {"role": "clerk", "all_source": SRC})
+        self.assertEqual(result.status_code, 303)
+        rights = {(role, path) for role, path, effect in self.world.app.auth.policy_snapshot()[2] if effect == "allow"}
+        self.assertIn(("clerk", SRC), rights)
+        result = self.world.post(self.admin, "/admin/rights", {"role": "clerk", "grant_table": f"{SRC}/sale"})
+        self.assertEqual(result.status_code, 303)
+        rights = {(role, path) for role, path, effect in self.world.app.auth.policy_snapshot()[2] if effect == "allow"}
+        self.assertTrue({("clerk", SRC), ("clerk", f"{SRC}/sale")} <= rights)
+        self.assertEqual(self.world.signed_in("ann").get("/admin/users", headers=_HOST).status_code, 403)
     def test_boxes_grant_and_take_away_rights(self) -> None:
         auth = self.world.app.auth
         page = self.world.post(self.admin, "/admin/rights", {"role": "clerk", f"r:{SRC}/sale": "on", f"r:{SRC}/refund": "on"})

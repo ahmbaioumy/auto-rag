@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest import mock
 
 from autorag.engine import knowledge_build as kb
 from autorag.engine import source_review as sr
@@ -114,6 +115,20 @@ class ConfirmData(unittest.TestCase):
         self.assertEqual(sent.status_code, 409)
         self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DATA-CHANGED"), sent.text)
         self.assertEqual(self._accepted(), {})
+
+    def test_accept_all_probable_links_changes_only_the_visible_clear_links(self) -> None:
+        admin = self.world.signed_in("ada")
+        chosen = []
+        snapshot = {"generation": 1, "links": [
+            {"reference": "clear-link", "clear": True, "state": "waiting"},
+            {"reference": "doubtful-link", "clear": False, "state": "waiting"},
+        ]}
+        with mock.patch.object(self.world.knowledge, "links", return_value=snapshot), \
+             mock.patch.object(self.world.knowledge, "choose_link", side_effect=lambda reference, choice, generation:
+                               chosen.append((reference, choice, generation)) or "saved"):
+            sent = self.world.post(admin, "/admin/data/links/recommended", {})
+        self.assertEqual(sent.status_code, 303)
+        self.assertEqual(chosen, [("clear-link", "accept", "1")])
 
 
 if __name__ == "__main__":

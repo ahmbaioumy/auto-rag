@@ -83,6 +83,17 @@ class OneStatePerLink(unittest.TestCase):
         self.assertEqual(ready.admin.choose_link(row["reference"], am.ACCEPT, generation), "UI-LINKS-CHANGED")
         self.assertEqual(ready.row("places", "lands")["state"], "rejected")
 
+    def test_probably_right_is_first_and_bulk_accept_names_the_visible_links(self) -> None:
+        ready = _Ready(self)
+        data = ready.data()
+        svc = ready.world.svc
+        from autorag.ui.server import _text
+
+        html = links_view.links_section(data, lambda key, **values: _text(svc, key, **values), "")
+        self.assertLess(html.index("Probably right"), html.index("Please decide"))
+        self.assertIn("Accept all of these", html)
+        self.assertIn(str(sum(1 for row in data["links"] if row["clear"])), html)
+        self.assertIn("<ul>", html.split("Accept all of these", 1)[0])
     def test_the_page_says_every_state_in_words(self) -> None:
         ready = _Ready(self)
         svc = ready.world.svc

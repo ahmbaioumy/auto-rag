@@ -92,6 +92,15 @@ def _same_names(path: Path) -> Path:
     return path
 
 
+def _repeated_parent(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE Genre (GenreId INTEGER NOT NULL, Name TEXT NOT NULL)")
+        conn.execute("CREATE TABLE Track (TrackId INTEGER NOT NULL, GenreId INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO Genre VALUES (?,?)", [(i % 4, _NAMES[i % 12]) for i in range(24)])
+        conn.executemany("INSERT INTO Track VALUES (?,?)", [(i, i % 4) for i in range(120)])
+    return path
+
+
 class FoundLinkGetsItsYes(unittest.TestCase):
     """A link the search found by itself is "used without confirmation", yet the app's own figures never go over it: the admin
     must have a Yes button for it, or the refusal asks for something nobody can do."""
@@ -123,6 +132,22 @@ class FoundLinkGetsItsYes(unittest.TestCase):
         for name, value in own:
             line = next(line for line in lines if name in line)
             self.assertEqual(Decimal(line.split()[-1].replace(",", "")), Decimal(value), f"{name}: {answer.text}")
+
+    def test_repeated_parent_link_never_appears_in_probably_right(self) -> None:
+        with mock.patch.object(trm, "_db", _repeated_parent):
+            world = trm._World(self)  # noqa: SLF001
+        world.hidden = ()
+        world.build()
+        admin = app_main.AdminKnowledge(world.store, trm.SRC, world.svc)
+        data = admin.links()
+        repeated = next(row for row in data["links"] if row["child_column"] == "GenreId"
+                        and row["parent_column"] == "GenreId")
+        self.assertFalse(repeated["clear"])
+        from autorag.ui.server import _text
+
+        html = links_view.links_section(data, lambda key, **values: _text(world.svc, key, **values), "")
+        probable = html.split("Probably right", 1)[1].split("Please decide", 1)[0] if "Probably right" in html else ""
+        self.assertNotIn(repeated["reference"], probable)
 
 
 if __name__ == "__main__":

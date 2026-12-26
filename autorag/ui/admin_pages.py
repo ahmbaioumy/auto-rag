@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from autorag.engine import value_store
+from autorag.engine import answer_model as am, value_store
 from autorag.engine.auth_session import AuthError
 from autorag.ui import columns_view, links_view
 from autorag.ui.csv_import import preview_users_csv
@@ -125,16 +125,27 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
     allowed = {(role, res) for role, res, effect in rules if effect == "allow"}
     rights = []
     for index, role in enumerate(roles):
-        boxes = "".join('<p><input id="box-{0}-{1}" type="checkbox" name="{2}"{3}><label for="box-{0}-{1}">{4}</label></p>'.format(
-            index, number, _escape(_BOX + path), " checked" if (role, path) in allowed else "", _escape(label))
+        source_id = str(getattr(ctx.knowledge, "source_id", "")) if ctx.knowledge is not None else ""
+        root_paths = [source_id] if source_id in {path for path, _label in resources} else []
+        controls = "".join(
+            '<p><input id="box-{0}-{1}" type="checkbox" name="{2}"{3}><label for="box-{0}-{1}">{4}</label></p>'.format(
+                index, number, _escape(_BOX + path), " checked" if (role, path) in allowed else "", _escape(label))
             for number, (path, label) in enumerate(resources))
-        rights.append("<fieldset><legend>{}</legend>{}</fieldset>".format(
-            _escape(role), form(ctx, request, "/admin/rights", _hidden("role", role) + boxes, "UI-SAVE")))
+        hidden = _hidden("csrf_token", request.cookies.get("csrf", "")) + _hidden("role", role)
+        bulk = "".join('<button type="submit" name="all_source" value="{}">{}</button>'.format(
+            _escape(path), _t(ctx, "UI-ADMIN-ALL-SOURCE")) for path in root_paths)
+        table_buttons = "".join('<button type="submit" name="grant_table" value="{}">{}</button>'.format(
+            _escape(path), _escape(_text(ctx.config, "UI-ADMIN-ALLOW-TABLE", table=label)))
+            for path, label in resources if source_id and path.startswith(source_id + "/"))
+        rights.append('<fieldset><legend>{}</legend><form method="post" action="/admin/rights">{}{}{}{}'
+                      '<button type="submit">{}</button></form></fieldset>'.format(
+                          _escape(role), hidden, controls, bulk, table_buttons, _t(ctx, "UI-SAVE")))
     no_data = "" if resources else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA"))
+    rights_note = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-RIGHTS-HIDDEN")) if resources else ""
     return ("<h1>{}</h1>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}{}").format(
         _t(ctx, "UI-ADMIN-USERS"), table, _t(ctx, "UI-ADMIN-CREATE-USER"), create, _t(ctx, "UI-ADMIN-RESET"), reset,
         _t(ctx, "UI-ADMIN-BLOCK"), block, _t(ctx, "UI-ADMIN-IMPORT"), csv_form, _t(ctx, "UI-ADMIN-CREATE-ROLE"), new_role,
-        _t(ctx, "UI-ADMIN-RIGHTS"), no_data, "".join(rights))
+        _t(ctx, "UI-ADMIN-RIGHTS"), rights_note, no_data, "".join(rights))
 
 
 def rights_notice(ctx: AdminContext) -> str:
@@ -238,17 +249,41 @@ def _lines(text: str) -> list[tuple[int, list[str]]]:
 def register(app: FastAPI, ctx: AdminContext) -> None:
     """Adds the admin routes to the app made by server.create_app."""
 
+    def setup_home(principal: str) -> str:
+        source_id = ctx.sources.active_id() if ctx.sources is not None else ""
+        configured = bool(source_id)
+        selected = configured and bool(ctx.sources.selected_for(source_id))
+        built = bool(ctx.knowledge is not None and ctx.knowledge.store.active_generation() is not None)
+        review_open = False
+        paths: list[str] = []
+        if ctx.knowledge is not None and built:
+            review_open = bool(ctx.knowledge.review(principal).get("open"))
+            paths = [path for path, _label in ctx.knowledge.resources()]
+        rights = bool(paths and ctx.knowledge.may_see_any(principal, paths))
+        steps = [
+            ("UI-SETUP-CONNECT", "/admin/sources", configured),
+            ("UI-SETUP-TABLES", "/admin/sources", selected),
+            ("UI-SETUP-BUILD", "/admin/sources", built),
+            ("UI-SETUP-CONFIRM", "/admin/data", built and not review_open),
+            ("UI-SETUP-RIGHTS", "/admin/users", rights),
+            ("UI-SETUP-ASK", "/chat", False),
+        ]
+        next_step = next(((key, href) for key, href, complete in steps if not complete), steps[-1][:2])
+        progress = "<ol>{}</ol>".format("".join(
+            "<li>{}</li>".format(_t(ctx, "UI-SETUP-STEP-DONE", step=_text(ctx.config, key))) if complete
+            else "<li>{}</li>".format(_t(ctx, key))
+            for key, _href, complete in steps))
+        button = '<p><a class="button" href="{}">{}</a></p>'.format(
+            _escape(next_step[1]), _t(ctx, "UI-SETUP-NEXT", step=_text(ctx.config, next_step[0])))
+        return "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN"), progress, button)
+
     @app.get("/admin")
     async def admin_home(request: Request) -> Response:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
         _principal, token, _ = checked
-        body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li>' \
-               '<li><a href="/admin/sources">{}</a></li><li><a href="/admin/update">{}</a></li>' \
-               '<li><a href="/admin/model">{}</a></li></ul>'.format(
-            _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES-PAGE"),
-            _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-MODEL"))
+        body = setup_home(_principal)
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")
@@ -355,6 +390,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
         offered = {path for path, _label in (ctx.knowledge.resources() if ctx.knowledge is not None else [])}
         wanted = {key[len(_BOX):] for key in data if key.startswith(_BOX)} & offered  # a box outside the knowledge layer: ignored
+        source = data.get("all_source", "")
+        source_id = str(getattr(ctx.knowledge, "source_id", "")) if ctx.knowledge is not None else ""
+        if source in offered and source == source_id:
+            wanted = {res for r, res, effect in ctx.auth.policy_snapshot()[2] if r == role and effect == "allow"} & offered
+            wanted.add(source)
+        table = data.get("grant_table", "")
+        if table in offered and table.startswith(source_id + "/"):
+            wanted = {res for r, res, effect in ctx.auth.policy_snapshot()[2] if r == role and effect == "allow"} & offered
+            wanted.add(table)
         current = {res for r, res, effect in ctx.auth.policy_snapshot()[2] if r == role and effect == "allow"} & offered
         try:
             if wanted - current:
@@ -447,6 +491,23 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post("/admin/data/recommended")
     async def admin_data_recommended(request: Request) -> Response:
         return await column_change(request, all_recommended)
+
+    @app.post("/admin/data/links/recommended")
+    async def admin_links_recommended(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data = checked
+        if ctx.knowledge is None:
+            return refused(ctx, request, token, "UI-ADMIN-NO-DATA", 409)
+        snapshot = await run_in_threadpool(ctx.knowledge.links)
+        rows = [row for row in snapshot["links"] if row["clear"] and row["state"] == "waiting"]
+        for row in rows:
+            result = await run_in_threadpool(ctx.knowledge.choose_link, row["reference"], am.ACCEPT, str(snapshot["generation"]))
+            if result != "saved":
+                return refused(ctx, request, token, result, 409)
+        ctx.auth.audit_admin_action(admin, "links_recommended", str(len(rows)))
+        return done(ctx, token, "/admin/data?link=1#links")
 
     def one_link(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
         reference, choice = data.get("reference", ""), data.get("choice", "")
