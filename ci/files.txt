@@ -1,0 +1,2 @@
+# Snapshot file list for ci/proof-j2b (from loop-target af8a3eedb59f1b7486a78b42db01641367ee1462)
+ALL
