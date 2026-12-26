@@ -350,9 +350,39 @@ generated_measures:
     topic: "Measures"
   later_date_words:
     name: "Words of a date that comes after the event"
-    default: [stored, entered, ended, end, paid]
-    recommended: [stored, entered, ended, end, paid]
+    default: [stored, entered, ended, end, paid, changed, changing, updated, modified]
+    recommended: [stored, entered, ended, end, paid, changed, changing, updated, modified]
     range: words
+    topic: "Measures"
+  date_start_words:
+    name: "Words that identify the start date in a range"
+    default: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    recommended: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    range: words
+    topic: "Measures"
+  date_end_words:
+    name: "Words that identify the end date in a range"
+    default: [end, ends, ended, close, closes, closed, to]
+    recommended: [end, ends, ended, close, closes, closed, to]
+    range: words
+    topic: "Measures"
+  non_usual_date_words:
+    name: "Words for dates that are not the table's usual date"
+    default: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    recommended: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    range: words
+    topic: "Measures"
+  date_complete_fill_rate:
+    name: "Fill rate that counts as present in every row"
+    default: 1.0
+    recommended: 1.0
+    range: [0.0, 1.0]
+    topic: "Measures"
+  date_year_digits:
+    name: "Digits in a year-only date number"
+    default: 4
+    recommended: 4
+    range: [1, 8]
     topic: "Measures"
   person_part_words:
     name: "Words of a part of a person name"

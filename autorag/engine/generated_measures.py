@@ -111,6 +111,10 @@ class Settings:
     whole_amount_words: frozenset[str] = frozenset()
     person_part_words: frozenset[str] = frozenset()
     later_date_words: frozenset[str] = frozenset()
+    date_start_words: frozenset[str] = frozenset()
+    date_end_words: frozenset[str] = frozenset()
+    non_usual_date_words: frozenset[str] = frozenset()
+    date_complete_fill_rate: float | None = None
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -133,7 +137,9 @@ class Settings:
                    words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
                    words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))),
                    words("discount_hint_words"), words("per_piece_words"), words("whole_amount_words"),
-                   words("person_part_words"), words("later_date_words"))
+                   words("person_part_words"), words("later_date_words"), words("date_start_words"),
+                   words("date_end_words"), words("non_usual_date_words"),
+                   float(service.engine_setting(_SECTION, "date_complete_fill_rate")))
 
 
 @dataclass(frozen=True)

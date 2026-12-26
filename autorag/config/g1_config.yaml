@@ -1423,9 +1423,34 @@ generated_measures:
     range: words
     topic: measures
   later_date_words:
-    default: [stored, entered, ended, end, paid]
-    recommended: [stored, entered, ended, end, paid]
+    default: [stored, entered, ended, end, paid, changed, changing, updated, modified]
+    recommended: [stored, entered, ended, end, paid, changed, changing, updated, modified]
     range: words
+    topic: measures
+  date_start_words:
+    default: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    recommended: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    range: words
+    topic: measures
+  date_end_words:
+    default: [end, ends, ended, close, closes, closed, to]
+    recommended: [end, ends, ended, close, closes, closed, to]
+    range: words
+    topic: measures
+  non_usual_date_words:
+    default: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    recommended: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    range: words
+    topic: measures
+  date_complete_fill_rate:
+    default: 1.0
+    recommended: 1.0
+    range: [0.0, 1.0]
+    topic: measures
+  date_year_digits:
+    default: 4
+    recommended: 4
+    range: [1, 8]
     topic: measures
   person_part_words:
     default: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]

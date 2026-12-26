@@ -442,59 +442,65 @@ def _judge_usual_date(
     columns: Mapping[str, Any],
     description: str,
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """Pick a date only when one candidate has unique semantic evidence."""
+    """Pick the usual date by exclusive evidence, leaving a table-card question on ties."""
     if not date_candidates:
         return None, None
+    eligible = [col for col in date_candidates
+                if isinstance(columns.get(col), Mapping)
+                and columns[col].get("birth_like") is not True
+                and not (gm._name_parts(col) & settings.non_usual_date_words)]  # noqa: SLF001
     if decision and decision.get("state") == "confirmed":
         picked = decision.get("usual_date")
-        if picked in date_candidates:
-            return picked, {"column": picked, "sure": True}
+        if picked in eligible:
+            return picked, {"column": picked, "columns": [picked], "sure": True}
+    if len(eligible) == 1:
+        picked = eligible[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+    if not eligible:
+        return None, {"column": None, "columns": [], "sure": False}
+
     table_words = {w.casefold() for w in gm.words_of(table_name)}
     table_words |= {form for word in table_words for form in gm._other_number(word, settings.plural_endings)}  # noqa: SLF001
-    evidence: dict[str, set[str]] = {}
-    for col in date_candidates:
+    table_matches: list[str] = []
+    for col in eligible:
         item = columns.get(col, {})
-        if (not isinstance(item, Mapping) or item.get("birth_like") is True
-                or (len(date_candidates) > 1 and item.get("record_change") is True)):
-            continue
         words = {w.casefold() for w in gm.words_of(col)}
-        sources: set[str] = set()
         if table_words & words and not item.get("date_form"):
-            sources.add("table-name")
-        column_comment = item.get("comment")
-        named_in_description = col.casefold().replace("_", " ") in description.casefold()
-        if (isinstance(column_comment, str) and column_comment.strip()) or named_in_description:
-            if not item.get("date_form"):
-                sources.add("description")
-        if not gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words):  # noqa: SLF001
-            evidence[col] = sources
-    # when it happened: never later in the rows than the other dates; of the names, the one that is no storing, end or payment
-    # both must agree: every other date is a storing, end or payment by its name, and no row has it before this one
-    if len(date_candidates) > 1 and len(evidence) == 1 and all(
-            gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words)  # noqa: SLF001
-            for col in date_candidates if col not in evidence):
-        evidence = {col: found | ({"rows"} if columns[col].get("first_date") is True else set()) for col, found in evidence.items()}
-    scored = {col: len(sources) for col, sources in evidence.items() if sources}
-    if scored:
-        strongest = max(scored.values())
-        winners = [col for col, score in scored.items() if score == strongest]
-        if len(winners) == 1:
-            picked = winners[0]
-            return picked, {"column": picked, "columns": [picked], "sure": True}
-        return None, {"column": None, "columns": winners, "sure": False}
-    fits = [
-        col for col in date_candidates
-        if isinstance(columns.get(col), Mapping)
-        and columns[col].get("birth_like") is not True
-        and not columns[col].get("date_form")
-        and not gm._name_parts(col) & settings.bookkeeping_words  # noqa: SLF001
-    ]
-    named = [col for col in date_candidates if isinstance(columns.get(col), Mapping)
-             and columns[col].get("birth_like") is not True]
-    if not named:
-        named = list(date_candidates)
-    usable = fits[0] if len(fits) == 1 else named[0] if len(named) == 1 else None
-    return None, {"column": usable, "columns": named, "sure": False}
+            table_matches.append(col)
+    if len(table_matches) == 1:
+        picked = table_matches[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+    if len(table_matches) > 1:
+        eligible = table_matches
+
+    described = [col for col in eligible if
+                 (isinstance(columns[col].get("comment"), str) and columns[col]["comment"].strip())
+                 or col.casefold().replace("_", " ") in description.casefold()]
+    if len(described) == 1:
+        picked = described[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+    if len(described) > 1:
+        eligible = described
+
+    starts = [col for col in eligible if gm._name_parts(col) & settings.date_start_words]  # noqa: SLF001
+    ends = [col for col in eligible if gm._name_parts(col) & settings.date_end_words]  # noqa: SLF001
+    if len(starts) == 1 and len(ends) == 1 and starts[0] != ends[0]:
+        picked = starts[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+
+    happened = [col for col in eligible if columns[col].get("first_date") is True]
+    if len(happened) == 1 and all(
+        gm._name_parts(col) & settings.later_date_words for col in eligible if col != happened[0]
+    ):  # noqa: SLF001
+        picked = happened[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+
+    filled = [col for col in eligible if columns[col].get("fill_rate") == settings.date_complete_fill_rate]
+    if len(filled) == 1:
+        picked = filled[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+
+    return None, {"column": None, "columns": eligible, "sure": False}
 
 
 def judge(

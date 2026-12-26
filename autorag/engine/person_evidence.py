@@ -36,6 +36,7 @@ class _Rules:
         self.few, self.long = int(get("person_min_values")), int(get("person_text_length"))
         self.shared = float(get("person_shared_word_share"))
         self.oldest, self.youngest = int(get("person_birth_first_year")), int(get("person_birth_youngest_age"))
+        self.year_digits = int(get("date_year_digits"))
         self.span = int(get("person_birth_span_years"))
         self.part, self.compare = int(get("person_name_part_length")), int(get("person_compare_rows"))
         self.decimals, self.later = int(get("person_coordinate_decimals")), int(get("person_start_after_birth_years"))
@@ -121,6 +122,14 @@ def _day_number(value: Any, rules: _Rules) -> bool:
     except ValueError:
         return False
     return day.strftime("%Y%m%d") == str(value) and rules.oldest <= day.year <= _dt.date.today().year + rules.youngest
+
+
+def _year_number(value: Any, rules: _Rules) -> bool:
+    """A whole number in the configured calendar-year range, measured as a year-only date."""
+    number = gm._as_number(value)  # noqa: SLF001
+    text = str(value)
+    return (number is not None and number <= _dt.date.today().year and number == int(number)
+            and len(text) == rules.year_digits and text.isdigit())
 
 
 def _measure_rows(at: Mapping[tuple[str, str], Any], links: Sequence[tuple[Any, Any]], settings: Any, rules: _Rules,
@@ -286,7 +295,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             c.looks = _looks(values.get(key, ()), rows, distinct_count or 0, rules) if text else ""
             sample = values.get(key, ())
             if (not text and sample and gm.base_type(c.type_name) not in settings.time_types
-                    and all(_day_number(v, rules) for v in (c.min_value, c.max_value, *sample))):
+                    and (all(_day_number(v, rules) for v in (c.min_value, c.max_value, *sample))
+                         or all(_year_number(v, rules) for v in (c.min_value, c.max_value, *sample)))):
                 c.looks = gm.DATE_NUMBER
             if text:
                 varied = bool(distinct_count) and distinct_count > rules.group_share * rows

@@ -519,6 +519,35 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
         self.assertEqual(_columns(tables["run"])["happened"].looks, "date_number")
         self.assertEqual(tables["run"].table_judgment["named_date"]["column"], "happened")
 
+    def test_d_single_event_date_is_usual_and_validity_or_price_list_date_is_not(self) -> None:
+        _w, _e, tables = _made(self, [
+            ("CREATE TABLE admission (id INTEGER PRIMARY KEY, admitted_on DATE)", "admission",
+             [(i, f"2026-03-{i:02d}") for i in range(1, 21)]),
+            ("CREATE TABLE permit (id INTEGER PRIMARY KEY, valid_until DATE)", "permit",
+             [(i, f"2027-03-{i:02d}") for i in range(1, 21)]),
+            ("CREATE TABLE price_list (id INTEGER PRIMARY KEY, price_list_date DATE)", "price_list",
+             [(i, f"2026-03-{i:02d}") for i in range(1, 21)]),
+            ("CREATE TABLE annual_report (id INTEGER PRIMARY KEY, year INTEGER)", "annual_report",
+             [(i, 2000 + i) for i in range(1, 21)]),
+        ])
+        self.assertEqual(tables["admission"].table_judgment["usual_date"], "admitted_on")
+        for name in ("permit", "price_list"):
+            self.assertIsNone(tables[name].table_judgment["usual_date"], name)
+        self.assertEqual(tables["annual_report"].table_judgment["usual_date"], "year")
+
+    def test_d_date_roles_follow_start_end_and_filled_row_evidence(self) -> None:
+        _w, _e, tables = _made(self, [
+            ("CREATE TABLE booking (id INTEGER PRIMARY KEY, starts_on DATE, ends_on DATE)", "booking",
+             [(i, f"2026-01-{i:02d}", f"2026-02-{i:02d}") for i in range(1, 21)]),
+            ("CREATE TABLE logbook (id INTEGER PRIMARY KEY, happened_on DATE, entered_on DATE)", "logbook",
+             [(i, f"2026-01-{i:02d}", f"2026-02-{i:02d}") for i in range(1, 21)]),
+            ("CREATE TABLE checkin (id INTEGER PRIMARY KEY, checked_on DATE, verified_on DATE)", "checkin",
+             [(i, f"2026-01-{i:02d}", None if i % 2 else f"2026-02-{i:02d}") for i in range(1, 21)]),
+        ])
+        self.assertEqual(tables["booking"].table_judgment["usual_date"], "starts_on")
+        self.assertEqual(tables["logbook"].table_judgment["usual_date"], "happened_on")
+        self.assertEqual(tables["checkin"].table_judgment["usual_date"], "checked_on")
+
 
 if __name__ == "__main__":
     unittest.main()
