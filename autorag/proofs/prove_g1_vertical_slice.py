@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from autorag.engine.audit import AuditStore, configure_audit_logger
+from autorag.engine.audit import AuditStore, configure_audit_logger, release_rows
 from autorag.engine.config import ConfigService, get_engine_setting
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.model_adapter import (
@@ -27,6 +27,7 @@ from autorag.engine.model_adapter import (
 )
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.engine.sql_guard import SqlSafetyError
+from autorag.engine.sensitive import RELEASE_PLAIN, build_floor_policy
 from autorag.proofs._paths import display_path
 from autorag.tests.fixtures.f1_retail import F1_ALLOWED_TABLES, build_f1_retail_sqlite
 from autorag.tools.config_loader import load_proof_config
@@ -77,6 +78,17 @@ def count_secrets_in_text(text: str) -> int:
     for pattern in _SECRET_LEAK_PATTERNS:
         hits += len(pattern.findall(text))
     return hits
+
+
+def release_vertical_slice_rows(
+    rows: list[dict[str, Any]], engine_cfg: Any, config_service: ConfigService
+) -> list[dict[str, Any]]:
+    policy = build_floor_policy(config_service)
+    classes = policy.classify_result(
+        rows,
+        aggregate_origins={"total_revenue": {"function": "SUM", "source_classes": {"revenue": RELEASE_PLAIN}}},
+    )
+    return release_rows(rows, classes, config=engine_cfg, config_service=config_service)
 
 
 def validate_vertical_slice_report(report: dict[str, Any]) -> None:
@@ -366,6 +378,7 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
                 "FROM fact_sales_daily f JOIN dim_store s ON f.store_id = s.store_id "
                 "GROUP BY s.region ORDER BY s.region"
             )
+            sql_rows = release_vertical_slice_rows(sql_rows, engine_cfg, svc)
             connector.close()
             logger.info("sql_slice_ok", row_count=len(sql_rows), read_only=True)
         finally:
