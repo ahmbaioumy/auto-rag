@@ -1,0 +1,11 @@
+# Slice pack (test fixture only, invented data). The industry words (NPS, service level, queue, site) live only in this pack.
+id: slice_demo
+name: Slice demo pack (fixture)
+version: 0.1.0
+core_contract: ">=1.0 <2.0"
+languages: {ui: [en], data: [en]}
+status: test_only
+files:
+  definitions: definitions.yaml
+plugins: []
+golden_tests: {}
