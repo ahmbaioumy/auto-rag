@@ -67,6 +67,17 @@ pack:
   last_edited: '2026-12-13'
   edited_by: 'v6 review kit (proposed)'
 
+# The measures of this pack that may be answered with a number (the app's setting "Measures answered with a number" can override it).
+answerable_metrics:
+- AHT
+- UTILISATION
+- CES
+- QA_SCORE
+- IVR_CONTAINMENT
+- ABSENTEEISM
+- ADHERENCE
+- RPC_RATE
+
 # -----------------------------------------------------------------------------
 # 0. PARAMETERS used in formulas (editable defaults)
 # -----------------------------------------------------------------------------
