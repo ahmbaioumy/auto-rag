@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import datetime as _dt
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import yaml
 
 from autorag.engine import plan_way
 from autorag.engine import question_plan as qp
@@ -40,6 +43,8 @@ def _planner(*replies):
 
     def plan_form(user, principal_id, *, system_prompt, schema, **_more):
         asked.append(user)
+        if "Word: " not in user:
+            return None
         word = user.rsplit(" ", 1)[1]
         lines = system_prompt.splitlines()[1:]
         wanted = replies[0][word]
@@ -110,13 +115,76 @@ class TheOffer(unittest.TestCase):
             _record=lambda *a, **k: None, _clean=lambda w: w,
             calculate=lambda form, pid: self.fail("a number was asked for"))
         self.way = plan_way.PlanWay(engine)
+        self.patches: dict = {}
         for target, name, value in ((self.way, "_listing", lambda c, p: self.entries),
                                     (self.way, "_computes", lambda f, p: None),
                                     (self.way, "_everything", lambda c: self.entries),
                                     (plan_way.cg, "prepare", lambda *a, **k: SimpleNamespace(columns=()))):
             patcher = mock.patch.object(target, name, value)
+            self.patches[name] = patcher
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_a_table_without_the_right_is_in_no_prompt_and_in_no_log(self) -> None:
+        whole = [*_studio(), _entry("bonus", "table", ["rows"], kind="table", name="hush bonus"),
+                 _entry("bonus.sweetener", "amount", ["sum"], name="sweetener")]
+        self.way.engine._gate = SimpleNamespace(
+            check=lambda pid, paths: SimpleNamespace(allowed=not any("bonus" in p for p in paths)))
+
+        def listing(catalogue, allowed):
+            return [dict(e) for e in whole if allowed(e["table"], "" if e["kind"] == "table" else e["id"].split(".")[1])]
+
+        sent = []
+        planner = _planner({"coach": "trainer", "rake": "fee of workout"})
+        ask = planner.plan_form
+        planner.plan_form = lambda user, pid, **more: (sent.append(more["system_prompt"] + user), ask(user, pid, **more))[1]
+        self.way.engine._tls.planner = planner
+        self.patches["_listing"].stop()
+        with mock.patch.object(plan_way.cg, "listing", listing), mock.patch.object(self.way, "_everything", lambda c: whole), \
+                self.assertLogs("autorag.engine.plan_way", "WARNING") as logged:
+            self.way.offer("How much did each coach rake?", "ann", "c", "MSG-SEM-31")
+        self.assertTrue(sent)
+        for text in (*sent, *logged.output):
+            self.assertNotIn("sweetener", text)
+            self.assertNotIn("hush", text)
+
+    def test_a_condition_of_the_question_is_never_read_away(self) -> None:
+        out = self._ask("How many late gurus are there?", {"gurus": "trainer", "late": "trainer"})
+        self.assertFalse(out and out.choices)
+        self.assertEqual([u for u in self.planner.asked if "Word:" in u], [])
+
+    def test_a_negation_of_the_question_stays(self) -> None:
+        out = self._ask("How many workouts are not by a guru?", {"guru": "trainer"})
+        self.assertFalse(out and out.choices)
+
+    def test_the_date_of_the_question_stays_in_the_plan(self) -> None:
+        self.entries[4]["date"] = "workout.day"
+        out = self._ask("How much did each coach rake in March 2025?",
+                        {"coach": "trainer", "rake": "fee of workout"})
+        self.assertTrue(out.choices, out.message_id)
+        form = self.way._pending["ann", "c"].shown[out.choices[0].value][0]
+        self.assertEqual((form["month"], form["year"]), (3, 2025))
+
+    def test_a_word_bound_to_a_figure_that_waits_gets_no_other_figure(self) -> None:
+        self.entries.append(_entry("workout.tip", "amount", [], parents=("trainer",)))
+        self.entries[-1]["waiting"] = ["sum"]
+
+        def prepare(catalogue, plan, **more):
+            if "tip" in str(plan):
+                raise plan_way.cg.Refused("CAT-REFUSE-OPERATION", reason=plan_way.cg.CONFIRM, operation="sum", name="tip")
+            return SimpleNamespace(columns=())
+
+        with mock.patch.object(plan_way.cg, "prepare", prepare):
+            out = self._ask("How much gratuity did each coach get?", {"gratuity": "tip of workout", "coach": "trainer",
+                                                                     "get": "tip of workout"})
+        self.assertFalse(out and out.choices)
+
+    def test_a_blocked_figure_said_by_name_is_not_read_by_the_model(self) -> None:
+        self.entries.append(_entry("workout.tip", "amount", [], parents=("trainer",)))
+        self.entries[-1]["waiting"] = ["sum"]
+        out = self._ask("What is the total tip of each guru?", {"guru": "trainer"})
+        self.assertEqual([u for u in self.planner.asked if "Word:" in u], [])
+        self.assertFalse(out and out.choices)
 
     def _ask(self, question, replies):
         self.planner = self.way.engine._tls.planner = _planner(replies)
@@ -135,11 +203,11 @@ class TheOffer(unittest.TestCase):
         out = self._ask("How many workouts were rowdy?", {"rowdy": "?"})
         self.assertEqual(out.message_id, "PLAN-SAY-NO-DEFINITION")
         self.assertIn("rowdy", out.message)
-        self.assertFalse(out.choices)
+        self.assertFalse(out and out.choices)
 
     def test_a_word_that_stands_for_nothing_gives_no_button(self) -> None:
         out = self._ask("What is the humidity of each trainer?", {"humidity": ""})
-        self.assertFalse(out.choices)
+        self.assertFalse(out and out.choices)
 
     def test_two_different_answers_are_two_buttons(self) -> None:
         out = self._ask("How many gurus are there?", {"gurus": ["trainer", "workout"]})
@@ -156,6 +224,17 @@ class TheOffer(unittest.TestCase):
         out = self.way.offer("How many wrokouts are there?", "ann", "c", "MSG-SEM-31")
         self.assertTrue(out.choices, out.message_id)
         self.assertIn('"wrokouts"', self.way._pending["ann", "c"].shown[out.choices[0].value][1])
+
+
+class TheSettingsOfTheAnswersTopic(unittest.TestCase):
+    def test_every_setting_of_the_word_step_is_in_the_settings_file_under_answers(self) -> None:
+        path = Path(read_words.__file__).resolve().parent.parent / "ui" / "settings.proposal.yaml"
+        shown = yaml.safe_load(path.read_text(encoding="utf-8"))["answer"]
+        for key in ("read_words", "read_words_asks", "read_words_most", "read_words_seconds", "read_words_tokens",
+                    "read_words_spelling_letters"):
+            self.assertEqual(shown[key]["topic"], "Answers", key)
+            self.assertEqual(shown[key]["default"], get_engine_setting("answer", key), key)
+            self.assertTrue(shown[key]["name"])
 
 
 if __name__ == "__main__":

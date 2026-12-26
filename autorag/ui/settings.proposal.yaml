@@ -175,8 +175,8 @@ answer:
     help: "The first word after a start is slow."
   read_words_tokens:
     name: "Longest reply of the AI for one word"
-    default: 16
-    recommended: 16
+    default: 32
+    recommended: 32
     range: [8, 64]
     topic: "Answers"
     advanced: true

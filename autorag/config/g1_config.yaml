@@ -759,7 +759,7 @@ answer:
       largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
       last: ["latest", "newest", "current", "last"]
       share: ["share", "percentage", "percent", "proportion", "fraction", "part of"]
-    split: ["each", "per", "by", "broken down"]
+    split: ["every", "each", "per", "by", "broken down"]
     rank: ["most", "top", "least", "best", "worst"]
     # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
@@ -779,7 +779,7 @@ answer:
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
     # words that carry no part of a calculation
     harmless: ["single", "place", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
-      "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
+      "database", "data", "system", "generated", "across", "split", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
       amount: ["sales", "sell", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
@@ -850,8 +850,8 @@ answer:
   # Topic: answers. Plain name: "Longest wait for one word (seconds)". Default 180, recommended 180, range 5-600. The first
   # word after a start is slow: the model reads the list once.
   read_words_seconds: 180
-  # Topic: answers. Plain name: "Longest reply of the AI for one word (tokens)". Default 16, recommended 16, range 8-64.
-  read_words_tokens: 16
+  # Topic: answers. Plain name: "Longest reply of the AI for one word (tokens)". Default 32, recommended 32, range 8-64.
+  read_words_tokens: 32
   # Topic: answers. Plain name: "Letters of a mistyped word that is repaired while reading". Default 4, recommended 4, range 3-8.
   read_words_spelling_letters: 4
   # Topic: answers. Plain name: "Thinking while reading a question into a plan". Default automatic (without thinking first;
