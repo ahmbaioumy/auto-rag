@@ -1,0 +1,2 @@
+# Snapshot file list for ci/catalog-layer-base-2 (from app-layer-base 61633f6dd2dee38432ecd00c86dd67cd880b8de0)
+ALL

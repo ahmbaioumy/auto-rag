@@ -210,7 +210,7 @@ Why the typed query, and not raw text-to-SQL, is the main path: a published 2026
 | 4 | Normalization | Unicode NFKC; Arabic normalization (alef/yaa/taa marbuta variants, diacritics removed for search only); whitespace | `documents` |
 | 5 | Metadata | Source, title, date, owner, language, **role scope inherited from the source folder or site**, version | `documents` |
 | 6 | Chunking | Structure-aware: headings → sections → paragraphs; split only when over a size limit; overlap; each chunk carries its heading path ("contextual header") | `retrieval.chunk_*` |
-| 7 | Embedding | Local multilingual model (BGE-M3 class, Arabic + English), bundled | `knowledge.embedding_model_path` |
+| 7 | Embedding | Local multilingual model (BGE-M3 class, Arabic + English), bundled | `retrieval.embedding_model_path` |
 | 8 | Indexing | Vector index (LanceDB, pinned) + keyword index (SQLite FTS5) in the local store, per ADR-003 (D14) | `retrieval` |
 | 9 | Hybrid retrieval | Keyword + vector, fused by reciprocal rank fusion | `retrieval.fusion_k` |
 | 10 | Reranking | Local multilingual cross-encoder on the top candidates; on/off and depth in config; measured, not assumed | `retrieval.rerank_*` |
