@@ -275,11 +275,12 @@ def _name_parts(name: str) -> set[str]:
     return {*words, *(a + b for a, b in zip(words, words[1:])), "".join(words)}
 
 
-def is_personal(column: str, settings: Any, table: str = "", address_values: bool = False) -> bool:
+def is_personal(column: str, settings: Any, table: str = "", by_values: bool = False) -> bool:
     """Whether a column may say something about one person: its words (`personal_words`), a part of its name that names a person
-    or where they live (`identity_words`), a name-like column of a table of persons, or values that look like street addresses.
+    or where they live (`identity_words`), a name-like column of a table of persons, or what the values and the table say
+    (`by_values`: ColumnInfo.about_a_person).
     Such a column is never usable without the admin; in doubt it waits."""
-    if _has(column, settings.personal_words) or address_values:
+    if _has(column, settings.personal_words) or by_values:
         return True
     words = words_of(column)
     if words and words[-1].casefold() in settings.key_words:
@@ -631,7 +632,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             if found is None:
                 continue
             decision = chosen.get(f"{plan}.{c.name}")
-            personal = is_personal(c.name, settings, table, found.address_values)
+            personal = is_personal(c.name, settings, table, found.about_a_person)
             role = _role(c.name, found, settings, personal, place in keyed or place in linked)
             basis = role_basis(c.name, found, settings, role, info.row_count,
                                int(service.load().get("auto_build.min_value_check_rows")))
@@ -705,7 +706,7 @@ def name_columns(table: str, info: discovery.TableInfo, settings: Settings) -> t
     if not about_persons(table, settings):
         return ()
     return tuple(c.name for c in info.columns if _name_parts(c.name) & settings.person_name_words
-                 and is_personal(c.name, settings, table, c.address_values))
+                 and is_personal(c.name, settings, table, c.about_a_person))
 
 
 def expand_names(decisions: Sequence[Any], names: Mapping[str, tuple[str, discovery.TableInfo]],
@@ -731,8 +732,8 @@ def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
 def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
                     decision: Any) -> Proposal:
     column = info.name
-    if is_personal(column, settings, table, info.address_values):
-        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
+    if is_personal(column, settings, table, info.about_a_person):
+        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSON-ASK" if info.person else "MEA-WHY-PERSONAL"
     elif is_key or _has(column, settings.no_measure_words):
         kind, proposal, certainty, why = P_KEY, USE, CLEAR, "MEA-WHY-KEY"
     elif mg._base_type(info.type_name or "") in settings.group_types:  # noqa: SLF001
@@ -826,8 +827,8 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     money = _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES
     if not kind_ok:
         kind, proposal, certainty, why = P_KIND_CHANGED, "", DOUBTFUL, "MEA-WHY-KIND-CHANGED"
-    elif is_personal(column, settings, table, info.address_values):
-        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
+    elif is_personal(column, settings, table, info.about_a_person):
+        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSON-ASK" if info.person else "MEA-WHY-PERSONAL"
     elif not number:
         kind, proposal, certainty, why = P_DATE, USE, CLEAR, "MEA-WHY-DATE"
     elif _has(column, settings.average_words):

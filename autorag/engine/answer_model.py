@@ -329,6 +329,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     admin_items: list[AdminRecord] = list(proof.doubts) if proof is not None else []  # one question per doubt, with its measured shares
     if snapshot.dialect != "sqlite":  # there a "timestamp" is a row version, not a date: neither date nor number nor measure
         usable = {place: info for place, info in usable.items() if mg._base_type(info.type_name) not in settings.row_version_types}  # noqa: SLF001
+    raised = {i.subject for i in items if i.kind == "layer_suggestion" and i.content.get("personal")}  # AI: only ever more
+    usable = {place: info.model_copy(update={"person": "ai"}) if f"{place[0]}.{place[1]}" in raised else info
+              for place, info in usable.items()}
     listable = usable  # what the admin page lists, kept-hidden columns included
     kept = gm.kept_hidden(confirmations)
     usable = {place: info for place, info in usable.items() if place not in kept}  # enters nothing: no figure, group, link
@@ -365,7 +368,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
     waiting = tuple(d for d in dimensions if (d.table, d.column) not in confirmed
                     and (confirm_groups or gm.is_personal(d.column, measure_settings, d.table,
-                                                         usable[(d.table, d.column)].address_values)))
+                                                         usable[(d.table, d.column)].about_a_person)))
     dimensions = tuple(d for d in dimensions if d not in waiting)
     # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
     picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
@@ -800,7 +803,8 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
            source_confirmation: Confirmation | None = None, *, stock_tables: Collection[str] = ()) -> mg.Table:
     """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). Exactly one
     usable date column is the time column; several wait for the admin's choice, so a period question is refused until then."""
-    dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types]  # noqa: SLF001
+    dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types  # noqa: SLF001
+             and not usable[(name, c.name)].person]  # a birthday never dates the rows
     pick = chosen.get((Q_TIME, name))
     time = pick.column if pick is not None and pick.column in dated else gm.clear_date(info.name, dated, measure_settings)
     if time is None and len(dated) > 1:

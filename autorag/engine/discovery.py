@@ -80,6 +80,8 @@ class ColumnInfo(_SnapModel):
     not_comparable: bool = False
     # most sample values look like a street address: the column waits for the admin like a personal one
     address_values: bool = Field(default=False, exclude_if=lambda value: not value)
+    # why the table and the kind of values say the column is about a person (`person_evidence.judge`); "" = they do not
+    person: str = Field(default="", exclude_if=lambda value: not value)
     fill_rate: float | None = None
     distinct_count: int | None = None
     max_length: int | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -93,6 +95,11 @@ class ColumnInfo(_SnapModel):
     type_inferred: bool = False
     type_inference_mixed: bool = False
     type_inference_shares: dict[str, float] = Field(default_factory=dict)
+
+    @property
+    def about_a_person(self) -> bool:
+        """What the values say, for the one rule `generated_measures.is_personal`."""
+        return bool(self.address_values or self.person)
 
     @field_validator("min_value", "max_value", mode="before")
     @classmethod
@@ -1261,6 +1268,10 @@ class _Scanner:
             self.min_max(conn, t)
         for t in live:
             self.samples(conn, t, raw, exempt)
+        from autorag.engine import person_evidence  # late: it imports generated_measures, which imports this module
+
+        person_evidence.judge(tables, values, [((fk.schema_name, fk.table, fk.columns[0]), (fk.ref_schema, fk.ref_table, fk.ref_columns[0]))
+                                               for fk in raw.fks if len(fk.columns) == 1], self.svc)
         self.drop_personal_values(tables)
         return exempt
 
@@ -1289,7 +1300,7 @@ class _Scanner:
         settings = gm.Settings.read(self.svc)
         for t in tables:
             for c in t.columns:
-                if gm.is_personal(c.name, settings, t.name, c.address_values):
+                if gm.is_personal(c.name, settings, t.name, c.about_a_person):
                     c.min_value = c.max_value = None
                     for row in t.samples:
                         row.pop(c.name, None)

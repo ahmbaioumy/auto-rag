@@ -1411,6 +1411,71 @@ generated_measures:
     recommended: '^\s*\d+[A-Za-z]?[\s,]+(\S+[\s,]+)*?(\S*(street|road|avenue|lane|boulevard|drive|strasse|straße)|st\.?|rd\.?|ave\.?|blvd\.?|rue|rua|via|calle)\b'
     range: text
     topic: measures
+  person_mail_pattern:
+    default: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    recommended: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    range: text
+    topic: measures
+  person_web_pattern:
+    default: '^(https?://|www\.)\S+|\.(jpe?g|png|gif|bmp|webp)$'
+    recommended: '^(https?://|www\.)\S+|\.(jpe?g|png|gif|bmp|webp)$'
+    range: text
+    topic: measures
+  person_phone_pattern:
+    default: '^(?=(?:\D*\d){7})(\+|\(|0)[\d\s()./-]+$'
+    recommended: '^(?=(?:\D*\d){7})(\+|\(|0)[\d\s()./-]+$'
+    range: text
+    topic: measures
+  person_value_share:
+    default: 0.8
+    recommended: 0.8
+    range: [0.0, 1.0]
+    topic: measures
+  person_list_max_values:
+    default: 30
+    recommended: 30
+    range: [1, 1000]
+    topic: measures
+  person_list_repeat:
+    default: 3
+    recommended: 3
+    range: [2, 100]
+    topic: measures
+  person_distinct_share:
+    default: 0.8
+    recommended: 0.8
+    range: [0.0, 1.0]
+    topic: measures
+  person_min_values:
+    default: 8
+    recommended: 8
+    range: [2, 1000]
+    topic: measures
+  person_text_length:
+    default: 60
+    recommended: 60
+    range: [10, 1000]
+    topic: measures
+  person_shared_word_share:
+    default: 0.3
+    recommended: 0.3
+    range: [0.0, 1.0]
+    topic: measures
+  person_birth_first_year:
+    default: 1900
+    recommended: 1900
+    range: [1800, 2100]
+    topic: measures
+  person_birth_youngest_age:
+    default: 10
+    recommended: 10
+    range: [0, 100]
+    topic: measures
+  person_birth_span_years:
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: measures
   address_value_share:
     default: 0.5
     recommended: 0.5

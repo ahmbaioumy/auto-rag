@@ -238,13 +238,16 @@ def refresh(store: Any) -> bool:
 
 # ------------------------------------------------------------------------------------------------ suggestions and names
 
-def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI) -> Any:
+def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI,
+                    personal: bool = False) -> Any:
     """An AI suggestion or learned name about one entry (`subject` = its id; "table.column=value" for a value). It is stored as
     an item of the generation and is never more than doubtful."""
     if origin not in (AI, LEARNED):
         raise ValueError(origin)
     content = {"names": [n.strip() for n in names if n and n.strip()], "meaning": meaning.strip(), "one": one.strip(),
                "origin": origin}
+    if personal:  # an AI may only raise protection, never lower it
+        content["personal"] = True
     key = km.sha256_hex(km.canonical_json([subject, origin]))[:16]
     return km.build_item(item_id=f"layer-{key}", kind=SUGGESTION_KIND, subject=subject, scope={SUGGESTION_KIND: origin},
                          effective_from=None, effective_to=None, grain=km.Grain(), additivity=None, authority="model_draft",
@@ -344,7 +347,8 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             origin, state, why = ADMIN, CONFIRMED, say("LAYER-EV-ADMIN")
         elif personal:
             origin, state = CODE, SURE if info.address_values else DOUBTFUL
-            why = say("LAYER-EV-VALUES" if info.address_values else "LAYER-EV-NAME", column=entry.column)
+            why = say("LAYER-EV-PERSON" if info.person else "LAYER-EV-VALUES" if info.address_values else "LAYER-EV-NAME",
+                      column=entry.column)
         elif entry.role == gm.R_ID and (link is not None or place in keys):
             origin, state = (DATABASE, SURE) if place in keys or not link.found else (CODE, SURE)
             why = say("LAYER-EV-KEY") if place in keys else say("LAYER-EV-LINK", parent=link.parent_table)
