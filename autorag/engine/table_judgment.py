@@ -470,7 +470,6 @@ def _judge_usual_date(
         if isinstance(columns.get(col), Mapping)
         and columns[col].get("birth_like") is not True
         and not columns[col].get("date_form")
-        and not (len(date_candidates) > 1 and columns[col].get("record_change") is True)
         and not gm._name_parts(col) & settings.bookkeeping_words  # noqa: SLF001
     ]
     named = [col for col in date_candidates if isinstance(columns.get(col), Mapping)
