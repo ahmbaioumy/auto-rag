@@ -83,6 +83,11 @@ Settings an administrator may change:
 Purpose: How much a column's value pattern may shift (same name and type) before its proven knowledge is re-checked.
 
 Settings an administrator may change:
+- Update schedule: Run the update once a day at a set time, or every few hours between two times.
+- Hours between updates: Used with the every few hours schedule.
+- First update of the day: Used with the every few hours schedule.
+- No update starts after: Used with the every few hours schedule. A time before the first one means the next morning.
+- Update days: Days on which scheduled updates run.
 - Semantic drift alert threshold: How much a column's value pattern may shift (same name and type) before its proven knowledge is re-checked.
 - Default daily refresh time: Fallback start time used by any source that has no schedule of its own.
 - Default SQL refresh schedule: Default schedule for SQL sources: a cron-like expression, or the word daily_time to use the fallback time above. Override per source in refresh.per_source_overrides.

@@ -177,6 +177,18 @@ refresh:
   semantic_drift_threshold: 0.2
   mode: scheduled
   daily_time: 02:00
+  schedule_kind: daily
+  every_hours: 4
+  window_from: '08:00'
+  window_to: '18:00'
+  weekdays:
+  - monday
+  - tuesday
+  - wednesday
+  - thursday
+  - friday
+  - saturday
+  - sunday
   sql_schedule: daily_time
   sql_max_age_hours: 24
   sql_retries: 3

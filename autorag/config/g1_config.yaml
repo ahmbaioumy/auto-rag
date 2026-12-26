@@ -251,6 +251,11 @@ update:
     recommended: 4
     range: [1, 10]
     topic: daily_update
+  question_tries_during_update:
+    default: 3
+    recommended: 3
+    range: [1, 10]
+    topic: daily_update
   retry_base_wait_minutes:
     default: 5
     recommended: 5

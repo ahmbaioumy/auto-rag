@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import errno
 import json
 import logging
@@ -11,10 +12,11 @@ import threading
 import uuid
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime, time as wall_time, timedelta, timezone
+from datetime import date, datetime, time as wall_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kr
 from autorag.engine import knowledge_store as ks
@@ -69,30 +71,104 @@ class RefreshRun:
     failure_kind: str = ""
     retryable: bool = False
     changed_items: tuple[str, ...] = ()
+    table_rows: tuple[tuple[str, int | None, int | None], ...] = ()  # (table, rows before, rows now); None: not counted
+
+
+SCHEDULE_DAILY = "daily"
+SCHEDULE_EVERY_HOURS = "every_n_hours"
+WEEKDAYS = tuple(day.casefold() for day in calendar.day_name)
+
+
+@dataclass(frozen=True)
+class Schedule:
+    """When the update is planned, on the wall clock of this computer: once a day, or every N hours from one time to another
+    (a second time before the first one means the next morning), on the chosen weekdays (of the day the runs start)."""
+
+    kind: str
+    daily_time: str
+    every_hours: int = 0
+    window_from: str = ""
+    window_to: str = ""
+    weekdays: tuple[str, ...] = WEEKDAYS
+
+    def times_on(self, day: date) -> tuple[datetime, ...]:
+        """The planned (naive, wall-clock) times of the runs that belong to `day`."""
+        if self.weekdays and WEEKDAYS[day.weekday()] not in self.weekdays:
+            return ()
+        if self.kind != SCHEDULE_EVERY_HOURS:
+            return (datetime.combine(day, wall_time.fromisoformat(self.daily_time)),)
+        moment = datetime.combine(day, wall_time.fromisoformat(self.window_from))
+        end = datetime.combine(day, wall_time.fromisoformat(self.window_to))
+        if end < moment:
+            end += timedelta(days=1)
+        planned = []
+        while moment <= end:
+            planned.append(moment)
+            moment += timedelta(hours=self.every_hours)
+        return tuple(planned)
+
+    @classmethod
+    def from_config(cls, cfg: Any) -> "Schedule":
+        return cls(str(cfg.get("refresh.schedule_kind")), str(cfg.get("refresh.daily_time")),
+                   int(cfg.get("refresh.every_hours")), str(cfg.get("refresh.window_from")),
+                   str(cfg.get("refresh.window_to")), tuple(cfg.get("refresh.weekdays") or ()))
+
+
+def _planned_around(now: datetime, schedule: Schedule, local_timezone: Any) -> list[datetime]:
+    """Every planned run of the week before and the week after `now`, aware. Naive local conversion lets the OS apply the
+    date's DST rule; a wall-clock time is planned once per day, also when the clock shows it twice or never."""
+    if now.tzinfo is None:
+        raise ValueError(_MSG_REF_04)
+    today = (now.astimezone() if local_timezone is None else now.astimezone(local_timezone)).date()
+    planned = []
+    for offset in range(-len(WEEKDAYS) - 1, len(WEEKDAYS) + 2):
+        for moment in schedule.times_on(today + timedelta(days=offset)):
+            planned.append(moment.astimezone() if local_timezone is None else moment.replace(tzinfo=local_timezone))
+    return planned
+
+
+def next_due(now: datetime, schedule: Schedule, local_timezone: Any = None) -> datetime:
+    """The first planned run after `now`."""
+    return min(moment for moment in _planned_around(now, schedule, local_timezone) if moment > now)
+
+
+def previous_due(now: datetime, schedule: Schedule, local_timezone: Any = None) -> datetime:
+    """The latest planned run at or before `now`."""
+    return max(moment for moment in _planned_around(now, schedule, local_timezone) if moment <= now)
 
 
 def next_daily_due(now: datetime, daily_time: str, local_timezone: Any = None) -> datetime:
-    """Next configured wall-clock run. Naive local conversion lets the OS apply the date's DST rule."""
-    if now.tzinfo is None:
-        raise ValueError(_MSG_REF_04)
-    clock = wall_time.fromisoformat(daily_time)
-    if local_timezone is None:
-        local_now = now.astimezone()
-        due = datetime.combine(local_now.date(), clock).astimezone()
-        if due <= local_now:
-            due = datetime.combine(local_now.date() + timedelta(days=1), clock).astimezone()
-        return due
-    local_now = now.astimezone(local_timezone)
-    due = datetime.combine(local_now.date(), clock, local_timezone)
-    if due <= local_now:
-        due = datetime.combine(local_now.date() + timedelta(days=1), clock, local_timezone)
-    return due
+    """The next run of a plain daily time."""
+    return next_due(now, Schedule(SCHEDULE_DAILY, daily_time), local_timezone)
 
 
 def _snapshot_table_names(snapshot: Any) -> tuple[str, ...]:
     if snapshot is None:
         return ()
     return tuple(sorted("{}.{}".format(table.schema_name, table.name) for table in snapshot.tables))
+
+
+def _table_rows(previous: Any, current: Any) -> tuple[tuple[str, int | None, int | None], ...]:
+    def counts(snapshot: Any) -> dict[str, int | None]:
+        if snapshot is None:
+            return {}
+        return {"{}.{}".format(table.schema_name, table.name): table.row_count for table in snapshot.tables}
+
+    before, now = counts(previous), counts(current)
+    return tuple((name, before.get(name), now[name]) for name in sorted(now))
+
+
+class _ChosenTableMissing(Exception):
+    """A table the admin chose is not in the database: a version without it would answer nothing, so none is made and the
+    last good one stays in use."""
+
+    failure_kind = "structure_changed"
+
+
+def _require_chosen_tables(capture: Any) -> None:
+    spots = getattr(capture.structure, "blind_spots", ()) or ()
+    if any(spot.reason_id == discovery.SELECTED_TABLE_MISSING for spot in spots):
+        raise _ChosenTableMissing()
 
 
 def _changed_table_names(previous: Any, current: Any) -> tuple[str, ...]:
@@ -196,22 +272,24 @@ class RefreshScheduler:
                 "result TEXT NOT NULL, message_id TEXT, tables_read TEXT NOT NULL, tables_changed TEXT NOT NULL, "
                 "failure_kind TEXT NOT NULL DEFAULT '', retryable INTEGER NOT NULL DEFAULT 0, changed_items TEXT NOT NULL DEFAULT '[]')"
             )
+            conn.execute("CREATE TABLE IF NOT EXISTS update_run_rows(run_sequence INTEGER PRIMARY KEY, table_rows TEXT NOT NULL)")
             conn.execute("COMMIT")
 
     @staticmethod
     def run_record(started_at: str, ended_at: str, trigger: str, source_id: str, result: str,
                    message_id: str | None, tables_read: tuple[str, ...], tables_changed: tuple[str, ...],
                    failure_kind: str = "", retryable: bool = False,
-                   changed_items: tuple[str, ...] = ()) -> RefreshRun:
+                   changed_items: tuple[str, ...] = (), table_rows: tuple[Any, ...] = ()) -> RefreshRun:
         return RefreshRun(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed,
-                          failure_kind, retryable, changed_items)
+                          failure_kind, retryable, changed_items, table_rows)
 
     def record_run(self, *, started_at: str, ended_at: str, trigger: str, source_id: str, result: str,
                    message_id: str | None, tables_read: tuple[str, ...], tables_changed: tuple[str, ...],
-                   failure_kind: str = "", retryable: bool = False, changed_items: tuple[str, ...] = ()) -> RefreshRun:
+                   failure_kind: str = "", retryable: bool = False, changed_items: tuple[str, ...] = (),
+                   table_rows: tuple[Any, ...] = ()) -> RefreshRun:
         row = self.run_record(started_at, ended_at, trigger, source_id, result, message_id,
                               tuple(dict.fromkeys(tables_read)), tuple(dict.fromkeys(tables_changed)),
-                              failure_kind, retryable, tuple(dict.fromkeys(changed_items)))
+                              failure_kind, retryable, tuple(dict.fromkeys(changed_items)), tuple(table_rows))
         with self._lock, closing(self._conn()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("INSERT INTO update_runs(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items) "
@@ -219,23 +297,28 @@ class RefreshScheduler:
                          (row.started_at, row.ended_at, row.trigger, row.source_id, row.result, row.message_id,
                           json.dumps(row.tables_read, ensure_ascii=False), json.dumps(row.tables_changed, ensure_ascii=False),
                           row.failure_kind, int(row.retryable), json.dumps(row.changed_items, ensure_ascii=False)))
+            conn.execute("INSERT INTO update_run_rows(run_sequence, table_rows) VALUES (last_insert_rowid(), ?)",
+                         (json.dumps(row.table_rows, ensure_ascii=False),))
             conn.execute("DELETE FROM update_runs WHERE run_sequence NOT IN "
                          "(SELECT run_sequence FROM update_runs ORDER BY run_sequence DESC LIMIT ?)", (self._history_limit,))
+            conn.execute("DELETE FROM update_run_rows WHERE run_sequence NOT IN (SELECT run_sequence FROM update_runs)")
             conn.execute("COMMIT")
         return row
 
     def list_runs(self) -> tuple[RefreshRun, ...]:
         with self._lock, closing(self._conn()) as conn:
-            rows = conn.execute("SELECT started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items "
-                                "FROM update_runs ORDER BY run_sequence DESC LIMIT ?", (self._history_limit,)).fetchall()
+            rows = conn.execute("SELECT started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items, table_rows "
+                                "FROM update_runs LEFT JOIN update_run_rows USING (run_sequence) ORDER BY run_sequence DESC LIMIT ?", (self._history_limit,)).fetchall()
         return tuple(self.run_record(str(start), str(end), str(trigger), str(source), str(result),
                                      str(message) if message is not None else None,
                                      tuple(str(item) for item in json.loads(read)),
                                      tuple(str(item) for item in json.loads(changed)), str(kind), bool(retryable),
-                                     tuple(str(item) for item in json.loads(details)))
-                     for start, end, trigger, source, result, message, read, changed, kind, retryable, details in rows)
+                                     tuple(str(item) for item in json.loads(details)),
+                                     tuple((str(t), b, n) for t, b, n in json.loads(counted or "[]")))
+                     for start, end, trigger, source, result, message, read, changed, kind, retryable, details, counted in rows)
 
-    def record_failure(self, source_id: str, *, trigger: str, daily_time: str, exc: BaseException) -> RefreshRun:
+    def record_failure(self, source_id: str, *, trigger: str, daily_time: str, exc: BaseException,
+                       schedule: Schedule | None = None) -> RefreshRun:
         ended = datetime.now().astimezone()
         kind = _failure_kind(exc)
         message_id = str(getattr(exc, "message_id", None) or _MSG_REF_04)
@@ -244,15 +327,18 @@ class RefreshScheduler:
         row = self.record_run(started_at=ended.isoformat(), ended_at=ended.isoformat(), trigger=trigger,
                               source_id=source_id, result="failed", message_id=message_id, tables_read=(),
                               tables_changed=(), failure_kind=kind, retryable=(kind == "database_unreachable"))
-        self.register_schedule(source_id, next_due_at=next_daily_due(ended, daily_time), status=_STATUS_STALE)
+        self.register_schedule(source_id, next_due_at=next_due(ended, schedule or Schedule(SCHEDULE_DAILY, daily_time)),
+                               status=_STATUS_STALE)
         with self._lock, closing(self._conn()) as conn:
             conn.execute("UPDATE scheduler_state SET last_run_at = ?, missed_count = ?, last_error_id = ? WHERE source_id = ?",
                          (ended.astimezone(timezone.utc).isoformat(), 1, message_id, source_id))
         return row
 
     def run_refresh(self, source_id: str, runner: Callable[[str], rc.SourceCapture], *, trigger: str,
-                    daily_time: str, now: datetime | None = None, cancelled: Callable[[], bool] | None = None) -> RefreshRun:
-        """Capture and publish one source under the shared Build lock; a cancellation before publish keeps the active generation."""
+                    daily_time: str, now: datetime | None = None, cancelled: Callable[[], bool] | None = None,
+                    after_publish: Callable[[str], None] | None = None, schedule: Schedule | None = None) -> RefreshRun:
+        """Capture and publish one source under the shared Build lock; a cancellation before publish keeps the active generation.
+        `after_publish`: what still belongs to a successful update. The run is recorded (listed as finished) only after it."""
         from autorag.engine import knowledge_build as kb
         from autorag.engine import knowledge_refresh as kr
 
@@ -269,6 +355,7 @@ class RefreshScheduler:
                     raise InterruptedError()
                 capture = runner(source_id)
                 captured.append(capture)
+                _require_chosen_tables(capture)
                 if cancelled is not None and cancelled():
                     raise InterruptedError()
                 run_id = "update-{}-{}".format(source_id, uuid.uuid4().hex)
@@ -278,6 +365,8 @@ class RefreshScheduler:
                 failure_kind = str(getattr(report, "failure_kind", "") or "")
                 if not published:
                     message_id = message_id or _MSG_REF_04
+                elif after_publish is not None:
+                    after_publish(source_id)
         except Exception as exc:
             message_id = str(getattr(exc, "message_id", None) or _MSG_REF_04)
             failure_kind = _failure_kind(exc)
@@ -294,8 +383,9 @@ class RefreshScheduler:
         row = self.record_run(started_at=started.isoformat(), ended_at=ended.isoformat(), trigger=trigger,
                               source_id=source_id, result=result, message_id=message_id,
                               tables_read=table_names, tables_changed=changed_tables, failure_kind=failure_kind,
-                              retryable=(failure_kind == "database_unreachable"), changed_items=changed_items)
-        due = next_daily_due(ended, daily_time)
+                              retryable=(failure_kind == "database_unreachable"), changed_items=changed_items,
+                              table_rows=_table_rows(previous, captured[0].structure) if published and captured else ())
+        due = next_due(ended, schedule or Schedule(SCHEDULE_DAILY, daily_time))
         self.register_schedule(source_id, next_due_at=due, status=_STATUS_OK if published else _STATUS_STALE)
         with self._lock, closing(self._conn()) as conn:
             conn.execute("UPDATE scheduler_state SET last_run_at = ?, missed_count = ?, last_error_id = ? WHERE source_id = ?",
