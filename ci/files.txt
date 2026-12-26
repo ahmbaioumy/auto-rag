@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-catalog-one1 (from catalog-target 4441b7a15808f1d879eb665276a30d3212e920e3)
+ALL
