@@ -45,6 +45,7 @@ NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE
                                              "CAT-REFUSE-PERSONAL")
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
 TWO_WAYS = "CAT-REFUSE-TWO-WAYS"  # {table_a} {table_b}: several ways in use; the admin chooses the usual one
+WHICH_DATE = "CAT-REFUSE-WHICH-DATE"  # {name}
 GROUP, VALUE, PERIOD = "CAT-REFUSE-GROUP", "CAT-REFUSE-VALUE", "CAT-REFUSE-PERIOD"
 SHARE, TOP, TOO_MANY, NO_DATE = "CAT-REFUSE-SHARE", "CAT-REFUSE-TOP", "CAT-REFUSE-TOO-MANY", "CAT-REFUSE-NO-DATE"
 
@@ -227,6 +228,12 @@ def _parent_date(catalogue: Any, table: mg.Table) -> mg.Table | None:
                    date_via=(link.child_column, parent.name, link.parent_column, parent.time_column))
 
 
+def _several_dates(catalogue: Any, table: str) -> bool:
+    found = next((t for t in catalogue.model.tables if t.name == table), None)
+    dated = [e for e in catalogue.entries if e.table == table and e.kind == gm.COLUMN and e.role == gm.R_DATE]
+    return found is not None and not found.time_column and len(dated) > 1
+
+
 def entries_by_id(catalogue: Any) -> dict[str, gm.Entry]:
     return {e.id: e for e in catalogue.entries}
 
@@ -234,7 +241,7 @@ def entries_by_id(catalogue: Any) -> dict[str, gm.Entry]:
 def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
     """The catalogue as one person may see it. `allowed(table, column)`: that person's rights (column "" = the table)."""
     groups = {(d.table, d.column) for d in catalogue.model.dimensions}
-    dates = {t.name: t.time_column or "" for t in catalogue.model.tables}
+    dates = {t.name: (t.date_via[0] if t.date_via else t.time_column or "") for t in catalogue.model.tables}
     out = []
     for e in catalogue.entries:
         columns = [c for c, _ in e.parts] if e.kind == gm.PRODUCT else [e.column]
@@ -255,7 +262,7 @@ def _form(e: gm.Entry) -> dict[str, Any]:
     return {"names": [list(n) for n in e.names if n[2] != _REJECTED], "origin": e.origin, "state": e.state,
             "evidence": e.evidence, "depends_on": list(e.depends_on), "fingerprint": e.fingerprint, "version": e.version,
             "ready": list(e.ready), "click": list(e.click), "needs_yes": list(e.needs_yes), "row": e.row, "shape": e.shape,
-            "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time}
+            "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time, "basis": e.basis}
 
 
 def layer(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
@@ -294,6 +301,9 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
 
     def no(reason_id: str) -> Refused:
         return Refused(OPERATION, operation=said, name=entry.name, reason=reason_id)
+
+    if plan.operation == gm.OP_LAST and _several_dates(catalogue, entry.table):
+        raise Refused(WHICH_DATE, name=entry.name)  # several dates, none chosen: "last" by which one is the admin's choice
 
     if plan.per:  # the first step adds up, so the column must be one that may be added up
         if not ready.get(gm.OP_SUM):

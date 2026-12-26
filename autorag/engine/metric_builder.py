@@ -245,8 +245,10 @@ def plan_resources(spec: MetricSpec, model: mg.Model, *, source_id: str = "",
             resources.update(resource(table_name, column) for column in table.grain)
             if table.date_via:
                 column, parent, key, date = table.date_via
-                resources.update((resource(table_name, column), resource(parent, key), resource(parent, date)))
-                used_tables.add(parent)
+                resources.add(resource(table_name, column))
+                if parent:  # "" = the table's own column of months, no other table is read
+                    resources.update((resource(parent, key), resource(parent, date)))
+                    used_tables.add(parent)
             elif table.time_column:
                 resources.add(resource(table_name, table.time_column))
     for link_index in used_links:

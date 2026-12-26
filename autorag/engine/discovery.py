@@ -87,6 +87,9 @@ class ColumnInfo(_SnapModel):
     max_value: Any = None
     comment: str | None = None
     declared_type_name: str | None = None
+    # a text column whose EVERY value is a month ("month": 2012-07, "month_number": 201207) or a day written with the day and
+    # month order nobody has said ("day_month": 03/04/2012; recognised, never read as a date)
+    date_form: str = Field(default="", exclude_if=lambda value: not value)
     type_inferred: bool = False
     type_inference_mixed: bool = False
     type_inference_shares: dict[str, float] = Field(default_factory=dict)
@@ -245,6 +248,7 @@ class _Budget:
 
 
 _TEXT_DAY = "text_day"  # a declared text column counted for the values that are a day
+_TEXT_FORMS = ("month", "month_number", "day_month")  # and for those that are a month or an unclear day (`date_form`)
 
 
 def _norm_ident(name: str) -> str:
@@ -655,6 +659,7 @@ class _Scanner:
             textual = [(i, c) for i, c in enumerate(readable)  # never a column hidden by its name
                        if not by_name[c.name] and not c.not_comparable and str(c.type_name or "").split("(", 1)[0].strip().casefold() in text_types]
             counted += [(f"date_{i}", self._type_predicate(c.name, _TEXT_DAY)) for i, c in textual]
+            counted += [(f"{form}_{i}", self._type_predicate(c.name, form)) for i, c in textual for form in _TEXT_FORMS]
             for alias, test in counted:
                 parts += f", SUM(CASE WHEN {test} THEN 1 ELSE 0 END) AS type_{alias}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
@@ -731,6 +736,10 @@ class _Scanner:
             filled = int(aggregate.get(f"c{i}") or 0)
             if filled >= int(self.cat("type_inference_min_values")) and filled == int(aggregate.get(f"type_date_{i}") or 0):
                 column.declared_type_name, column.type_name, column.type_inferred = column.type_name, "date", True
+                continue
+            if filled >= int(self.cat("type_inference_min_values")):
+                column.date_form = next((form for form in _TEXT_FORMS
+                                         if filled == int(aggregate.get(f"type_{form}_{i}") or 0)), "")
 
     def _needs_type_inference(self, declared: str) -> bool:
         normalized = str(declared or "").split("(", 1)[0].strip().casefold()
@@ -742,6 +751,8 @@ class _Scanner:
             converted = f"TRY_CONVERT(nvarchar(max), {name})"
             return (f"TRY_CONVERT(date, {name}, 23) >= '0001-01-01' AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
                     f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
+        if family in _TEXT_FORMS:
+            return self._form_predicate(name, family)
         family = "date" if family == _TEXT_DAY else family
         if self.dialect == "sqlite":
             if family == "integer":
@@ -764,6 +775,23 @@ class _Scanner:
             return (f"TRY_CONVERT(date, {name}, 23) IS NOT NULL AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
                     f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
         return f"TRY_CONVERT(nvarchar(max), {name}) IS NOT NULL"
+
+    def _form_predicate(self, name: str, form: str) -> str:
+        if self.dialect == "sqlite":
+            if form == "month":  # REPLACE builds the first day: the query guard allows no "||"
+                return f"typeof({name}) = 'text' AND {name} LIKE '____-__' AND date(replace('gm-01', 'gm', {name})) IS NOT NULL"
+            if form == "month_number":
+                day = f"replace(replace('yyyy-mm-01', 'yyyy', substr({name}, 1, 4)), 'mm', substr({name}, 5, 2))"
+                return f"typeof({name}) = 'text' AND {name} LIKE '______' AND date({day}) IS NOT NULL"
+            shapes = " OR ".join(f"{name} LIKE '__{mark}__{mark}____'" for mark in ("/", ".", "-"))
+            return f"typeof({name}) = 'text' AND ({shapes}) AND date(replace('gm-01-01', 'gm', substr({name}, 7, 4))) IS NOT NULL"
+        text, two = f"TRY_CONVERT(nvarchar(max), {name})", "[0-9][0-9]"
+        if form == "month":
+            return f"{text} LIKE '{two}{two}-[0-1][0-9]' AND TRY_CONVERT(date, {text} + '-01', 23) >= '0001-01-01'"
+        if form == "month_number":
+            return (f"{text} LIKE '{two}{two}[0-1][0-9]' "
+                    f"AND TRY_CONVERT(date, LEFT({text}, 4) + '-' + RIGHT({text}, 2) + '-01', 23) >= '0001-01-01'")
+        return " OR ".join(f"{text} LIKE '{two}{mark}{two}{mark}{two}{two}'" for mark in ("/", ".", "-"))
 
     def _apply_value_type(self, column: ColumnInfo, aggregate: Mapping[str, Any], index: int) -> None:
         non_null = int(aggregate.get(f"c{index}") or 0)

@@ -805,6 +805,10 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
     time = pick.column if pick is not None and pick.column in dated else gm.clear_date(info.name, dated, measure_settings)
     if time is None and len(dated) > 1:
         admin_items.append(AdminRecord(Q_TIME, name, R_SEVERAL_DATES, choices=tuple(dated)))
+    via, unit = None, settings.time_units[0] if time else None
+    months = [] if dated else [c for c in info.columns if (name, c.name) in usable and c.date_form in gm.MONTH_FORMS]
+    if len(months) == 1:  # no date column, one column of months: the table is dated by it, month by month
+        time, via, unit = mg.ROW_DATE, (months[0].name, "", "", months[0].date_form), settings.time_units[-1]
     grain = keys.get(name, [()])[0]
     confirmation = chosen.get((Q_COMPLETENESS, name))
     if confirmation and confirmation.choice in ("complete", "sample"):
@@ -815,7 +819,7 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
         completeness = declared_completeness.get(name)
     if completeness not in ("complete", "sample"):
         completeness = "unknown"
-    return mg.Table(name, grain, time_column=time, time_unit=settings.time_units[0] if time else None,
+    return mg.Table(name, grain, time_column=time, time_unit=unit, date_via=via,
                     label=info.name, completeness=completeness,
                     entity_columns=_entity_columns(name, time, keys, chosen, admin_items, name in stock_tables))
 

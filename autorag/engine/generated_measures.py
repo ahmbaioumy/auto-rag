@@ -191,6 +191,7 @@ class Entry:
     usual: bool = False  # a link: the admin's usual way
     formula: str = ""  # a figure
     per: tuple[str, ...] = ()  # a figure: what it may be split by
+    basis: str = ""  # an amount or quantity: declared | both (name and values agree) | name | facts (`role_basis`)
 
     @property
     def ready(self) -> tuple[str, ...]:
@@ -501,6 +502,9 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     return Generated(tuple(measures), tuple(specs), tuple(sorted(proposals, key=lambda p: p.subject)), time_choices, entries)
 
 
+MONTH_FORMS = ("month", "month_number")  # a text column whose every value is a month (discovery `date_form`)
+
+
 def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal: bool, identifier: bool) -> str:
     if personal:
         return R_PERSONAL
@@ -508,7 +512,7 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
         return R_YESNO
     if identifier or _has(column, settings.no_measure_words):
         return R_ID
-    if _is_date(info, settings):
+    if _is_date(info, settings) or info.date_form in MONTH_FORMS:
         return R_DATE
     if not _is_number(info):
         return R_GROUP
@@ -522,11 +526,29 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
         return R_QUANTITY
     if _has(column, settings.amount_words) or _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES:
         return R_AMOUNT
+    if base_type(info.type_name) not in settings.integer_discount_types:
+        return R_AMOUNT  # no name says it, but numbers with decimals are an amount of something: doubtful, never added by itself
     return R_UNKNOWN
 
 
+def role_basis(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, rows: int | None, few: int) -> str:
+    """What the role of an amount or a quantity rests on. "declared" (a money type) and "both" (the name says it and the
+    measured facts agree) may be added with a click; "name" and "facts" alone never may without the admin's Yes."""
+    if role not in (R_AMOUNT, R_QUANTITY):
+        return ""
+    if base_type(info.type_name) in _MONEY_TYPES:
+        return "declared"
+    words = settings.quantity_words if role == R_QUANTITY else (*settings.amount_words, *settings.money_words)
+    if not _has(column, words):
+        return "facts"
+    whole = base_type(info.type_name) in settings.integer_discount_types
+    if whole and rows and rows >= few and info.distinct_count == rows:
+        return "name"  # every value another whole number: a running number, whatever it is called
+    return "name" if whole and role == R_AMOUNT else "both"
+
+
 def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, decision: Any,
-                       personal: bool, mixed: bool = False) -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
+                       personal: bool, mixed: bool = False, basis: str = "both") -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
     """The operations of one column, as `_allowed` and the admin's one decision say: counting different values at once (a personal
     column only after "use"), everything that shows or adds a value after the confirmation."""
     kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(info.type_name)
@@ -547,12 +569,12 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     # plain calculations need no admin: smallest, largest and average of a number; the sum only of what is an amount or a
     # quantity. A withdrawn or hidden column, a personal one and money in several currencies wait as before.
     if personal or (decision is not None and decision.choice in (WITHDRAWN, HIDDEN)) or (
-            mixed and (role in (R_AMOUNT, R_PRICE) or _has(column, settings.money_words))):
+            mixed and ((role in (R_AMOUNT, R_PRICE) and basis != "facts") or _has(column, settings.money_words))):
         return tuple(found), ()
     plain = {OP_MIN, OP_MAX}
     if AVG in allowed:
         plain.add(OP_AVG)
-    if decision is None and SUM in allowed and role in (R_AMOUNT, R_QUANTITY) and not _has(column, settings.doubtful_words) \
+    if decision is None and SUM in allowed and basis in ("both", "declared") and not _has(column, settings.doubtful_words) \
             and not (mixed and role == R_QUANTITY):
         plain.add(OP_SUM)
     automatic = tuple(op for op, ready in found if not ready and op in plain)
@@ -611,15 +633,19 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             decision = chosen.get(f"{plan}.{c.name}")
             personal = is_personal(c.name, settings, table, found.address_values)
             role = _role(c.name, found, settings, personal, place in keyed or place in linked)
-            operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings))
+            basis = role_basis(c.name, found, settings, role, info.row_count,
+                               int(service.load().get("auto_build.min_value_check_rows")))
+            operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings),
+                                                       basis)
             if (OP_SUM in dict(operations)):
                 operations += ((SHARE, dict(operations)[OP_SUM]),)
             name = str(getattr(decision, "name", "") or "") or spoken(c.name)
-            meaning = _text(service, f"CAT-MEANING-{role.upper()}", column=spoken(c.name), table=one)
+            said = R_UNKNOWN if basis == "facts" else role  # the sentence claims no more than is known
+            meaning = _text(service, f"CAT-MEANING-{said.upper()}", column=spoken(c.name), table=one)
             if OP_SUM in automatic:
                 automatic += (SHARE,)
             entries.append(Entry(f"{plan}.{c.name}", COLUMN, plan, c.name, name, meaning, role, operations, found.type_name,
-                                 automatic=automatic))
+                                 automatic=automatic, basis=basis))
         for factors in _products(plan, info, usable, settings, ()):
             subject = f"{plan}.{'*'.join(factors[:2])}"
             decision = chosen.get(subject)
