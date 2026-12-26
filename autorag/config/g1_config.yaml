@@ -770,7 +770,7 @@ answer:
     personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary",
       "pin"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
-  question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-KNW-04", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
+  question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
     "MSG-SEM-94", "MSG-SEM-66"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]

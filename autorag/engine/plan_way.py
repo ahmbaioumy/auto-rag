@@ -121,29 +121,6 @@ def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: 
             if not w.isdigit() and w != qp.TWO_QUESTIONS and w.casefold() not in conditions and not like_a_name(w)]
 
 
-def _subject(question: str, unknown: str, words: Mapping[str, Any]) -> str:
-    """The person's own words for what was asked about, as typed: the run of words around the first unknown one, up to a
-    function or operation word ("total staff pay in March": "staff pay")."""
-    lang = language.load()
-    bounds = {w.casefold() for w in (*lang.filler_words, *lang.months, *words["split"], *words["rank"], *words["time"])}
-    bounds |= {w.casefold() for group in words["operations"].values() for w in group}
-    typed = list(re.finditer(r"[^\W_]+", question))
-    at = next((i for i, m in enumerate(typed) if m.group().casefold() == unknown.casefold()), None)
-    if at is None:
-        return unknown
-
-    def joins(i: int) -> bool:
-        step = typed[i].group()
-        return step.casefold() not in bounds and not step.isdigit()
-
-    first = last = at
-    while first > 0 and joins(first - 1) and question[typed[first - 1].end():typed[first].start()].isspace():
-        first -= 1
-    while last + 1 < len(typed) and joins(last + 1) and question[typed[last].end():typed[last + 1].start()].isspace():
-        last += 1
-    return question[typed[first].start():typed[last].end()]
-
-
 def dated(question: str, today: Any, *, first: bool) -> str:
     """"last year", "this month": the real dates, in the words a question with a date uses. One reader for a first question
     and a follow-up; "the month before" is a first question's only (a follow-up counts it from its last reading)."""
@@ -667,9 +644,8 @@ class PlanWay:
             unknown = _nothing_called(question, entries, words)
             if not unknown:
                 return None
-            # one sentence, true whether the thing is not stored or not the person's to see; only the person's own words
-            said = get_message(NOTHING_CALLED, words=_subject(question, unknown[0], words))
-            return e._worded(Answer(ar.REFUSAL, message_id=NOTHING_CALLED, message=said))  # noqa: SLF001
+            # one fixed sentence, true whether the thing is not stored or not the person's to see; it repeats no name
+            message_id, fields = NOTHING_CALLED, {}
         else:
             return None
         said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
