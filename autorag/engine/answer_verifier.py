@@ -12,21 +12,23 @@ import json
 import re
 import functools
 import time
-from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from dataclasses import dataclass, field, replace
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import metric_guards as mg
-from autorag.engine.config import EngineConfig
+from autorag.engine.config import _G1_PATHS_CONFIG, EngineConfig
 from autorag.engine.sensitive import SensitivePolicy, normalize_digits
+from autorag.tools.config_loader import shared_proof_config
 
 MSG_REFUSED = "MSG-SEM-01"
 MSG_TIMEOUT = "MSG-SEM-02"
 _PERCENT_UNITS = frozenset({"percent", "ratio"})
 _MARKER = re.compile(r"\[([^\[\]]+)\]")
 _HUNDRED = Decimal(100)
+_FLOAT_DIGITS = 15  # technical constant, no setting: the significant digits a 64-bit float holds for certain
 _SENTENCE = re.compile(r"\n|;|(?<=[.!?])\s+")
 _DATE = re.compile(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{8})(?!\d)")  # an ISO day, or eight digits that are a real calendar day (`_is_day`)
 _ASSIGNED = re.compile(r"\b(\w+)\s*=\s*([\w-]+)")
@@ -99,6 +101,11 @@ def period_phrase_spans(text: str) -> list[tuple[int, int]]:
     return [match.span() for pattern in (patterns.relative, patterns.month) for match in pattern.finditer(text)]
 
 
+def _number_setting(key: str) -> int:
+    """`numbers.<key>` of g1_config.yaml (the app's own settings, the file `engine_setting` reads)."""
+    return int(shared_proof_config(_G1_PATHS_CONFIG)["numbers"][key])
+
+
 @dataclass(frozen=True)
 class VerifierSettings:
     timeout_ms: int
@@ -106,6 +113,8 @@ class VerifierSettings:
     percent_abs_tol: Decimal
     display_decimals: int  # places shown for a number that is not whole (rounded half up)
     display_percent_decimals: int  # places shown for a percentage (rounded half up)
+    significant_digits: int = field(default_factory=lambda: _number_setting("significant_digits"))
+    extra_places: int = field(default_factory=lambda: _number_setting("extra_places"))
 
     @classmethod
     def from_config(cls, config: EngineConfig) -> "VerifierSettings":
@@ -132,6 +141,7 @@ class ClaimRecord:
     filters: tuple[tuple[str, str], ...] = ()  # the filters the query applied
     latest_day: str | None = None  # set only when the engine selected a latest-data day
     places: int | None = None  # the decimals of the column, when its type states them
+    listed: int | None = None  # the decimals of the list this claim is a line of (`as_list`)
 
 
 @dataclass(frozen=True)
@@ -171,42 +181,60 @@ def bind(rows: Sequence[Mapping[str, Any]], *, metric_id: str, unit: str, label_
 
 
 def _shown(claim: ClaimRecord, settings: VerifierSettings) -> str:
-    """The value as code prints it: rounded half up to the configured places (`verifier.display_decimals` /
-    `verifier.display_percent_decimals`). Whole numbers are shown as they are."""
+    """The value as code prints it: see `number_text`; a percentage with `verifier.display_percent_decimals`."""
     value = claim.raw_value
     if value is None:
         return ""
     if claim.unit in _PERCENT_UNITS:  # also a whole number: 1 is 100.00% (minor 5)
-        return f"{number_text(Decimal(str(value)) * _HUNDRED, settings, settings.display_percent_decimals)}%"
-    return number_text(value, settings, claim.places)
+        return f"{number_text(exact_number(value) * _HUNDRED, settings, settings.display_percent_decimals, claim.listed)}%"
+    return number_text(value, settings, claim.places, claim.listed)
 
 
-def number_text(value: object, settings: VerifierSettings, places: int | None = None) -> str:
-    """THE way a figure is written: clean float tails, preserve integers, and retain two significant digits for nonzero values.
-    `places` is the column precision; `verifier.display_decimals` is the minimum for derived values. Exact values stay untouched."""
-    if isinstance(value, int) or not isinstance(value, (float, Decimal)):
+def exact_number(value: object) -> Decimal:
+    """The number behind a value; the binary remainder of a float (514.1800000000001) is cut off."""
+    return Decimal(format(value, f".{_FLOAT_DIGITS}g") if isinstance(value, float) else str(value))
+
+
+def _write(number: Decimal, places: int) -> str:
+    with localcontext(rounding=ROUND_HALF_UP):
+        return format(number if number else number.copy_abs(), f".{places}f")  # never "-0.00"
+
+
+def list_places(values: Sequence[object], settings: VerifierSettings, places: int | None = None) -> int | None:
+    """The decimals ONE figure, or ALL lines of one list, are written with; None: they are whole numbers, written as they are.
+    At least `places` (the column), else `verifier.display_decimals`. A value below 1 that is not exact there gets as many as
+    `numbers.significant_digits` needs. Values that differ get up to `numbers.extra_places` more, so that they look different."""
+    numbers = [v for v in values if isinstance(v, (int, float, Decimal)) and not isinstance(v, bool)]
+    if all(isinstance(v, int) for v in numbers):
+        return None
+    exact = [number for v in numbers if (number := exact_number(v)).is_finite()]
+    base = settings.display_decimals if places is None else places
+    shown = max([base, *(settings.significant_digits - 1 - n.adjusted() for n in exact
+                         if n and n.adjusted() < 0 and Decimal(_write(n, base)) != n)])
+    different = set(exact)
+    return min(range(shown, max(shown, base + settings.extra_places) + 1),
+               key=lambda p: (-len({_write(n, p) for n in different}), p))
+
+
+def number_text(value: object, settings: VerifierSettings, places: int | None = None, listed: int | None = None) -> str:
+    """THE way a figure is written (card, lists, AI text). `places`: the column's decimals; `listed`: the decimals of the list the
+    figure is a line of (`list_places`). The exact value is kept beside it, never changed."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return str(value)
-    exact = Decimal(str(value))
-    if not exact.is_finite():
-        return str(value)
-    if exact == exact.to_integral_value():
-        return str(int(exact))
-    # A float's decimal spelling can expose a binary remainder. Fifteen significant digits
-    # retain useful measurement precision while removing that representation noise.
-    exact = Decimal(format(float(exact), ".15g")) if isinstance(value, float) else exact
-    if exact == exact.to_integral_value():
-        return str(int(exact))
-    minimum = settings.display_decimals if places is None else places
-    if places is None:
-        minimum = settings.display_decimals
-    significant_places = max(0, 2 - exact.copy_abs().adjusted())
-    precision = max(minimum, significant_places)
-    step = Decimal(1).scaleb(-precision)
-    shown = exact.quantize(step, rounding=ROUND_HALF_UP)
-    if shown == 0:
-        precision = max(precision, -exact.copy_abs().adjusted() + 1)
-        shown = exact.quantize(Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP)
-    return str(shown)
+    if listed is None:
+        listed = list_places((value,), settings, places)
+    number = exact_number(value)
+    return str(value) if listed is None or not number.is_finite() else _write(number, listed)
+
+
+def as_list(claims: Sequence[ClaimRecord], settings: VerifierSettings) -> list[ClaimRecord]:
+    """The claims of one breakdown: every line is written with the same decimals."""
+    if len(claims) < 2:
+        return list(claims)
+    percent = claims[0].unit in _PERCENT_UNITS
+    values = [exact_number(c.raw_value) * _HUNDRED if percent else c.raw_value for c in claims if c.raw_value is not None]
+    listed = list_places(values, settings, settings.display_percent_decimals if percent else claims[0].places)
+    return [replace(claim, listed=listed) for claim in claims]
 
 
 def grouped_thousands(number: str) -> str:

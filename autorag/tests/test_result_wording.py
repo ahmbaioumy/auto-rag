@@ -140,7 +140,7 @@ class ReviewTwoTests(unittest.TestCase):
         self.assertIsNone(ae._places("SUM(x)", "sqlite", ("REAL",), settings))
         out = _engine()._combined(ae.Answer("data", text=""), [(("2006-02",), 514.1800000000001), (("2005-05",), 4824.43),
                                                                (("2005-06",), 7)])
-        self.assertEqual(out.text, "2006-02: 514.18\n2005-05: 4824.43\n2005-06: 7")
+        self.assertEqual(out.text, "2006-02: 514.18\n2005-05: 4824.43\n2005-06: 7.00")  # one list: all lines have the same places
         self.assertEqual(out.exact_values, ("2006-02: 514.1800000000001",))  # the exact figure stays in the details
 
 
@@ -199,7 +199,7 @@ class ReviewOneTests(unittest.TestCase):
         facts = facts_of(ResultInput(rows=rows, verifier_settings=_CHECK))
         self.assertFalse([f.text for f in facts if "0.00" in f.text])
         self.assertNotIn("gap", [f.kind for f in facts])
-        self.assertEqual(facts[0].text, "North and South share the highest average price: 1.00 each")
+        self.assertEqual(facts[0].text, "North and South have about equal figures for the highest average price: 1.00")
         dated = ResultInput(rows=tuple({**row, "label": day} for row, day in zip(rows, ("2025", "2024"))),
                             verifier_settings=_CHECK, dated=True)
         self.assertFalse({"overall", "latest", "step"} & {f.kind for f in facts_of(dated)})
@@ -245,12 +245,12 @@ class ReviewOneTests(unittest.TestCase):
         facts = facts_of(item)
         said = {f.kind: f.text for f in facts}
         self.assertEqual(said["highest"], "Dental has the highest total fee: 41,400.00")
-        self.assertEqual(said["total"], "all departments together come to 42,900")
+        self.assertEqual(said["total"], "all departments together come to 42,900.00")  # the places of its lines
         kinds = [f.kind for f in facts]
         more = [("Also,", f"F{kinds.index('share') + 1}"), ("", f"F{kinds.index('gap') + 1}")]
         text = compose("", more, facts, ("",), ("", "Also,"))
         self.assertEqual(text, "Dental has the highest total fee: 41,400.00. Also, it holds 96.50% of the total. "
-                               "It is 40,400 ahead of Skin.")
+                               "It is 40,400.00 ahead of Skin.")
         self.assertEqual(code_sentence(_item(("Customers", 5900), unit="customers")), "There are 5900 customers.")
 
 

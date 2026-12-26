@@ -571,14 +571,16 @@ _CARD_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
 _SCALE = re.compile(r"\(\s*\d+\s*,\s*(\d+)\s*\)")  # DECIMAL(p,s): the decimals the column itself states
 
 
-def _places(formula: str, dialect: str, column_types: Sequence[str], settings: av.VerifierSettings) -> int | None:
+def _places(formula: str, dialect: str, column_types: Sequence[str], settings: av.VerifierSettings, *,
+            outer: str = "") -> int | None:
     """The decimals a figure of these columns is written with; None: the general setting. An average or a ratio may need more
-    places than its column, never fewer than the general setting."""
+    places than its column, never fewer than the general setting. `outer`: the second step of a two-step figure, which is the
+    figure shown: it is calculated whatever the inner sum is."""
     scales = [int(found[1]) for found in (_SCALE.search(str(kind or "")) for kind in column_types) if found]
     if not scales:
         return None
     tree = sqlglot.parse_one(formula, dialect=dialect)
-    calculated = tree.find(exp.Avg, exp.Div, exp.Mul, exp.Sub, exp.Add) is not None
+    calculated = bool(outer) or tree.find(exp.Avg, exp.Div, exp.Mul, exp.Sub, exp.Add) is not None
     return max(*scales, settings.display_decimals) if calculated else max(scales)
 
 
@@ -1122,7 +1124,7 @@ class AnswerEngine:
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         rows = cg_top(rows, plan.top, lambda row: row[1])
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
-                         av.VerifierSettings.from_config(self._config))
+                         av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
         return self._calculation(self._combined(last, rows, places), rows)
 
     def _share(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
@@ -1151,15 +1153,8 @@ class AnswerEngine:
     def _combined(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], places: int | None = None) -> Answer:
         """The answer of several calculations: the lines of the rows, with the notes and source of the last one."""
         settings = av.VerifierSettings.from_config(self._config)
-        shared_places = places
-        numeric = [Decimal(str(value)) for _, value in rows if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)]
-        if len(numeric) > 1:
-            shared_places = max(settings.display_decimals, places or 0,
-                                *(max(0, 1 - value.copy_abs().adjusted()) + 1 for value in numeric if value and value.is_finite()))
-            distinct = {value for value in numeric if value.is_finite()}
-            while len({value.quantize(Decimal(1).scaleb(-shared_places), rounding=av.ROUND_HALF_UP) for value in distinct}) < len(distinct):
-                shared_places += 1
-        written = [(", ".join(labels), av.number_text(value, settings, shared_places), value) for labels, value in rows]
+        listed = av.list_places([value for _, value in rows], settings, places)
+        written = [(", ".join(labels), av.number_text(value, settings, places, listed), value) for labels, value in rows]
         text = "\n".join(f"{label}: {shown}" if label else shown for label, shown, _ in written)
         exact = tuple(kept for label, shown, value in written if (kept := _exact(label, shown, value)))
         # "not the whole period you asked for" is about ONE period of the split: said of the whole list it would be false
@@ -2984,8 +2979,8 @@ class AnswerEngine:
                             label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
                             certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
             places = _places(spec.formula, self._connector.dialect, [m.column_type for m in used],
-                             av.VerifierSettings.from_config(self._config))
-            bound = [replace(claim, places=places) for claim in bound]
+                             av.VerifierSettings.from_config(self._config), outer=two_steps.operation if two_steps else "")
+            bound = av.as_list([replace(claim, places=places) for claim in bound], av.VerifierSettings.from_config(self._config))
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
                 bound = [replace(claim, label=_group_label(claim.label)) for claim in bound]
             if call.group_by and len(builds) > 1:  # n10 point E: several measures in one breakdown: measure AND group on every number

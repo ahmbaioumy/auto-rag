@@ -117,7 +117,7 @@ def _rows(item: ResultInput) -> tuple[_Row, ...]:
         label, shown, unit = str(row["label"]), str(row["value"]), str(row.get("unit", ""))
         day, grain = _date_key(label)
         raw = row.get("raw_value")
-        out.append(_Row(label, shown, _decimal(shown), Decimal(str(_decimal(shown) if raw is None else raw)),
+        out.append(_Row(label, shown, _decimal(shown), av.exact_number(_decimal(shown) if raw is None else raw),
                         unit in av._PERCENT_UNITS, str(row.get("metric", "")), unit, bool(row.get("additive")),
                         bool(row.get("summable", row.get("additive"))), day if item.dated else None, grain if item.dated else 0,
                         bool(row.get("grouped"))))
@@ -134,10 +134,16 @@ def _timed(rows: Sequence[_Row]) -> bool:
             and len({r.day for r in rows}) == len(rows))
 
 
-def _shown_amount(value: Decimal, unit: str, settings: av.VerifierSettings) -> str:
-    if unit not in av._PERCENT_UNITS and value == value.to_integral_value():
-        return str(int(value))  # a difference of whole numbers reads as a whole number
-    return av._shown(av.ClaimRecord("wording", "wording", value, unit), settings)
+def _line_places(rows: Sequence[_Row]) -> int:
+    """The decimals the lines are written with: a total and a difference of them are written with the same."""
+    return max(len(row.shown.rstrip("%").partition(".")[2]) for row in rows)
+
+
+def _shown_amount(value: Decimal, unit: str, settings: av.VerifierSettings, places: int | None = None) -> str:
+    """A figure the text part calculated itself, from the exact values. `places`: those of the lines it comes from."""
+    if places is None and unit not in av._PERCENT_UNITS and value == value.to_integral_value():
+        return str(int(value))
+    return av._shown(av.ClaimRecord("wording", "wording", value, unit, listed=places), settings)
 
 
 def _share(rows: Sequence[_Row], index: int) -> Decimal | None:
@@ -286,7 +292,7 @@ def _check(kind: str, match: re.Match[str], state: _State, item: ResultInput, ro
     if family == "rank":
         low = groups.get("W") is not None  # no such group: "higher than any other"
         edge = (min if low else max)(r.raw for r in rows)
-        if item.cut or row.raw != edge or sum(r.raw == edge for r in rows) != 1:
+        if item.cut or row.raw != edge or sum(r.number == row.number for r in rows) != 1:
             return None
         return left, (left, "low" if low else "high"), left
     if family == "next":
@@ -313,7 +319,9 @@ def _check(kind: str, match: re.Match[str], state: _State, item: ResultInput, ro
     if right is None or right >= len(rows) or right == left:
         return None
     other = rows[right]
-    gap = _decimal(_shown_amount(abs(row.raw - other.raw), row.unit, item.verifier_settings))
+    if row.raw != other.raw and row.number == other.number:  # they look equal: no word may say one is more
+        return None
+    gap = _decimal(_shown_amount(abs(row.raw - other.raw), row.unit, item.verifier_settings, _line_places(rows)))
     if groups.get("D") is not None and (bool(groups.get("PTS")) != row.percent or not says("D", gap, False)):
         return None
     if family == "difference":
@@ -499,7 +507,7 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
     found: dict[str, str] = {}
 
     def amount(value: Decimal) -> str:
-        return _shown_amount(value, rows[0].unit, settings).replace("%", "")
+        return _shown_amount(value, rows[0].unit, settings, _line_places(rows)).replace("%", "")
 
     def counted(value: Decimal) -> str:
         written = _as_card(amount(value), rows[0])
@@ -529,7 +537,8 @@ def facts_of(item: ResultInput, question: str = "", *, even_ratio: float = 1.25,
                     found[kind] = _say(kind.upper() + ("-UNIT" if unit else ""), label=rows[at[0]].label, **values)
             elif len(at) <= 3:
                 names = ", ".join(rows[i].label for i in at[:-1]) + " and " + rows[at[-1]].label
-                found[kind] = _say("TIED-" + kind.upper(), labels=names, **values)
+                about = "ABOUT-" if len({rows[i].raw for i in at}) > 1 else ""  # only their written figures are equal
+                found[kind] = _say(about + "TIED-" + kind.upper(), labels=names, **values)
     if timed:
         def change(kind: str, key: str, i: int, j: int) -> None:
             if not apart(i, j):
