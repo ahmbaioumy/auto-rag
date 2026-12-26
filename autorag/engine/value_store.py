@@ -59,7 +59,10 @@ def policy_mark(service: ConfigService) -> str:
              service.engine_setting("restricted_names", "substring_min_length"),
              [service.engine_setting("sensitive_floor", key) for key in (
                  "name_tokens", "value_patterns", "card_pattern", "opaque_id_pattern", "value_match_min_share",
-                 "whole_name_tokens", "secret_name_tokens", "secret_whole_tokens", "secret_value_ids")]]
+                 "whole_name_tokens", "secret_name_tokens", "secret_whole_tokens", "secret_value_ids")],
+             [service.engine_setting("generated_measures", key) for key in (  # what makes a column personal: never stored
+                 "personal_words", "identity_words", "person_tables", "person_columns", "key_words", "thing_words",
+                 "address_value_pattern", "address_value_share")]]
     return km.sha256_hex(json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str))
 
 

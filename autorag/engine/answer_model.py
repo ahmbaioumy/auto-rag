@@ -130,6 +130,7 @@ class ModelBuild:
     kept_paths: tuple[tuple[str, str], ...] = ()  # (plan table, column) the admin keeps hidden
     waiting_groups: tuple[tuple[str, str], ...] = ()  # (plan table, column) a group or filter column that waits for "use"
     link_states: tuple[LinkState, ...] = ()  # every link this build uses, asks about or was told to leave
+    entries: tuple[gm.Entry, ...] = ()  # the catalogue (generated_measures): tables, permitted columns, products
 
 
 @dataclass(frozen=True)
@@ -360,7 +361,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     # with `confirm_groups` every one does. "Keep hidden" removed its columns above, whatever this says.
     confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
     waiting = tuple(d for d in dimensions if (d.table, d.column) not in confirmed
-                    and (confirm_groups or gm.is_personal(d.column, measure_settings)))
+                    and (confirm_groups or gm.is_personal(d.column, measure_settings, d.table,
+                                                         usable[(d.table, d.column)].address_values)))
     dimensions = tuple(d for d in dimensions if d not in waiting)
     # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
     picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
@@ -373,7 +375,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     declared_completeness = pack.get("table_completeness") if isinstance(pack.get("table_completeness"), Mapping) else {}
     source_confirmation = chosen.get((Q_COMPLETENESS, "source"))
     stock_tables = frozenset(m.table for m in measures if (m.additivity or "").startswith(mg._SEMI_PREFIX))  # noqa: SLF001
-    tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items, declared_completeness, source_confirmation,
+    tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items, declared_completeness, measure_settings,
+                          source_confirmation,
                           stock_tables=stock_tables)
                    for name, info in names.values())
     unknown_tables = tuple(table.name for table in tables if table.completeness == "unknown")
@@ -393,7 +396,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     group_words = {d.id: said[(d.table, d.column)] for d in dimensions if said.get((d.table, d.column))}
     return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
                       generated, made.proposals, tuple(sorted(found_links, key=lambda e: e.subject)), group_words, tuple(sorted(kept)),
-                      tuple(sorted((d.table, d.column) for d in waiting)), _one_state_each(link_states))
+                      tuple(sorted((d.table, d.column) for d in waiting)), _one_state_each(link_states), entries=made.entries)
 
 
 def _pack_words(pack: Mapping[str, Any]) -> set[str]:
@@ -729,13 +732,13 @@ def _dimensions(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Ma
 
 def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[str, ...]]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], chosen: Mapping[tuple[str, str], Confirmation],
-           settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any],
+           settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any], measure_settings: gm.Settings,
            source_confirmation: Confirmation | None = None, *, stock_tables: Collection[str] = ()) -> mg.Table:
     """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). Exactly one
     usable date column is the time column; several wait for the admin's choice, so a period question is refused until then."""
     dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types]  # noqa: SLF001
     pick = chosen.get((Q_TIME, name))
-    time = pick.column if pick is not None and pick.column in dated else (dated[0] if len(dated) == 1 else None)
+    time = pick.column if pick is not None and pick.column in dated else gm.clear_date(info.name, dated, measure_settings)
     if time is None and len(dated) > 1:
         admin_items.append(AdminRecord(Q_TIME, name, R_SEVERAL_DATES, choices=tuple(dated)))
     grain = keys.get(name, [()])[0]

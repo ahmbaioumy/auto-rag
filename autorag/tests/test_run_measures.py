@@ -203,16 +203,18 @@ class SumWaitsForTheAdmin(unittest.TestCase):
 
 
 class TimeColumn(unittest.TestCase):
-    """G5: two date columns: a question WITH a period is refused until the admin chooses; without a period it says "all dates"."""
+    """G5 as ruled for run-catalog ("the only one, or the clear one, else a question to the admin"): of order_date and ship_date
+    the table orders is dated by order_date, and the answer says so; the admin still chooses on the page."""
 
     def test_two_date_columns(self) -> None:
         world, auth = _ready(self)
         engine = world.engine(auth)
         plain = engine.answer("What is the number of orders?", "ann")
         self.assertEqual(_number(self, plain), world.sql("SELECT COUNT(*) FROM orders"))
-        self.assertIn("All dates", " ".join(plain.note_texts))
         dated = engine.answer("What is the number of orders in February 2026?", "ann")
-        self.assertIsNotNone(dated.message_id, dated)
+        february = "SELECT COUNT(*) FROM orders WHERE order_date >= '2026-02-01' AND order_date < '2026-03-01'"
+        self.assertEqual(_number(self, dated), world.sql(february))
+        self.assertIn("Dates from order_date.", " ".join(dated.note_texts))
         self.assertEqual(_proposal(world, "orders.amount").date_columns, ("order_date", "ship_date"))
         gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin", time_column="order_date")
         after = world.engine(auth).answer("What is the number of orders in February 2026?", "ann")

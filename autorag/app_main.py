@@ -596,6 +596,12 @@ class AdminKnowledge:
                                 "words": tuple(decision.words) if decision is not None and choice else (),
                                 "time_column": decision.time_column if decision is not None and choice else "",
                                 "choice": choice})
+            # price times quantity of this table: offered beside its columns, only when both columns are listed
+            names = {e["proposal"].column for e in entries}
+            for proposal in listed.values():
+                if proposal.kind == gm.P_PRODUCT and proposal.table == plan and set(proposal.column.split("*")) <= names:
+                    stored = proposal.decision
+                    entries.append({"proposal": proposal, "type": "decimal", "words": (), "time_column": "", "choice": stored})
             if entries:
                 out["tables"].append((plan, entries))
         return out
