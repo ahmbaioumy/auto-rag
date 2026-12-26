@@ -179,6 +179,7 @@ def verify_manifest(
     staging_root: Path,
     *,
     verify_dpapi: bool = False,
+    categories: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Verify external trust anchor, file/tree SHA-256s, sizes, licences, and optional DPAPI anchor."""
     if not manifest_path.is_file():
@@ -197,6 +198,11 @@ def verify_manifest(
     assets = data.get("assets", [])
     if not isinstance(assets, list) or not assets:
         raise ManifestVerificationError("Manifest contains no assets")
+
+    if categories is not None:  # one runtime part only (the model server); the anchor above covers the whole list
+        assets = [asset for asset in assets if str(asset.get("category")) in categories]
+        if {str(asset.get("category")) for asset in assets} != set(categories):
+            raise ManifestVerificationError("Manifest contains no assets")
 
     verified = 0
     dpapi_checked = 0
