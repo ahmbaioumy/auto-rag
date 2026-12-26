@@ -174,6 +174,13 @@ class CalculateTest(unittest.TestCase):
             self.assertEqual(result.answer.message_id, message, result.answer.message)
         self.assertEqual(result.rows, ())
 
+    def test_different_values_do_not_count_a_second_spelling(self) -> None:
+        with sqlite3.connect(self.world.db) as conn:
+            conn.execute("UPDATE order_lines SET status='Paid ' WHERE id=1")
+        self.world.build()
+        self._close(self._rows(_plan("different", "order_lines.status")),
+                    self._sql("SELECT COUNT(DISTINCT LOWER(TRIM(status))) FROM order_lines"))
+
     def test_sum_and_product_only_after_the_confirmation(self) -> None:
         for column, name in (("order_lines.amount", "order_lines.amount"),
                              ("order_lines.unit_price*quantity", "order_lines.unit_price*quantity")):
