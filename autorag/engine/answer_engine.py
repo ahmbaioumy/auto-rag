@@ -56,6 +56,7 @@ MSG_NOTHING_FOUND = "MSG-SEM-31"
 MSG_MEASURE_SUGGESTIONS = "MSG-SEM-30"
 MSG_TODAY_EMPTY = "MSG-SEM-29"  # no data today; the note beside it names the latest day
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
+MSG_LAST_UPDATE = "MSG-SEM-LAST-UPDATE"  # {time}
 MSG_SHARED_NAME = "MSG-SEM-94"  # {name}: two or more figures the user may see carry the name the question uses
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
@@ -164,6 +165,7 @@ class Catalogue:
     member_reader: Callable[[str], tuple[tuple[str, str], ...]] | None = None
     dimension_words: tuple[str, ...] = ()  # pack terms and synonyms (English) that name a dimension: "by team" is a breakdown
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
+    read_at: str = ""  # when the source was last read for this generation (ISO); told with an unknown word
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
     # (word, measure name, ACL paths of every table of the proposed binding) of measures that wait for the admin's source review
@@ -557,12 +559,35 @@ class AnswerEngine:
         if not out.message_id:
             return out
         hidden = self._hidden()
+        typed = getattr(self._tls, "typed", "")
+        if typed:  # a name the person typed himself is not hidden from them; every other one is
+            hidden = tuple(name for name in hidden if km.redact_hidden(typed, (name,)) == typed)
         if not hidden:
             return out
         return replace(out, message=km.redact_hidden(out.message, hidden) if out.message else out.message,
                        admin_message=km.redact_hidden(out.admin_message, hidden) if out.admin_message else out.admin_message,
                        note_texts=tuple(km.redact_hidden(n, hidden) for n in out.note_texts),
-                       refused_words=tuple(map(self._cleaner(), out.refused_words)) if out.refused_words else ())
+                       refused_words=tuple(map(self._echo, out.refused_words)) if out.refused_words else ())
+
+    def _unknown_words_message(self, shown: str) -> str:
+        """The refusal that names unknown words, with the time of the last update (a name added since is found only when
+        typed exactly)."""
+        message = get_message(MSG_UNKNOWN_WORD, words=shown)
+        read_at = self._catalogue.read_at
+        if not read_at:
+            return message
+        moment = _dt.datetime.fromisoformat(read_at).astimezone()
+        date = f"{moment.day} {get_message('UI-MONTHS').split()[moment.month - 1]} {moment.year}"
+        when = get_message("UI-DATE-TIME", date=date, time=moment.strftime(get_message("UI-TIME")))
+        return f"{message} {get_message(MSG_LAST_UPDATE, time=when)}"
+
+    def _echo(self, text: str) -> str:
+        """Words the person typed, shown back to that person: never replaced by the hidden label, which would tell them that
+        their guess is a hidden name. Contact values are masked as for any word. Anything not typed: `_clean`."""
+        typed = getattr(self._tls, "typed", "")
+        if text and re.search(rf"(?<![^\W_]){re.escape(text)}(?![^\W_])", typed, re.IGNORECASE):
+            return self._sensitive.mask_text(text)
+        return self._clean(text)
 
     def _clean(self, text: str) -> str:
         return self._cleaner()(text)
@@ -612,6 +637,8 @@ class AnswerEngine:
 
         self._tls.call = None
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
+        vs.GROUPED.set(())
+        self._tls.typed = question
 
         def run(asked: str) -> tuple[Answer, _Call]:
             return self._once(asked, principal_id, period, filters, draft, default_period)
@@ -629,6 +656,7 @@ class AnswerEngine:
             return out
         finally:
             self._tls.catalogue = None
+            self._tls.typed = ""
 
     def _database_gone(self) -> bool:
         """Step C2: asked only after a failure; a probe that itself fails leaves the failure as it is."""
@@ -805,12 +833,13 @@ class AnswerEngine:
             self._shared_name_check(first, question, principal_id)
         second_name = self._unassigned_second_measure(question, first)
         if second_name:
-            cleaned = self._clean(second_name)
+            cleaned = self._echo(second_name)
             shown = language.load().show_words([cleaned], lambda text: text)
-            raise _Stop(Answer(first.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=shown),
+            raise _Stop(Answer(first.kind, message_id=MSG_UNKNOWN_WORD, message=self._unknown_words_message(shown),
                                refused_words=(cleaned,)))
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
+        vs.GROUPED.set(self._group_by_in(question)[0])
         if first.metrics:
             self._measure_rights(first, question, principal_id, filters, call=call)  # n9 point 8: before the member read and any query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
@@ -1092,7 +1121,7 @@ class AnswerEngine:
         for start, end, specs in self._shared_spans(question):
             visible = [(spec, paths) for spec in specs if (paths := self._rights_paths(spec, principal_id))]
             if len(visible) > 1:
-                name = self._clean(question[start:end])
+                name = self._echo(question[start:end])
                 raise _Stop(Answer(route.kind, message_id=MSG_SHARED_NAME, message=get_message(MSG_SHARED_NAME, name=name),
                                    resources=tuple(dict.fromkeys(p for _, paths in visible for p in paths))))
             if visible and route.metrics and visible[0][0].metric_id not in route.metrics:
@@ -1293,7 +1322,7 @@ class AnswerEngine:
                          rf"(?:{lang.alternatives(lang.months)})(?![\w-])", text, re.IGNORECASE)
 
     def _not_understood(self, kind: str, words: str) -> Answer:
-        return Answer(kind, message_id=av.MSG_REFUSED, message=get_message(MSG_NOT_UNDERSTOOD, words=self._clean(words)))
+        return Answer(kind, message_id=av.MSG_REFUSED, message=get_message(MSG_NOT_UNDERSTOOD, words=self._echo(words)))
 
     def _period_in(self, text: str, kind: str) -> tuple[tuple[_dt.date, _dt.date] | None, list[tuple[int, int]]]:
         """(the period the question states, where it stands). `text` is the question with the parameters and everything the catalogue
@@ -1334,7 +1363,7 @@ class AnswerEngine:
             day_text = parts[1] if month_first else parts[0]
             year_text = parts[2]
             if year_text is None:
-                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED, message=get_message(MSG_NO_YEAR, words=self._clean(match.group(0)))))
+                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED, message=get_message(MSG_NO_YEAR, words=self._echo(match.group(0)))))
             try:
                 named_days.append(_dt.date(int(year_text), lang.months.index(month_name.casefold()) + 1, int(day_text)))
             except ValueError:
@@ -1992,9 +2021,9 @@ class AnswerEngine:
         if rest.words and any(word.casefold() in {name.casefold() for name in self._dimension_words()} for word in rest.words):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))
         if rest.words:  # a word nothing accounts for may be a filter or change the meaning: never answer as if it were not there
-            cleaned = [self._clean(w) for w in rest.words]
+            cleaned = [self._echo(w) for w in rest.words]
             shown = language.load().show_words(cleaned, lambda text: text)
-            raise _Stop(Answer(route.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=shown),
+            raise _Stop(Answer(route.kind, message_id=MSG_UNKNOWN_WORD, message=self._unknown_words_message(shown),
                                refused_words=tuple(cleaned)))
         if rest.signs:  # "%", "/", ":", "-", an invisible character ...: refused, never read past
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))

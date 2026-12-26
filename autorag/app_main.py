@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 import yaml
 
+from autorag.engine import value_store
 from autorag.engine import answer_engine as ae
 from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import answer_factory as af
@@ -307,18 +308,13 @@ class Answers:
             return self._fixed.get((principal_id, release_id), "")
 
     def shown_question(self, principal_id: str, question: str) -> str:
-        """A question as the history list and the transcript show it: the hidden label when it holds a name (or a word of a name)
-        hidden now; an unreadable hide list hides it too."""
+        """A question as the history list and the transcript show it: the person's own words, as typed (a label in their place
+        would tell them that they guessed a hidden name). An unreadable hide list still shows the label for every question."""
         try:
-            hidden = tuple(self._entry.current_hidden_names()) if self._entry is not None else ()
+            if self._entry is not None:
+                self._entry.current_hidden_names()
         except Exception:
             return get_message(ae._HIDDEN_LABEL)  # noqa: SLF001 - the one hidden label id
-        if not hidden:
-            return question
-        words = {w.casefold() for name in hidden for w in re.split(r"[\W_]+", str(name)) if w}
-        if any(part.casefold() in words for part in re.split(r"[\W_]+", question) if part) or \
-                kref.redact_answer_text(question, hidden) != question:
-            return get_message(ae._HIDDEN_LABEL)  # noqa: SLF001
         return question
 
     def _state(self, entrypoint: Any = None) -> tuple[Any, Any]:
@@ -951,6 +947,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                              ledger_vault=keys)
             settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
             store = KnowledgeStore(settings)
+            auth.deny_listener = lambda resources: value_store.purge_quietly(store, [value_store.resource_path(r) for r in resources])
             source_recovery_ready = kb.recover_interrupted_build(store)
             step_done(step)
             step = STEPS[4]

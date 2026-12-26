@@ -224,7 +224,7 @@ class AskBack:
         e._tls.ask_members = tuple(call.members) if call is not None and call.members else None  # noqa: SLF001
         if confirmed:
             out = self._day_warned(state.asked, question, principal_id, out)
-            out = self._noted(out, "confirmed", (("question", e._clean(question)),), NOTE_CONFIRMED)  # noqa: SLF001
+            out = self._noted(out, "confirmed", (("question", e._echo(question)),), NOTE_CONFIRMED)  # noqa: SLF001
         if out.message_id == ae_ids().MSG_SHARED_NAME:  # one name, several figures: the engine gave no number
             shared = self._shared_reply(question, question, principal_id, state, out)
             if shared is not None:
@@ -255,7 +255,7 @@ class AskBack:
             second, second_call = run(corrected)
             fix = fixes[0]
             if second.message_id == ae_ids().MSG_SHARED_NAME:  # the correction leads to a name of several figures: asked
-                typed, read = e._clean(fix.phrase), e._clean(fix.read)  # noqa: SLF001
+                typed, read = e._echo(fix.phrase), e._clean(fix.read)  # noqa: SLF001
                 second = self._noted(second, "read_as", (("typed", typed), ("read", read)), NOTE_READ_AS)
                 audit.update(original=e._clean(question), reading=e._clean(corrected))  # noqa: SLF001
                 shared = self._shared_reply(corrected, question, principal_id, state, second)
@@ -264,7 +264,7 @@ class AskBack:
                 state.in_row = 0
                 return second, second_call, audit
             if second.message_id not in (ae_ids().MSG_UNKNOWN_WORD, ae_ids().MSG_NOTHING_FOUND, av.MSG_REFUSED):
-                typed, read = e._clean(fix.phrase), e._clean(fix.read)  # noqa: SLF001
+                typed, read = e._echo(fix.phrase), e._clean(fix.read)  # noqa: SLF001
                 second = self._noted(second, "read_as", (("typed", typed), ("read", read)), NOTE_READ_AS)
                 audit.update(original=e._clean(question), reading=e._clean(corrected))  # noqa: SLF001
                 state.change = self._other_readings(corrected, principal_id, vocabulary)
@@ -704,7 +704,7 @@ class AskBack:
         return (None, vocabulary, fixes, offers, " ".join(said)) if offers or said else None
 
     def _not_known(self, words: Sequence[str]) -> str:
-        shown = language.load().show_words([self.engine._clean(w) for w in words], lambda text: text)  # noqa: SLF001
+        shown = language.load().show_words([self.engine._echo(w) for w in words], lambda text: text)  # noqa: SLF001
         return get_message(_UNKNOWN, words=shown)
 
     def _vague_offers(self, question: str, principal_id: str, vocabulary: _Vocabulary,
@@ -722,7 +722,7 @@ class AskBack:
         if unread is None and short:
             unread = re.search(rf"(?<![\w-])(?:{lang.alternatives(short)})(?![\w-])", plain, re.IGNORECASE)
         if unread is not None:
-            return [], get_message(_UNREAD_PERIOD, words=e._clean(unread[0]))  # noqa: SLF001
+            return [], get_message(_UNREAD_PERIOD, words=e._echo(unread[0]))  # noqa: SLF001
         call = ae._Call()  # noqa: SLF001
         call.members = vocabulary.members
         try:
@@ -737,16 +737,16 @@ class AskBack:
             period, read = e._period_in(rest_text, ar.METRIC)  # noqa: SLF001
         except ae._Stop as stop:  # noqa: SLF001
             typed = " ".join(question[a:b] for a, b in self._period_phrases(question))
-            return [], stop.answer.message or get_message(_UNREAD_PERIOD, words=e._clean(typed or question))  # noqa: SLF001
+            return [], stop.answer.message or get_message(_UNREAD_PERIOD, words=e._echo(typed or question))  # noqa: SLF001
         for start, end in self._period_phrases(rest_text):
             if not any(a <= start and end <= b for a, b in read):  # "may 2026": never read as the whole year
-                return [], get_message(_UNREAD_PERIOD, words=e._clean(question[start:end]))  # noqa: SLF001
+                return [], get_message(_UNREAD_PERIOD, words=e._echo(question[start:end]))  # noqa: SLF001
         rest = language.unused_words(rest_text, used=read,
                                      names=(*self._set("ask_back_vague_phrases"), *e._store_phrases()),  # noqa: SLF001
                                      also=self._set("ask_back_vague_carrier_words"))
         if rest.numbers or rest.signs:
             typed = " ".join((*rest.numbers, *rest.signs))
-            return [], get_message(_UNREAD_PERIOD, words=e._clean(typed))  # noqa: SLF001
+            return [], get_message(_UNREAD_PERIOD, words=e._echo(typed))  # noqa: SLF001
         if rest.words:
             return [], "" if out_names_words else self._not_known(rest.words)
         filters = tuple((dim, value) for dim, value in named.items())
@@ -792,13 +792,13 @@ class AskBack:
         missing = [self._period_words(p).strip() for p in periods if p not in {o.period for o in offers}]
         missing += [question[a:b] for a, b in phrases if not any(x <= a and b <= y for x, y in read)
                     and not any(question[a:b].casefold() in text for text in buttons)]
-        said = [get_message(_ASKED_FOR, words=e._clean(words)) for words in dict.fromkeys(missing)]  # noqa: SLF001
+        said = [get_message(_ASKED_FOR, words=e._echo(words)) for words in dict.fromkeys(missing)]  # noqa: SLF001
         dropped = [value for value in dict.fromkeys(v for _, v in vocabulary.members)
                     if language.may_stand(value, blanked, blanked.lower())
                     and re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", blanked, re.IGNORECASE)
                     and not all(value.casefold() in text for text in buttons)]
         if dropped:
-            shown = lang.show_words([e._clean(v) for v in dropped], lambda text: text)  # noqa: SLF001
+            shown = lang.show_words([e._echo(v) for v in dropped], lambda text: text)  # noqa: SLF001
             said.append(get_message(_NOT_APPLIED, words=shown))
         return said
 
