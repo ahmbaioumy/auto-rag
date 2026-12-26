@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-ai-readwords-1 (from result-target 828b6f5d3112d8994738b58f8e016de4a23aa618)
+ALL
