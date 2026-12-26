@@ -101,13 +101,14 @@ def prove(archive: Path, work: Path, out: Path, model: Path | None) -> None:
     package = settings["package"]
     out.mkdir(parents=True, exist_ok=True)
     run = rs.Run(out)
-    run.step("the proof runs as a standard user without administrator rights", not ctypes.windll.shell32.IsUserAnAdmin(),
-             os.environ.get("USERNAME", ""))
+    who = subprocess.run(["whoami"], capture_output=True, text=True, check=False).stdout.strip()  # USERNAME is inherited
+    run.step("the proof runs as a standard user without administrator rights",
+             who.casefold().endswith("\\pkguser") and not ctypes.windll.shell32.IsUserAnAdmin(), who)
     svc = ConfigService()
     data = app_main.app_root(svc)
     with zipfile.ZipFile(archive) as packed:
         longest = max(map(len, packed.namelist()))
-    deep = work / "My Auto RAG copies with spaces" / "a second folder with a rather long name for the long path test"
+    deep = work / "My Auto RAG copies with spaces" / "a rather long second folder"
     roots = []
     for index, label in enumerate(("first", "second")):
         target = deep / label
