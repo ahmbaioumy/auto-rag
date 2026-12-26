@@ -22,6 +22,7 @@ MAIL, WEB, PHONE, FREE_TEXT, PERSON_TABLE, FULL_NAME, NAME_LIKE, BIRTH, POSITION
     "mail", "web", "phone", "free_text", "person_table", "full_name", "name_like", "birth", "position", "copied_name")
 UNREADABLE = "unreadable"  # too few values could be read to say it is not about a person
 NAME_PART = "name_part"  # certainly a part of a person's name: protected, never asked
+ACCOUNT, RARE_DATE = "account", "rare_date"  # an account or web identity; a date filled in few rows (may be a death)
 _LATITUDE, _LONGITUDE, _MONTH, _DAY = 90, 180, 12, 31  # what the numbers are, not a choice
 _SECTION = "generated_measures"
 
@@ -36,6 +37,11 @@ class _Rules:
         self.few, self.long = int(get("person_min_values")), int(get("person_text_length"))
         self.shared = float(get("person_shared_word_share"))
         self.oldest, self.youngest = int(get("person_birth_first_year")), int(get("person_birth_youngest_age"))
+        self.year_digits = int(get("date_year_digits"))
+        self.year_words = frozenset(str(w).casefold() for w in get("date_year_words"))
+        self.sentence = int(get("person_sentence_words"))
+        self.varied = float(get("person_account_distinct_share"))
+        self.account = re.compile(str(get("person_account_pattern")))
         self.span = int(get("person_birth_span_years"))
         self.part, self.compare = int(get("person_name_part_length")), int(get("person_compare_rows"))
         self.decimals, self.later = int(get("person_coordinate_decimals")), int(get("person_start_after_birth_years"))
@@ -123,47 +129,83 @@ def _day_number(value: Any, rules: _Rules) -> bool:
     return day.strftime("%Y%m%d") == str(value) and rules.oldest <= day.year <= _dt.date.today().year + rules.youngest
 
 
+def _year_number(value: Any, rules: _Rules) -> bool:
+    """A whole number in the configured calendar-year range, measured as a year-only date."""
+    number = gm._as_number(value)  # noqa: SLF001
+    text = str(value)
+    return (number is not None and rules.oldest <= number <= _dt.date.today().year and number == int(number)
+            and len(text) == rules.year_digits and text.isdigit())
+
+
 def _measure_rows(at: Mapping[tuple[str, str], Any], links: Sequence[tuple[Any, Any]], settings: Any, rules: _Rules,
                   read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]]) -> None:
     """One read per table with dates: which date is never later than the others (when it happened), and which number only
     grows per thing (a running total). Only the two answers are kept."""
-    for place, t in at.items():
-        dates = [c.name for c in t.columns if not c.sensitive and not c.unreadable and not c.person
-                 and (gm.base_type(c.type_name) in settings.time_types or c.looks == gm.DATE_NUMBER)
-                 and not _born(c, rules) and not gm._name_parts(c.name) & settings.bookkeeping_words]  # noqa: SLF001
-        linked_here = [a[2] for a, _ in links if a[:2] == place]
-        things = [c for c in (t.primary_key or linked_here) if c not in dates]
-        numbers = [c.name for c in t.columns if not c.sensitive and not c.unreadable and not c.person and c.name not in things
-                   and c.name not in dates and c.name not in linked_here and c.name not in t.primary_key
-                   and mg.is_numeric_type(c.type_name) and not gm.is_coded(c.name, settings)]
-        if not dates or not (len(dates) > 1 or things and numbers):
-            continue
+    def dated(t: Any) -> list[str]:
+        return [c.name for c in t.columns if not c.sensitive and not c.unreadable and not c.person
+                and (gm.base_type(c.type_name) in settings.time_types or c.looks == gm.DATE_NUMBER)
+                and not _born(c, rules) and not gm._name_parts(c.name) & settings.bookkeeping_words]  # noqa: SLF001
+
+    def rows_of(t: Any, names: Sequence[str]) -> list[Mapping[str, Any]] | None:
         try:
-            rows = list(read(t, [*dict.fromkeys((*things, *dates, *numbers))], rules.compare))
+            return list(read(t, list(names), rules.compare))
         except EgressBlockedError:
             raise
         except discovery._BudgetExhausted:  # noqa: SLF001 - these facts are extra: without them nothing is claimed
-            return
+            raise
         except Exception:  # noqa: BLE001
-            continue
-        stamp = lambda v: re.sub(r"\D", "", str(v))  # noqa: E731
-        for name in dates if len(dates) > 1 else ():
-            pairs = [(stamp(r[name]), stamp(r[other])) for r in rows for other in dates
-                     if other != name and r.get(name) is not None and r.get(other) is not None]
-            cut = [(a[:len(b)], b[:len(a)]) for a, b in pairs]
-            if cut and all(a <= b for a, b in cut) and any(a < b for a, b in cut):
-                next(c for c in t.columns if c.name == name).first_date = True
-        if not things or len(dates) != 1:
-            continue
-        for number in numbers:
-            series: dict[tuple[str, ...], list[tuple[str, float]]] = {}
-            for r in rows:
-                value = gm._as_number(r.get(number))  # noqa: SLF001
-                if value is not None and r.get(dates[0]) is not None:
-                    series.setdefault(tuple(str(r.get(k)) for k in things), []).append((stamp(r[dates[0]]), value))
-            steps = [(a, b) for found in series.values() for (_, a), (_, b) in zip(sorted(found), sorted(found)[1:])]
-            if sum(b > a for a, b in steps) >= rules.few and all(b >= a for a, b in steps):
-                next(c for c in t.columns if c.name == number).cumulative = True
+            return None
+
+    stamp = lambda v: re.sub(r"\D", "", str(v))  # noqa: E731
+    try:
+        for place, t in at.items():
+            dates = dated(t)
+            linked_here = [a[2] for a, _ in links if a[:2] == place]
+            via, order = "", {}
+            for a, b in links if not dates else ():  # no date of its own: the order is the one of the table it points to
+                parent = at.get(b[:2])
+                if a[:2] != place or parent is None or b[:2] == place or len(dated(parent)) != 1:
+                    continue
+                day = dated(parent)[0]
+                found = rows_of(parent, [b[2], day])
+                if found:
+                    via = a[2]
+                    order = {str(r.get(b[2])): stamp(r[day]) for r in found if r.get(day) is not None}
+                    break
+            things = [c for c in (t.primary_key or linked_here) if c not in dates]
+            others = [c for c in linked_here if c not in dates and c != via]
+            if others and (via or len(t.primary_key) == 1 and t.primary_key[0] not in linked_here):
+                things = others  # a row number is no thing: the running total is kept per linked member
+            numbers = [c.name for c in t.columns if not c.sensitive and not c.unreadable and not c.person
+                       and c.name not in things and c.name not in dates and c.name not in linked_here
+                       and c.name not in t.primary_key and mg.is_numeric_type(c.type_name)
+                       and not gm.is_coded(c.name, settings)]
+            if not (dates or via) or not (len(dates) > 1 or things and numbers):
+                continue
+            rows = rows_of(t, [*dict.fromkeys((*things, *dates, *([via] if via else []), *numbers))])
+            if rows is None:
+                continue
+            for name in dates if len(dates) > 1 else ():
+                pairs = [(stamp(r[name]), stamp(r[other])) for r in rows for other in dates
+                         if other != name and r.get(name) is not None and r.get(other) is not None]
+                cut = [(a[:len(b)], b[:len(a)]) for a, b in pairs]
+                if cut and all(a <= b for a, b in cut) and any(a < b for a, b in cut):
+                    next(c for c in t.columns if c.name == name).first_date = True
+            if not things or not via and len(dates) != 1:
+                continue
+            when = (lambda r: order.get(str(r.get(via)))) if via else (
+                lambda r, day=dates[0]: None if r.get(day) is None else stamp(r[day]))
+            for number in numbers:
+                series: dict[tuple[str, ...], list[tuple[str, float]]] = {}
+                for r in rows:
+                    value = gm._as_number(r.get(number))  # noqa: SLF001
+                    if value is not None and when(r) is not None:
+                        series.setdefault(tuple(str(r.get(k)) for k in things), []).append((when(r), value))
+                steps = [(a, b) for found in series.values() for (_, a), (_, b) in zip(sorted(found), sorted(found)[1:])]
+                if sum(b > a for a, b in steps) >= rules.few and all(b >= a for a, b in steps):
+                    next(c for c in t.columns if c.name == number).cumulative = True
+    except discovery._BudgetExhausted:  # noqa: SLF001
+        return
 
 
 def _position(first: Any, second: Any, rules: _Rules) -> bool:
@@ -256,6 +298,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
     verdicts = tj.linked(verdicts, facts, {place: t.primary_key for place, t in at.items()}, links, settings=settings)
     persons = {place for place, (shape, _) in verdicts.items() if shape == "persons"}
     things = {place: set(held) for place, (shape, held) in verdicts.items() if shape == "thing"}
+    person_keys = {at[p].primary_key[0].casefold() for p in persons if len(at[p].primary_key) == 1
+                   and gm._name_parts(at[p].primary_key[0]) - settings.key_words}  # noqa: SLF001
     homes = {b[:2] for a, b in links if a[:2] in persons}  # what a person table points to may say where persons live
     for place, t in at.items():
         rows = t.row_count or 0
@@ -271,6 +315,9 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
         people = person and (any(_born(c, rules) or gm._name_parts(c.name) & settings.person_part_words for c in t.columns)  # noqa: SLF001
                              or sum(NAME_LIKE in kinds[(*place, t.columns[i].name)] for i in names) > 1)
         born_here = any(_born(c, rules) for c in t.columns)
+        points = (person or any(b[:2] in persons for a, b in links if a[:2] == place)
+                  or any(c.name.casefold() in person_keys or _explicit(c.name, settings)
+                         or kinds[(*place, c.name)] & {MAIL, PHONE} for c in t.columns))
         for i, c in enumerate(t.columns):
             low, high = gm._as_number(c.min_value), gm._as_number(c.max_value)  # noqa: SLF001
             c.negative = low is not None and low < 0
@@ -286,7 +333,9 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             c.looks = _looks(values.get(key, ()), rows, distinct_count or 0, rules) if text else ""
             sample = values.get(key, ())
             if (not text and sample and gm.base_type(c.type_name) not in settings.time_types
-                    and all(_day_number(v, rules) for v in (c.min_value, c.max_value, *sample))):
+                    and (all(_day_number(v, rules) for v in (c.min_value, c.max_value, *sample))
+                         or bool(gm._name_parts(c.name) & rules.year_words)  # noqa: SLF001 - else any amount of four digits
+                         and all(_year_number(v, rules) for v in (c.min_value, c.max_value, *sample)))):
                 c.looks = gm.DATE_NUMBER
             if text:
                 varied = bool(distinct_count) and distinct_count > rules.group_share * rows
@@ -345,15 +394,84 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                     why = NAME_LIKE
             if not why and c.bad_values and c.bad_values > (1 - rules.share) * (c.bad_values + len(values.get(key, ()))):
                 why, c.cleared, c.crowd = UNREADABLE, False, False
+            more = "" if why or key in keys else _more(c, texts if text else [], rows, person, points, category, settings, rules)
+            if more:
+                why, c.cleared, c.crowd = more, False, False
             c.person = why
     if read is not None:
+        _stand_ins(at, links, persons, keys, rules, read)
         _copied(at, persons, things, values, keys, settings, rules, read)
         _measure_rows(at, links, settings, rules, read)
     for place, t in at.items():  # judged on everything measured; it names exactly what `is_personal` refuses every reader
         t.table_facts = collect(place)
         t.table_judgment = tj.judge(t.table_facts, settings=settings, verdict=verdicts[place])
+        judged_protected = set(t.table_judgment.get("protect_columns") or ())
+        for c in t.columns:
+            if c.name in judged_protected and not gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared):
+                c.person = c.person or PERSON_TABLE
+                c.cleared = False
+                c.crowd = False
         t.table_judgment["protect_columns"] = sorted(
-            c.name for c in t.columns if gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared))
+            judged_protected | {c.name for c in t.columns
+                                if gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared)})
+        t.table_judgment["protection_reasons"] = {
+            c.name: list(dict.fromkeys([
+                *(str(c.person).split() if c.person else []),
+                *( ["sensitive_value"] if c.sensitive else [] ),
+                *( ["personal_column_name"] if gm.is_personal(c.name, settings, t.name) else [] ),
+            ] or ["uncertain_personal_meaning"]))
+            for c in t.columns if c.name in t.table_judgment["protect_columns"]
+        }
+
+
+def _more(c: Any, texts: list[str], rows: int, person: bool, points: bool, category: bool, settings: Any,
+          rules: _Rules) -> str:
+    """What else is about one person, by measured facts: a date with gaps, an account, a sentence somebody wrote."""
+    dated = gm.base_type(c.type_name) in settings.time_types or c.looks == gm.DATE_NUMBER
+    if dated:
+        gaps = c.fill_rate is not None and (c.fill_rate < rules.share if person
+                                            else c.fill_rate < 1 - rules.share and not category)
+        return RARE_DATE if gaps else ""
+    if not texts:
+        return ""
+    named = gm._name_parts(c.name)  # noqa: SLF001
+    if named & settings.account_words and not named & settings.person_group_words:
+        return ACCOUNT
+    filled = rows * (c.fill_rate if c.fill_rate is not None else 1)
+    distinct = c.distinct_count or 0
+    if distinct < rules.few or distinct < rules.varied * filled:
+        return ""
+    words = [w for t in texts for w in t.split()]
+    if len(words) >= rules.sentence * len(texts) and sum(w[0].islower() for w in words) * 2 >= len(words):
+        return FREE_TEXT
+    single = sum(bool(rules.account.fullmatch(t)) for t in texts) >= rules.share * len(texts)
+    coded = sum(any(ch.isdigit() for ch in t) for t in texts) * 2 >= len(texts)  # a product code or serial number
+    return ACCOUNT if points and single and not coded and not named & settings.person_group_words else ""
+
+
+def _stand_ins(at: Mapping[tuple[str, str], Any], links: Sequence[tuple[Any, Any]], persons: set[tuple[str, str]],
+               keys: set[tuple[str, str, str]], rules: _Rules,
+               read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]]) -> None:
+    """A text filled where the link to a person is empty stands in for that person: a copied name."""
+    for place, t in at.items():
+        to_people = [a[2] for a, b in links if a[:2] == place and b[:2] in persons]
+        sparse = [c for c in t.columns if not c.person and (*place, c.name) not in keys and c.fill_rate is not None
+                  and 0 < c.fill_rate < 1 - rules.share and gm.base_type(c.type_name) not in ("date", "datetime")]
+        if place in persons or not to_people or not sparse:
+            continue
+        for link in to_people:
+            try:
+                found = list(read(t, [link, *[c.name for c in sparse]], rules.compare))
+            except (EgressBlockedError, discovery._BudgetExhausted):  # noqa: SLF001
+                raise
+            except Exception:  # noqa: BLE001 - nothing to compare: a text that stands alone is protected
+                found = []
+                for c in sparse:
+                    c.person, c.cleared, c.crowd = COPIED, False, False
+            for c in sparse:
+                filled = [r for r in found if isinstance(r.get(c.name), str) and r[c.name].strip()]
+                if len(filled) >= rules.few and sum(r.get(link) is None for r in filled) >= rules.share * len(filled):
+                    c.person, c.cleared, c.crowd = COPIED, False, False
 
 
 def _edge(child: tuple[str, str, str], parent: tuple[str, str, str]) -> dict[str, Any]:
@@ -406,7 +524,7 @@ def _copied(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], th
             for text in texts:
                 parts = _tokens(text)
                 long = [w for w in parts if len(w) > 1]
-                hits += text.casefold() in whole or (len(parts) > 1 and bool(long) and all(w in words for w in long))
+                hits += text.casefold() in whole or (bool(long) and all(w in words for w in long))
             looks_named = blind and _kinds(texts, rules) & {FULL_NAME, NAME_LIKE}
             if hits >= rules.share * len(texts) or looks_named:
                 c.person, c.cleared, c.crowd = COPIED, False, False

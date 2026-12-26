@@ -1428,9 +1428,84 @@ generated_measures:
     range: words
     topic: measures
   later_date_words:
-    default: [stored, entered, ended, end, paid]
-    recommended: [stored, entered, ended, end, paid]
+    default: [stored, entered, ended, end, paid, changed, changing, updated, modified]
+    recommended: [stored, entered, ended, end, paid, changed, changing, updated, modified]
     range: words
+    topic: measures
+  date_start_words:
+    default: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    recommended: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    range: words
+    topic: measures
+  date_end_words:
+    default: [end, ends, ended, close, closes, closed, to]
+    recommended: [end, ends, ended, close, closes, closed, to]
+    range: words
+    topic: measures
+  non_usual_date_words:
+    default: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    recommended: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    range: words
+    topic: measures
+  date_complete_fill_rate:
+    default: 1.0
+    recommended: 1.0
+    range: [0.0, 1.0]
+    topic: measures
+  person_group_words:
+    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
+    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
+    range: words
+    topic: measures
+  person_open_words:
+    default: [town, city, state, country, village, region]
+    recommended: [town, city, state, country, village, region]
+    range: words
+    topic: measures
+  person_life_words:
+    default: [birth, born, birthdate, birthday, dob, death, died, deceased]
+    recommended: [birth, born, birthdate, birthday, dob, death, died, deceased]
+    range: words
+    topic: measures
+  account_words:
+    default: [account, username, login, handle, profile, homepage]
+    recommended: [account, username, login, handle, profile, homepage]
+    range: words
+    topic: measures
+  physical_words:
+    default: [volume, weight, mass, portion, dose, length, distance, area]
+    recommended: [volume, weight, mass, portion, dose, length, distance, area]
+    range: words
+    topic: measures
+  measure_unit_words:
+    default: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
+    recommended: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
+    range: words
+    topic: measures
+  person_sentence_words:
+    default: 4
+    recommended: 4
+    range: [2, 100]
+    topic: measures
+  person_account_distinct_share:
+    default: 0.7
+    recommended: 0.7
+    range: [0.0, 1.0]
+    topic: measures
+  person_account_pattern:
+    default: '[A-Za-z0-9_.\-]+'
+    recommended: '[A-Za-z0-9_.\-]+'
+    range: text
+    topic: measures
+  date_year_words:
+    default: [year, yr, season]
+    recommended: [year, yr, season]
+    range: words
+    topic: measures
+  date_year_digits:
+    default: 4
+    recommended: 4
+    range: [1, 8]
     topic: measures
   person_part_words:
     default: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]

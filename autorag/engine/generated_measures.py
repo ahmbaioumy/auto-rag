@@ -111,6 +111,17 @@ class Settings:
     whole_amount_words: frozenset[str] = frozenset()
     person_part_words: frozenset[str] = frozenset()
     later_date_words: frozenset[str] = frozenset()
+    date_start_words: frozenset[str] = frozenset()
+    date_end_words: frozenset[str] = frozenset()
+    non_usual_date_words: frozenset[str] = frozenset()
+    date_complete_fill_rate: float | None = None
+    person_group_words: frozenset[str] = frozenset()
+    person_open_words: frozenset[str] = frozenset()
+    person_life_words: frozenset[str] = frozenset()
+    account_words: frozenset[str] = frozenset()
+    physical_words: frozenset[str] = frozenset()
+    measure_unit_words: frozenset[str] = frozenset()
+    person_distinct_share: float | None = None
     change_date_words: frozenset[str] = frozenset()
     period_words: frozenset[str] = frozenset()
     group_distinct_share: float | None = None
@@ -139,7 +150,11 @@ class Settings:
                    words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
                    words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))),
                    words("discount_hint_words"), words("per_piece_words"), words("whole_amount_words"),
-                   words("person_part_words"), words("later_date_words"),
+                   words("person_part_words"), words("later_date_words"), words("date_start_words"),
+                   words("date_end_words"), words("non_usual_date_words"),
+                   float(service.engine_setting(_SECTION, "date_complete_fill_rate")), words("person_group_words"),
+                   words("person_open_words"), words("person_life_words"), words("account_words"), words("physical_words"),
+                   words("measure_unit_words"), float(service.engine_setting(_SECTION, "person_distinct_share")),
                    words("change_date_words"), words("period_words"),
                    float(service.engine_setting(_SECTION, "group_distinct_share")),
                    int(service.engine_setting(_SECTION, "person_list_max_values")),
@@ -460,6 +475,10 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             own = decision if confirmed else None
             proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
                                  currency, role, single)
+            if ((_mixed(info, settings) or _unit_unsaid(c.name, settings)) and role in (R_AMOUNT, R_PRICE, R_QUANTITY)
+                    and proposal.certainty != DOUBTFUL):  # a reason already given stays
+                proposal = replace(proposal, proposal="", certainty=DOUBTFUL,
+                                   reason=_text(config_service, "MEA-WHY-DOUBT", column=c.name))
             proposals.append(proposal)
             if proposal.kind == P_PERSONAL and not confirmed:
                 continue
@@ -695,7 +714,7 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     if AVG in allowed:
         plain.add(OP_AVG)
     if decision is None and SUM in allowed and basis in ("both", "declared") and not _has(column, settings.doubtful_words) \
-            and not (mixed and role == R_QUANTITY):
+            and not (mixed and role == R_QUANTITY) and not _unit_unsaid(column, settings):
         plain.add(OP_SUM)
     # a state (stock, balance) proven by its key: added over things, in a daily table only on one day (the newest)
     if (role == R_STOCK and state and decision is None and not info.negative and not info.cumulative
@@ -713,6 +732,12 @@ def _mixed(info: discovery.TableInfo, settings: Settings) -> bool:
     """A table with a column that names a currency or a unit: its numbers may be in several of them."""
     return any(_has(c.name, settings.currency_words) or (
         _names_a_unit(c.name, settings) and not mg.is_numeric_type(c.type_name)) for c in info.columns)
+
+
+def _unit_unsaid(column: str, settings: Settings) -> bool:
+    """A physical quantity whose name does not say its unit: rows may hold different ones."""
+    parts = _name_parts(column)
+    return bool(parts & settings.physical_words) and not parts & settings.measure_unit_words
 
 
 def _names_a_unit(column: str, settings: Settings) -> bool:
