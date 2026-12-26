@@ -24,7 +24,7 @@ from autorag.engine import wording
 from autorag.engine import pdf_library
 from autorag.engine.knowledge_store import StoreRefusedError
 from autorag.ui import understood_view
-from autorag.ui.admin_pages import AdminContext, done, guard, refused
+from autorag.ui.admin_pages import AdminContext, _types, done, guard, refused
 from autorag.ui.server import _text
 
 PATH = "/admin/understood"
@@ -83,11 +83,15 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
                     protected[e.id] = e.column if seen else ""
         entries[e.id] = e
     tables = [e for e in entries.values() if e.kind == gm.TABLE]
+    unique = {am.physical_name(snapshot.dialect, t.schema_name, t.name) for t in snapshot.tables if t.row_count and any(
+        c.distinct_count == t.row_count and c.fill_rate == 1 for c in t.columns)}  # measured: one row is one thing
+    asked_columns = knowledge.columns(principal)["tables"]
     message = knowledge._svc.get_message  # noqa: SLF001
     when = lambda raw: pdf_library.date_time_text(raw, message) if raw else ""  # noqa: E731
     data: dict[str, Any] = {
         "documents": [e for e in build.layer if e.kind == gm.DOCUMENT], "when": when,
-        "generation": generation, "entries": entries, "protected": protected, "proposals": proposals,
+        "generation": generation, "entries": entries, "protected": protected, "proposals": proposals, "unique": unique,
+        "columns": dict(asked_columns),  # the Confirm data page's own list, for its fold of possibly personal columns
         "decisions": decisions, "tables": tables,
         "states": {f"link:{s.child}.{s.child_column}>{s.parent}.{s.parent_column}": s for s in build.link_states},
         "links": sum(e.kind == gm.LINK and e.state != kl.REJECTED and not e.unlikely for e in entries.values()),
@@ -133,7 +137,7 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
             state = data["states"][e.id]
             add("links", e, {"choice": am.ACCEPT} if understood_view.may_accept(state) else None, {"choice": am.REJECT},
                 )
-        elif e.kind == gm.TABLE and e.state == kl.DOUBTFUL:
+        elif e.kind == gm.TABLE and e.state == kl.DOUBTFUL and e.table not in data["unique"]:
             add("tables", e, {"row": e.row} if e.row else None, None)
     return _ordered(data, _per_table(data, out))
 
@@ -298,6 +302,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     def body(request: Request, principal: str) -> str:
         data = collect(ctx.knowledge, principal, learner()) if ctx.knowledge is not None else None
         query = request.query_params
+        if data is not None:
+            data["types"] = _types(ctx)
         return understood_view.page(data, lambda key, **values: _text(ctx.config, key, **values),
                                     request.cookies.get("csrf", ""), open_id=query.get("open", ""),
                                     saved=query.get("saved") == "1", learn=query.get("learn") == "1",

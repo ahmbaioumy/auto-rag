@@ -42,12 +42,14 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
         return head + "<p>{}</p>".format(say("UI-UNDERSTOOD-NONE"))
     hidden = '<input type="hidden" name="csrf_token" value="{}"><input type="hidden" name="generation" value="{}">'.format(
         escape(csrf), escape(str(data["generation"])))
-    view = _View(data, say, hidden, open_id)
+    view = _View(data, say, hidden, open_id, csrf)
     out = [head, '<p><a href="/admin/understood?open=help#help">{}</a></p>'.format(say("UI-UNDERSTOOD-HELP-LINK"))]
     if saved:
         out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-SAVED")))
     out.append('<p><strong>{}</strong> {}</p>'.format(
-        say("UI-UNDERSTOOD-FOUND", tables=len(data["tables"]), links=data["links"], figures=data["figures"]),
+        say("UI-UNDERSTOOD-FOUND", **{kind: t("UI-UNDERSTOOD-N-{}{}".format(kind, "-one" if number == 1 else ""), number=number)
+                                      for kind, number in (("tables", len(data["tables"])), ("links", data["links"]),
+                                                           ("figures", data["figures"]))}),
         say("UI-UNDERSTOOD-SURE", sure=data["sure"], doubts=len(data["doubts"]))))
     if newer:
         out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-NEWER")))
@@ -73,8 +75,8 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
 
 
 class _View:
-    def __init__(self, data: Mapping[str, Any], say: Callable[..., str], hidden: str, open_id: str) -> None:
-        self.data, self.say, self.hidden, self.open_id = data, say, hidden, open_id
+    def __init__(self, data: Mapping[str, Any], say: Callable[..., str], hidden: str, open_id: str, csrf: str = "") -> None:
+        self.data, self.say, self.hidden, self.open_id, self.csrf = data, say, hidden, open_id, csrf
         self.entries = data["entries"]
         self.tables = {e.table: e for e in data["tables"]}
 
@@ -228,15 +230,18 @@ class _View:
             return ""
         lines = []
         for e in found:
-            facts = [self.say("UI-UNDERSTOOD-DOC-" + e.doc_state)]
+            first = [self.say("UI-UNDERSTOOD-DOC-" + e.doc_state)]
             if e.pages:
-                facts.insert(0, self.say("UI-UNDERSTOOD-DOC-PAGES", pages=e.pages))
+                first.insert(0, self.say("UI-UNDERSTOOD-DOC-PAGES", pages=e.pages))
+            facts = []
             if e.unread and e.doc_state == kl.USED:
                 facts.append(self.say("UI-UNDERSTOOD-DOC-UNREAD", pages=", ".join(map(str, e.unread))))
             if e.source and e.source[2]:
                 facts.append(self.say("UI-UNDERSTOOD-DOC-READ", at=self.data["when"](e.source[2])))
-            lines.append('<li><strong>{}</strong><p>{}{}</p><p>{}</p><p class="muted">{}</p></li>'.format(
-                escape(e.name), escape(e.meaning), self.tag(e.meaning_from, kl.SURE) if e.meaning_from == kl.FROM_FILE else "",
+            lines.append('<li><details><summary><strong>{}</strong> {}</summary><p>{}{}</p><p>{}</p>'
+                         '<p class="muted">{}</p></details></li>'.format(
+                escape(e.name), " ".join(first), escape(e.meaning),
+                self.tag(e.meaning_from, kl.SURE) if e.meaning_from == kl.FROM_FILE else "",
                 " ".join(facts), self.say("UI-UNDERSTOOD-DOC-RIGHT", right=e.evidence)))
         return '<h2>{}</h2><ul class="u-docs">{}</ul>'.format(self.say("UI-UNDERSTOOD-DOCS"), "".join(lines))
 
@@ -285,7 +290,14 @@ class _View:
                 and not any(op in (*e.click, *e.needs_yes) for op in (gm.OP_SUM, gm.OP_LAST))]
         if used:  # answers use these today: nothing to decide, only to know
             out.append('<p class="muted">{} {}</p>'.format(self.say("UI-UNDERSTOOD-USED"), ", ".join(map(self.name, used))))
-        hidden = sum(self.personal(e) for e in columns)
+        asked = self.data.get("columns", {}).get(table.table, [])
+        opened = {e["proposal"].subject for e in asked if columns_view.folded(e)}
+        types = self.data.get("types")
+        if opened and types:
+            out.append(columns_view.hidden_columns(asked, number * 1000, self.say,
+                                                   '<input type="hidden" name="csrf_token" value="{}">'.format(escape(self.csrf)),
+                                                   time_types=types[0], group_types=types[1]))
+        hidden = sum(self.personal(e) and not (types and e.id in opened) for e in columns)
         if hidden:
             out.append("<p>{}</p>".format(self.say("UI-UNDERSTOOD-PERSONAL-ONE" if hidden == 1 else "UI-UNDERSTOOD-PERSONAL",
                                                    number=hidden)))
@@ -308,10 +320,6 @@ class _View:
         if dates:
             inner += self.select(ident, "date", "UI-UNDERSTOOD-DATE-FIELD", [(e.column, self.name(e)) for e in dates])
         out = [self.form(table.id, inner)]
-        kept = [e for e in columns if self.personal(e)]
-        named = [escape(self.data["protected"].get(e.id, e.column)) for e in kept if self.data["protected"].get(e.id, e.column)]
-        if named:  # which ones, so a mistake is seen at once; a name this admin may not see is only counted above
-            out.append("<p>{} {}</p>".format(self.say("UI-UNDERSTOOD-PERSONAL-WHICH"), ", ".join(named)))
         out += [self.link_line(link, links) for link in links]
         out += [self.column("t{}c{}".format(number, place), e) for place, e in enumerate(columns, 1) if not self.personal(e)]
         return '<details{}><summary>{}</summary>{}</details>'.format(

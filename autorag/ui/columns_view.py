@@ -70,11 +70,10 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
             proposal = entry["proposal"]
             if wanted and not any(wanted in text.casefold() for text in (proposal.subject, proposal.name, *entry["words"])):
                 continue
-            # protected is not asked: the lines of a table's protected columns are folded, one click opens a column
-            folded = proposal.kind == gm.P_PERSONAL and proposal.certainty == gm.CLEAR and not entry["choice"] and not wanted
-            (hidden if folded else cards).append(_card(number, entry, say, form_guard, time_types, group_types))
+            card = _card(number, entry, say, form_guard, time_types, group_types)
+            (hidden if folded(entry) and not wanted else cards).append(card)
         if hidden:
-            cards.append("<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-HIDDEN", n=len(hidden)), "".join(hidden)))
+            cards.append(hidden_fold(hidden, say))
         if cards:
             decided = sum(1 for e in entries if e["choice"])
             recommended = sum(1 for e in entries if not e["choice"] and _recommended(e["proposal"]))
@@ -90,6 +89,23 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
         out.append("<details><summary>{} ({})</summary><ul>{}</ul></details>".format(
             say("UI-COLUMNS-PROTECTED"), len(data["protected"]), items))
     return "".join(out)
+
+
+def folded(entry: Mapping[str, Any]) -> bool:
+    """Protected is not asked: such a column's line stays folded, one click opens it. The one rule of both pages."""
+    proposal = entry["proposal"]
+    return bool(proposal.kind == gm.P_PERSONAL and proposal.certainty == gm.CLEAR and not entry["choice"])
+
+
+def hidden_fold(cards: list[str], say: Callable[..., str]) -> str:
+    return "<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-HIDDEN", n=len(cards)), "".join(cards))
+
+
+def hidden_columns(entries: list[Mapping[str, Any]], start: int, say: Callable[..., str], form_guard: str, *,
+                   time_types: frozenset[str], group_types: frozenset[str]) -> str:
+    """The fold of one table's possibly personal columns, for another page: the same cards, saved the same way."""
+    cards = [_card(start + n, e, say, form_guard, time_types, group_types) for n, e in enumerate(entries, 1) if folded(e)]
+    return hidden_fold(cards, say) if cards else ""
 
 
 def _recommended(proposal: Any) -> bool:

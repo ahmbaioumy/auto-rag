@@ -116,6 +116,7 @@ def run(out: Path) -> None:
 
     def pdf_list(admin, body: str, when: str) -> None:
         listed = admin.locator("ul.u-docs li")
+        body += " ".join(listed.all_text_contents())  # one line per file; the rest is folded
         check(listed.count() == 3, f"{when}: three PDF files in a list of their own", str(listed.count()))
         for text in ("Ladder safety rules | Before climbing | Storage", "PDF file with 2 pages",
                      "No readable text: not used.", "Right needed: PDF files: "):

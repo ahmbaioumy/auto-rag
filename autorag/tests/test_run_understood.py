@@ -57,7 +57,8 @@ class ReadOnlyTest(_Case):
     def test_the_top_says_what_was_found_and_no_doubt_is_hidden(self) -> None:
         data = self.data()
         text = html.unescape(self.page())
-        self.assertIn(f"I found 3 tables, {data['links']} links, {data['figures']} figures", text)
+        self.assertIn(f"I found 3 tables, {data['links']} link", text)
+        self.assertIn(f"{data['figures']} figures", text)
         self.assertIn(f"Please look at: {len(data['doubts'])}", text)
         self.assertTrue(data["doubts"])
         for doubt in data["doubts"]:
@@ -164,6 +165,23 @@ class NamesTest(_Case):
 
 
 class JoinedWordsTest(_Case):
+    def test_a_long_learned_sentence_is_no_name_of_a_row(self) -> None:
+        from autorag.engine import knowledge_build as kb
+
+        long = "Information about a specific trip of a truck."
+        kb.republish(self.admin.store, self.admin.store.active_generation(),
+                     add_items=[kl.suggestion_item("trips", one=long)])
+        self.assertNotIn("One row is one Information", self.page())
+        self.assertNotEqual(self.entry("trips").row, long)
+
+    def test_one_link_is_said_in_the_singular(self) -> None:
+        data = self.data()
+        data["links"] = 1
+        from autorag.ui.server import _text
+
+        page = uv.page(data, lambda key, **values: _text(self.world.svc, key, **values), "")
+        self.assertIn("1 link,", page)
+
     def test_short_forms_are_written_out(self) -> None:
         readable = up._readable(self.world.svc)  # noqa: SLF001
         self.assertEqual([readable(n) for n in ("order qty", "tax amt", "sub total", "amtrak")],
@@ -253,9 +271,9 @@ class JoinedTest(_Case):
 
     def test_no_total_is_shown_on_a_name_alone_and_a_product_needs_the_yes(self) -> None:
         data = self.data()
-        for doubt in data["doubts"]:
-            entry = data["entries"][doubt["subject"]]
-            if doubt["cause"] == "sums" and doubt["click"]:
+        for item in (i for d in data["doubts"] for i in d.get("items", ())):
+            entry = data["entries"][item["subject"]]
+            if item["ticked"] or item["click"]:
                 self.assertEqual((entry.kind, entry.basis in ("both", "declared")), (gm.COLUMN, True), entry.id)
 
     def test_a_share_of_one_is_a_rate_and_not_an_amount(self) -> None:

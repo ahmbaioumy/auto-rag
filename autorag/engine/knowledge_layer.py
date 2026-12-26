@@ -482,7 +482,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
     def table(entry: Any) -> Any:
         info = tables[entry.table]
         meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning)
-        row, row_from = next(((c["one"], c.get("origin", AI)) for c in suggested.get(entry.id, ()) if c.get("one")),
+        short = int(config_service.engine_setting("understood", "row_words_max"))
+        row, row_from = next(((c["one"], c.get("origin", AI)) for c in suggested.get(entry.id, ())
+                              if c.get("one") and len(c["one"].split()) <= short and not set(".,;:") & set(c["one"])),
                              (entry.one, CODE))
         own_row = said_text.get((Q_ROW, entry.id))
         if own_row:
