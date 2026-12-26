@@ -171,9 +171,9 @@ class EveryWayToTheUserTest(unittest.TestCase):
         stored = values.read_text(encoding="utf-8") if values.exists() else ""
         self.assertFalse([w for w in (*_FIRST, *_OWN_CITY) if f'"{w}"' in stored])
 
-    def test_it_is_asked_and_the_admin_opens_it(self) -> None:
+    def test_it_is_listed_and_the_admin_opens_it(self) -> None:
         card = next(p for p in gm.list_proposals(self.world.model()) if p.subject == "kartei.ortsteil")
-        self.assertEqual((card.kind, card.certainty), (gm.P_PERSONAL, gm.DOUBTFUL))
+        self.assertEqual((card.kind, card.certainty), (gm.P_PERSONAL, gm.CLEAR))  # L2c: protected is not asked
         self.assertIn("about a person", card.reason)
         gm.confirm_one(self.world.store, self.world.model(), card.subject, gm.USE, by="admin")
         self.assertIn("ortsteil", {d.column for d in self.catalogue().model.dimensions})

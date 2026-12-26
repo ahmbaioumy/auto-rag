@@ -264,7 +264,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                         why, c.cleared = FREE_TEXT, False
             elif not why and person:
                 # a part of a name stands beside the names and is short (a title, a suffix), however few the values are
-                part = text and bool({i - 1, i + 1} & names) and max(map(len, texts)) <= rules.part and not code
+                pair_beside = any(set(two) <= names for two in ((i - 2, i - 1), (i - 1, i + 1), (i + 1, i + 2)))
+                part = text and pair_beside and max(map(len, texts)) <= rules.part and not code
                 if part or (text and (_explicit(c.name, settings) or FULL_NAME in found) and not code):
                     why = NAME_PART
                 elif text and FREE_TEXT in found:
