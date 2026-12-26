@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-means-a2 (from means-a2-target d93b15840ef9715462b10221723c18f5aa63b450)
+ALL
