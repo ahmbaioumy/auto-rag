@@ -19,6 +19,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any
@@ -747,6 +748,31 @@ def _page_offers(client: HttpPerson, strings: dict[str, str]) -> tuple[str, dict
     return page, _confirmation_offers(page, strings)
 
 
+def _stage_model(name: str, data_root: Path, work: Path, settings: dict[str, Any]) -> None:
+    """The pinned model and the pinned llama.cpp server, downloaded on the GitHub runner into the places the app reads."""
+    from autorag.engine.config import ConfigService
+
+    folder = data_root / str(ConfigService().engine_setting("app_model", "model_folder"))
+    real.fetch(str(settings["model_url"]), folder / str(settings["model_file"]), str(settings["model_sha256"]))
+    archive = work / "llama.zip"
+    real.fetch(real.LLAMA_ZIP_URL, archive, real.LLAMA_ZIP_SHA256)
+    with zipfile.ZipFile(archive) as packed:
+        packed.extractall(work / "llama")
+    found = next((work / "llama").rglob("llama-server.exe"))
+    shutil.copytree(found.parent, ROOT / "autorag_staging" / "llama_cpp", dirs_exist_ok=True)
+
+
+def _choose_model(client: HttpPerson, file: str) -> None:
+    """The admin picks the model on its page and presses Test."""
+    page = client.get("/admin/model")
+    form = _find_form(parse(page), "/admin/model/test")
+    if form is None:
+        raise RuntimeError("the model page shows no form")
+    answer = client.submit(page, form, {"model_file": file})
+    found = re.search(r"Status: ([^<\n]+)", re.sub(r"<[^>]+>", "", answer))
+    print(f"MODEL status={found.group(1).strip() if found else 'unknown'}", flush=True)
+
+
 def _chat(client: HttpPerson, question: dict[str, Any], settings: dict[str, Any],
           trail: dict[str, str] | None = None, choice: int = 0) -> tuple[dict[str, Any], bool, str, float, str]:
     page = client.get("/chat")
@@ -961,6 +987,9 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
 
         url = f"http://127.0.0.1:{int(settings_loaded.get('network.engine_port'))}"
         token_path = app_main.app_root(ConfigService()) / str(ConfigService().engine_setting("app_main", "first_admin_token_file"))
+        model = os.environ.get("RESULT_MODEL", "")  # run-ask-plan V2: the real model reads the questions
+        if model:
+            _stage_model(model, app_main.app_root(ConfigService()), app_root, settings)
         app = real.App(app_root / "server.log", url)
         app.start(float(settings["startup_timeout_seconds"]))
         client = HttpPerson(url, settings)
@@ -969,6 +998,8 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
         shots = Shots(out / "screenshots", client, url)
         shots.capture("/first-run", "first-admin")
         _new_admin(client, token_path, password, str(settings["admin_username"]))
+        if model:
+            _choose_model(client, str(settings["model_file"]))
         shots.capture("/chat", "admin-chat")
         page, connection_succeeded = _connect(client, db_path, dataset.name)
         shots.capture("/admin/sources", "database-connected")
@@ -1048,6 +1079,10 @@ def run_dataset(dataset: Path, out: Path, policy: str, settings: dict[str, Any],
                            len(shots.failures), int(settings["seconds_precision_digits"]), tables_selected,
                            decisions_not_there, connection_succeeded, build_state)
         summary["links"] = measures["links_confirmed"] if measures else 0
+        if model and (app_root / "server.log").exists():
+            said = (app_root / "server.log").read_text(encoding="utf-8", errors="replace")
+            for line in re.findall(r"PLAN-MODEL [^\r\n]*", said):
+                print(line, flush=True)
         _write_database_report(out, dataset.name, summary, records, strings)
         (private / "full-result.json").write_text(json.dumps(private_rows, indent=2, default=str), encoding="utf-8")
         if reveal and dataset.resolve().is_relative_to((RESULT_DIR / "tuning").resolve()):

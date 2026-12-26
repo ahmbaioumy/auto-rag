@@ -101,6 +101,24 @@ settings:
     recommended: 300
     range: Whole number from one through 360
     topic: workflow_runtime
+  model_url:
+    name: Model download address (used only when RESULT_MODEL is set)
+    default: https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf
+    recommended: https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf
+    range: https address of one pinned GGUF file
+    topic: model
+  model_file:
+    name: Model file name
+    default: Qwen3-4B-Q4_K_M.gguf
+    recommended: Qwen3-4B-Q4_K_M.gguf
+    range: file name ending in gguf
+    topic: model
+  model_sha256:
+    name: Model checksum
+    default: 7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+    recommended: 7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+    range: 64 hexadecimal characters
+    topic: model
   log_tail_chars:
     name: App log characters shown after a failed tuning run
     default: 6000
