@@ -468,6 +468,18 @@ generated_measures:
     recommended: 60
     range: [1, 1000]
     topic: "Privacy"
+  change_date_words:
+    name: "Words of a date of the last change (not of a new row)"
+    default: [update, updated, modified, changed]
+    recommended: [update, updated, modified, changed]
+    range: words
+    topic: "Measures"
+  period_words:
+    name: "Words of a column that says which period a row belongs to"
+    default: [year, month, week, day, period, quarter, date]
+    recommended: [year, month, week, day, period, quarter, date]
+    range: words
+    topic: "Measures"
   bookkeeping_date_words:
     name: "Words of a date about the record itself (not the event)"
     default: [update, updated, modified, created, create, inserted, changed]

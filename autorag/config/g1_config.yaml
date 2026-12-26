@@ -1522,6 +1522,16 @@ generated_measures:
     recommended: 60
     range: [1, 1000]
     topic: measures
+  change_date_words:
+    default: [update, updated, modified, changed]
+    recommended: [update, updated, modified, changed]
+    range: words
+    topic: measures
+  period_words:
+    default: [year, month, week, day, period, quarter, date]
+    recommended: [year, month, week, day, period, quarter, date]
+    range: words
+    topic: measures
   bookkeeping_date_words:
     default: [update, updated, modified, created, create, inserted, changed]
     recommended: [update, updated, modified, created, create, inserted, changed]
