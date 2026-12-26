@@ -1334,7 +1334,7 @@ class PlanWay:
         if len(forms) > 1:  # the value stands in several places: asked, like a first question
             most = int(self._set("question_plan_choices"))
             usable = [f for f in forms if self._computes(f, principal_id) is None]
-            offered = {qp.plan_words(f, entries): (f, qp.sentence(f, entries)) for f in usable[:most]}
+            shown_places = {qp.plan_words(f, entries): (f, qp.sentence(f, entries)) for f in usable[:most]}
             value = ", ".join(dict.fromkeys(x["value"] for x in form["filters"]))
             which = [get_message("PLAN-SAY-WHICH-PLACE", value=e._clean(value))]  # noqa: SLF001
             which += [get_message(i, **{k: e._clean(v) for k, v in fields.items()}) for i, fields in not_looked]  # noqa: SLF001
@@ -1343,13 +1343,13 @@ class PlanWay:
                     which += self._cannot_filter(form, f, known)
             if len(usable) > most:
                 which.append(get_message("PLAN-SAY-MORE-PLACES"))
-            if not offered:
+            if not shown_places:
                 return said("PLAN-SAY-WHICH-PLACE", " ".join(dict.fromkeys(which)))
-            self._pending[(principal_id, conversation_id)] = _Pending(offered, question, access, mark,
+            self._pending[(principal_id, conversation_id)] = _Pending(shown_places, question, access, mark,
                                                                      thought=True, follow=True)
             none = get_message("PLAN-SAY-NONE")
             return said(ASK, " ".join(dict.fromkeys(which)), route=ar.METRIC,
-                        choices=(*(ask_back.Choice(v, v) for v in offered), ask_back.Choice(none, none)))
+                        choices=(*(ask_back.Choice(v, v) for v in shown_places), ask_back.Choice(none, none)))
         form = forms[0]
         for message_id, fields in not_looked:
             got = replace(got, said=f"{got.said} " + get_message(message_id,
