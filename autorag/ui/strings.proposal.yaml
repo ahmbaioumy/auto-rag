@@ -41,6 +41,8 @@ UI-QUESTION-TOO-LONG: "Your question is over the {limit} character limit. Shorte
 UI-BIND-LOCAL-ONLY: "The web server can run only on this computer."
 UI-CHAT: "Chat"
 UI-STATUS: "Status"
+UI-HELP: "Help"
+UI-HELP-QUESTION: "?"
 UI-LOGOUT: "Sign out"
 UI-HISTORY: "Recent conversations"
 UI-NEW-CONVERSATION: "New conversation"
