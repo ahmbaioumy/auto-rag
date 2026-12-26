@@ -629,7 +629,9 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
                 ready = False
             else:
                 ready = decision is not None and decision.choice == SUM
-            automatic = () if decision is not None or _mixed(info, settings) else (OP_SUM, OP_AVG, OP_MIN, OP_MAX, SHARE)
+            waits = any(getattr(chosen.get(f"{plan}.{f}"), "choice", "") == WAITS for f in factors)  # run-layer L6
+            automatic = () if decision is not None or waits or _mixed(info, settings) \
+                else (OP_SUM, OP_AVG, OP_MIN, OP_MAX, SHARE)
             words = {"price": spoken(factors[0]), "quantity": spoken(factors[1]), "table": one}
             if len(factors) > 2:
                 words["discount"] = spoken(factors[2])

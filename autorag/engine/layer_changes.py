@@ -1,7 +1,8 @@
 """run-layer L6: what an update found changed, and what that means for what was confirmed.
 
 One item per changed column, made inside the update's ONE publish from the old and the new structure:
-  content = {"on": day, "why": type | meaning | date | unique | gone | new, "open": its figures wait for the admin,
+  content = {"on": day, "why": type | meaning | date | unique | gone | new,
+             "open": its figures wait whenever no decision of the admin stands on it (also again after one is taken back),
              "stale": [[decision kind, subject]] confirmed choices that are not used until the admin confirms them again}
 Nothing confirmed is deleted. `hold` withholds the stale ones from the answer model; a new decision of the admin closes them
 (`resolve`). An update without a change writes no item.
@@ -10,6 +11,7 @@ Nothing confirmed is deleted. `hold` withholds the stale ones from the answer mo
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from autorag.engine import answer_model as am
@@ -139,19 +141,22 @@ def of(items: Sequence[km.KnowledgeItem]) -> dict[str, dict[str, Any]]:
 
 
 def hold(confirmations: Sequence[Any], items: Sequence[km.KnowledgeItem]) -> tuple[Any, ...]:
-    """The confirmations the answers may use: the stale ones are left out, and a column that waits counts as "not confirmed and
-    not to be used by itself" (`gm.WAITS`, a decision made up here, never stored)."""
+    """The confirmations the answers may use: the stale ones are left out, and a changed column without a standing decision
+    counts as "not confirmed and not to be used by itself" (`gm.WAITS`, a decision made up here, never stored). Taking a
+    decision back after a change therefore leads to waiting again, never to more than before the decision."""
     changes = of(items)
     stale = {tuple(s) for c in changes.values() for s in c.get("stale") or ()}
-    out = [c for c in confirmations if (c.kind, c.subject) not in stale or c.choice == gm.HIDDEN]
-    decided = {c.subject for c in out if c.kind == gm.Q_MEASURE}
-    out.extend(am.Confirmation(gm.Q_MEASURE, place, gm.WAITS) for place, c in changes.items()
-               if c.get("open") and place not in decided)
+    waiting = {place for place, c in changes.items() if c.get("open")}
+    out = [replace(c, choice=gm.WAITS)
+           if c.kind == gm.Q_MEASURE and c.choice == gm.WITHDRAWN and waiting.intersection(_parts(c)) else c
+           for c in confirmations if (c.kind, c.subject) not in stale or c.choice == gm.HIDDEN]
+    decided = {c.subject for c in out if c.kind == gm.Q_MEASURE and c.choice != ""}
+    out.extend(am.Confirmation(gm.Q_MEASURE, place, gm.WAITS) for place in sorted(waiting - decided))
     return tuple(out)
 
 
 def resolve(items: Sequence[km.KnowledgeItem], decided: Sequence[Any]) -> list[km.KnowledgeItem]:
-    """The change items that the admin's new decisions answer, updated."""
+    """The change items whose stale choices the admin's new decisions replace, updated."""
     made = {(d.kind, d.subject) for d in decided}
     out = []
     for item in items:
@@ -159,8 +164,18 @@ def resolve(items: Sequence[km.KnowledgeItem], decided: Sequence[Any]) -> list[k
             continue
         content = dict(item.content)
         content["stale"] = [s for s in content.get("stale") or () if tuple(s) not in made]
-        if (gm.Q_MEASURE, item.subject) in made:
-            content["open"] = False
         if content != dict(item.content):
             out.append(_item(item.subject, content))
     return out
+
+
+def new_since(items: Sequence[km.KnowledgeItem], hidden: Sequence[str] = ()) -> list[dict[str, Any]]:
+    """For the layer page, "New since <date>": {"id", "on", "why"} of every column an update found new, or changed and not yet
+    decided. Hidden names are left out. Newest first."""
+    hidden = tuple(hidden)
+    decided = {i.content.get("subject") for i in items if i.owner == "admin" and i.content.get("kind") == gm.Q_MEASURE
+               and i.content.get("choice") not in ("", gm.WITHDRAWN)}
+    out = [{"id": place, "on": c["on"], "why": c["why"]} for place, c in of(items).items()
+           if (c["why"] == NEW or c.get("stale") or (c.get("open") and place not in decided))
+           and not (hidden and km.redact_hidden(place, hidden) != place)]
+    return sorted(sorted(out, key=lambda e: e["id"]), key=lambda e: e["on"], reverse=True)
