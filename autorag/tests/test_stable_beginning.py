@@ -71,12 +71,13 @@ class StableBeginning(unittest.TestCase):
     def test_every_question_and_both_readings_start_with_what_was_read_ahead(self) -> None:
         engine = self.world.engine(self.auth)
         ahead = engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
-        self.assertEqual(len(ahead), 1)
+        self.assertEqual(len(ahead), 2)
         engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
         engine.answer("How much takings came from payments?", "ann", conversation_id="b", ai=self.ai)
         direct = [text for which, text in self.ai.systems if which == "direct"]
         rewrite = [text for which, text in self.ai.systems if which == "rewrite"]
-        self.assertEqual(direct, ahead * 2)
+        self.assertEqual(direct, ahead[:1] * 2)
+        self.assertEqual(rewrite, ahead[1:] * len(rewrite))
         prompt = engine._service.load_prompt("read_whole_prompt")  # noqa: SLF001
         common = ahead[0].removesuffix(prompt)
         self.assertNotEqual(common, ahead[0])
@@ -97,9 +98,9 @@ class StableBeginning(unittest.TestCase):
         answers.attach_ai(self.ai)
         done: set[str] = set()
         self.assertTrue(answers.warm_readings(["ann", "carl"], done))
-        self.assertEqual(len(self.ai.warmed), 2)
+        self.assertEqual(len(self.ai.warmed), 4)
         self.assertTrue(answers.warm_readings(["ann", "carl"], done))
-        self.assertEqual(len(self.ai.warmed), 2, "an unchanged list is not read twice")
+        self.assertEqual(len(self.ai.warmed), 4, "an unchanged list is not read twice")
         old = self.beginnings()[0]
         self.assertIn("orders.ship_date", old)
         with sqlite3.connect(self.world.db) as conn:
@@ -111,7 +112,7 @@ class StableBeginning(unittest.TestCase):
         later = app_main.Answers(self.world.engine(self.auth), None, None, max_records=10)
         later.attach_ai(self.ai)
         self.assertTrue(later.warm_readings(["ann"], done))
-        self.assertEqual(self.ai.warmed[-1], new)
+        self.assertEqual(self.ai.warmed[-2], new)
 
     def test_switch_off_keeps_the_old_text_and_reads_nothing_ahead(self) -> None:
         self.settings["read_stable_beginning"] = "off"
@@ -159,6 +160,9 @@ class AQuestionNeverWaits(unittest.TestCase):
                                 seconds=5, max_tokens=8)
         warming.join(5)
         self.assertEqual((form, seen, done), ({"operation": "sum"}, [True], [False]))
+        self.assertEqual(runner._place("list"), {"id_slot": 0})  # noqa: SLF001 - its own slot from then on
+        self.assertEqual(runner._place("another list"), {})  # noqa: SLF001 - never read ahead: the server chooses
+        self.assertEqual([runner._place(str(n), take=True)["id_slot"] for n in range(4)], [1, 2, 3, 0])  # noqa: SLF001
 
 
 if __name__ == "__main__":

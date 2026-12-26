@@ -753,6 +753,8 @@ class PlanWay:
             include_examples=whole_sentence)
         if fitted is not None and {x["id"] for x in fitted[1]} == whole:  # a list chosen per question is never read ahead
             out.append(self._system(prompt, *fitted) if whole_sentence else prompt + "\n" + fitted[0])
+            if whole_sentence:  # the rewrite starts with the same list and is kept in a slot of its own
+                out.append(self._system(load("read_rewrite_prompt"), *fitted))
         return out
 
     def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],

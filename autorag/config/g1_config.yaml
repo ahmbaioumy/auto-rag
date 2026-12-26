@@ -850,6 +850,9 @@ answer:
   read_stable_beginning: "on"
   # Topic: answers. Plain name: "Different lists read in advance". People with the same rights share one. Default 3, range 0-8.
   stable_beginning_people: 3
+  # Topic: answers. Plain name: "Places of the model server that keep a list". Default 4 (what the server has), range 0-4;
+  # 0 = the server chooses, and one reading may then write over another.
+  stable_beginning_slots: 4
   # Topic: answers. Plain name: "How often to look for a new list to read (seconds)". Default 15, range 5-600.
   stable_beginning_check_seconds: 15
   # Topic: answers. Plain name: "Longest time to read one list in advance (seconds)". Default 300, range 10-900.
@@ -858,8 +861,8 @@ answer:
   one_reader: "ask"
   # Topic: answers. Plain name: "When to request the rewrite reading". Default always, recommended always, range always | when_needed.
   second_reading: "always"
-  # Topic: answers. Plain name: "Maximum time for one whole-sentence reading". Default 20, recommended 20, range 1-30 seconds.
-  whole_sentence_call_seconds: 20
+  # Topic: answers. Plain name: "Maximum time for one whole-sentence reading". Default 25, recommended 25, range 1-30 seconds.
+  whole_sentence_call_seconds: 25
   # Topic: answers. Plain name: "Maximum total time for both whole-sentence readings". Default 30, recommended 30, range 1-30 seconds.
   whole_sentence_deadline_seconds: 30
   # Topic: answers. Plain name: "Maximum output for the rewrite reading". Default 128, recommended 128, range 64-512 tokens.
