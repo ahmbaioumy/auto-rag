@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -187,7 +188,9 @@ def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, f
     looks_named = any(own[c] & _NAME_VALUE_KINDS for c in titles)
     lookup = (gm.names_one_of(name, cfg.lookup_words, cfg) and not born
               and not any(k & _VALUE_PERSON_KINDS for k in own.values()) and len(pair) < 2)
-    if not by_name and (lookup or (titles and (pair or not (looks_named or born)))):
+    # a row that names several persons by numbered columns (first_name1, first_name2) is about something they look after
+    repeated = max(Counter(re.sub(r"\d", "", c.casefold()) for c in pair if _explicit_person_name(c, cfg)).values(), default=0) > 1
+    if not by_name and (lookup or repeated or (titles and (pair or not (looks_named or born)))):
         stems = {w for c in pair for w in _words(c)} - cfg.name_words - cfg.person_name_words - {""}
         stems = {w for w in stems if len(w) > 1}
         held = set(pair) | {c for c in order if c not in titles
@@ -226,6 +229,13 @@ def linked(verdicts: Mapping[Any, tuple[str, frozenset[str]]], facts: Mapping[An
             out[child] = ("", frozenset())
     one_to_one = [(a[:2], b[:2]) for a, b in links
                   if a[:2] in facts and b[:2] in facts and tuple(primary.get(a[:2], ())) == (a[2],)]
+    for child, parent in one_to_one:  # more about a thing, with nothing of its own that says a person: it is the thing
+        columns = facts[child].get("columns") or {}
+        if (out[parent][0] == "thing" and out[child][0] != "thing" and child not in by_name
+                and not any(item.get("birth_like") is True or set(item.get("value_kinds") or ()) & _VALUE_PERSON_KINDS
+                            for item in columns.values())
+                and not any(_explicit_person_name(c, cfg) for c in columns)):
+            out[child] = ("thing", frozenset())
     while True:
         more = {x for a, b in one_to_one for x, y in ((a, b), (b, a))
                 if out[y][0] == "persons" and out[x][0] == ""}
