@@ -90,6 +90,7 @@ class AppModelService:
         self._reason_id: str | None = None
         self._reason_values: dict[str, int] = {}
         self._restart_count = 0
+        self.server_starts = 0  # counts every model put in use: a new server has read no list
         self._monitor_stop = threading.Event()
         self._monitor: threading.Thread | None = None  # the first start
         self._watcher: threading.Thread | None = None  # one for the service's life
@@ -283,6 +284,7 @@ class AppModelService:
             with self._lock:
                 old_process = self._active_process
                 self._active_adapter, self._active_process = candidate_adapter, candidate_process
+                self.server_starts += 1
                 self._choice = choice
                 if reset_restart_count:
                     self._restart_count = 0
