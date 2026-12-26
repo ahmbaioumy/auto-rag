@@ -101,7 +101,7 @@ class OneStatePerLink(unittest.TestCase):
 
 def _made(reference: str, state: str, *, clear: bool = False, can: bool = True, weak: bool = False, why: str = "found") -> dict[str, Any]:
     return {"reference": reference, "state": state, "why": why, "weak": weak, "child": "main.orders", "child_column": "a",
-            "parent": "main.buyers", "parent_column": "b", "can_accept": can, "clear": clear, "percent": 100}
+            "parent": "main.buyers", "parent_column": "b", "can_accept": can, "clear": clear, "percent": 100, "listed": clear}
 
 
 class Groups(unittest.TestCase):
@@ -150,6 +150,21 @@ class Groups(unittest.TestCase):
         self.assertEqual(self.buttons("unusable"), ["reject"])
         self.assertEqual(self.buttons("no"), ["accept"])
         self.assertIn("UI-LINKS-WHY-parent_not_unique", self.group("UI-LINKS-UNLIKELY"))
+
+
+def _state(child: str, parent: str, column: str, parent_column: str, share: float, state: str = "unconfirmed") -> am.LinkState:
+    return am.LinkState(f"{child}.{column}>{parent}", child, column, parent, parent_column, state, "found", share, can_accept=True)
+
+
+class WhatIsListed(unittest.TestCase):
+    def test_a_found_link_is_listed_only_when_every_row_matches_and_the_name_names_the_parent(self) -> None:
+        good = _state("main.track", "main.genres", "genre_id", "genre_id", 1.0)
+        others = [_state("main.track", "main.genres", "genre_id", "genre_id", 0.99),
+                  _state("main.track", "main.genre", "id", "id", 1.0),
+                  _state("main.staff", "main.buyers", "last_name", "last_name", 1.0),
+                  _state("main.orders", "main.clients", "cust_ref", "client_no", 1.0),
+                  _state("main.track", "main.genres", "genre_id", "genre_id", 1.0, "confirmed")]
+        self.assertEqual(am.listed_links([good, *others]), (good,))
 
 
 class AcceptTheListed(unittest.TestCase):

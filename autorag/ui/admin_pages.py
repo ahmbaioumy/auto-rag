@@ -128,7 +128,7 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
     for index, role in enumerate(roles):
         whole = (role, source_id) in allowed  # an older right on the whole source: every table is ticked; saving keeps the tables only
         boxes = "".join(
-            '<p><input id="box-{0}-{1}" type="checkbox" name="{2}"{3}><label for="box-{0}-{1}">{4}</label></p>'.format(
+            '<p><label class="check" for="box-{0}-{1}"><input id="box-{0}-{1}" type="checkbox" name="{2}"{3}>{4}</label></p>'.format(
                 index, number, _escape(_BOX + path), " checked" if whole or (role, path) in allowed else "", _escape(label))
             for number, (path, label) in enumerate(tables))
         each = "".join('<button class="secondary" name="grant_table" value="{}">{}</button>'.format(
@@ -144,10 +144,11 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
                           _escape(role), hidden, boxes, _t(ctx, "UI-SAVE"), everything, folded))
     no_data = "" if tables else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA"))
     rights_note = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-RIGHTS-HIDDEN")) + _new_tables(ctx, source_id, tables, rules) if tables else ""
-    return ("<h1>{}</h1>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}{}{}").format(
-        _t(ctx, "UI-ADMIN-USERS"), table, _t(ctx, "UI-ADMIN-CREATE-USER"), create, _t(ctx, "UI-ADMIN-RESET"), reset,
-        _t(ctx, "UI-ADMIN-BLOCK"), block, _t(ctx, "UI-ADMIN-IMPORT"), csv_form, _t(ctx, "UI-ADMIN-CREATE-ROLE"), new_role,
-        _t(ctx, "UI-ADMIN-RIGHTS"), rights_note, no_data, "".join(rights))
+    head = "<h1>{}</h1>{}<h2>{}</h2>{}{}{}".format(_t(ctx, "UI-ADMIN-USERS"), table, _t(ctx, "UI-ADMIN-RIGHTS"),
+                                                   rights_note, no_data, "".join(rights))
+    return head + "<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}".format(
+        _t(ctx, "UI-ADMIN-CREATE-USER"), create, _t(ctx, "UI-ADMIN-RESET"), reset, _t(ctx, "UI-ADMIN-BLOCK"), block,
+        _t(ctx, "UI-ADMIN-IMPORT"), csv_form, _t(ctx, "UI-ADMIN-CREATE-ROLE"), new_role)
 
 
 def _source_tables(ctx: AdminContext, resources: list[tuple[str, str]]) -> tuple[str, list[tuple[str, str]]]:
@@ -289,7 +290,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         review_open = False
         paths: list[str] = []
         if ctx.knowledge is not None and built:
-            review_open = bool(ctx.knowledge.review(principal).get("open"))
+            review = ctx.knowledge.review(principal)  # open only while the page has something to confirm
+            review_open = bool(review.get("open") and (review.get("columns") or review.get("bindings")))
             paths = [path for path, _label in ctx.knowledge.resources()]
         rights = bool(paths and ctx.knowledge.may_see_any(principal, paths))
         steps = [
@@ -305,7 +307,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             "<li>{}</li>".format(_t(ctx, "UI-SETUP-STEP-DONE", step=_text(ctx.config, key))) if complete
             else "<li>{}</li>".format(_t(ctx, key))
             for key, _href, complete in steps))
-        button = '<p><a class="button" href="{}">{}</a></p>'.format(
+        button = '<p><a class="button-link" href="{}">{}</a></p>'.format(
             _escape(next_step[1]), _t(ctx, "UI-SETUP-NEXT", step=_text(ctx.config, next_step[0])))
         pages = "".join('<li><a href="{}">{}</a></li>'.format(href, _t(ctx, key)) for href, key in (
             ("/admin/users", "UI-ADMIN-USERS"), ("/admin/data", "UI-ADMIN-DATA"), ("/admin/sources", "UI-SOURCES-PAGE"),

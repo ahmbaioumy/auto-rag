@@ -812,6 +812,8 @@ answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
   route_step_limit: 20000
+  # Confirm data page: a waiting link with fewer matching rows of 100 than this is noise (folded under "Unlikely", Yes and No stay).
+  decide_min_match_percent: 50
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
   # Declared column types (lower case, size removed) that count as a date column.

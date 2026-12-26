@@ -657,10 +657,14 @@ class AdminKnowledge:
         build = self._build()
         hidden = kb.read_hidden_names(self.store, generation)
         shown = lambda column: "" if not column or src_review.redacted(column, hidden) else column  # noqa: E731
+        listed = {state.subject for state in am.listed_links(build.link_states)}
+        low = int(self._svc.engine_setting("answer_model", "decide_min_match_percent")) / 100
         for state in build.link_states:
             out["links"].append({
                 "reference": km.sha256_hex(state.subject), "state": state.state, "why": state.why,
-                "weak": state.why in am.WEAK, "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
+                "listed": state.subject in listed,
+                "weak": state.why in am.WEAK or (state.state == am.L_WAITING and state.share is not None and state.share < low),
+                "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
                 "parent_column": shown(state.parent_column), "can_accept": state.can_accept, "clear": state.clear,
                 "percent": None if state.share is None else int(state.share * 100)})  # rounded down: never more than measured
         chosen = {f"{start}>{goal}": key for start, goal, key in build.model.usual_ways}
@@ -702,13 +706,13 @@ class AdminKnowledge:
         return "saved"
 
     def accept_listed_links(self, generation: str, *, by: str) -> int | str:
-        """The one button under "Probably right": a yes for every clear waiting link of the page the admin read, stored at once.
+        """The one button under "Probably right": a yes for every link listed there on the page the admin read, stored at once.
         The number confirmed, "UI-LINKS-CHANGED" (the data changed since the page was read) or a message id."""
         if not self._current(generation):
             return "UI-LINKS-CHANGED"
         try:
             listed = [am.Confirmation(am.Q_LINK, state.subject, am.ACCEPT, by=by)
-                      for state in self._build().link_states if state.clear and state.state == am.L_WAITING]
+                      for state in am.listed_links(self._build().link_states)]
             if listed:
                 kb.save_confirmations(self.store, listed)
         except StoreRefusedError as exc:

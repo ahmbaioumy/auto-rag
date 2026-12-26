@@ -53,7 +53,7 @@ def _item(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]
         '<button type="submit">{}</button></form>'.format(guard, escape(row["reference"]), generation, choice,
                                                           say("UI-LINKS-YES" if choice == "accept" else "UI-LINKS-NO"))
         for choice in buttons)
-    return '<li data-state="{}" data-reference="{}"><p>{}</p><p class="muted">{}: {}{}</p>{}</li>'.format(
+    return '<li data-state="{}" data-reference="{}"><p>{}</p><p class="muted">{}: {}{}</p><div class="button-row">{}</div></li>'.format(
         row["state"], escape(row["reference"]), _line(row, say, t), say(_STATE_KEYS[row["state"]]),
         say("UI-LINKS-WHY-" + row["why"]), share, forms)
 
@@ -93,11 +93,12 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
         return heading + "<p>{}</p>".format(say("UI-LINKS-NOTHING"))
     item = lambda row: _item(row, say, t, form_guard, generation)  # noqa: E731
     waiting = [r for r in rows if r["state"] == "waiting"]
-    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"]]
-    clear = [item(r) for r in waiting if r["clear"]]
-    decide = [item(r) for r in waiting if r["can_accept"] and not r["clear"] and not r["weak"]] + [item(r) for r in found]
+    found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"]]  # no figure goes over it before a yes
+    clear = [item(r) for r in rows if r["listed"]]
+    decide = [item(r) for r in waiting if r["can_accept"] and not r["listed"] and not r["weak"]]
+    decide += [item(r) for r in found if not r["listed"]]
     in_use = [item(r) for r in rows if r["state"] in ("confirmed", "unconfirmed") and r not in found]
-    unlikely = [item(r) for r in waiting if not r["clear"] and (r["weak"] or not r["can_accept"])]
+    unlikely = [item(r) for r in waiting if not r["listed"] and (r["weak"] or not r["can_accept"])]
     unlikely += [item(r) for r in rows if r["state"] == "rejected"]
     out = [heading, "<p>{}</p>".format(say("UI-LINKS-HELP"))]
     if clear:
