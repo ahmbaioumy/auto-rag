@@ -413,6 +413,24 @@ ai:
     recommended: "automatic"
     range: ["automatic", "fast", "deep"]
     topic: "AI model"
+  plan_thinking:
+    name: "Thinking while reading a question"
+    default: "automatic"
+    recommended: "automatic"
+    range: ["automatic", "always", "off"]
+    topic: "AI model"
+  plan_wait_seconds:
+    name: "Longest wait for the model (seconds)"
+    default: 180
+    recommended: 180
+    range: [5, 600]
+    topic: "AI model"
+  plan_think_wait_seconds:
+    name: "Longest wait when the model thinks (seconds)"
+    default: 60
+    recommended: 60
+    range: [5, 600]
+    topic: "AI model"
   effort_fast:
     name: "Thinking effort at level Fast"
     default: "low"

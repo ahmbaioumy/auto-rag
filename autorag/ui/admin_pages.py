@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine.ai_path import admin_choice
 from autorag.engine import app_sources, value_store
 from autorag.engine.auth_session import AuthError
 from autorag.ui import columns_view, links_view
@@ -328,25 +329,25 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             review_open = bool(review.get("open") and (review.get("columns") or review.get("bindings")))
             paths = [path for path, _label in ctx.knowledge.resources()]
         rights = bool(paths and ctx.knowledge.may_see_any(principal, paths))
+        model_ready = ctx.model is not None and ctx.model.snapshot().get("state") == "ready"
+        ai_on = bool(admin_choice(ctx.config, "answers_questions"))
+        update_at = str(ctx.update.snapshot().get("daily_time") or "") if built and ctx.update is not None else ""
+        # (name, page, done, one line of help): the owner's order; every step can be opened at any time
         steps = [
-            ("UI-SETUP-CONNECT", "/admin/sources", configured),
-            ("UI-SETUP-TABLES", "/admin/sources", selected),
-            ("UI-SETUP-BUILD", "/admin/sources", built),
-            ("UI-SETUP-CONFIRM", "/admin/data", built and not review_open),
-            ("UI-SETUP-RIGHTS", "/admin/users", rights),
-            ("UI-SETUP-ASK", "/chat", False),
+            ("UI-SETUP-MODEL", "/admin/model", model_ready and ai_on,
+             "UI-SETUP-MODEL-SWITCHED-OFF" if model_ready and not ai_on else "UI-SETUP-MODEL-HELP"),
+            ("UI-SETUP-DATA", "/admin/sources", selected,
+             "UI-SETUP-DATA-TABLES" if configured and not selected else "UI-SETUP-DATA-HELP"),
+            ("UI-SETUP-BUILD", "/admin/sources", built, "UI-SETUP-BUILD-HELP"),
+            ("UI-SETUP-CONFIRM", "/admin/data", built and not review_open, "UI-SETUP-CONFIRM-HELP"),
+            ("UI-SETUP-RIGHTS", "/admin/users", rights, "UI-SETUP-RIGHTS-HELP"),
+            ("UI-SETUP-UPDATE", "/admin/update", bool(update_at), "UI-SETUP-UPDATE-HELP"),
+            ("UI-SETUP-ASK", "/chat", built and rights, "UI-SETUP-ASK-HELP"),
         ]
-        next_step = next(((key, href) for key, href, complete in steps if not complete), steps[-1][:2])
-        progress = "<ol>{}</ol>".format("".join(
-            "<li>{}</li>".format(_t(ctx, "UI-SETUP-STEP-DONE", step=_text(ctx.config, key))) if complete
-            else "<li>{}</li>".format(_t(ctx, key))
-            for key, _href, complete in steps))
-        button = '<p><a class="button-link" href="{}">{}</a></p>'.format(
-            _escape(next_step[1]), _t(ctx, "UI-SETUP-NEXT", step=_text(ctx.config, next_step[0])))
-        pages = "".join('<li><a href="{}">{}</a></li>'.format(href, _t(ctx, key)) for href, key in (
-            ("/admin/users", "UI-ADMIN-USERS"), ("/admin/data", "UI-ADMIN-DATA"), ("/admin/sources", "UI-SOURCES-PAGE"),
-            ("/admin/update", "UI-ADMIN-UPDATE"), ("/admin/model", "UI-ADMIN-MODEL")))
-        return "<h1>{}</h1>{}{}<ul>{}</ul>".format(_t(ctx, "UI-ADMIN"), progress, button, pages)
+        cards = "".join('<li class="card"><h2>{}</h2><p>{}</p><p><a class="button-link" href="{}">{}</a></p></li>'.format(
+            _t(ctx, "UI-SETUP-STEP-DONE" if complete else "UI-SETUP-STEP-OPEN", step=_text(ctx.config, key)),
+            _t(ctx, note, at=update_at), href, _t(ctx, key)) for key, href, complete, note in steps)
+        return "<h1>{}</h1><ol>{}</ol>".format(_t(ctx, "UI-ADMIN"), cards)
 
     @app.get("/admin")
     async def admin_home(request: Request) -> Response:
@@ -354,7 +355,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         _principal, token, _ = checked
-        body = setup_home(_principal)
+        body = await run_in_threadpool(setup_home, _principal)
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")

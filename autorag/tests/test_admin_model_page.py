@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import html
 import secrets
+import tempfile
 import unittest
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from autorag.engine.ai_path import stored_choice
 from autorag.tests.test_app8_admin_users import AdminWorld, _EVIL, _HOST, _PASSWORD, _POST
 from autorag.ui.server import create_app
 
@@ -46,14 +49,36 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn("model.gguf", page.text)
         self.assertIn(html.escape("Fits into this PC's available memory: yes"), page.text)
         self.assertIn('value="model.gguf" selected', page.text)
-        self.assertIn("Thinking before answering", page.text)
-        self.assertNotIn('href="/admin/settings', page.text)  # no settings page in this app: named, not linked
+        for field in ("answers_questions", "plan_thinking", "plan_wait_seconds", "plan_think_wait_seconds"):
+            self.assertIn('name="{}"'.format(field), page.text)  # every AI setting has its field here
+        self.assertIn("Recommended: 180", page.text)
+        for forbidden in (".yaml", "ai.answers", "ai.thinking", "settings file"):
+            self.assertNotIn(forbidden, page.text)
         self.assertNotIn('name="api_key"', page.text)  # company server locked: no form for it
         self.assertIn("switched off for security", page.text)
         self.assertIn('href="/admin/model"', self.client.get("/admin", headers=_HOST).text)
-        self.client.app.add_api_route("/admin/settings/{topic}", lambda topic: None)
-        self.assertIn('href="/admin/settings/ai"', self.client.get("/admin/model", headers=_HOST).text)
         self.assertNotIn("C:\\Users", page.text)
+
+    def test_ai_settings_are_saved_on_the_page_and_read_back(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        service = self.world.app.svc
+        service.user_config_path = Path(folder.name) / "settings.yaml"
+        self.sign_in("ada")
+        form = {"answers_questions": "on", "plan_thinking": "off", "plan_wait_seconds": "90",
+                "plan_think_wait_seconds": "45", "csrf_token": self.client.cookies["csrf"]}
+        self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_EVIL).status_code, 403)
+        self.assertIsNone(stored_choice(service, "plan_thinking"))
+        self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_POST).status_code, 303)
+        self.assertEqual([stored_choice(service, key) for key in
+                          ("answers_questions", "plan_thinking", "plan_wait_seconds", "plan_think_wait_seconds")],
+                         [True, "off", 90, 45])
+        page = self.client.get("/admin/model?saved=1", headers=_HOST).text
+        self.assertIn('value="90"', page)
+        self.assertIn('<option value="off" selected>', page)
+        bad = dict(form, plan_wait_seconds="100000", answers_questions="off")
+        self.assertEqual(self.client.post("/admin/model/settings", data=bad, headers=_POST).status_code, 400)
+        self.assertIs(stored_choice(service, "answers_questions"), True)  # all or nothing
 
     def test_model_test_is_audited_and_key_field_is_not_echoed(self):
         self.sign_in("ada")
