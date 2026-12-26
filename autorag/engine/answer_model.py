@@ -362,10 +362,10 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     taken = {_norm(str(f)) for f in pack.get("standard_fields") or {}}
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
-    dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
+    confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
+    dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items, measure_settings, links)
     # A group or filter column answers at once (it makes no number); a personal or doubtful one waits for the admin's "use", and
     # with `confirm_groups` every one does. "Keep hidden" removed its columns above, whatever this says.
-    confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
     waiting = tuple(d for d in dimensions if (d.table, d.column) not in confirmed
                     and (confirm_groups or gm.is_personal(d.column, measure_settings, d.table,
                                                          usable[(d.table, d.column)].about_a_person,
@@ -796,12 +796,28 @@ def _proposals(spelled: set[str], meta: Mapping[str, Any], usable: Mapping[tuple
 
 
 def _dimensions(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mapping[tuple[str, str], discovery.ColumnInfo],
-                keyed: set[tuple[str, str]], taken: set[str], settings: _Settings, admin_items: list[AdminRecord]) -> tuple[mg.Dimension, ...]:
+                keyed: set[tuple[str, str]], taken: set[str], settings: _Settings, admin_items: list[AdminRecord],
+                measure_settings: gm.Settings, links: Sequence[mg.Link]) -> tuple[mg.Dimension, ...]:
     """Text columns that are no key, link or measure column. Id = the column name; a name two tables share gets the table name in
     front; a clash that is left (or with a measure or KPI id) is dropped and named to the admin."""
     bare = {name: info.name for name, info in names.values()}
+    from autorag.engine import table_judgment as tj
+
+    readable_keys, rating_groups = set(), set()
+    for table, info in names.values():
+        judgment = getattr(info, "table_judgment", None) or {}
+        facts = getattr(info, "table_facts", None) or {}
+        if judgment and facts:
+            projection = tj.derive_columns(judgment, facts, settings=measure_settings)
+            readable_keys.update((table, column) for column, item in projection.items() if item.get("readable_key"))
+            rating_groups.update((table, column) for column, item in projection.items() if item.get("rating_group"))
+    # a key that a readable column of another table points at says the same: one group, not two the user has to choose between
+    readable_keys -= {(k.parent_table, k.parent_column) for k in links if k.accepted and not k.private
+                      and (k.child_table, k.child_column) in readable_keys and k.child_table != k.parent_table}
     found = [(t, c, i) for (t, c), i in usable.items() if mg._base_type(i.type_name) in settings.dimension_types  # noqa: SLF001
-             and not i.not_comparable and (t, c) not in keyed]
+             and not i.not_comparable and ((t, c) not in keyed or (t, c) in readable_keys)]
+    found += [(t, c, i) for (t, c), i in usable.items() if (t, c) in rating_groups and not i.not_comparable
+              and (t, c) not in keyed and not any((t, c) == (row[0], row[1]) for row in found)]
     shared = Counter(_norm(c) for _, c, _ in found)
     ids = [(_norm(c) if shared[_norm(c)] == 1 else _norm(f"{bare[t]}_{c}"), t, c, i) for t, c, i in found]
     clash = Counter(ident for ident, *_ in ids)
