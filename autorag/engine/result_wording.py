@@ -610,7 +610,8 @@ def code_sentence(item: ResultInput) -> str:
         if unit:
             sentence = _say("ONE-COUNT", value=value, unit=unit)
         if not unit or row.raw == 1:  # "The number of customers is 1"
-            many = not unit and name.endswith("s") and not name.endswith("ss")  # "invoice sales are", "total fee is"
+            head = name.split(" of ")[0]  # "invoice sales are", "total fee of visits is"
+            many = not unit and head.endswith("s") and not head.endswith("ss")
             sentence = _say("ONE-MANY" if many else "ONE", measure=_COUNT_OF + unit if unit else name, value=value)
         out.append(sentence + (_say("FOR", filters=named) if named else "") + ".")
     return " ".join(out)
@@ -645,6 +646,8 @@ def compose(lead: str, more: Sequence[tuple[str, str]], facts: Sequence[Fact], l
         if ident in used:
             continue
         used.add(ident)
+        if words and words in template:
+            words = ""  # the same joining words twice read stiff
         if words[:1].islower():
             template += f", {words} {{{ident}}}"
         else:

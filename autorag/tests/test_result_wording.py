@@ -315,6 +315,9 @@ class ResultWordingTests(unittest.TestCase):
         self.assertEqual(code_sentence(_item(("Invoice sales", 12), unit="", filters=("March",))),
                          "The invoice sales are 12 for March.")
         self.assertEqual(code_sentence(_item(("Customers", 0), unit="customers")), "")
+        self.assertEqual(code_sentence(_item(("total fee of visits", 41), unit="", metric="fee")), "The total fee of visits is 41.")
+        facts = facts_of(self.item)
+        self.assertEqual(compose("", [("Also,", "F2"), ("Also,", "F3")], facts, _LEADS, _JOINS).count("Also,"), 1)
         self.assertEqual(code_sentence(_item(("number of actors", 200), unit="count")), "There are 200 actors.")
         self.assertEqual(code_sentence(self.item), "")
 
