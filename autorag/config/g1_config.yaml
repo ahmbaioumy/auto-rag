@@ -518,6 +518,22 @@ answer:
     "median", "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast",
     "predict", "trend", "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more",
     "less", "over", "under", "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+  # Topic: answers. Plain name: "Words that narrow a question". Default and recommended: this list. Range: any words.
+  # Such a word counts only when it stands in the name of a figure or in a stored value: a reading by meaning never explains
+  # it away, and a typing mistake is never guessed from it or into it. Editable list.
+  condition_words: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
+    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "only", "my", "mine", "our", "other",
+    "than", "over", "under", "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this",
+    "next", "previous", "active", "inactive", "new", "old"]
+  # Topic: answers. Plain name: "Words that open a question". Default and recommended: this list. Range: any words. Used with
+  # the joining words below to see two questions in one. Editable list.
+  second_question_openings: ["how", "what", "which", "who", "when", "where", "why", "show", "give", "list", "tell", "count"]
+  # Topic: answers. Plain name: "Words that join a second question". Default and recommended: and, also, then, plus.
+  second_question_joiners: ["and", "also", "then", "plus"]
+  # Topic: answers. Plain name: "Say when a right is missing". Default true, recommended true, range true or false. True: a
+  # person without the right to the data a question needs is told so, without any name. False: the same reply as for a figure
+  # that does not exist.
+  missing_right_reason: true
   # Topic: answers. Plain name: "Words for the data as a whole". Default and recommended: database, data, system. Range: nouns
   # that mean the whole connected database. After one of the openings below (with or without the connection name) they change
   # no number. Editable list.

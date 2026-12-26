@@ -544,3 +544,5 @@ UI-LINKS-WAY-NONE: "no usual way (the app asks each time)"
 UI-LINKS-WAY-THROUGH: "{tables} ({column})"
 UI-LINKS-WAY-DIRECT: "directly ({column})"
 UI-LINKS-WAY-SAVE: "Save"
+# words: the reply to two questions in one (language.unused_words .two)
+MSG-SEM-115: "Please ask one question at a time."

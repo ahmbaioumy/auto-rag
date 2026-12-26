@@ -183,7 +183,7 @@ class EndToEnd(unittest.TestCase):
         engine = world.engine(auth)
         self.assertEqual(_number(self, engine.answer(_QUESTION, "ann")), world.total())
         denied = engine.answer(_QUESTION, "bob")
-        self.assertEqual(denied.message_id, "MSG-SEM-31", denied)  # T7: forbidden reads like a figure that does not exist
+        self.assertEqual(denied.message_id, "MSG-ACL-01", denied)  # the missing right is said, no number
         self.assertNotIn(str(world.total()), f"{denied.text} {denied.message}")
 
     def test_confirmation_survives_a_rebuild(self) -> None:

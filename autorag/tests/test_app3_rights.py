@@ -121,7 +121,10 @@ class RightsInTheAnswerTests(unittest.TestCase):
         world, _auth_store = self.world()
         self.assertEqual(world.ask("What is AHT?").text, "Average handle time: 82.00 seconds")
         other = world.engine.answer("What is AHT?", "bob")
-        self.assertEqual((other.text, other.message_id), ("", "MSG-SEM-31"))  # forbidden reads like not existing
+        # the same question the granted user gets answered: the missing right is said, and nothing is named
+        self.assertEqual((other.text, other.message_id), ("", "MSG-ACL-01"))
+        self.assertEqual(other.message, "You do not have permission to access the data required for this question.")
+        self.assertEqual(world.engine.answer("What is zorble?", "bob").message_id, "MSG-SEM-31")
 
     def test_a_revoke_during_the_answer_releases_nothing(self) -> None:
         """The revoke arrives after the k-th read, for every read the answer makes. An early one is told like a figure that does
@@ -149,7 +152,7 @@ class RightsInTheAnswerTests(unittest.TestCase):
                 out = world.ask("What is AHT?")
                 self.assertEqual(out.text, "")
                 changed = ("MSG-ACC-01", "MSG-ACC-02")
-                self.assertIn(out.message_id, changed if k == len(reads) else (*changed, "MSG-SEM-31"))
+                self.assertIn(out.message_id, changed if k == len(reads) else (*changed, "MSG-ACL-01"))
 
 
 if __name__ == "__main__":
