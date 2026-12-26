@@ -765,6 +765,8 @@ answer:
       last: ["latest", "newest", "current", "last"]
       share: ["share", "percentage", "percent", "proportion", "fraction", "part of"]
     split: ["every", "each", "per", "by", "broken down"]
+    # besides split and rank words, what asks for one figure per group; without any of them no reading is split
+    group_cues: ["which", "across", "split", "compare", "for all"]
     rank: ["most", "top", "least", "best", "worst"]
     # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]

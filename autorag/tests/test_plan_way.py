@@ -47,6 +47,13 @@ class PlansByWords(unittest.TestCase):
                _entry("sales", "unknown", ["rows"], kind="table", date="")]
         self.assertEqual(plan_rules.unexplained_verbs("orders bought", form("orders"), two), ["bought"])
 
+    def test_no_split_that_nobody_asked_for(self) -> None:
+        form = {"operation": "rows", "column": "loans", "filters": [], "split": ["members.card_type"], "year": 0,
+                "month": 0, "top": 0}
+        self.assertIn("split", qp.checks("How many gold loans did we have?", form, LIBRARY, WORDS))
+        for asked in ("loans by card type", "loans for each card type", "which card type has the most loans"):
+            self.assertNotIn("split", qp.checks(asked, form, LIBRARY, WORDS), asked)
+
     def test_counting_members_with_an_event_counts_the_event_keys(self) -> None:
         for question in ("How many members borrowed in 2025?", "How many members borrowed?"):
             found = plan_way.candidates(question, LIBRARY, [], WORDS)

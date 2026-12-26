@@ -152,8 +152,10 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     if form.get("date") and (selected_date is None or counted is None or selected_date["role"] != gm.R_DATE
                               or selected_date["table"] not in (counted["table"], *counted.get("parents", ()))):
         found.append("date")
-    if said(words["split"]) and not form["split"]:
-        found.append("split")
+    groups = set(form["split"]) - {cg.YEAR, cg.MONTH}
+    asks_groups = said((*words["split"], *words["rank"], *words.get("rank_by_group", ()), *words.get("group_cues", ())))
+    if said(words["split"]) and not form["split"] or groups and not form.get("per") and not asks_groups:
+        found.append("split")  # groups nobody asked for: a part of the figure would stand for the figure
     if said(words["rank"]) and not form["top"] and form["operation"] not in (gm.OP_MIN, gm.OP_MAX):
         found.append("top")
     if form["column"] != cg.NONE and form["column"] not in _by_id(entries):
