@@ -522,9 +522,10 @@ class TakeBackAndNewTest(_Case):
             return {"choice": choice, "proposal": types.SimpleNamespace(
                 kind=kind, certainty=certainty, proposal=proposal, decision="")}
 
-        entries = [entry(gm.P_PERSONAL, gm.CLEAR), entry(gm.P_GROUP, gm.CLEAR, gm.USE), entry(gm.P_OTHER, "doubtful"),
+        entries = [entry(gm.P_PERSONAL, gm.CLEAR), entry(gm.P_GROUP, gm.CLEAR, gm.USE), entry(gm.P_PRODUCT, "doubtful"),
+                   entry(gm.P_OTHER, "doubtful"),  # not asked: "not used" answers safely
                    entry(gm.P_GROUP, gm.CLEAR, gm.USE, choice=gm.USE)]
-        self.assertEqual(cv.counts(entries), (1, 1, 1))
+        self.assertEqual(cv.counts(entries), (1, 1, 2))
 
 
 class TakeBackAndStoredValuesTest(unittest.TestCase):

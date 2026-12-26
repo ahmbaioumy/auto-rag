@@ -1649,6 +1649,61 @@ generated_measures:
     recommended: [discount]
     range: words
     topic: measures
+  discount_hint_words:
+    default: [rebate, share, percent, pct]
+    recommended: [rebate, share, percent, pct]
+    range: words
+    topic: measures
+  per_piece_words:
+    default: [price, cost, weight]
+    recommended: [price, cost, weight]
+    range: words
+    topic: measures
+  whole_amount_words:
+    default: [total, amount, sum]
+    recommended: [total, amount, sum]
+    range: words
+    topic: measures
+  later_date_words:
+    default: [stored, entered, ended, end, paid]
+    recommended: [stored, entered, ended, end, paid]
+    range: words
+    topic: measures
+  person_part_words:
+    default: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]
+    recommended: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]
+    range: words
+    topic: measures
+  person_fact_words:
+    default: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    range: words
+    topic: measures
+  person_role_words:
+    default: [by, author, contact, owner, manager, writer]
+    recommended: [by, author, contact, owner, manager, writer]
+    range: words
+    topic: measures
+  group_distinct_share:
+    default: 0.5
+    recommended: 0.5
+    range: [0.01, 1.0]
+    topic: measures
+  group_max_length:
+    default: 60
+    recommended: 60
+    range: [1, 1000]
+    topic: measures
+  change_date_words:
+    default: [update, updated, modified, changed]
+    recommended: [update, updated, modified, changed]
+    range: words
+    topic: measures
+  period_words:
+    default: [year, month, week, day, period, quarter, date]
+    recommended: [year, month, week, day, period, quarter, date]
+    range: words
+    topic: measures
   bookkeeping_date_words:
     default: [update, updated, modified, created, create, inserted, changed]
     recommended: [update, updated, modified, created, create, inserted, changed]
@@ -1847,6 +1902,9 @@ value_store:
   # Topic: answers. Plain name: "Most values kept for word search, all columns together". Default 500000, recommended 500000,
   # range 1000-5000000. Columns past this are looked up in the source when asked.
   max_values_total: 500000
+  # Topic: answers. Plain name: "Longest text kept for word search, characters on average". Default 200, recommended 200,
+  # range 20-10000. A column of longer texts (documents, notes) is not kept; its words are looked up in the source when asked.
+  max_average_value_length: 200
   # Topic: answers. Plain name: "Longest name looked up in the source, in words". Default 6, recommended 6, range 1-12.
   lookup_max_words: 6
   # Topic: answers. Plain name: "Most word groups of one question looked up in the source". Default 40, recommended 40,

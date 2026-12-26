@@ -271,9 +271,27 @@ def _skeleton_char(char: str, keep_iota: bool, keep_marks: bool = False) -> tupl
     )
 
 
+@functools.cache
+def _ascii_folds() -> tuple[dict[int, str], frozenset[str]]:
+    """`_skeleton_char` of the ASCII characters as one table; a character that does not give exactly one plain character is left out."""
+    table: dict[int, str] = {}
+    for code in range(128):
+        found = _skeleton_char(chr(code), False)
+        if len(found) == 1 and len(found[0][0]) == 1 and not found[0][1]:
+            table[code] = found[0][0]
+    return table, frozenset(chr(code) for code in range(128) if code not in table)
+
+
 def _skeleton(text: str, keep_iota: bool, keep_marks: bool = False) -> tuple[str, list[bool], list[int], list[int]]:
     """The skeleton of a whole text (concatenated per-character skeletons, white-space runs collapsed to one space), the
     trailing-jamo flag of each skeleton character and the source span [start, stop) each came from. Linear in the text length."""
+    if text.isascii():  # most values: one character gives one character, nothing to walk through (same result as below)
+        table, odd = _ascii_folds()
+        if odd.isdisjoint(text):
+            mapped = text.translate(table)
+            if _SPACE + _SPACE not in mapped:
+                size = len(mapped)
+                return mapped, [False] * size, list(range(size)), list(range(1, size + 1))
     chars: list[str] = []
     flags: list[bool] = []
     starts: list[int] = []
@@ -427,11 +445,24 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
 
 
 _SkeletonOf = Callable[..., tuple[str, list[bool], list[int], list[int]]]
+# names are few and repeat for every text they are searched in (their lists are only read, never changed)
+_name_skeleton_of = functools.lru_cache(maxsize=4096)(_skeleton)
+
+
+@functools.lru_cache(maxsize=4096)
+def _joined_pattern(name_skeleton: str, substring_min_length: int) -> re.Pattern[str] | None:
+    words = [w for w in _NAME_PARTS.split(name_skeleton) if w]
+    if not words:
+        return None  # a name with no letter or digit: `redact_hidden` finds it as written
+    joined = r"[\W_]*".join(re.escape(w) for w in words)
+    if sum(len(w) for w in words) < substring_min_length:
+        joined = rf"(?<![^\W_]){joined}(?:s|\d+)?(?![^\W_])"
+    return re.compile(joined)
 
 
 def _hidden_matches(shown: str, names: Sequence[str], of_name: _SkeletonOf | None = None) -> list[tuple[int, int]]:
     """The source spans `redact_hidden` replaces (see there); `names` are non-empty, longest first."""
-    of_name = of_name or _skeleton  # the skeleton of a NAME may be remembered by a caller with many texts
+    of_name = of_name or _name_skeleton_of  # the skeleton of a NAME may be remembered by a caller with many texts
     modes = [False]
     if any(_skeleton_char(char, True) != _skeleton_char(char, False) for char in set(shown).union(*names)):
         modes.append(True)  # a U+0345 or a letter that decomposes to it: also match with its iota case fold
@@ -496,21 +527,19 @@ def _joined_matches(shown: str, names: Sequence[str], substring_min_length: int,
     anywhere, also inside a longer word ("customer_ids", "customerid2"); a shorter one only between word borders (the text's start or
     end, white space, `_` or any other separator), optionally followed by "s" or a number ("Al", "_Al_", "Als", "Al2"; never
     "Alpha"). Over-hiding is accepted, a missed name is not."""
-    of_name = of_name or _skeleton  # the skeleton of a NAME may be remembered by a caller with many texts
+    of_name = of_name or _name_skeleton_of  # the skeleton of a NAME may be remembered by a caller with many texts
     skeleton, _, starts, stops = _skeleton(shown, False)
     if not skeleton:
         return []
-    reach = _Reach(shown)
+    reach: _Reach | None = None  # walks the whole text: only when something was found
     found: list[tuple[int, int]] = []
     for name in names:
-        words = [w for w in _NAME_PARTS.split(of_name(name, False)[0]) if w]
-        if not words:
-            continue  # a name with no letter or digit: `redact_hidden` finds it as written
-        joined = r"[\W_]*".join(re.escape(w) for w in words)
-        if sum(len(w) for w in words) < substring_min_length:
-            joined = rf"(?<![^\W_]){joined}(?:s|\d+)?(?![^\W_])"
-        for match in re.finditer(joined, skeleton):
+        pattern = _joined_pattern(of_name(name, False)[0], substring_min_length)
+        if pattern is None:
+            continue
+        for match in pattern.finditer(skeleton):
             if match.end() > match.start():
+                reach = reach or _Reach(shown)
                 found.append(reach.extend(starts[match.start()], stops[match.end() - 1], False, False, False))
     return found
 

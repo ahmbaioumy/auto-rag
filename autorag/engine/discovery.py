@@ -117,6 +117,12 @@ class ColumnInfo(_SnapModel):
     negative: bool = Field(default=False, exclude_if=lambda value: not value)
     running: bool = Field(default=False, exclude_if=lambda value: not value)  # every row another whole number, one by one
     cleared: bool = Field(default=False, exclude_if=lambda value: not value)
+    # measured by `person_evidence.judge`: why a text is no sure group ("values": long, web, mail or code; "varied": hardly
+    # repeats); a running total per thing; a date that is never later than the table's other dates in the rows read
+    unclear: str = Field(default="", exclude_if=lambda value: not value)
+    cumulative: bool = Field(default=False, exclude_if=lambda value: not value)
+    first_date: bool = Field(default=False, exclude_if=lambda value: not value)
+    part_of_one: bool = Field(default=False, exclude_if=lambda value: not value)  # fractions from 0 to 1, not all zero
 
     @property
     def about_a_person(self) -> bool:

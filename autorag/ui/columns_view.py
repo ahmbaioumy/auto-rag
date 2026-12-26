@@ -64,16 +64,19 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: 
     wanted = search.strip().casefold()
     number = 0
     for table, entries in data["tables"]:
-        cards, hidden = [], []
+        cards, hidden, unused = [], [], []
         for entry in entries:
             number += 1
             proposal = entry["proposal"]
             if wanted and not any(wanted in text.casefold() for text in (proposal.subject, proposal.name, *entry["words"])):
                 continue
-            card = _card(number, entry, say, form_guard, time_types, group_types)
-            (hidden if folded(entry) and not wanted else cards).append(card)
+            # protected is not asked, nor is any other doubt that "not used" answers safely: folded, open to change
+            card = _card(number, entry, say, form_guard, time_types, group_types, quiet=quiet(entry) and not wanted)
+            (hidden if folded(entry) and not wanted else unused if quiet(entry) and not wanted else cards).append(card)
         if hidden:
             cards.append(hidden_fold(hidden, say))
+        if unused:
+            cards.append("<details><summary>{}</summary>{}</details>".format(say("UI-COLUMNS-NOT-USED", n=len(unused)), "".join(unused)))
         if cards:
             decided = sum(1 for e in entries if e["choice"])
             recommended, waiting, kept = counts(entries)
@@ -102,6 +105,12 @@ def folded(entry: Mapping[str, Any]) -> bool:
     return bool(proposal.kind == gm.P_PERSONAL and proposal.certainty == gm.CLEAR and not entry["choice"])
 
 
+def quiet(entry: Mapping[str, Any]) -> bool:
+    """A doubt that "not used" answers safely (`gm.ASKED`): the column is not asked, it is simply not used until opened."""
+    proposal = entry["proposal"]
+    return proposal.certainty != gm.CLEAR and proposal.kind not in gm.ASKED and not entry["choice"]
+
+
 def hidden_fold(cards: list[str], say: Callable[..., str]) -> str:
     key = "UI-COLUMNS-HIDDEN-ONE" if len(cards) == 1 else "UI-COLUMNS-HIDDEN"
     return "<details><summary>{}</summary>{}</details>".format(say(key, n=len(cards)), "".join(cards))
@@ -116,7 +125,7 @@ def counts(entries: Any) -> tuple[int, int, int]:
     """(recommended, waiting for you, hidden) of the undecided columns: the one count of the whole page. Hidden = possibly
     personal or too few values: not asked, so not "waiting"."""
     open_ = [e for e in entries if not e["choice"]]
-    kept = [e for e in open_ if e["proposal"].kind in (gm.P_PERSONAL, gm.P_FEW_VALUES)]
+    kept = [e for e in open_ if e["proposal"].kind in (gm.P_PERSONAL, gm.P_FEW_VALUES) or quiet(e)]
     recommended = sum(1 for e in open_ if e not in kept and _recommended(e["proposal"]))
     return recommended, len(open_) - len(kept) - recommended, len(kept)
 
@@ -127,11 +136,11 @@ def _recommended(proposal: Any) -> bool:
 
 
 def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_guard: str, time_types: frozenset[str],
-          group_types: frozenset[str]) -> str:
+          group_types: frozenset[str], *, quiet: bool = False) -> str:
     proposal, stored = entry["proposal"], entry["choice"]
     kind = value_kind(entry["type"], time_types, group_types)
     ident = "column-{}".format(number)
-    status = (say("UI-COLUMNS-DECIDED", choice=_plain(say, choice_key(stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-WAITING"))
+    status = (say("UI-COLUMNS-DECIDED", choice=_plain(say, choice_key(stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-NOT-ASKED" if quiet else "UI-COLUMNS-WAITING"))
     head = ('<p><strong>{}</strong> <span class="muted">{}</span></p><p>{} {}. {}</p><p>{}</p>').format(
         escape(proposal.name), say("UI-COLUMNS-RAW", name=proposal.column), say("UI-COLUMNS-KIND"), say(kind),
         escape(proposal.reason), status)

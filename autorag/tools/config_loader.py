@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import threading
@@ -34,6 +35,16 @@ def _parsed_once(cache: dict[Path, tuple[tuple[str], Any]], path: Path, build: C
     return cached[1]
 
 
+@functools.lru_cache(maxsize=64)
+def _resolved_absolute(path: Path) -> Path:
+    return path.resolve()
+
+
+def _resolved(path: Path) -> Path:
+    """`resolve` asks the file system every time; an absolute path of a settings file is asked once."""
+    return _resolved_absolute(path) if path.is_absolute() else path.resolve()
+
+
 def own_copy(value: Any) -> Any:
     """A caller's own copy of parsed YAML (every container new; scalars are immutable). Much cheaper than `copy.deepcopy`."""
     if isinstance(value, dict):
@@ -47,12 +58,12 @@ def own_copy(value: Any) -> Any:
 
 def shared_yaml(path: Path) -> Any:
     """The parsed document of the file as it is now. Stored object: read only."""
-    return _parsed_once(_YAML_CACHE, path.resolve(), yaml.safe_load)
+    return _parsed_once(_YAML_CACHE, _resolved(path), yaml.safe_load)
 
 
 def shared_proof_config(config_path: Path | None = None) -> dict[str, dict[str, Any]]:
     """`load_proof_config` without the copy. Stored object: read only."""
-    path = (config_path if config_path is not None else DEFAULT_CONFIG_PATH).resolve()
+    path = _resolved(config_path if config_path is not None else DEFAULT_CONFIG_PATH)
     return _parsed_once(_CACHE, path, lambda text: _parse(text, path))
 
 

@@ -450,6 +450,8 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             why = say("LAYER-EV-MONTHS" if info.date_form in gm.MONTH_FORMS else "LAYER-EV-DAY-ORDER", column=entry.column)
         elif info.looks == "number_text":
             origin, state, why = CODE, DOUBTFUL, say("LAYER-EV-NUMBER-TEXT", column=entry.column)
+        elif (entry.role == gm.R_GROUP and info.unclear) or (entry.role == gm.R_NAME and info.unclear == "values"):
+            origin, state, why = CODE, DOUBTFUL, say("LAYER-EV-NOT-GROUP", column=entry.column)
         elif entry.role in (gm.R_DATE, gm.R_YESNO, gm.R_GROUP, gm.R_NAME, gm.R_TEXT):
             read_as_date = entry.role == gm.R_DATE and gm.base_type(declared) not in settings.time_types
             origin, state = (CODE if read_as_date else DATABASE), SURE

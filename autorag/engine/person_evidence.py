@@ -13,6 +13,7 @@ from typing import Any
 
 from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
+from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.sql_connector import Unreadable
@@ -38,6 +39,9 @@ class _Rules:
         self.span = int(get("person_birth_span_years"))
         self.part, self.compare = int(get("person_name_part_length")), int(get("person_compare_rows"))
         self.decimals, self.later = int(get("person_coordinate_decimals")), int(get("person_start_after_birth_years"))
+        self.group_share, self.group_length = float(get("group_distinct_share")), int(get("group_max_length"))
+        self.facts = frozenset(str(w).casefold() for w in get("person_fact_words"))
+        self.roles = frozenset(str(w).casefold() for w in get("person_role_words"))
 
 
 def _name_word(word: str) -> bool:
@@ -108,6 +112,58 @@ def _explicit(column: str, settings: Any) -> bool:
 def _year(value: Any) -> int | None:
     text = str(value)[:4]
     return int(text) if len(text) == 4 and text.isdigit() else None
+
+
+def _day_number(value: Any, rules: _Rules) -> bool:
+    """A whole number that is a day written as yyyymmdd."""
+    try:
+        day = _dt.datetime.strptime(str(value), "%Y%m%d").date()
+    except ValueError:
+        return False
+    return day.strftime("%Y%m%d") == str(value) and rules.oldest <= day.year <= _dt.date.today().year + rules.youngest
+
+
+def _measure_rows(at: Mapping[tuple[str, str], Any], links: Sequence[tuple[Any, Any]], settings: Any, rules: _Rules,
+                  read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]]) -> None:
+    """One read per table with dates: which date is never later than the others (when it happened), and which number only
+    grows per thing (a running total). Only the two answers are kept."""
+    for place, t in at.items():
+        dates = [c.name for c in t.columns if not c.sensitive and not c.unreadable and not c.person
+                 and (gm.base_type(c.type_name) in settings.time_types or c.looks == gm.DATE_NUMBER)
+                 and not _born(c, rules) and not gm._name_parts(c.name) & settings.bookkeeping_words]  # noqa: SLF001
+        linked_here = [a[2] for a, _ in links if a[:2] == place]
+        things = [c for c in (t.primary_key or linked_here) if c not in dates]
+        numbers = [c.name for c in t.columns if not c.sensitive and not c.unreadable and not c.person and c.name not in things
+                   and c.name not in dates and c.name not in linked_here and c.name not in t.primary_key
+                   and mg.is_numeric_type(c.type_name) and not gm.is_coded(c.name, settings)]
+        if not dates or not (len(dates) > 1 or things and numbers):
+            continue
+        try:
+            rows = list(read(t, [*dict.fromkeys((*things, *dates, *numbers))], rules.compare))
+        except EgressBlockedError:
+            raise
+        except discovery._BudgetExhausted:  # noqa: SLF001 - these facts are extra: without them nothing is claimed
+            return
+        except Exception:  # noqa: BLE001
+            continue
+        stamp = lambda v: re.sub(r"\D", "", str(v))  # noqa: E731
+        for name in dates if len(dates) > 1 else ():
+            pairs = [(stamp(r[name]), stamp(r[other])) for r in rows for other in dates
+                     if other != name and r.get(name) is not None and r.get(other) is not None]
+            cut = [(a[:len(b)], b[:len(a)]) for a, b in pairs]
+            if cut and all(a <= b for a, b in cut) and any(a < b for a, b in cut):
+                next(c for c in t.columns if c.name == name).first_date = True
+        if not things or len(dates) != 1:
+            continue
+        for number in numbers:
+            series: dict[tuple[str, ...], list[tuple[str, float]]] = {}
+            for r in rows:
+                value = gm._as_number(r.get(number))  # noqa: SLF001
+                if value is not None and r.get(dates[0]) is not None:
+                    series.setdefault(tuple(str(r.get(k)) for k in things), []).append((stamp(r[dates[0]]), value))
+            steps = [(a, b) for found in series.values() for (_, a), (_, b) in zip(sorted(found), sorted(found)[1:])]
+            if sum(b > a for a, b in steps) >= rules.few and all(b >= a for a, b in steps):
+                next(c for c in t.columns if c.name == number).cumulative = True
 
 
 def _position(first: Any, second: Any, rules: _Rules) -> bool:
@@ -211,9 +267,15 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
         names = {i for i, c in enumerate(t.columns)
                  if _explicit(c.name, settings) or kinds[(*place, c.name)] & {FULL_NAME, NAME_LIKE}
                  and (c.distinct_count or 0) >= rules.distinct * rows}
+        # people: a birthday, a part of a person's name, or two columns of names
+        people = person and (any(_born(c, rules) or gm._name_parts(c.name) & settings.person_part_words for c in t.columns)  # noqa: SLF001
+                             or sum(NAME_LIKE in kinds[(*place, t.columns[i].name)] for i in names) > 1)
+        born_here = any(_born(c, rules) for c in t.columns)
         for i, c in enumerate(t.columns):
             low, high = gm._as_number(c.min_value), gm._as_number(c.max_value)  # noqa: SLF001
             c.negative = low is not None and low < 0
+            c.part_of_one = low is not None and high is not None and low >= 0 and 0 < high <= 1 and any(
+                (gm._as_number(v) or 0) % 1 for v in (c.min_value, c.max_value, *values.get((*place, c.name), ())))  # noqa: SLF001
             c.running = bool(rows) and c.distinct_count == rows and low is not None and high is not None and high - low + 1 == rows
             key = (*place, c.name)
             found, distinct_count = kinds[key], c.distinct_count
@@ -222,19 +284,38 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             texts = [v.strip() for v in values.get(key, ()) if isinstance(v, str) and v.strip()]
             text = bool(texts) and not c.type_inferred and not c.date_form and gm.base_type(c.type_name) not in settings.time_types
             c.looks = _looks(values.get(key, ()), rows, distinct_count or 0, rules) if text else ""
+            sample = values.get(key, ())
+            if (not text and sample and gm.base_type(c.type_name) not in settings.time_types
+                    and all(_day_number(v, rules) for v in (c.min_value, c.max_value, *sample))):
+                c.looks = gm.DATE_NUMBER
+            if text:
+                varied = bool(distinct_count) and distinct_count > rules.group_share * rows
+                odd = max(map(len, texts)) > rules.group_length or found & {MAIL, WEB, FREE_TEXT} or c.looks
+                c.unclear = "values" if odd else "varied" if varied else ""
             # a key is a code, not a person, unless its values read like names
             code = key in keys and FULL_NAME not in found and not (
                 NAME_LIKE in found and any(isinstance(v, str) and not v.isupper() for v in values.get(key, ())))
             why = next((k for k in (MAIL, PHONE) if k in found), "") or (WEB if WEB in found and not thing else "")
+            # a fact about one person, however few its values: birth place, other name, account, comment, day of death
+            fact = people and key not in keys and bool(gm._name_parts(c.name) & rules.facts or (  # noqa: SLF001
+                born_here and gm.base_type(c.type_name) in settings.time_types and c.fill_rate is not None
+                and c.fill_rate < 1 - rules.share))
+            if not why and fact:
+                why, c.cleared, c.crowd = PERSON_TABLE, False, False
             if not why and c.name in parts:
                 why = POSITION if not (_year(c.min_value) or gm._name_parts(c.name)) else BIRTH  # noqa: SLF001
-            # a postal code, a fax or a street of persons, or of what a person table points to, is contact data: never lifted
+            # a postal code, fax or street of persons, or of the addresses a person table points at, is contact data: never lifted
             contact = bool(gm._name_parts(c.name) & settings.identity_words)  # noqa: SLF001
             if not why and thing:
+                # an address has no name of its own; a shop or a school has one, and its postcode is nobody's
+                nameless = not any(set(_words(n.name)) & settings.name_words for n in t.columns)
                 if c.name in things[place]:
                     why = NAME_PART
+                elif (text and FULL_NAME in found and gm._name_parts(c.name) & rules.roles  # noqa: SLF001
+                      and (distinct_count or 0) >= rules.few):
+                    why = FULL_NAME
                 else:
-                    c.cleared = not (contact and place in homes)  # only the responsible person's columns: the rest is about the thing
+                    c.cleared = not (contact and place in homes and nameless)  # only the responsible person's columns: the rest is about the thing
                     if text and FREE_TEXT in found:
                         why, c.cleared = FREE_TEXT, False
             elif not why and person:
@@ -267,6 +348,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             c.person = why
     if read is not None:
         _copied(at, persons, things, values, keys, settings, rules, read)
+        _measure_rows(at, links, settings, rules, read)
     for place, t in at.items():  # judged on everything measured; it names exactly what `is_personal` refuses every reader
         t.table_facts = collect(place)
         t.table_judgment = tj.judge(t.table_facts, settings=settings, verdict=verdicts[place])

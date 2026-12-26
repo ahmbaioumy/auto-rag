@@ -288,7 +288,7 @@ def collect_facts(
         base = gm.base_type(type_str) if type_str else None
         date_form = _get(column, "date_form") or None
         is_month = bool(date_form and date_form in gm.MONTH_FORMS)
-        is_date = (base in cfg.time_types) if base else None
+        is_date = (base in cfg.time_types or _get(column, "looks") == gm.DATE_NUMBER) if base else None
         if is_month:
             month_candidates.append(col_name)
         if is_date is True or is_month:
@@ -342,6 +342,7 @@ def collect_facts(
             "running": running,
             "cumulative_nondecreasing": cum,
             "bad_values": bad_values,
+            "first_date": True if _get(column, "first_date") is True else None,
             "type_inferred": _as_bool_or_none(_get(column, "type_inferred")),
             "type_inference_mixed": _as_bool_or_none(_get(column, "type_inference_mixed")),
             "type_inference_shares": shares,
@@ -465,8 +466,14 @@ def _judge_usual_date(
         if (isinstance(column_comment, str) and column_comment.strip()) or named_in_description:
             if not item.get("date_form"):
                 sources.add("description")
-        if not gm._name_parts(col) & settings.bookkeeping_words:  # noqa: SLF001
+        if not gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words):  # noqa: SLF001
             evidence[col] = sources
+    # when it happened: never later in the rows than the other dates; of the names, the one that is no storing, end or payment
+    # both must agree: every other date is a storing, end or payment by its name, and no row has it before this one
+    if len(date_candidates) > 1 and len(evidence) == 1 and all(
+            gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words)  # noqa: SLF001
+            for col in date_candidates if col not in evidence):
+        evidence = {col: found | ({"rows"} if columns[col].get("first_date") is True else set()) for col, found in evidence.items()}
     scored = {col: len(sources) for col, sources in evidence.items() if sources}
     if scored:
         strongest = max(scored.values())
@@ -718,6 +725,13 @@ def judge(
         evidence_ids.append("temporal-nondecreasing")
     elif running_cols:
         evidence_ids.append("consecutive-integers")
+
+    # people only with a part of a person's name or a birthday: one contact of a firm makes it no person. The kind only:
+    # what is protected above stays protected
+    if (kind == "persons" and origin == "code" and not (table_is_person_word or has_birth
+            or len(name_like_columns - own_title_cols) >= 2
+            or any(gm._name_parts(c) & cfg.person_part_words for c in columns))):  # noqa: SLF001
+        kind, state = "organisation", "doubtful"
 
     safe_for_fingerprint = {k: v for k, v in facts.items() if k != "samples"}
     fingerprint = hashlib.sha256(json.dumps(safe_for_fingerprint, sort_keys=True, default=str).encode("utf-8")).hexdigest()
