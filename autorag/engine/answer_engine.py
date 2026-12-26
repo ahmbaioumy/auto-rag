@@ -41,6 +41,7 @@ from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
+from autorag.engine import plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
@@ -554,6 +555,7 @@ class AnswerEngine:
         self._port = int(service.engine_setting("audit", "sentinel_no_port"))
         language.load()  # start check: a missing or broken language file stops here with a clear message, never an empty list
         self._ask_back = ask_back.AskBack(self)
+        self._plan_way = plan_way.PlanWay(self)
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -634,6 +636,9 @@ class AnswerEngine:
         questions back of this user are remembered (OWN-28)."""
 
         self._tls.call = None
+        confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
+        if confirmed is not None:
+            return confirmed
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
 
         def run(asked: str) -> tuple[Answer, _Call]:
@@ -648,6 +653,10 @@ class AnswerEngine:
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
+            if self._plan_way.applies(out):  # run-ask-plan: no exact answer - our own reading, for a click
+                offered = self._plan_way.offer(question, principal_id, conversation_id)
+                if offered is not None:
+                    out, extra = offered, {**extra, "plan_offered": True, "word_reader": out.message_id}
             self._record(principal_id, out, call or _Call(), extra)
             return out
         finally:

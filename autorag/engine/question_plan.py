@@ -85,7 +85,7 @@ def _named(form: Mapping[str, Any]) -> list[str]:
 
 
 def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
-           words: Mapping[str, Any]) -> tuple[str, ...]:
+           words: Mapping[str, Any], explained: Sequence[str] = ()) -> tuple[str, ...]:
     """The words (and numbers) of the question that no part of the plan accounts for. THE one word rule of the app
     (`language.unused_words`); what the model says it used or did not understand plays no part."""
     known = _by_id(entries)
@@ -109,9 +109,15 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         names += [str(form["year"]), *words["time"]]
     if form["month"] and form["month"] in _months_named(question):
         names.append(language.load().months[form["month"] - 1])
+    # a condition word ("late", "not", "my") is used only as part of a name or a stored value: never by meaning, never harmless
+    condition = [w for w in words.get("conditions", ())]
+    own = {w.casefold() for w in names}
+    names += [w for w in (*explained, *words.get("harmless", ())) if w.casefold() not in condition]
     spans = language.phrase_spans(question, names, [])
     rest = language.unused_words(question, used=spans)
-    return (*rest.words, *rest.numbers)
+    text = language.blank(question, language.phrase_spans(question, sorted(own), []))
+    held = [w for w in condition if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text, re.IGNORECASE)]
+    return tuple(dict.fromkeys((*held, *rest.words, *rest.numbers)))
 
 
 def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
@@ -148,9 +154,9 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     return found
 
 
-def sentence(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], unused: Sequence[str] = ()) -> str:  # noqa: F811
-    """The question for the click, written by code from the checked plan: every part of the plan is in it. Never the model's
-    text: names are the catalogue's (the administrator's words first), values are those the calculation would use."""
+def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> str:
+    """The plan in words, written by code: every part of the plan is in it. Never the model's text: names are the catalogue's
+    (the administrator's words first), values are those the calculation would use."""
     known = _by_id(entries)
 
     def name(identifier: str) -> str:
@@ -177,7 +183,12 @@ def sentence(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], unus
         parts.append(get_message("PLAN-SAY-ALL-DATES"))
     if form["top"]:
         parts.append(get_message("PLAN-SAY-TOP", top=form["top"]))
-    said = get_message("PLAN-SAY-READ", plan=", ".join(parts))
+    return ", ".join(parts)
+
+
+def sentence(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], unused: Sequence[str] = ()) -> str:  # noqa: F811
+    """The question for the click."""
+    said = get_message("PLAN-SAY-READ", plan=plan_words(form, entries))
     if unused:
         said = f"{said} {get_message('PLAN-SAY-UNUSED', words=', '.join(unused))}"
     return said
