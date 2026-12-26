@@ -152,6 +152,11 @@ def run(out: Path) -> None:
             pdf_list(admin, body, "database and PDF files")
             one(admin, "ul.u-docs", "1-pdf-list")
 
+            # several sources, stage S1: the understanding page shows the FIRST source only, so the database is removed
+            # before the workbook is added (database and Excel side by side are proven in the started app from S2 on)
+            admin.goto(url + "/admin/sources")
+            admin.check("form[action='/admin/sources/remove'] input[name=confirmed]")
+            submit(admin, "form[action='/admin/sources/remove'] button")
             admin.goto(url + "/admin/sources")
             admin.fill("#excel-workbook-path", f'"{orchard}"')
             submit(admin, "form[action='/admin/sources/excel/path-preview'] button")
