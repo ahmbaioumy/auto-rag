@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -199,6 +200,21 @@ class PdfBuildTests(unittest.TestCase):
                 run_pdf_worker([docs / "guide.pdf"], index_path=target, svc=svc, folder="pub")
             self.assertEqual(launch.call_args.kwargs["input_dirs"], [docs.resolve()])
             self.assertEqual(launch.call_args.kwargs["work_dir"], target.parent)
+
+    @unittest.skipUnless(os.name == "nt", "Windows AppContainer test")
+    def test_real_locked_down_worker_builds_the_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            data, docs = Path(temp) / "data", Path(temp) / "docs"
+            data.mkdir()
+            docs.mkdir()
+            builders.make_text_pdf(docs / "guide.pdf", pages=["the cedar marker is on this page"])
+            (data / "settings.yaml").write_text("{}\n", encoding="utf-8")
+            svc = ConfigService(user_config_path=data / "settings.yaml")
+            target = pdf_library.pdf_index_path(data, svc)
+            result = run_pdf_worker([docs / "guide.pdf"], index_path=target, svc=svc, folder="pub")
+            self.assertEqual(result, {"indexed": ["guide.pdf"], "warnings": []})
+            admin = doc_index.Principal("admin", frozenset(), True)
+            self.assertEqual(len(search_pdf_passages(target, "cedar marker", svc=svc, principal=admin)), 1)
 
     def test_worker_receives_selected_paths_and_returns_only_build_summary(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

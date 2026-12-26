@@ -27,7 +27,7 @@ def main() -> int:
         response = {"ok": True, **result}
         code = 0
     except Exception as exc:
-        response = {"ok": False, "reason": type(exc).__name__}
+        response = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
         code = 1
     sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
     sys.stdout.flush()
