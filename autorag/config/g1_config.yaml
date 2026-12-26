@@ -846,7 +846,7 @@ answer:
       smallest: ["smallest", "lowest", "minimum", "cheapest", "earliest"]
       largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
       last: ["latest", "newest", "current", "last"]
-      share: ["share", "percentage", "percent", "proportion"]
+      share: ["share", "percentage", "percent", "proportion", "fraction", "part of"]
     split: ["each", "per", "by", "broken down"]
     rank: ["most", "top", "least", "best", "worst"]
     # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)

@@ -71,6 +71,33 @@ def undefined(question: str, entries: Sequence[Mapping[str, Any]], values: Seque
     return [w for w in said if not any(plan_list.found(name, w) for name in known)]
 
 
+def asked_operations(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> list[str]:
+    """The calculations the question's words ask for. A share word inside a column's own name ("fill percentage", "the
+    average share") is that column, not the calculation - "percentage of ...", "share does ..." stays the calculation. A
+    share is the whole calculation: a "total" or "how many" beside it says what is shared out."""
+    text = question
+    shares = {s for w in words["operations"][gm.SHARE] for s in plan_list.stems(w)}
+    for entry in entries:
+        name = " ".join(gm.words_of(entry["id"].split(".")[-1]))
+        held = set(plan_list.stems(name))
+        said = plan_list.found(text, name) if entry["kind"] == gm.COLUMN and held & shares else ""
+        if said:
+            follows = "" if len(held) > 1 else r"(?!\s+(?:of|does|do)\b)"
+            text = re.sub(rf"(?<![\w-]){re.escape(said)}(?![\w-]){follows}", " ", text, flags=re.IGNORECASE)
+    asked = [op for op, group in words["operations"].items() if _said(text, group)]
+    return [gm.SHARE] if gm.SHARE in asked else asked
+
+
+def shared_out(entries: Sequence[Mapping[str, Any]], group: str) -> list[Mapping[str, Any]]:
+    """The tables whose records a share over this group counts when the question names no things: the group's own table;
+    for the column that names a thing (a depot), the records that belong to it (its parcels)."""
+    known = {e["id"]: e for e in entries}
+    table = known[group]["table"]
+    tables = [e for e in entries if e["kind"] == gm.TABLE]
+    below = [e for e in tables if table in e.get("parents", ())]
+    return below if below and plan_list.name_column(entries, table) == group else [e for e in tables if e["table"] == table]
+
+
 _FIGURES = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK)
 
 
