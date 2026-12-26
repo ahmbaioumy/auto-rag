@@ -41,6 +41,8 @@ paths:
     default: "autorag/config/prompts/read_fixed_examples.jsonl"
   # Topic: answers. Plain name: "How the model writes its whole-question reading". Added when the list is read once: a shorter
   # reply is written faster. Default and recommended: this file. Range: text file.
+  read_choose_prompt:
+    default: "autorag/config/prompts/read_choose.md"
   read_compact_prompt:
     default: "autorag/config/prompts/read_compact.md"
   loop_system_prompt:
@@ -894,6 +896,17 @@ answer:
   read_value_lists: 0
   # Topic: answers. Plain name: "Use the reading improvements also for the plan of the word way". Default off, range on | off.
   read_in_plan: "off"
+  # Topic: answers. Plain name: "When the word way does not understand, let the model choose among offered parts". The
+  # result is always a card to confirm, never a number at once. Default off, range on | off.
+  read_choose: "off"
+  # Topic: answers. Plain name: "Longest time for that choice (seconds)". Default 20, range 1-30.
+  read_choose_seconds: 20
+  # Topic: answers. Plain name: "Longest time for the whole reading, both ways (seconds)". Default 28, range 5-30.
+  read_total_seconds: 28
+  # Topic: answers. Plain name: "Longest reply of that choice (tokens)". Default 96, range 32-256.
+  read_choose_tokens: 96
+  # Topic: answers. Plain name: "Most parts offered to the model, per kind". Default 16/10/5/8/2.
+  read_choose_most: {measure: 16, filter: 10, time: 5, group: 8, order: 2}
   # Topic: answers. Plain name: "Longest short thought (tokens)". Default 220, range 50-400.
   read_think_tokens: 220
   # Topic: answers. Plain name: "Longest short thought (characters)". Default 600, range 100-1500.

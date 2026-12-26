@@ -26,6 +26,7 @@ from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import plan_list
 from autorag.engine import plan_rules
+from autorag.engine import read_candidates
 from autorag.engine import read_form
 from autorag.engine import question_plan as qp
 from autorag.engine import read_words
@@ -73,6 +74,14 @@ class _Pending:
     mark: str  # the catalogue the readings were made from
     thought: bool = False  # the model has already thought about this question
     follow: bool = False  # the reading continues the last confirmed one: its sentence stands above the number
+    chosen: bool = False  # made from closed candidates the model chose among: checked again at the click
+
+
+@dataclass(frozen=True)
+class _Chosen:
+    """What the closed candidates gave: a true reason for no reading, or the readings ready for the card."""
+    reason: str = ""
+    ready: tuple[tuple[str, dict[str, Any], str, list[str]], ...] = ()
 
 
 def _mark(catalogue: Any) -> str:
@@ -824,6 +833,84 @@ class PlanWay:
                 out.append(plain + "\n" + fitted[0])
         return out
 
+    def _choose(self, typed: str, principal_id: str, catalogue: Any, words: Mapping[str, Any], planner: Any,
+                began: float) -> "_Chosen":
+        """Where the word way does not understand: code offers the parts of a reading, the model picks ids, code writes the
+        plan and checks it. Never a number: at most two readings for the card."""
+        e = self.engine
+        e._tls.catalogue = catalogue  # noqa: SLF001
+        question, view = self.offered_view(typed, principal_id)
+        reason = read_candidates.cannot(question)
+        if reason or not read_candidates.has_content(question, words):
+            return _Chosen(reason)
+        offered, cut = read_candidates.candidates(question, view, e._wall().date(), self._set("read_choose_most"))  # noqa: SLF001
+        if not any(c["slot"] == "measure" for c in offered):
+            return _Chosen()
+        ids = {slot: [c["id"] for c in offered if c["slot"] == slot] for slot in ("filter", "time", "measure", "group", "order")}
+        schema = read_candidates.response_schema(ids["filter"], ids["time"], ids["measure"], ids["group"], ids["order"],
+                                                 [s["id"] for s in read_candidates.spans(question, words)])
+        seconds = min(float(self._set("read_choose_seconds")),
+                      float(self._set("read_total_seconds")) - (time.monotonic() - began))
+        if seconds <= 0:
+            return _Chosen()
+        asked = read_candidates.asked_text(question, words, offered)
+        choice = planner.plan_form(asked, principal_id, system_prompt=e._service.load_prompt("read_choose_prompt"),  # noqa: SLF001
+                                   schema=schema, think=False, seconds=seconds, max_tokens=int(self._set("read_choose_tokens")))
+        _LOG.warning("PLAN-MODEL time choose_seconds=%.1f candidates=%d cut=%d prompt_chars=%d", time.monotonic() - began,
+                     len(offered), sum(cut.values()), len(asked))
+        if choice is None:
+            return _Chosen()
+        try:
+            form = read_candidates.expand(choice, offered)
+        except ValueError:
+            return _Chosen("PLAN-SAY-READER-UNCLEAR")
+        if read_candidates.lost(question, form, view):
+            return _Chosen("PLAN-SAY-READER-UNCLEAR")
+        forms = read_candidates.twins(question, form, view)
+        if len(forms) > 2:  # more meanings than a card can put side by side: asked, never guessed
+            return _Chosen("PLAN-SAY-READER-UNCLEAR")
+        ready = []
+        known = {x["id"]: x for x in view["entries"]}
+        for form in forms:
+            e._tls.catalogue = catalogue  # noqa: SLF001
+            if not self._placed(catalogue, form, view["values"], known, principal_id)[0]:
+                continue
+            try:
+                plan = cg.read_plan(form)
+                prepared = cg.prepare(catalogue, plan, operation_words=plan.operation)
+            except cg.Refused:
+                continue
+            e._tls.trial_resources = []  # noqa: SLF001
+            sentence, value = qp.sentence(form, view["entries"], qp.unused(question, form, view["entries"], words)), \
+                qp.plan_words(form, view["entries"])
+            columns = list(prepared.columns)
+            if self._computes(form, principal_id) is not None:  # what the core would refuse is no button
+                continue
+            used = [p + (f"/{column}" if column else "") for table, column in columns
+                    for p in mb.table_paths((table,), catalogue.source_id)]
+            used += getattr(e._tls, "trial_resources", [])  # noqa: SLF001
+            ready.append((value, form, sentence, used))
+        e._tls.catalogue = catalogue  # noqa: SLF001
+        return _Chosen(ready=tuple(ready))
+
+    def _still_offered(self, typed: str, principal_id: str, form: Mapping[str, Any]) -> bool:
+        """At the click, with the rights and values of now: every column of the plan is still this person's and every value
+        still stored; no said year or value is lost."""
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        e._tls.catalogue = e.catalogue_now()  # noqa: SLF001
+        e._tls.ask_members = None  # noqa: SLF001
+        try:
+            question, view = self.offered_view(typed, principal_id)
+            usable = {x["id"] for x in qp.listed(view["entries"])}
+            named = [form["column"], *(f["column"] for f in form["filters"]), *form["split"]]
+            stored = {(c, v) for c, v in view["members"]} | set(view["values"])
+            return (all(n in usable or n in (cg.YEAR, cg.MONTH) for n in named)
+                    and all((f["column"], f["value"]) in stored for f in form["filters"])
+                    and not read_candidates.lost(question, form, view))
+        finally:
+            e._tls.catalogue = None  # noqa: SLF001
+
     def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],
                     words: Mapping[str, Any], planner: Any, again: bool,
                     values: Sequence[tuple[str, str]] = (), *, deadline: float | None = None,
@@ -980,6 +1067,7 @@ class PlanWay:
         `after` (the message the word reader gave) can be said."""
         from autorag.engine.answer_engine import Answer
 
+        began = time.monotonic()
         e = self.engine
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
@@ -1167,6 +1255,21 @@ class PlanWay:
                 resources += used
             if len(shown) >= most and not differing_readers:
                 break
+        chosen = False
+        if not shown and not again and planner is not None and not held and str(self._set("read_choose")) == "on" \
+                and (rule is None or rule.allowed):
+            got = self._choose(typed, principal_id, catalogue, words, planner, began)
+            if got.reason:
+                self._pending.pop((principal_id, conversation_id), None)
+                return e._worded(Answer(ar.REFUSAL, message_id=got.reason, message=get_message(got.reason)))  # noqa: SLF001
+            for value, form, sentence, used in got.ready:
+                if value in without or km.find_restricted(f"{value} {sentence}", hidden):
+                    continue
+                shown[value] = (form, sentence)
+                sentences.append(sentence)
+                resources += used
+                chosen = True
+            differing_readers = chosen and len(shown) > 1
         key = (principal_id, conversation_id)
         self._pending.pop(key, None)
         self._refused.pop(key, None)
@@ -1182,7 +1285,7 @@ class PlanWay:
                 resources and not e._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed):  # noqa: SLF001
             return None
         thought = again or (planner is not None and str(self._set("question_plan_thinking")) == "always")
-        self._pending[key] = _Pending(shown, typed, access, mark, thought)
+        self._pending[key] = _Pending(shown, typed, access, mark, thought, chosen=chosen)
         while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._pending.popitem(last=False)
         none = get_message("PLAN-SAY-NONE")
@@ -1288,6 +1391,9 @@ class PlanWay:
             e._record(principal_id, out, _Call(), {"declined_suggestions": True})  # noqa: SLF001
             return out
         form, sentence = pending.shown[word]
+        if pending.chosen and not self._still_offered(pending.question, principal_id, form):
+            return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED",  # noqa: SLF001
+                                    message=get_message("PLAN-SAY-CHANGED")))
         out = self._confirm(form, principal_id, conversation_id)
         if out.message_id:
             return out

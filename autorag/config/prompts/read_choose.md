@@ -21,3 +21,4 @@ If candidates are missing, ambiguous or incompatible, list the affected span IDs
 in unresolved. Do not guess or label meaningful words as harmless.
 Every selected candidate must be supported by its source spans or explicit
 inherited context. Every meaningful span must be covered or unresolved.
+Write the JSON on one line, with no line breaks and no indentation.

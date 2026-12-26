@@ -249,6 +249,41 @@ answer:
     range: [10, 900]
     topic: "Answers"
     advanced: true
+  read_choose:
+    name: "When the word way does not understand, let the model choose among offered parts"
+    default: "off"
+    recommended: "off"
+    range: ["on", "off"]
+    topic: "Answers"
+    advanced: true
+  read_choose_seconds:
+    name: "Longest time for that choice (seconds)"
+    default: 20
+    recommended: 20
+    range: [1, 30]
+    topic: "Answers"
+    advanced: true
+  read_total_seconds:
+    name: "Longest time for the whole reading, both ways (seconds)"
+    default: 28
+    recommended: 28
+    range: [5, 30]
+    topic: "Answers"
+    advanced: true
+  read_choose_tokens:
+    name: "Longest reply of that choice (tokens)"
+    default: 96
+    recommended: 96
+    range: [32, 256]
+    topic: "Answers"
+    advanced: true
+  read_choose_most:
+    name: "Most parts offered to the model, per kind"
+    default: {measure: 16, filter: 10, time: 5, group: 8, order: 2}
+    recommended: {measure: 16, filter: 10, time: 5, group: 8, order: 2}
+    range: {measure: [1, 40], filter: [1, 30], time: [1, 10], group: [1, 20], order: [1, 4]}
+    topic: "Answers"
+    advanced: true
   one_reader:
     name: "When one whole sentence reader is unavailable"
     default: "ask"

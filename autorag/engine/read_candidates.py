@@ -308,3 +308,84 @@ def expand(choice: Mapping[str, Any], offered: Sequence[Mapping[str, Any]]) -> d
             "year": year, "month": 0 if not time or whole_year else int(time["from"][5:7]),
             "top": order.get("limit", 0), "per": measure["per"] if measure.get("first") else "none",
             **({"date": time["date_column"]} if time else {})}
+
+
+# ---- what code checks before a chosen reading may stand on a card, and again at the click --------------------------------
+
+_COMPARE = re.compile(r"(?i)\b(?:more|less|fewer|greater|higher|lower)\s+than\b|\b(?:at\s+least|at\s+most)\b"
+                      r"|\b(?:between|over|under|above|below|exceed\w*)\s+\$?\d")
+_NEGATED = re.compile(r"(?i)\b(?:no|not|never|none|without|except|excluding|only|neither|nor)\b|n't\b")
+
+
+def cannot(question: str) -> str:
+    """The message id of what a chosen reading can not say at all; "" when it may be tried."""
+    if _COMPARE.search(question):
+        return "PLAN-SAY-NO-COMPARE"
+    return "PLAN-SAY-READER-UNCLEAR" if _NEGATED.search(question) else ""
+
+
+def has_content(question: str, words: Mapping[str, Any]) -> bool:
+    """A sentence of fillers, dates and grammar words alone ("And in 2004?") names nothing to calculate."""
+    dates = {s for m in language.load().months for s in plan_list.stems(m)}
+    return any(s["role"] == "meaning" and not s["text"].isdigit() and not set(plan_list.stems(s["text"])) <= dates
+               for s in spans(question, words))
+
+
+def lost(question: str, form: Mapping[str, Any], view: Mapping[str, Any]) -> bool:
+    """A year or a stored value the person said that the plan does not use."""
+    years = {int(y) for y in _YEAR.findall(question)}
+    if len(years) > 1 or years and form["year"] not in years:
+        return True
+    used = {f["value"].casefold() for f in form["filters"]}
+    named = {s for e in view["entries"] for name, _ in plan_list.every_name(e) for s in plan_list.stems(name)}
+    for _, value in view["values"]:
+        stems = set(plan_list.stems(value))
+        if value.casefold() not in used and not stems <= named and not any(value.casefold() in u for u in used):
+            return True
+    return False
+
+
+def twins(question: str, form: Mapping[str, Any], view: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The readings this plan could as well mean, itself first: a said value (or a group such as "city") that several
+    columns hold, while the question names none of their tables. More than two of them: the person has to be asked."""
+    entries = {e["id"]: e for e in view["entries"]}
+    tables = {e["table"]: e for e in view["entries"] if e["kind"] == gm.TABLE}
+
+    def named(column: str) -> bool:
+        table = entries.get(column, {}).get("table", "")
+        return table in tables and _column_said(question, tables[table]) >= 2
+
+    out = [dict(form)]
+    for position, chosen in enumerate(form["filters"]):
+        same = list(dict.fromkeys(c for c, v in view["values"] if v.casefold() == chosen["value"].casefold()))
+        if len(same) < 2 or [c for c in same if named(c)] == [chosen["column"]]:
+            continue
+        for column in same:
+            if column != chosen["column"]:
+                filters = [dict(f) for f in form["filters"]]
+                filters[position]["column"] = column
+                out.append({**form, "filters": filters})
+    for position, chosen in enumerate(form["split"]):
+        if chosen not in entries:
+            continue
+        name = _name(entries[chosen])
+        same = [e["id"] for e in qp.listed(view["entries"]) if e["group"] and _name(e) == name]
+        if len(same) < 2 or [c for c in same if named(c)] == [chosen]:
+            continue
+        for column in same:
+            if column != chosen:
+                split = list(form["split"])
+                split[position] = column
+                out.append({**form, "split": split})
+    return out
+
+
+def asked_text(question: str, words: Mapping[str, Any], offered: Sequence[Mapping[str, Any]]) -> str:
+    """The part of the prompt that depends on the question: it stands at the very end."""
+    lines = [f"QUESTION: {question}", "WORDS: " + " ".join(f"{s['id']}={s['text']}" for s in spans(question, words))]
+    for slot in _SLOTS:
+        own = [c for c in offered if c["slot"] == slot]
+        if own:
+            lines.append(slot.upper())
+            lines += [f" {c['id']}: {c['text']}" for c in own]
+    return "\n".join(lines)
