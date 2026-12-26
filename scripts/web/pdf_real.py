@@ -133,7 +133,7 @@ def run(out: Path) -> None:
     def quoted(page, label: str, question: str, file: str, number: int, fact: str, documents: bool = False) -> None:
         got = ask(page, question, documents)
         lines = [line for line in got["answer"].splitlines() if line.startswith('File "')]
-        ok = bool(lines) and len(lines) <= 3 and lines[0].startswith(f'File "{file}", Page {number}:') and \
+        ok = bool(lines) and len(lines) <= 3 and lines[0].startswith(f'File "{file}", Page {number} (read on ') and \
             all(word in " ".join(got["answer"].split()) for word in fact.split("|")) and \
             "Found in your documents" in got["answer"]
         record(label, question, got, ok, f"{file} page {number} '{fact}'")
@@ -305,6 +305,10 @@ def run(out: Path) -> None:
             record("changed, before Build", "monthly price of the Basic plan", got,
                    "has changed and is being read again" in got["answer"] and "40 euro" not in got["answer"],
                    "the old text is not quoted, the change is said")
+            user.goto(conversation)
+            record_shown = user.locator("#answer").inner_text()
+            check("18 months" in record_shown and "(read on " in record_shown and "has changed since" not in record_shown,
+                  "history: the passage says when its file was read", record_shown[:600])
             state = build(admin, "rebuild_changed")
             check(state == "ready", "Build after the change ends ready", state)
             quoted(user, "changed file", "What is the monthly price of the Basic plan?", "prices.pdf", 1, "55 euro")
@@ -314,6 +318,10 @@ def run(out: Path) -> None:
             got = ask(user, "What is the warranty period of the cobalt pump?")
             record("deleted, before Build", "warranty of the cobalt pump", got, "18 months" not in got["answer"],
                    "the deleted file is not quoted")
+            user.goto(conversation)
+            record_shown = user.locator("#answer").inner_text()
+            check("18 months" in record_shown and 'The file "manual.pdf" has changed since this answer.' in record_shown,
+                  "history: a gone file keeps its passage and says it changed since", record_shown[:600])
             state = build(admin, "rebuild_deleted")
             body = admin.inner_text("body")
             check(state == "ready", "Build after the deletion ends ready", state)

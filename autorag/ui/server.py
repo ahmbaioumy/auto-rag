@@ -687,7 +687,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         released = False
                     question = shown_question(principal_id, turn.question)
                     if released:
-                        rendered.append(_answer_html(question, turn.answer, config_service, current,
+                        shown = turn.answer
+                        since_getter = getattr(answers, "since_notes", None)
+                        since = since_getter(principal_id, shown) if callable(since_getter) else []
+                        if since:  # a quoted file changed since: said under the record, after the release check
+                            shown = {**shown, "note_texts": [*shown.get("note_texts", []), *since]}
+                        rendered.append(_answer_html(question, shown, config_service, current,
                                                       request.cookies.get("csrf", ""), is_admin))
                     else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
                         fixed_getter = getattr(answers, "fixed_text", None)

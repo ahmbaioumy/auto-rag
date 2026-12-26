@@ -444,7 +444,7 @@ UI-SOURCE-PDF-INDEXED: "PDF files added: {count}."
 UI-SOURCE-PDF-INDEX-FILE: "The configured PDF index file name is invalid."
 UI-SOURCE-PDF-WORKER-TIMEOUT: "How long a PDF Build worker may run before it is stopped."
 UI-PDF-FOUND-IN-DOCUMENTS: "Found in your documents."
-UI-PDF-PASSAGE: 'File "{file}", {page}: "{passage}"'
+UI-PDF-PASSAGE: 'File "{file}", {page} (read on {read}): "{passage}"'
 UI-PDF-NO-PASSAGES: "Nothing good enough was found in your documents."
 UI-PDF-SEARCH-CHOICE: "Search in documents"
 UI-PDF-SEARCH-LIMIT-HELP: "At most the configured number of matching passages is shown."
@@ -861,3 +861,5 @@ MSG-PDF-PAGES-UNREAD: "Pages {pages} of '{name}' could not be read."
 MSG-PDF-LINKED: "'{name}' is a link or is not on a local disk of this computer, so it was not read."
 UI-PDF-AND: " and "
 UI-SOURCE-PDF-FOLDER-LINKED: "This folder is a link or is not on a local disk of this computer. Choose the real folder."
+UI-PDF-CHANGED-LATER: 'The file "{file}" has changed and will be read at the next update.'
+UI-PDF-CHANGED-SINCE: 'The file "{file}" has changed since this answer.'

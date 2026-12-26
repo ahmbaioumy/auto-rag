@@ -12,8 +12,8 @@ import contextlib
 import re
 import shutil
 import sqlite3
-import threading
 from dataclasses import dataclass
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -25,7 +25,6 @@ from autorag.engine.doc_ingest import refuse
 
 _WORD = re.compile(r"\w+")
 _LOG = logging.getLogger("autorag.pdf")
-_WORKER_LOCK = threading.Lock()  # one PDF worker at a time: a Build, the daily update and a re-read never cross
 _STAMPS = "pdf_file_stamps"  # in the index itself, so it is replaced together with the text it belongs to
 STATE_KEYS = ("pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed")
 
@@ -70,29 +69,38 @@ def _file_hash(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def read_stamps(conn: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
+    """{path: (size, change time, content hash, read at)} of an open index; {} for an index without them."""
+    try:
+        return {row[0]: tuple(row[1:])
+                for row in conn.execute(f"SELECT path, size, mtime_ns, sha256, read_at FROM {_STAMPS}")}
+    except sqlite3.Error:
+        return {}
+
+
+def still_read(path: Path, stamp: Sequence[Any] | None) -> bool:
+    """Whether the file is there and is what was read. Size and change time are compared first; the content is hashed only
+    when they differ. No stored reading = no (never quoted on trust)."""
+    if stamp is None:
+        return False
+    try:
+        now = Path(path).stat()
+        return ((now.st_size, now.st_mtime_ns) == tuple(stamp[:2])
+                or (now.st_size == stamp[0] and _file_hash(Path(path)) == stamp[2]))
+    except OSError:
+        return False
+
+
 def changed_files(index_path: Path, paths: Sequence[Path]) -> list[Path]:
-    """The files that exist but are no longer what was read into the index. Size and change time are compared first; the content
-    is hashed only when they differ. A file without a stored reading counts as changed (never quoted on trust)."""
+    """The files that exist but are no longer what was read into the index."""
     try:
         with contextlib.closing(sqlite3.connect(f"{Path(index_path).resolve().as_uri()}?mode=ro", uri=True)) as conn:
-            stamps = {row[0]: tuple(row[1:]) for row in conn.execute(f"SELECT path, size, mtime_ns, sha256 FROM {_STAMPS}")}
+            stamps = read_stamps(conn)
     except (sqlite3.Error, OSError):
         stamps = {}
-    changed = []
-    for path in paths:
-        try:
-            now = Path(path).stat()
-        except FileNotFoundError:
-            continue  # gone, not changed: the sources page and the next Build name it
-        stamp = stamps.get(str(Path(path).resolve(strict=False)))
-        try:
-            same = stamp is not None and ((now.st_size, now.st_mtime_ns) == stamp[:2]
-                                          or (now.st_size == stamp[0] and _file_hash(Path(path)) == stamp[2]))
-        except OSError:
-            same = False
-        if not same:
-            changed.append(Path(path))
-    return changed
+    # a file that is gone is not "changed": the sources page and the next Build name it
+    return [Path(path) for path in paths
+            if Path(path).exists() and not still_read(path, stamps.get(str(Path(path).resolve(strict=False))))]
 
 
 def is_linked(path: Path, svc: ConfigService) -> bool:
@@ -106,21 +114,23 @@ def is_linked(path: Path, svc: ConfigService) -> bool:
     return False
 
 
+def date_time_text(raw: str, message: Any) -> str:
+    """A stored time the way the update page writes it."""
+    value = datetime.fromisoformat(raw).astimezone()
+    return message("UI-ADMIN-UPDATE-DATETIME", day=value.day, month=value.strftime("%b"), year=value.year,
+                   hour=value.strftime("%H"), minute=value.strftime("%M"))
+
+
 def update_notice(state: Any, message: Any) -> str:
     """The sentence for the admin after a failed reading of the PDF files; "" when the last one worked."""
     failed = str(state.get("pdf_update_failed") or "")
     if not failed:
         return ""
 
-    def when(raw: str) -> str:
-        value = datetime.fromisoformat(raw).astimezone()
-        return message("UI-ADMIN-UPDATE-DATETIME", day=value.day, month=value.strftime("%b"), year=value.year,
-                       hour=value.strftime("%H"), minute=value.strftime("%M"))
-
     good = str(state.get("pdf_built_at") or "")
     if good:
-        return message("UI-PDF-UPDATE-FAILED", at=when(failed), good=when(good))
-    return message("UI-PDF-UPDATE-FAILED-NONE", at=when(failed))
+        return message("UI-PDF-UPDATE-FAILED", at=date_time_text(failed, message), good=date_time_text(good, message))
+    return message("UI-PDF-UPDATE-FAILED-NONE", at=date_time_text(failed, message))
 
 
 def now_text() -> str:
@@ -149,7 +159,7 @@ def build_pdf_index(
     index: doc_index.DocIndex | None = None
     indexed: list[str] = []
     warnings: list[str] = []
-    stamps: list[tuple[str, int, int, str]] = []
+    stamps: list[tuple[str, int, int, str, str]] = []
     policy = build_policy(config, svc)
     try:
         index = doc_index.DocIndex(temp_path, svc=svc)
@@ -172,7 +182,7 @@ def build_pdf_index(
                     cut, config=config, source_path=str(path), content_hash=doc.raw_sha256
                 )
                 indexed.append(path.name)
-                stamps.append((str(path), seen.st_size, seen.st_mtime_ns, doc.raw_sha256))
+                stamps.append((str(path), seen.st_size, seen.st_mtime_ns, doc.raw_sha256, now_text()))
                 pages = [str(number) for number in doc.unread_pages]
                 if len(pages) == 1:
                     warnings.append(svc.get_message("MSG-PDF-PAGE-UNREAD", pages=pages[0], name=path.name))
@@ -185,8 +195,8 @@ def build_pdf_index(
         index.close()
         index = None
         with contextlib.closing(sqlite3.connect(temp_path)) as conn, conn:
-            conn.execute(f"CREATE TABLE {_STAMPS} (path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, sha256 TEXT)")
-            conn.executemany(f"INSERT OR REPLACE INTO {_STAMPS} VALUES (?, ?, ?, ?)", stamps)
+            conn.execute(f"CREATE TABLE {_STAMPS} (path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, sha256 TEXT, read_at TEXT)")
+            conn.executemany(f"INSERT OR REPLACE INTO {_STAMPS} VALUES (?, ?, ?, ?, ?)", stamps)
         os.replace(temp_path, target)
         return {"indexed": indexed, "warnings": warnings}
     finally:
@@ -206,12 +216,8 @@ def run_pdf_worker(
     """Run the PDF index builder under the existing zero-capability AppContainer.
 
     Every path really handed over gets the full check here, including "no link on the way": each file, its folder and the
-    index folder. A linked folder refuses the run; a linked file is left out and named."""
-    with _WORKER_LOCK:
-        return _run_pdf_worker(paths, index_path=index_path, svc=svc, folder=folder)
-
-
-def _run_pdf_worker(paths: Sequence[Path], *, index_path: Path, svc: ConfigService, folder: str) -> dict[str, list[str]]:
+    index folder. A linked folder refuses the run; a linked file is left out and named. The caller holds the store's
+    coordination lock (a Build and the update both do), so two readings never cross."""
     from autorag.engine.appcontainer_worker import launch_worker
 
     target = Path(index_path)
@@ -288,10 +294,11 @@ def search_pdf_passages(
     try:
         pool = int(svc.engine_setting("doc_retrieval", "pdf_search_pool"))
         found = index.grouped_search(query, principal, limit=pool)
+        stamps = read_stamps(index._conn)  # noqa: SLF001 - the same open index: never the stamps of a newer one
     finally:
         index.close()
     ranked = sorted(((len(asked & words(hit.text)) / len(asked), hit) for hit in found), key=lambda item: -item[0])
-    return [hit for value, hit in ranked if value >= share and (keep is None or keep(hit))][:limit]
+    return [hit for value, hit in ranked if value >= share and (keep is None or keep(hit, stamps))][:limit]
 
 
 class PdfDailyUpdater:
@@ -323,12 +330,20 @@ class PdfDailyUpdater:
     def stop(self) -> None:
         self._supervisor.stop()
 
-    def request(self) -> None:
-        """Read again soon, in the background (a question met a changed file)."""
-        self._supervisor.request_update("by_hand")
+    def request(self) -> bool:
+        """A question met a changed file: read it in the background, within the scheduler's waits and daily limit of tries.
+        False = not now, it is read at the next update."""
+        return self._supervisor.request_within_limits("by_hand")
+
+    def request_now(self) -> bool:
+        """The administrator's "Update now"."""
+        return self._supervisor.request_update("by_hand")
+
+    def set_schedule(self, schedule: Any) -> None:
+        self._supervisor.set_schedule(schedule)
 
     def update_once(self) -> bool:
-        return bool(self._run("by_hand", lambda: False))
+        return self._run("by_hand", lambda: False).result == "ok"
 
     def _state_path(self) -> Path:
         from autorag.engine import knowledge_build
@@ -359,31 +374,34 @@ class PdfDailyUpdater:
                     os.unlink(temp_name)
                 raise
 
-    def _run(self, _trigger: str, cancelled: Any) -> bool:
+    def _run(self, _trigger: str, cancelled: Any) -> Any:
+        """One reading from start to saved result under the store's coordination lock, the one a Build holds: an older run can
+        never write over a newer one. Questions do not take this lock."""
+        ok, failed = SimpleNamespace(result="ok"), SimpleNamespace(result="failed", retryable=True)
         if cancelled():
-            return False
-        with self.store.coordination_lock():  # only for the reading: questions never wait for the worker
+            return failed
+        with self.store.coordination_lock():
             state = self._read()
-        folder = str(state.get("pdf_folder") or "")
-        names = state.get("pdf_files", [])
-        if not folder or not isinstance(names, list) or not names:
-            return True
-        try:
-            if any(Path(str(name)).name != str(name) for name in names):
-                raise ValueError("pdf_file_name")
-            result = run_pdf_worker(
-                [Path(folder) / str(name) for name in names],
-                index_path=pdf_index_path(self.data_root, self.config_service),
-                svc=self.config_service,
-                folder=Path(folder).name,
-            )
-        except Exception as exc:  # noqa: BLE001 - crash, time limit or refusal: said on the pages, the old index stays
-            _LOG.warning("pdf_update_failed error_type=%s", type(exc).__name__)
-            self._record({"pdf_update_failed": now_text()})
-            return False
-        self._record({"pdf_indexed": result["indexed"], "pdf_warnings": result["warnings"], "pdf_built_at": now_text()},
-                     drop=("pdf_update_failed",))
-        return True
+            folder = str(state.get("pdf_folder") or "")
+            names = state.get("pdf_files", [])
+            if not folder or not isinstance(names, list) or not names:
+                return ok
+            try:
+                if any(Path(str(name)).name != str(name) for name in names):
+                    raise ValueError("pdf_file_name")
+                result = run_pdf_worker(
+                    [Path(folder) / str(name) for name in names],
+                    index_path=pdf_index_path(self.data_root, self.config_service),
+                    svc=self.config_service,
+                    folder=Path(folder).name,
+                )
+            except Exception as exc:  # noqa: BLE001 - crash, time limit or refusal: said on the pages, the old index stays
+                _LOG.warning("pdf_update_failed error_type=%s", type(exc).__name__)
+                self._record({"pdf_update_failed": now_text()})
+                return failed
+            self._record({"pdf_indexed": result["indexed"], "pdf_warnings": result["warnings"], "pdf_built_at": now_text()},
+                         drop=("pdf_update_failed",))
+        return ok
 
 
-__all__ = ["PdfDailyUpdater", "PdfSelection", "build_pdf_index", "changed_files", "is_linked", "update_notice", "pdf_index_path", "pdf_selection", "run_pdf_worker", "search_pdf_passages"]
+__all__ = ["PdfDailyUpdater", "PdfSelection", "build_pdf_index", "changed_files", "date_time_text", "is_linked", "read_stamps", "still_read", "update_notice", "pdf_index_path", "pdf_selection", "run_pdf_worker", "search_pdf_passages"]

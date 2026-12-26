@@ -810,9 +810,13 @@ class SourcesController:
         except (OSError, ValueError):
             return {}
 
-    def _write_state(self) -> None:
+    def _write_state(self, *, pdf: bool = False) -> None:
+        """`pdf`: this write carries what a Build just read of the PDF files (under the coordination lock). Every other write
+        keeps what is saved about them, so memory that is older never wins."""
         if self.store is None:
             return
+        if not pdf:
+            self._merge_saved_pdf_state()
         path = self._state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, temp_name = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=str(path.parent))
@@ -953,7 +957,7 @@ class SourcesController:
                 except Exception as exc:  # noqa: BLE001 - named on the page; the database stays built
                     with self._lock:
                         self._state["pdf_update_failed"] = now_text()
-                        self._write_state()
+                        self._write_state(pdf=True)
                     if last_source is None:
                         raise
                     _LOG.error("pdf_build_failed error_type=%s", type(exc).__name__)
@@ -961,7 +965,7 @@ class SourcesController:
                 with self._lock:
                     self._state["pdf_indexed"] = pdf_result["indexed"]
                     self._state["pdf_warnings"] = pdf_result["warnings"]
-                    self._write_state()
+                    self._write_state(pdf=True)
             if last_source is not None and self.on_published is not None:
                 self.on_published(last_source)
             with self._lock:
