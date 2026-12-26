@@ -300,11 +300,13 @@ class AiRunner:
                 return None
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
+        trace: list[dict[str, Any]] = []
         try:
             self._wait_turn(ticket, token)
             reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
                                          schema_name="query_form", schema=schema, deadline=time.monotonic() + seconds,
-                                         cancel=token, call_timeout_sec=seconds, retry_limit=0, max_tokens=max_tokens,
+                                         cancel=token, call_timeout_sec=seconds, max_tokens=max_tokens, trace=trace,
+                                         retry_limit=int(self._service.engine_setting("answer", "question_plan_retries")),
                                          template_args={"enable_thinking": think})
             return None if token.is_cancelled() else reply["parsed"]
         except EgressBlockedError:
@@ -314,6 +316,10 @@ class AiRunner:
                 self._stopped_why(token)  # leaving the page or signing out ends the question (AiStopped)
             return None
         finally:
+            for record in trace:  # where the seconds went: numbers only, no words
+                times = record.get("timings") or {}
+                _LOG.warning("PLAN-MODEL time %s", " ".join(f"{k}={v}" for k, v in sorted(times.items())
+                                                            if isinstance(v, (int, float))))
             with self._turn:
                 self._line.remove(ticket)
                 self._tokens.get(principal_id, set()).discard(token)

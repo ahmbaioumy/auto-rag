@@ -356,6 +356,10 @@ def read(last: Confirmed | None, sentence: str, *, principal_id: str, conversati
         return Follow(NEW)
     try:
         form = _apply(sentence, last.form, entries, values, words, settings)
+        # "different things" and "pieces" hold for the same count only
+        if isinstance(form, dict) and form.get("counts") and (form["column"], form["operation"]) != (
+                last.form["column"], last.form["operation"]):
+            form = {k: v for k, v in form.items() if k not in ("counts", "of")}
     except _Unclear as unclear:
         return Follow(UNCLEAR, words=unclear.words,
                       said=get_message("FOLLOW-SAY-UNCLEAR", words=", ".join(unclear.words)))

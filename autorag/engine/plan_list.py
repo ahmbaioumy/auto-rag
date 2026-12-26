@@ -13,18 +13,19 @@ from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import language
 from autorag.engine import question_plan as qp
-from autorag.engine.config import get_engine_setting
+from autorag.engine.config import get_engine_setting, get_message
 
 _SURE = ("sure", "confirmed")
 _LEARNED = ("ai", "learned", "admin")  # names somebody taught, beside the ones made from the column's own name
-_SUMS = (gm.OP_SUM, gm.SHARE)
+_SECOND = (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)  # taken over the totals of a parent thing
+_ADDED = ("amount", "quantity")  # roles that are added up line by line
 
 
 def stems(text: str) -> tuple[str, ...]:
     out = []
     for word in re.findall(r"[^\W_]+", text.casefold()):
-        if word.endswith("ies") and len(word) > 4:
-            word = word[:-3] + "y"
+        if word.endswith("ies") and len(word) > len("ies") + 1:
+            word = word.removesuffix("ies") + "y"
         elif word.endswith("s") and not word.endswith("ss") and len(word) > 2:
             word = word[:-1]
         out.append(word)
@@ -86,6 +87,19 @@ def operations_of(entry: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str,
     return tuple(entry["operations"]), (), tuple(entry["waiting"])
 
 
+def name_column(entries: Sequence[Mapping[str, Any]], table: str) -> str:
+    """The id of the one column that names a row of `table` and may be shown; "" when there is none or more than one (a
+    person with a first and a last name)."""
+    of_table, naming = set(stems(" ".join(gm.words_of(table)))), {"name", "title"}
+    found = []
+    for entry in qp.listed(entries):
+        if entry["table"] == table and entry["kind"] == gm.COLUMN and entry["group"]:
+            column = set(stems(" ".join(gm.words_of(entry["id"].split(".")[-1]))))
+            if column & naming and column <= of_table | naming:
+                found.append(entry["id"])
+    return found[0] if len(found) == 1 else ""
+
+
 def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, Any]],
            limits: Mapping[str, int]) -> dict[str, Any]:
     """The form of the reply, so that the wrong plan can not be written: per table and operation the columns that operation may
@@ -98,20 +112,20 @@ def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, An
                "required": ["words", "entry"], "additionalProperties": False}
     common = {
         "year": {"type": "integer", "enum": [0, *range(limits["year_first"], limits["year_last"] + 1)]},
-        "month": {"type": "integer", "enum": list(range(13))},
+        "month": {"type": "integer", "enum": list(range(len(language.load().months) + 1))},
         "top": {"type": "integer", "minimum": 0, "maximum": limits["top_most"]},
         "bindings": {"type": "array", "maxItems": limits["most_bindings"], "items": binding},
-        "words_not_understood": {"type": "array", "maxItems": limits["most_unknown"], "items": text},
-        "sure": {"type": "string", "enum": ["yes", "no"]},
     }
 
-    def branch(operations: Sequence[str], columns: Sequence[str], groups: Sequence[str], units: Sequence[str]) -> dict[str, Any]:
+    def branch(operations: Sequence[str], columns: Sequence[str], groups: Sequence[str], units: Sequence[str],
+               per: Sequence[str] = ()) -> dict[str, Any]:
         filters = {"type": "array", "maxItems": limits["most_filters"] if groups else 0, "items": {
             "type": "object", "properties": {"column": {"type": "string", "enum": list(groups) or [cg.NONE]}, "value": text},
             "required": ["column", "value"], "additionalProperties": False}}
         splits = [*groups, *units]
         fields = {"operation": {"type": "string", "enum": list(operations)},
                   "column": {"type": "string", "enum": list(columns)}, "filters": filters,
+                  "per": {"type": "string", "enum": [cg.NONE, *per]},  # two steps: added up for each of these first
                   "split": {"type": "array", "maxItems": limits["most_splits"] if splits else 0,
                             "items": {"type": "string", "enum": splits or [cg.NONE]}}, **common}
         return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
@@ -132,8 +146,15 @@ def schema(entries: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, An
                 taken.setdefault((tuple(columns), operation == gm.ROWS), []).append(operation)
         for (columns, rows), operations in taken.items():
             tables = reach(entries, table, rows)
-            groups = [e["id"] for e in usable if e["group"] and e["table"] in tables and not (rows and e["id"] == table)]
-            branches.append(branch(operations, columns, groups, units))
+            # a table with one name column may be named where a column is needed (code takes that column)
+            groups = [e["id"] for e in usable
+                      if (e["group"] or (e["kind"] == gm.TABLE and name_column(usable, e["table"])))
+                      and e["table"] in tables and not (rows and e["table"] == table and e["kind"] == gm.TABLE)]
+            added = {e["id"] for e in own if e["role"] in _ADDED}
+            steps = [t["id"] for t in usable if t["kind"] == gm.TABLE and t["table"] != table
+                     and any(t["table"] in e.get("parents", ()) for e in own)] \
+                if added & set(columns) and set(operations) & set(_SECOND) else []
+            branches.append(branch(operations, columns, groups, units, steps))
     none = branch(list(gm.OPERATIONS), [cg.NONE], [], [])
     required = list(none["properties"])
     return {"anyOf": [*branches, none], "required": required}
@@ -144,7 +165,7 @@ def _line(entry: Mapping[str, Any]) -> str:
     ready, click, needs = operations_of(entry)
     parts = [entry["id"], entry["name"]]
     if entry["kind"] == gm.TABLE:
-        parts.append(f"one row is: {entry.get('row') or entry['name']}")
+        parts.append(get_message("PLAN-LIST-ROW", row=entry.get("row") or entry["name"]))
     else:
         parts += [entry["role"], entry.get("meaning", "")]
     if names:
@@ -177,26 +198,41 @@ def fit(question: str, entries: Sequence[Mapping[str, Any]], count: Callable[[st
     usable = qp.listed(entries)
     by_id = {e["id"]: e for e in usable}
     score = {e["id"]: relevance(question, e) for e in usable}
-    named = [e for e in usable if score[e["id"]] == 2]
+    named = [e for e in usable if score[e["id"]] > 1]
     needed = dict.fromkeys(e["id"] for e in named)
     for entry in named:
         needed.update(dict.fromkeys(i for i in (entry["table"], entry.get("usual_date", "")) if i in by_id))
     tables = {by_id[i]["table"] for i in needed}
     rest = sorted((e["id"] for e in usable if e["id"] not in needed),
                   key=lambda i: (-score[i], by_id[i]["table"] not in tables))
-    header = "LIST (id | name | meaning | what may be done | group | date)"
-    used, lines = count(header), {}
-    for identifier in (*needed, *rest):
-        line = _line(by_id[identifier])
-        size = count(line)
-        if used + size > limit:
-            if identifier in needed:
+    header = get_message("PLAN-LIST-HEADER")
+    lines = {i: _line(by_id[i]) for i in (*needed, *rest)}
+
+    def text(chosen: Sequence[str]) -> str:
+        return "\n".join([header, *(lines[e["id"]] for e in usable if e["id"] in chosen)])
+
+    # counted as a whole (one call); only a list that is too long is cut, by its own tokens per character
+    chosen = list(lines)
+    whole = text(chosen)
+    size = count(whole)
+    per_letter = size / len(whole)
+    while size > limit:
+        used, kept = len(header), []
+        for identifier in (*needed, *rest):
+            if (used + len(lines[identifier]) + 1) * per_letter <= limit:
+                used += len(lines[identifier]) + 1
+                kept.append(identifier)
+            elif identifier in needed:
                 return None
-            continue
-        used += size
-        lines[identifier] = line
-    shown = [e for e in usable if e["id"] in lines]
-    return "\n".join([header, *(lines[e["id"]] for e in shown)]), shown
+        if len(kept) == len(chosen):
+            kept = kept[:-1]  # the estimate was too low: one line less
+            if len(kept) < len(needed):
+                return None
+        chosen = kept
+        whole = text(chosen)
+        size = count(whole)
+        per_letter = max(per_letter, size / len(whole))
+    return whole, [e for e in usable if e["id"] in chosen]
 
 
 @dataclass(frozen=True)
