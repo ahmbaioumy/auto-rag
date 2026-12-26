@@ -70,7 +70,7 @@ def _score(question: set[str], entry: Mapping[str, Any], table: str, explained: 
     if entry["kind"] == gm.TABLE:
         return 4 * len(question & of_table) / max(len(of_table), 1)
     score = 3 * len(question & (name | own)) / max(len(name), 1)
-    score += 2 * bool(explained)
+    score += 2 * bool(explained) + 0.5 * bool(explained and entry["kind"] == gm.PRODUCT)  # "sales": a line's total first
     return score + (len(question & of_table) / max(len(of_table), 1) if score else 0)
 
 
@@ -112,7 +112,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         if e["kind"] != gm.TABLE:  # the table's name alone names no column of it
             own = set(_tokens(" ".join(gm.words_of(e["id"].split(".")[-1].replace("*", " ")))))
             of_table = set(_tokens(tables.get(e["table"], e["table"]) + " " + " ".join(gm.words_of(e["table"]))))
-            if not (explained or {_stem(w) for w in own - of_table} & asked_stems):
+            mine = {_stem(w) for w in own - of_table}  # one shared word of a long name ("order") names nothing
+            if not (explained or len(mine & asked_stems) * 2 > len(mine)):
                 continue
         score = _score(asked_words, e, tables.get(e["table"], e["table"]), explained)
         if score > 0:
