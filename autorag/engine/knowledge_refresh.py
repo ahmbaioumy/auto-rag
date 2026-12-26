@@ -549,6 +549,16 @@ _LINK_FLAGS = frozenset({
 })
 
 
+def _links_of_read_tables(items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None) -> list[km.KnowledgeItem]:
+    """A link whose end is in no table of this reading (a table no longer chosen) is left out: nothing can use it, and its
+    column names can not be checked against a table."""
+    if structure is None:
+        return list(items)
+    tables = {f"{t.schema_name}.{t.name}" for t in structure.tables}
+    return [item for item in items if item.kind != km.SOURCE_KIND_RELATION
+            or all(str(item.content.get(side)) in tables for side in ("from", "to"))]
+
+
 def _relation_column_lists(
     items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str]
 ) -> dict[str, dict[str, list[str]]]:
@@ -1457,6 +1467,7 @@ class RefreshCoordinator:
                 selected = frozenset().union(*(n[1] for n in notes))
                 withheld = [pair for n in notes for pair in n[2]]
                 scanned = next((cap.structure for cap in mine), None)
+                own = _links_of_read_tables(own, scanned)
                 if len(notes) < len(mine):  # ready-made items are split here, before storage
                     raw_fields, _ = _source_fields(own)
                     hidden_field_names[source_id] = [

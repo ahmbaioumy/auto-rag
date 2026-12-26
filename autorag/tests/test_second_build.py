@@ -65,6 +65,17 @@ def _later(path: Path) -> Path:
                  ("INSERT INTO trips VALUES (?, ?, ?)", [(i, f"R{1 + i % 40}", i % 30) for i in range(1, 201)]))
 
 
+def _linked_years(path: Path) -> Path:
+    """`terms` refers to `schools.id`; in `mailbox` a column of the same name holds mail addresses, so `id` is a hidden name."""
+    return _fill(path,
+                 ("CREATE TABLE mailbox (id TEXT, folder TEXT)", []),
+                 ("INSERT INTO mailbox VALUES (?, ?)", [(f"pat{i}@example.org", ("in", "out")[i % 2]) for i in range(1, 41)]),
+                 ("CREATE TABLE schools (id INTEGER PRIMARY KEY, town TEXT)", []),
+                 ("INSERT INTO schools VALUES (?, ?)", [(i, ("north", "south")[i % 2]) for i in range(1, 41)]),
+                 ("CREATE TABLE terms (school_id INTEGER REFERENCES schools(id), year INTEGER, pupils INTEGER)", []),
+                 ("INSERT INTO terms VALUES (?, ?, ?)", [(1 + i % 40, 2000 + i % 5, i % 90) for i in range(1, 201)]))
+
+
 def _become_personal(path: Path) -> None:
     with sqlite3.connect(path) as conn:
         conn.execute("PRAGMA foreign_keys = OFF")
@@ -127,6 +138,19 @@ class SecondBuildIsReady(_Case):
         self.assertNotIn("example.org", json.dumps(second[:2]))
         self.build(world)
         self.assertEqual(self.stored(world), second)
+
+
+class ATableNoLongerChosen(_Case):
+    def test_its_links_are_left_out_and_the_build_is_ready(self) -> None:
+        world = self.world(_linked_years)
+        self.build(world)
+        data = world.svc.load().to_dict()
+        data["sources"]["selected_tables"] = ["mailbox", "schools"]
+        world.cfg = world.svc._validate_and_build(data)  # noqa: SLF001 - what the table choice saves
+        with patch.object(type(world.svc), "load", lambda _self, overrides=None: world.cfg):
+            self.build(world)
+            items = self.stored(world)[0]
+        self.assertFalse([content for _ident, content, _usable in items if "main.terms" in content], "a link of the unchosen table")
 
 
 class UpdateAndReopenAreReady(_Case):
