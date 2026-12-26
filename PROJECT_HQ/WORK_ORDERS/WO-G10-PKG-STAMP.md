@@ -24,3 +24,15 @@ SUSPENDED 2026-12-22 (top PM, Dr.RAG audit 6): Approved-to-start withdrawn until
 - **OD-06 real company share:** that row stays **OPEN** in G10-ENG, never PASS, until it is proven at the pilot.
 - Independence: v1 written by GPT Astra, v2 and v3 by Claude Sonnet, v3 verify by agy Hydrogen. The result challenger for this plan is never GPT Astra or Claude Sonnet.
 - Approved to start: S-A per plan v3, once the start conditions above are met.
+
+## Top PM addendum 2026-12-22 (Dr.RAG audit 9; stamp note only, no plan edit)
+- Top PM approved 22/12: 5 tries per code (`auth.lockout_after_failures`, cancels only the code), bootstrap 10,000 / 95% / seeded.
+- G10-ENG may START when: G3 exit stamped; G5, G4, G6, G9 merged and passed; G7 has its dev-PC engineering pass; G8 engineering merged and passed incl. the DOM test covering every G7 key.
+- The G8 user study does not block the START of G10-ENG; it must pass before the pilot; anything it finds is fixed first.
+- The target-PC speed and accuracy run uses the G10-ENG package, on the pilot PC, by a standard user, with G7 frozen numbers; it must pass BEFORE any pilot user starts. If the target PC misses the G7 numbers: HOLD, raw results to the top PM; no lowering of targets.
+- Status words are exactly: G7 = "engineering pass, not final"; G8 = "engineering pass, study open"; G10 = "engineering build, not released". No record, summary or commit message may shorten these to "passed".
+- Start condition also includes: G5 merged and passed.
+- Named row: "llama-server and onnxruntime start on a PC without VC++" - blocks the G10 package + pilot, not S-B1. Route 1 = runtime already on the pilot PC (start check + clear message, no admin); route 2 = app-local official Microsoft VC143 CRT files from the official redistributable only, owner OK before any download; route 3 dropped. The VS 2022 Community redistributable licence clause is cleared with the owner (via the top PM) BEFORE the G10 build (record the exact distributable-code clause and whether it covers handing the app to a company; if unclear = open question). Test: load only the app folder and show each DLL's load path.
+- Owner decision 22/12 (`OWN-24`): the built-in runner is the default engine (from the S1-N build on); G10 ships the engine; VC++ files only if the route 2 fallback is used; the model file is NOT a required package part (first-start step "choose your model file"); package size + model licence stay in the same list.
+- Owner decision 22/12: the pilot PC has a writable company network folder for encrypted backups; `OD-06` unchanged; the real folder is tested by a standard user before the pilot; the path is typed by the admin on the settings page (row stays OPEN in G10-ENG until then).
+- G10 items from rulings: the shipped app trusts no stray `.pyc` (private pycache prefix or start refusal) + planted-`.pyc` test; G10 proofs on a clean folder; AppContainer pre-pilot check on the real PC; LGPL `lxml` paper check (3 points) before G10; update migration rule from the first release; 5-wrong-passwords note for the manual.
