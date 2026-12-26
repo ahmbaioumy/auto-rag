@@ -499,6 +499,16 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
         self.assertEqual([float(v) for _, v in result.rows],
                          [float(world.sql("SELECT SUM(stock_level) FROM count_sheet WHERE count_date='2026-03-03'"))])
 
+    def test_c_rows_that_may_be_a_history_wait_for_the_admin(self) -> None:
+        made = [(i, f"2026-03-{1 + i % 5:02d}", i % 7 + 1) for i in range(1, 41)]
+        monthly = [(i, f"2026-{1 + i % 5:02d}", i % 7 + 1) for i in range(1, 41)]
+        _w, entries, _t = _made(self, [
+            ("CREATE TABLE snap (id INTEGER PRIMARY KEY, created_at DATE, stock_level INTEGER)", "snap", made),
+            ("CREATE TABLE closing (id INTEGER PRIMARY KEY, month TEXT, stock_level INTEGER)", "closing", monthly)])
+        for subject in ("snap.stock_level", "closing.stock_level"):
+            with self.subTest(subject=subject):
+                self.assertNotIn("sum", _ready(entries[subject]))
+
     def test_c_a_discount_that_is_not_applied_is_said_on_the_product(self) -> None:
         whole = [(i, i % 9 + 1, i % 40 + 5, 0 if i % 3 else 15) for i in range(1, 41)]
         parts = [(i, i % 9 + 1, i % 40 + 5, 0 if i % 3 else 0.15) for i in range(1, 41)]

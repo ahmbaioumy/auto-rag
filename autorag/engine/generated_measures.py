@@ -111,6 +111,8 @@ class Settings:
     whole_amount_words: frozenset[str] = frozenset()
     person_part_words: frozenset[str] = frozenset()
     later_date_words: frozenset[str] = frozenset()
+    change_date_words: frozenset[str] = frozenset()
+    period_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -133,7 +135,8 @@ class Settings:
                    words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
                    words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))),
                    words("discount_hint_words"), words("per_piece_words"), words("whole_amount_words"),
-                   words("person_part_words"), words("later_date_words"))
+                   words("person_part_words"), words("later_date_words"),
+                   words("change_date_words"), words("period_words"))
 
 
 @dataclass(frozen=True)
@@ -571,7 +574,13 @@ def _state_of(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, s
              and not _name_parts(c.name) & settings.bookkeeping_words}
     keys = [tuple(k) for k in (info.primary_key, *info.unique_keys) if k]
     if not dates:
-        return "single" if keys else ""
+        # doubt, so the admin decides: rows that only say when they were made, or a period written as text or a number,
+        # can be a history
+        records = [_name_parts(c.name) for c in info.columns if _name_parts(c.name) & settings.bookkeeping_words]
+        history = (records and not any(parts & settings.change_date_words for parts in records)) or any(
+            c.date_form or _name_parts(c.name) & settings.period_words
+            for c in info.columns if not _name_parts(c.name) & settings.bookkeeping_words)
+        return "single" if keys and not history else ""
     return "daily" if any(len(k) > 1 and dates & set(k) for k in keys) else ""
 
 
