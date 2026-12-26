@@ -1,0 +1,12 @@
+{
+ "product_commit": "f5ce6bd53eb6f9fb5f62d7fe3d2288efb21cc3a0",
+ "model": "4b",
+ "way": "1",
+ "subset": "all",
+ "overrides": {},
+ "databases": [
+  "car_retails",
+  "beer_factory"
+ ],
+ "shards": 4
+}
