@@ -16,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import value_store as vs
 from autorag.engine import answer_verifier as av
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
@@ -201,7 +202,8 @@ class CalculateTest(unittest.TestCase):
 
     def test_no_value_of_a_personal_column_is_stored_anywhere_in_the_generation(self) -> None:
         generation = self.world.store.active_generation()
-        stored = b"".join(p.read_bytes() for p in Path(self.world.store.gen_dir(generation)).rglob("*") if p.is_file())
+        folders = (Path(self.world.store.gen_dir(generation)), Path(self.world.store.root) / vs.FOLDER)  # run-speed: values apart
+        stored = b"".join(p.read_bytes() for folder in folders for p in folder.rglob("*") if p.is_file())
         self.assertIn(b"West", stored)  # a group's values are kept for the word search
         for name in (b"Ann", b"Ben"):
             self.assertIsNone(re.search(rb"\b" + name + rb"\b", stored), name)
