@@ -77,8 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--variants", default="", metavar="name:k=v,k=v;...",
                         help="read only: the direct reading of every answerable sentence, once per variant")
     parser.add_argument("--offered", action="store_true", help="no model: is the right reading among the candidates")
-    parser.add_argument("--learnt", action="store_true",
-                        help="learn the everyday words, then the runs of settings.yaml learnt_runs side by side")
+    parser.add_argument("--learnt", nargs="?", const="all", default="", metavar="run,run",
+                        help="learn the everyday words, then the runs of settings.yaml learnt_runs (all or the named ones)")
     parser.add_argument("--dry-run", action="store_true", help="make the commit, do not push")
     args = parser.parse_args(argv)
 
@@ -106,7 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.name == "walk":
             config["walk"] = True
     if args.learnt:
-        config["runs"] = SETTINGS["learnt_runs"]["default"]
+        config["runs"] = [r for r in SETTINGS["learnt_runs"]["default"]
+                          if args.learnt == "all" or r["name"] in args.learnt.split(",")]
         config["shards"] = 1
     if args.variants:
         def one(pairs: str) -> dict:

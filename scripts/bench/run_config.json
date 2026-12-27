@@ -11,35 +11,20 @@
  "shards": 1,
  "runs": [
   {
-   "name": "words-off_ai-off",
-   "words": false,
-   "ai": false
-  },
-  {
-   "name": "words-on_ai-off",
-   "words": true,
-   "ai": false
-  },
-  {
    "name": "words-off_ai-on",
    "words": false,
    "ai": true
   },
   {
-   "name": "words-on_ai-on",
-   "words": true,
-   "ai": true
-  },
-  {
    "name": "admin-yes_ai-off",
    "words": true,
-   "true": true,
+   "confirm": true,
    "ai": false
   },
   {
    "name": "admin-yes_ai-on",
    "words": true,
-   "true": true,
+   "confirm": true,
    "ai": true
   }
  ]

@@ -647,7 +647,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
             if run["words"]:
                 layer = json.loads((args.layer / f"LAYER-{database}.json").read_text(encoding="utf-8"))
                 learn.apply(bench, layer["items"])
-                if run.get("yes"):
+                if run.get("confirm"):
                     payload["admin"] = learn.admin_yes(bench, runner)
                 bench.reload()
             payload["layer"] = learn.words(bench)
@@ -655,7 +655,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
             have = payload["layer"]["ai_doubtful"] + payload["layer"]["admin_confirmed"]
             print(f"LAYER {database} {variant} ai_words={payload['layer']['ai_doubtful']} "
                   f"admin_words={payload['layer']['admin_confirmed']}", flush=True)
-            if bool(have) != bool(run["words"]) or (run.get("yes") and not payload["layer"]["admin_confirmed"]):
+            if bool(have) != bool(run["words"]) or (run.get("confirm") and not payload["layer"]["admin_confirmed"]):
                 raise RuntimeError(f"the layer of run {variant} holds {have} learnt words")
         if bench.engine._plan_way.model_leads(runner) != ai_on:  # noqa: SLF001
             raise RuntimeError("the switch 'AI answers questions' is not as this run says")
