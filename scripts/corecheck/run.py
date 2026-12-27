@@ -571,7 +571,8 @@ def run_database(database: str, out: Path, ai: str) -> int:
                     accepted += 1
                     page.goto(url + "/admin/understood")
                 snap(page, "06-understood-after")
-                add_step("understood_accept", 1, 0, 0, time.monotonic() - t_step, f"yes={accepted} still open={len(keys)}")
+                add_step("understood_accept", int(not keys), 0, int(bool(keys)), time.monotonic() - t_step,
+                         f"yes={accepted} still open={len(keys)}", fatal=bool(keys))  # an open question left is red
             except Exception as exc:  # noqa: BLE001
                 snap(page, "06-understood-after")
                 add_step("understood_accept", 0, 1, 0, time.monotonic() - t_step,
@@ -838,6 +839,18 @@ def render_table(steps: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def too_few(steps: list[dict[str, Any]], lowest: dict[str, Any]) -> list[str]:
+    """One red reason for each AI mode and question kind that answered less than the lowest number: a tick alone says nothing."""
+    out = []
+    for mode in sorted({s["database"].partition("(")[2].rstrip(")") for s in steps}):
+        for step, key in (("sentences_20", "lowest_sentences_answered"), ("followups_5", "lowest_followups_answered")):
+            answered = sum(s.get(k, 0) for s in steps if s["step"] == step and s["database"].endswith(f"({mode})")
+                           for k in ("right", "one_click", "several"))
+            if answered < int(lowest[key]):
+                out.append(f"{mode}: {step} answered {answered}, lowest allowed {lowest[key]}")
+    return out
+
+
 def combine(folder: Path, out: Path) -> int:
     out.mkdir(parents=True, exist_ok=True)
     files = sorted(folder.rglob("result.json"))
@@ -850,6 +863,7 @@ def combine(folder: Path, out: Path) -> int:
         if data.get("red"):
             reasons.extend(f"{data['database']}: {r}" for r in data.get("red_reasons", ["red"]))
     all_steps.sort(key=lambda s: (order.get(s["database"].split()[0], 9), s["database"]))  # stable: the steps stay in the order they ran
+    reasons.extend(too_few(all_steps, yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))["settings"]))
     table = render_table(all_steps)
     status = "RED" if reasons or len(files) < 2 * len(order) else "GREEN"
     unchecked = [f"{s['database']} {s['step']}: {s['note']}" for s in all_steps if s["note"].startswith(("NOT ", "NOT CHECKED"))]
