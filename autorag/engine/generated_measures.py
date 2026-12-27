@@ -136,6 +136,7 @@ class Settings:
     band_words: frozenset[str] = frozenset()
     value_words: frozenset[str] = frozenset()
     person_label_words: frozenset[str] = frozenset()
+    person_thing_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -166,7 +167,8 @@ class Settings:
                    words("measure_unit_words"), float(service.engine_setting(_SECTION, "person_distinct_share")),
                    words("change_date_words"), words("period_words"),
                    int(service.engine_setting(_SECTION, "person_list_repeat")), words("age_words"), words("band_words"),
-                   words("value_words"), words("person_label_words"))
+                   words("value_words"), words("person_label_words"),
+                   words("person_thing_words"))
 
 
 @dataclass(frozen=True)
