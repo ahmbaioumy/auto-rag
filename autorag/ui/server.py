@@ -963,7 +963,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                          '<button type="submit" class="secondary">{}</button></form></li>'.format(
                              _escape(row["phrase"]), means, t("UI-MEAN-STATE-" + row["state"]), csrf_field(request),
                              int(row["id"]), t("UI-MEAN-FORGET")))
-        body = "<ul>{}</ul>".format("".join(parts)) if parts else "<p>{}</p>".format(t("UI-MEAN-NONE"))
+        hidden = int(call("unseen", principal_id) or 0) if callable(call) else 0
+        body = "<ul>{}</ul>".format("".join(parts)) if parts else "" if hidden else "<p>{}</p>".format(t("UI-MEAN-NONE"))
+        if hidden:  # only the number: nothing of what an entry holds
+            body += ('<form class="card" method="post" action="/words/forget">{}<input type="hidden" name="id" value="unseen">'
+                     '<button type="submit" class="secondary">{}</button></form>').format(
+                         csrf_field(request), t("UI-MEAN-UNSEEN-ONE" if hidden == 1 else "UI-MEAN-UNSEEN", number=hidden))
         return '<h1>{}</h1><p>{}</p>{}<p><a href="/chat">{}</a></p>'.format(
             t("UI-MEAN-TITLE"), t("UI-MEAN-HELP"), body, t("UI-MEAN-BACK"))
 
@@ -990,7 +995,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if not _post_is_same_origin(request, data, sessions):
             return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
         call = getattr(answers, "meanings_call", None)
-        if callable(call) and data.get("id", "").isdigit():
+        if callable(call) and data.get("id") == "unseen":
+            await run_in_threadpool(call, "forget_unseen", principal)
+        elif callable(call) and data.get("id", "").isdigit():
             await run_in_threadpool(call, "forget", principal, int(data["id"]))  # only ever the person's own row
         result = RedirectResponse("/words", status_code=303)
         set_session_response(result, token)
