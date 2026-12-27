@@ -87,17 +87,33 @@ def _group_column(name: str, settings: Any, rules: _Rules) -> bool:
     return bool(words) and words[-1] in rules.groups and not gm._name_parts(name) & _protected_words(settings, rules)  # noqa: SLF001
 
 
-def _near_persons(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], links: Sequence[tuple[Any, Any]],
+def _surely_a_thing(table: str, columns: Sequence[str], settings: Any) -> bool:
+    """A table that was not read is no person only when its name says a thing and none of its declared columns, which the
+    source must tell, says anything of a person."""
+    return (bool(columns) and gm.names_one_of(table, settings.thing_words | settings.lookup_words, settings)
+            and not gm.about_persons(table, settings)
+            and not any(gm.is_personal(c, settings, table) or _explicit(c, settings) for c in columns))
+
+
+def _near_persons(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]],
+                  links: Sequence[tuple[tuple[str, str], tuple[str, str]]], told: Mapping[tuple[str, str], Sequence[str]],
                   settings: Any) -> set[tuple[str, str]]:
     """Tables whose rows belong to a person without being one: by a declared link, also over another such table, or by a
-    column named like a key of persons ("patient_id") where no key is declared."""
+    column named like a key of persons ("patient_id") where no key is declared. The target of a declared key need not have
+    been read: it counts unless it is surely a thing."""
     named = {place for place, t in at.items() for c in t.columns
              if _words(c.name)[-1:] and _words(c.name)[-1] in settings.key_words
              and c.name not in t.primary_key and gm.about_persons(c.name, settings)}
-    reached = persons | named
-    while more := {a[:2] for a, b in links if b[:2] in reached and a[:2] in at} - reached:
+    fold = lambda place: (place[0].casefold(), place[1].casefold())  # noqa: E731 - SQLite keys ignore case
+    read = {fold(place) for place in at}
+    columns = {fold(place): held for place, held in told.items()}
+    pairs = [(fold(child), fold(parent)) for child, parent in links]
+    unread = {parent for _, parent in pairs
+              if parent not in read and not _surely_a_thing(parent[1], columns.get(parent, ()), settings)}
+    reached = {fold(place) for place in persons | named} | unread
+    while more := {child for child, parent in pairs if parent in reached} - reached:
         reached |= more
-    return reached - persons
+    return {place for place in at if fold(place) in reached} - persons
 
 
 def _sensitive(name: str, key: bool, settings: Any, rules: _Rules) -> bool:
@@ -275,9 +291,12 @@ def _person_parts(t: Any, kinds: Mapping[str, set[str]], settings: Any, rules: _
 
 
 def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[Any]], links: Sequence[tuple[Any, Any]],
-          service: ConfigService, read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]] | None = None) -> None:
+          service: ConfigService, read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]] | None = None,
+          declared: Sequence[tuple[tuple[str, str], tuple[str, str]]] = (),
+          told: Mapping[tuple[str, str], Sequence[str]] | None = None) -> None:
     """Writes `ColumnInfo.person`, `.crowd`, `.cleared`, `.looks` and `TableInfo.persons`. `links`: ((schema, table, column),
-    (schema, table, column)) child to parent, as the database declares them. `read(table, columns, top)`: rows of a table, only to
+    (schema, table, column)) child to parent, as the database declares them. `declared`: (child table, parent table) of EVERY
+    declared key, also of one whose parent was not read; `told`: the column names the source declares, per table. `read(table, columns, top)`: rows of a table, only to
     compare names at this Build; nothing of them is kept. What one row is: `table_judgment` (`structure`, `linked`, `judge`); this
     function collects the evidence and says which values of a column identify a person."""
     from autorag.engine import table_judgment as tj  # late: it imports generated_measures
@@ -303,7 +322,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
     persons = {place for place, (shape, _) in verdicts.items() if shape == "persons"}
     things = {place: set(held) for place, (shape, held) in verdicts.items() if shape == "thing"}
     homes = {b[:2] for a, b in links if a[:2] in persons}  # what a person table points to may say where persons live
-    near = _near_persons(at, {p for p, t in at.items() if p in persons or gm.about_persons(t.name, settings)}, links, settings)
+    near = _near_persons(at, {p for p, t in at.items() if p in persons or gm.about_persons(t.name, settings)},
+                         [(a[:2], b[:2]) for a, b in links] + list(declared), told or {}, settings)
     for place, t in at.items():
         rows = t.row_count or 0
         used = max((at[a[:2]].row_count or 0 for a, b in links if b[:2] == place and a[:2] in at), default=0)
