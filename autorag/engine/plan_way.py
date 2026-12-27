@@ -205,6 +205,26 @@ def word_reason(question: str, entries: Sequence[Mapping[str, Any]], everything:
     return ("unknown", unknown) if unknown else ("", [])
 
 
+def asks_closed_names(question: str, entries: Sequence[Mapping[str, Any]], everything: Sequence[Any],
+                      words: Mapping[str, Any]) -> bool:
+    """"Which customer has the most ...?" while the customers' names are not opened: a ranking whose FIRST named table (the
+    thing ranked: an order's "ShipName" says nothing about "which customer ... orders"; what is counted, "most ORDERS", is
+    not the thing ranked) has a name column this person does not see. Only the reason of a refusal; a table without the right is never in `entries`."""
+    if not _said(question.casefold(), words["rank"]):
+        return False
+    seen = {e["id"] for e in entries}
+    closed = {e.table for e in everything if e.id not in seen and e.role == gm.R_PERSONAL and e.state != "confirmed"  # no Yes
+              and "name" in {w.casefold() for w in gm.words_of(e.id.split(".")[-1])}}
+    called = {e["table"]: set(plan_list.stems(gm.words_of(e["table"].split(".")[-1])[-1])) for e in entries}
+    before = ""
+    for word in _tokens(question):
+        named = {table for table, stems in called.items() if stems & set(plan_list.stems(word))}
+        counted, before = before in words["counted_after"], word.casefold()
+        if named and not counted:
+            return bool(named & closed)
+    return False
+
+
 def dated(question: str, today: Any, *, first: bool) -> str:
     """"last year", "this month": the real dates, in the words a question with a date uses. One reader for a first question
     and a follow-up; "the month before" is a first question's only (a follow-up counts it from its last reading)."""
@@ -450,7 +470,46 @@ def _named_groups(question: str, entries: Sequence[Mapping[str, Any]], usable: S
         elif len(column) > 1 and gm.words_of(e["id"].split(".")[-1])[-1].casefold() in asked_words - of_table \
                 and column & set(words["place_words"]):
             named.append((1.0, e["id"]))  # "by country": also the country an order was shipped to
+    for table, name in tables.items():  # "customers": first and last name, or a contact's, are their name too
+        if set(_tokens(name) + _tokens(" ".join(gm.words_of(table)))) & asked_words:
+            mine = _name_columns(table, entries, words)
+            if mine and mine[0] not in {i for _, i in named}:
+                named.append((1.5, mine[0]))
     return named
+
+
+def _words_of_column(identifier: str) -> set[str]:
+    return set(_tokens(" ".join(gm.words_of(identifier.split(".")[-1]))))
+
+
+def _name_columns(table: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> list[str]:
+    """The column or two that NAME one row of `table`, of the columns a plan may use: its name or title, else its company
+    or full name, else (opened names of persons) first and last name together, else the contact's name."""
+    of_table = set(_tokens(table) + _tokens(" ".join(gm.words_of(table))))
+    columns = {e["id"]: (_words_of_column(e["id"]) - of_table, e) for e in qp.listed(entries)
+               if e["table"] == table and e["kind"] == gm.COLUMN and e["group"] is True}
+    for extra in ((), words["label_words"]):
+        found = [i for i, (mine, _) in columns.items()
+                 if "name" in _words_of_column(i) and mine - set(extra) <= {"name"}]
+        if found:
+            return found[:1]
+    person = {i: mine for i, (mine, e) in columns.items() if e["role"] == gm.R_PERSONAL and "name" in mine}
+    both = [next((i for i, mine in person.items() if mine == {part, "name"}), "") for part in words["name_parts"]]
+    if all(both):
+        return both
+    return [i for i, mine in person.items() if mine == {words["contact_word"], "name"}][:1]
+
+
+def _amounts_of(thing: str, usable: Sequence[Mapping[str, Any]], entries: Sequence[Mapping[str, Any]]
+                ) -> list[Mapping[str, Any]]:
+    """The amounts that belong to one `thing` by the links the person may see (also over two steps), line values first."""
+    parents = {e["id"]: tuple(e.get("parents", ())) for e in entries if e["kind"] == gm.TABLE}
+
+    def belongs(table: str, steps: int = 3) -> bool:
+        return table == thing or steps > 0 and any(belongs(p, steps - 1) for p in parents.get(table, ()))
+
+    found = [e for e in usable if (_named_amount(e) or e["kind"] == gm.PRODUCT) and belongs(e["table"])]
+    return sorted(found, key=lambda e: e["kind"] != gm.PRODUCT)
 
 
 def _other_thing(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
@@ -615,7 +674,14 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                 mine = [i for _, i in named if i != entry["id"] and not (entry["kind"] == gm.TABLE and
                                                                          i.rsplit(".", 1)[0] == entry["id"]
                                                                          and i.split(".")[-1].casefold() in ("name", "title"))]
-                splits = [[u] for u in units[-1:]] or [[i] for i in mine[: int(words.get("splits_tried", 3))]]
+                splits = [[u] for u in units[-1:]]
+                if not splits:  # a thing called by its name: split by all the columns of the name, never by one of two
+                    for i in mine[: int(words.get("splits_tried", 3))]:
+                        whole = _name_columns(i.rsplit(".", 1)[0], entries, words)
+                        split = whole if i in whole else [i]
+                        if split not in splits and not (entry["kind"] == gm.TABLE and i in whole
+                                                        and i.rsplit(".", 1)[0] == entry["id"]):
+                            splits.append(split)
                 if not splits:
                     continue  # a split the question asks for and no column for it
             for split in splits:
@@ -664,6 +730,21 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                     weight = score + 0.1 * sum(f["column"].rsplit(".", 1)[0] == entry["table"] for f in chosen)
                     out.append((weight, form, (*explained, *split_names)))
     out.sort(key=lambda item: -item[0])
+    # "the best customers", "... by total amount": no figure is named - every amount of the thing is a button, never at once
+    things = [i.rsplit(".", 1)[0] for _, i in named if i in _name_columns(i.rsplit(".", 1)[0], entries, words)]
+    if not out and ranking and things and not per and set(asked) <= {gm.OP_SUM}:
+        amounts = _amounts_of(things[0], usable, entries)
+        waiting = [e for e in amounts if e["kind"] == gm.PRODUCT and gm.OP_SUM in e["waiting"]]
+        if waiting and why is not None and not why:  # price times quantity wants its Yes: said, never another amount for it
+            why.append(("PLAN-SAY-NOT-CONFIRMED", {"word": waiting[0]["name"].capitalize()}))
+        for e in () if waiting else amounts:
+            if gm.OP_SUM not in e["operations"]:
+                continue
+            form = {"operation": gm.OP_SUM, "column": e["id"], "filters": [], "split": _name_columns(things[0], entries, words),
+                    "year": years[0] if years else 0, "month": months[0] if months and years else 0, "top": top or 1,
+                    "words_not_understood": [], "sure": "no"}
+            if not values and not qp.unused(question, form, entries, words, tuple(words["figure_words"])):
+                out.append((0.0, form, ()))
     # "total" with nothing named: every amount that can be added up is asked back, never a refusal
     if not out and not per and not splitting and gm.OP_SUM in asked and "total" in asked_words:
         for e in usable:
@@ -1421,6 +1502,8 @@ class PlanWay:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
         elif _cannot(question, words):
             message_id, fields = _cannot(question, words), {}
+        elif asks_closed_names(question, entries, catalogue.entries, words):
+            message_id, fields = "PLAN-SAY-PROTECTED", {}
         elif plan_rules.undefined(question, entries, [v for _, v in values]):
             undefined = plan_rules.undefined(question, entries, [v for _, v in values])
             message_id, fields = "PLAN-SAY-NO-DEFINITION", {"words": ", ".join(undefined)}

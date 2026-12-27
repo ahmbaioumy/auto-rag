@@ -11,7 +11,7 @@ concurrency:
 jobs:
   database:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +46,8 @@ jobs:
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
+          CORECHECK_ONLY: ${{ contains(github.ref, 'names') && 'names' || '' }}
+          CORECHECK_LEARN_SECONDS: ${{ contains(github.ref, 'names-learnt') && '1500' || '' }}
         run: python -u scripts/corecheck/run.py --database ${{ matrix.database }} --ai ${{ matrix.ai }} --out out/${{ matrix.database }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
