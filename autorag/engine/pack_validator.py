@@ -52,7 +52,7 @@ _PACK_ID_RE = re.compile(r"^[a-z0-9_]+$")
 
 @dataclass
 class PackValidationResult:
-    """Structured outcome of validating a domain pack against the core contract."""
+    """Structured result of validating a domain pack against the core contract."""
 
     valid: bool
     pack_id: str
