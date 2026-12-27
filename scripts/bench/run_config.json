@@ -8,5 +8,6 @@
   "books",
   "superstore"
  ],
- "shards": 4
+ "shards": 4,
+ "ai_on": false
 }

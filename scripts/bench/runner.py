@@ -643,7 +643,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
         out_file = out_dir / f"SHARD-{database}-{variant}.json"
     # a run of the learnt-words comparison: words off/on, admin's Yes, the switch "AI answers questions"
     run = next((r for r in cfg.get("runs") or () if r["name"] == variant), None)
-    ai_on = bool(run["ai"]) if run else True
+    ai_on = bool(run["ai"]) if run else bool(cfg.get("ai_on", True))
     bench = Bench(db_path, {**(cfg.get("overrides") or {}), **((cfg.get("variants") or {}).get(variant) or {})}, ai_on)
     payload["build_seconds"] = round(time.monotonic() - began, 1)
     payload["recommended_accepted"] = bench.accepted
