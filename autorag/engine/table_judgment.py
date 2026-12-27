@@ -157,10 +157,18 @@ def _basis_for_column(name: str, item: Mapping[str, Any], settings: Any, role: s
     return "name" if missing else "both"
 
 
+def _a_thing(name: str, settings: Any) -> bool:
+    """"item_name", "depot_location", never "product_owner": every word but "name" is a word for a thing or a place."""
+    said = {w.casefold() for w in gm.words_of(name)} - settings.name_words
+    return bool(said) and said <= settings.person_thing_words
+
+
 def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str], foreign_keys: Collection[str],
-                               settings: Any, rows: int | None) -> set[str]:
+                               settings: Any, rows: int | None, table: str) -> set[str]:
     """The columns of a table of persons without evidence of their own: the table alone protects nothing."""
     opened: set[str] = set()
+    own = {w.casefold() for w in gm.words_of(table)}
+    own |= {form for w in own for form in gm._other_number(w, settings.plural_endings)}  # noqa: SLF001
     # the words that two or more name-like columns share ("guardian_a", "guardian_b"): a text beside them is a name part
     stems = Counter(w for name, item in columns.items() if isinstance(item, Mapping)
                     and set(item.get("value_kinds") or ()) & _NAME_VALUE_KINDS
@@ -181,6 +189,7 @@ def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str]
             continue
         distinct = item.get("distinct_count")
         counted = rows and _is_int(distinct)
+        said = {w.casefold() for w in gm.words_of(name)}  # the words alone, no two of them written as one
         if name in keys or name in foreign_keys:
             opened.add(name)
         elif item.get("date_candidate") is True and not parts & (settings.personal_words | settings.person_part_words):
@@ -190,8 +199,12 @@ def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str]
         elif gm._has(name, settings.person_group_words):  # noqa: SLF001
             if counted and distinct < rows * (settings.person_distinct_share or 1):
                 opened.add(name)
-        elif (parts and parts <= settings.thing_words and counted  # "product", never "product_owner": a few things, many rows each
-              and distinct * (settings.person_list_repeat or 1) <= rows):
+        # a few things or places, many rows each: an address beside them in the sheet says nothing about them
+        elif _a_thing(name, settings) and counted and distinct * (settings.person_list_repeat or 1) <= rows:
+            opened.add(name)
+        # the sheet's own running number ("sale_id" in Sales): a row, as a declared key would be
+        elif (counted and distinct == rows and said & own and said & settings.key_words
+              and said <= own | settings.key_words and mg.is_numeric_type(str(item.get("type") or ""))):
             opened.add(name)
         elif kinds & _NAME_VALUE_KINDS or (not mg.is_numeric_type(str(item.get("type") or ""))
                                            and any(stems[w] >= 2 for w in _words(name))):
@@ -741,7 +754,7 @@ def judge(
                     or gm._has(col_name, cfg.person_columns | cfg.person_name_words)):  # noqa: SLF001
                 protected.add(col_name)
         # a few kinds, each shared by many rows, under a name that says kind or status: a group, though capitalised
-        group = (gm._has(col_name, cfg.person_group_words) and rows and _is_int(item.get("distinct_count"))  # noqa: SLF001
+        group = ((gm._has(col_name, cfg.person_group_words) or _a_thing(col_name, cfg)) and rows and _is_int(item.get("distinct_count"))  # noqa: SLF001
                  and (item["distinct_count"] * (cfg.person_list_repeat or 1) <= rows
                       # a short list (five products in three categories) repeats less often and is no list of persons
                       or item["distinct_count"] < rows <= ((facts.get("rules") or {}).get("list_max") or 0)))
@@ -771,7 +784,7 @@ def judge(
                 "message": "Incompatible currencies block automatic sum or product calculations.",
             })
     if shape == "persons":
-        person_open = _person_table_open_columns(columns, {col for key in keys for col in key}, fk_columns, cfg, rows)
+        person_open = _person_table_open_columns(columns, {col for key in keys for col in key}, fk_columns, cfg, rows, table_name)
         protected.difference_update(person_open)
         protected.update(set(columns) - person_open)
     if suggestion and isinstance(suggestion.get("protect"), Iterable):
