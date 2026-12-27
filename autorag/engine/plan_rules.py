@@ -367,6 +367,146 @@ def no_substitute(question: str, everything: Sequence[Mapping[str, Any]], entrie
     return None
 
 
+def row_value(question: str, form: Mapping[str, Any], everything: Sequence[Mapping[str, Any]],
+              words: Mapping[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+    """The value, cost, price, worth or total of a whole row, line or order is price times quantity, never one column of
+    it: (the word said, the calculations that stand for it) when the question asks for it and the plan names a column that
+    does not say it. A word learnt for a price explains nothing here; only the column's own name, one the admin gave or a
+    word that says "one piece" does."""
+    figure = _said(question, words["figure_words"])
+    price = _said(question, words["roles"].get(gm.R_PRICE, ()))
+    if not (figure or price) or set(asked_operations(question, everything, words)) & {gm.ROWS, gm.DIFFERENT}:
+        return None
+    known = {e["id"]: e for e in everything}
+    entry = known.get(form["column"])
+    if entry is None or entry["kind"] == gm.PRODUCT:
+        return None
+    tables = [e for e in everything if e["kind"] == gm.TABLE]
+    named = {e["table"] for e in tables if any(plan_list.found(question, n) for n, _ in plan_list.every_name(e))}
+    priced = {e["table"] for e in everything if e["kind"] == gm.COLUMN and e["role"] == gm.R_PRICE}
+
+    def asked_of(product: Mapping[str, Any]) -> bool:
+        # the lines themselves, or what they add up to (a parent with a price of its own is a thing beside them)
+        whole = {product["table"], *(t for t in product.get("parents", ()) if t not in priced)}
+        return bool(named & whole) or bool(figure) and product["table"] == entry["table"]
+
+    products = [p for p in everything if p["kind"] == gm.PRODUCT and asked_of(p)]
+    if not products:
+        return None
+    of_tables = " ".join((*(n for e in tables for n, _ in plan_list.every_name(e)),
+                          *(" ".join(gm.words_of(e["table"])) for e in tables)))
+    plain = set(plan_list.stems(" ".join((of_tables, *words["figure_words"], *words["roles"].get(gm.R_PRICE, ()),
+                                          *words.get("harmless", ()), *language.load().filler_words))))
+    given = [w for w, origin, state in entry.get("names", ()) if state == "confirmed" or origin == "admin"]
+    column = " ".join(gm.words_of(entry["id"].split(".")[-1]))
+    asked = set(plan_list.stems(question))
+    if asked & (set(plan_list.stems(" ".join((column, *given)))) - plain):
+        return None  # "the freight amount", "the buy price": the column itself is said
+    if entry["role"] == gm.R_PRICE and _said(question, words.get("one_piece_words", ())):
+        return None
+    if entry["role"] == gm.R_QUANTITY and not price:  # "total units", "total items": a count of pieces, said so
+        said = [*words["roles"].get(gm.R_QUANTITY, ()), *(w for w, _, _ in entry.get("names", ()))]
+        if asked & (set(plan_list.stems(" ".join(said))) - plain):
+            return None
+    if set(plan_list.stems(column)) & set(plan_list.stems(" ".join(figure))) \
+            and (entry["table"] in named or any(p["table"] == entry["table"] for p in products)):
+        return None  # a column that is itself called "value" or "total", of the rows that are asked about
+    products.sort(key=lambda p: p["table"] != entry["table"])
+    return (figure or price)[0], tuple(p["id"] for p in products)
+
+
+def _column_words(identifier: str) -> tuple[str, str]:
+    table, _, column = identifier.rpartition(".")
+    return table, " ".join(gm.words_of(column))
+
+
+def _own_stems(identifier: str) -> frozenset[str]:
+    """The column's own name without its table's words ("productName" of products is "name")."""
+    table, column = _column_words(identifier)
+    all_of = set(plan_list.stems(column))
+    return frozenset(all_of - set(plan_list.stems(" ".join(gm.words_of(table)))) or all_of)
+
+
+def meant_columns(question: str, columns: Sequence[str], entries: Sequence[Mapping[str, Any]],
+                  figure_table: str) -> list[str]:
+    """Of several columns that could be meant (a value stands in each, or they are called alike): those the question
+    names; of them the one whose table it says beside the name; else the one of the figure's table. Nothing named, or no
+    way to tell them apart: all of them, and the person chooses."""
+    columns = list(dict.fromkeys(columns))
+    if len(columns) < 2:
+        return columns
+    known = {e["id"]: e for e in entries}
+    filler = set(plan_list.stems(" ".join((*language.load().filler_words, "of"))))
+    asked = [s for s in plan_list.stems(question) if s not in filler]
+
+    def names(identifier: str) -> list[list[str]]:
+        entry = known.get(identifier)
+        found = [_column_words(identifier)[1], *(n for n, _ in plan_list.every_name(entry) if entry)] if entry else \
+            [_column_words(identifier)[1]]
+        return [kept for kept in ([s for s in plan_list.stems(n) if s not in filler] for n in found) if kept]
+
+    def weight(identifier: str) -> int:
+        return max((len(n) for n in names(identifier) if set(n) <= set(asked)), default=0)
+
+    best = max(weight(c) for c in columns)
+    if not best:
+        return columns
+    columns = [c for c in columns if weight(c) == best]
+    if len(columns) < 2:
+        return columns
+
+    def beside(identifier: str) -> bool:
+        table = identifier.rpartition(".")[0]
+        entry = known.get(table)
+        called = [" ".join(gm.words_of(table)), *([n for n, _ in plan_list.every_name(entry)] if entry else [])]
+        for t in ([s for s in plan_list.stems(n) if s not in filler] for n in called):
+            for c in names(identifier):
+                if t and len(c) == best and not set(t) & set(c):
+                    for wanted in (t + c, c + t):
+                        if any(asked[i:i + len(wanted)] == wanted for i in range(len(asked))):
+                            return True
+        return False
+
+    return [c for c in columns if beside(c)] or [c for c in columns if c.rpartition(".")[0] == figure_table] or columns
+
+
+def misplaced(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+              values: Sequence[tuple[str, str]]) -> bool:
+    """A filter or a group of the plan stands in another column than the question says."""
+    figure_table = str(form.get("column", "")).rpartition(".")[0] or str(form.get("column", ""))
+    for chosen in form.get("filters", ()):
+        columns = [c for c, v in values if v.casefold() == str(chosen["value"]).casefold()]
+        if chosen["column"] in columns and chosen["column"] not in meant_columns(question, columns, entries, figure_table):
+            return True
+    groups = [e["id"] for e in entries if e.get("group") and e["kind"] == gm.COLUMN]
+    for split in form.get("split", ()):
+        if split in groups:
+            alike = [c for c in groups if _own_stems(c) == _own_stems(split)]
+            if split not in meant_columns(question, alike, entries, figure_table):
+                return True
+    return False
+
+
+def word_used_twice(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One word said once that is both a stored value and the name of the date ("shipped in 2005"): [the reading by that
+    date without the value, the reading by the value with the usual date], else []."""
+    chosen = form.get("date", "")
+    if not chosen or not _dated_period(form):
+        return []
+    roots = {_verb_stem(t) for t in plan_list.stems(_column_words(chosen)[1])}
+    twice = [f for f in form.get("filters", ())
+             if {_verb_stem(t) for t in plan_list.stems(str(f["value"]))} <= roots
+             and len(_said_all(question, str(f["value"]))) == 1]
+    if not twice:
+        return []
+    by_value = {k: v for k, v in form.items() if k != "date"}
+    return [{**form, "filters": [f for f in form["filters"] if f not in twice]}, by_value]
+
+
+def _said_all(question: str, word: str) -> list[str]:
+    return re.findall(rf"(?<![\w-]){re.escape(word.casefold())}(?![\w-])", question.casefold())
+
+
 def ordered(code: Sequence[Any], read: Sequence[Any]) -> list[Any]:
     """Code's plans and the model's (each (form, words)) in the order they are offered: when several figures fit and code
     reads the model's one too, the model does not choose which of them stands first."""

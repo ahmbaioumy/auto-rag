@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import html
 import json
 import os
 import platform
 import re
 import secrets
+import sqlite3
 import sys
 import tempfile
 import time
@@ -30,10 +32,14 @@ import yaml  # noqa: E402
 real, rt, SETTINGS = core.real, core.rt, core.SETTINGS
 
 DATABASE = "northwind"
-# nine typed questions (two of them answer with a card, one must be refused) and three follow-ups: twelve
+# nine typed questions and three follow-ups (twelve), then, after the one Yes for customers' names, two questions that
+# name customers and one that must be refused: fifteen
 SENTENCES = ("nw-s01", "nw-s02", "nw-s08", "nw-s09", "nw-e01", "nw-s11", "nw-e02", "nw-e04", "nw-e03")
 FOLLOWUPS = ("nw-f01", "nw-f02", "nw-f03")
 TITLE = "Auto-RAG, AI on: recorded run"
+AFTER_NAMES = ("most-orders", "best-5")  # asked after the Yes (scripts/corecheck/questions.yaml, northwind, names)
+LAST_REFUSED = "nw-e08"
+TOTAL = len(SENTENCES) + len(FOLLOWUPS) + len(AFTER_NAMES) + 1
 
 
 def machine() -> str:
@@ -64,7 +70,7 @@ def write_page(out: Path, commit: str, steps: list[dict], failed: str) -> None:
         names.append(f'<li><a href="#s{n}">{html.escape(step["title"])}</a> <span>{step["took"]}</span></li>')
         slides.append(f'<section id="s{n}"><h2>{n}. {html.escape(step["title"])} &middot; {step["took"]}</h2>'
                       f'<p class="stamp">{html.escape(stamp(commit))}</p><p>{html.escape(step["said"])}</p><img alt="" src="data:image/png;base64,{picture}"></section>')
-    calls = [sum(s["calls"] or 0 for s in steps if s["title"].startswith(f"Question {n} of")) for n in range(1, 13)
+    calls = [sum(s["calls"] or 0 for s in steps if s["title"].startswith(f"Question {n} of")) for n in range(1, TOTAL + 1)
              if any(s["title"].startswith(f"Question {n} of") for s in steps)]
     used = (f"AI answering is switched on. Of {len(calls)} questions the AI model was asked for {sum(map(bool, calls))}; "
             f"the other {calls.count(0)} never needed it. Questions were asked after the AI had stopped learning words (see the layer page).")
@@ -96,6 +102,8 @@ def record(commit: str, out: Path) -> int:
     spec = yaml.safe_load(core.QUESTIONS_FILE.read_text(encoding="utf-8"))
     spec = spec[DATABASE]
     items = {i["id"]: i for i in spec["sentences"] + spec["followups"]}
+    named = spec["names"]
+    items.update({i["id"]: {**i, "expect": "names"} for i in named["questions"]})
     work = Path(tempfile.mkdtemp(prefix="record-", dir=os.environ.get("RUNNER_TEMP") or None)).resolve()
     os.environ["PYTHONUTF8"] = "1"
     if os.environ.get("LOCALAPPDATA"):
@@ -251,14 +259,14 @@ def record(commit: str, out: Path) -> int:
                  must="The knowledge layer is ready")
 
             began = time.monotonic()
-            model_quiet()
-            waited = time.monotonic() - began - 240.0  # the last four minutes only prove that it has stopped
+            done, learned = core.wait_learned(page, url, 2700)  # presses "Learn now"
+            quiet = 90.0 if done else 240.0
+            model_quiet(quiet)
+            waited = time.monotonic() - began - quiet  # the last stretch only proves that it has stopped
             page.goto(url + "/admin/understood")
-            found = re.search(r"Meanings: \d+ of \d+ tables", page.inner_text("body"))
-            learned = found.group(0) if found else "no count on the page"
             shot(page, "Layer page: what the app understood", max(waited, 0.0),
-                 f"The page is there right after the Build. The AI then learns everyday words by itself; the recording waited until it "
-                 f"had stopped ({learned}). Questions asked earlier can be slower.",
+                 f"The AI learns everyday words after a Build, and waits while the app is used. The recording pressed 'Learn now' "
+                 f"and waited ({learned}). Questions asked earlier can be slower.",
                  must="This is what I understood")
 
             began = time.monotonic()
@@ -316,9 +324,33 @@ def record(commit: str, out: Path) -> int:
                 if reader.locator("#username").count():
                     real.sign_in_on(reader, url, reader_user, chosen)
 
+            def rows(item: dict) -> list[tuple]:
+                """(company, value) as the database has it; a tie keeps every top one."""
+                with contextlib.closing(sqlite3.connect(sqlite_path)) as conn:
+                    found = [(str(r[0]), r[-1]) for r in conn.execute(item["sql"]).fetchall()]
+                return [r for r in found if r[1] == found[0][1]] if item.get("ties") else found
+
+            def shows(item: dict, expected, answer: str) -> bool:
+                if item["expect"] != "names":
+                    return real.shows(answer, expected)
+                lines = answer.splitlines()
+                if len(expected) == 1 or item.get("ties"):  # one winner can stand as a big number under its name
+                    lines = [*lines, " ".join(lines)] if len(lines) < 4 else lines
+                found = [any(name.casefold() in line.casefold() and real.shows(line, value) for line in lines)
+                         for name, value in expected]
+                return any(found) if item.get("ties") else all(found)
+
+            def words(item: dict, expected) -> str:
+                if item["expect"] != "names":
+                    return str(expected)
+                return "; ".join(f"{name} {round(value, 2):,}" for name, value in expected)
+
             def turn(kind: str, item: dict, number: int) -> None:
-                expected = None if item["expect"] == "refused" else core.query_scalar(sqlite_path, item["sql"])
-                head = f"Question {number} of 12{kind}: {item['text']}"
+                if item["expect"] == "refused":
+                    expected = None
+                else:
+                    expected = rows(item) if item["expect"] == "names" else core.query_scalar(sqlite_path, item["sql"])
+                head = f"Question {number} of {TOTAL}{kind}: {item['text']}"
                 before, tries = model_calls(), model_tries()
                 began = time.monotonic()
                 got, answer, _whole = core.ask_question(reader, item["text"])
@@ -337,24 +369,24 @@ def record(commit: str, out: Path) -> int:
                     calls, tried = model_calls() - before, model_tries() - tries
                     total, total_tried = total + calls, total_tried + tried
                     card = reader.locator("#answer article").last
-                    head = f"Question {number} of 12: after one click on the card"
+                    head = f"Question {number} of {TOTAL}: after one click on the card"
                 if expected is None:
                     good = got != "result"
                     said = "Refused, as it must be: the database has no such number." if good else "WRONG: it must be refused."
                     if not good:
                         wrong.append(item["id"])
-                elif got == "result" and real.shows(answer, expected):
-                    said = f"Checked against the database: {expected} is correct."
+                elif got == "result" and shows(item, expected, answer):
+                    said = f"Checked against the database: {words(item, expected)} is correct."
                 elif got == "result":
-                    said = f"WRONG: the database says {expected}."
+                    said = f"WRONG: the database says {words(item, expected)}."
                     wrong.append(item["id"])
                 else:
-                    said = f"Not answered. The database says {expected}."
+                    said = f"Not answered. The database says {words(item, expected)}."
                 asked_model.append(total)
                 no_reply.append(int(bool(total_tried and not total)))
                 shot(reader, head, seconds, f"{said} {said_calls(calls, tried)}", element=card, ai=calls or tried)
 
-            model_quiet()
+            model_quiet(quiet)
             reader.goto(url + "/chat")
             number = 0
             for name in SENTENCES:
@@ -365,6 +397,36 @@ def record(commit: str, out: Path) -> int:
             for place, name in enumerate(FOLLOWUPS):
                 number += 1
                 turn(" (follow-up)" if place else " (starts a conversation)", items[name], number)
+
+            # customers' names are protected until the administrator says Yes once
+            names_form = ("form[action='/admin/understood/names']:has(input[name=subject]"
+                          f"[value='{named['table']}.*names'])")
+
+            def customers_card():
+                page.goto(url + "/admin/understood")
+                open_all(page)
+                return page.locator("article.card").filter(has=page.locator(names_form))
+
+            began = time.monotonic()
+            card = customers_card().first
+            card_id = card.get_attribute("id")
+            shot(page, "Customer names are protected", time.monotonic() - began,
+                 "Until the administrator says Yes, no answer names a customer.", element=card,
+                 must="Yes, show these names in answers")
+            began = time.monotonic()
+            with page.expect_navigation():
+                page.locator(names_form + " button").click()
+            page.goto(url + "/admin/understood")
+            open_all(page)
+            if page.locator(names_form).count():
+                raise RuntimeError("the customers' names are still closed after the Yes")
+            shot(page, "The administrator says Yes to customer names", time.monotonic() - began,
+                 "One button, pressed once. From here on answers may name customers.", element=page.locator(f"#{card_id}"))
+
+            for name in (*AFTER_NAMES, LAST_REFUSED):
+                reader.goto(url + "/chat")
+                number += 1
+                turn("", items[name], number)
             browser.close()
             if not any(asked_model):
                 raise RuntimeError("AI answering is on, but the model was asked for no question")

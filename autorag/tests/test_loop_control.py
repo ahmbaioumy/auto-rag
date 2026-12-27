@@ -992,6 +992,15 @@ class RightsTests(unittest.TestCase):
         self.assertIn("South", second)
         self.assertIn("2 December 2026", second)
 
+    def test_a_choice_whose_click_is_refused_is_left_out_before_the_list_is_cut(self) -> None:
+        w = World(self)
+        handoff = w.entry.prepare("ANSWERED", "ann")
+        box = lt.Toolbox(lt.ToolSession(w.engine, "ann", handoff, _TODAY, 0, 20, members=()))
+        today, yesterday, week = (al._loop_text(f"LOOP-PERIOD-{key}") for key in ("TODAY", "YESTERDAY", "THIS-WEEK"))
+        with mock.patch.object(w.engine, "_asks_protected", side_effect=lambda choice, principal: choice == today):
+            choices, _fallback = al.AnswerLoop._ask_choices(box, "period", "How did we do?", 2)
+        self.assertEqual(choices, (yesterday, week))
+
     def test_loop_language_choices_use_catalogued_period_and_scope_words(self) -> None:
         w = World(self)
         handoff = w.entry.prepare("ANSWERED", "ann")

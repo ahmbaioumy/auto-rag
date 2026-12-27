@@ -58,9 +58,17 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
         one = "-ONE" if data["waiting"] == 1 else ""
         out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING" + one, number=data["waiting"])))
     meanings = data.get("meanings")
-    if meanings and meanings["done"]:
+    if meanings and meanings["done"] and meanings.get("state") in (None, "done", "no_model"):
         out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
-    if not data["learned"]:
+    if meanings and meanings.get("state") in ("running", "waiting", "paused"):
+        out.append('<div class="u-learn notice" role="status"><span>{}</span> '.format(escape(meanings["text"])))
+        buttons = [("/learn", "UI-UNDERSTOOD-LEARN")]
+        if meanings["state"] != "paused":
+            buttons.append(("/pause", "UI-UNDERSTOOD-PAUSE"))
+        out.extend('<form method="post" action="/admin/understood{}">{}<button type="submit">{}</button></form>'.format(
+            path, hidden, say(label)) for path, label in buttons)
+        out.append('</div>')
+    elif not data["learned"] and (meanings or {}).get("state") != "done":
         out.append('<form class="u-learn notice" method="post" action="/admin/understood/learn">{}<span>{}</span> '
                    '<button type="submit">{}</button></form>'.format(
                        hidden, say("UI-UNDERSTOOD-NOT-LEARNED"), say("UI-UNDERSTOOD-LEARN")))
@@ -388,13 +396,19 @@ class _View:
         if used:  # answers use these today: nothing to decide, only to know
             out.append('<p class="muted">{} {}</p>'.format(self.say("UI-UNDERSTOOD-USED"), ", ".join(map(self.name, used))))
         asked = self.data.get("columns", {}).get(table.table, [])
+        for entry in asked:  # the one Yes of the table's NAMES: its own button, never part of a bulk answer
+            proposal = entry["proposal"]
+            if proposal.kind == gm.P_NAMES and entry["choice"] != gm.USE:
+                out.append('<div class="u-names-closed"><p>{}</p>{}</div>'.format(
+                    escape(proposal.reason), self.button("names", {"subject": proposal.subject},
+                                                         "UI-UNDERSTOOD-NAMES-OPEN", secondary=True)))
         opened = {e["proposal"].subject for e in asked if columns_view.folded(e)}
         types = self.data.get("types")
         if opened and types:
             out.append(columns_view.hidden_columns(asked, number * 1000, self.say,
                                                    '<input type="hidden" name="csrf_token" value="{}">'.format(escape(self.csrf)),
                                                    time_types=types[0], group_types=types[1]))
-        hidden = sum(self.personal(e) and not (types and e.id in opened) for e in columns)
+        hidden = sum(self.personal(e) and e.state != kl.CONFIRMED and not (types and e.id in opened) for e in columns)
         if hidden:
             out.append("<p>{}</p>".format(self.say("UI-UNDERSTOOD-PERSONAL-ONE" if hidden == 1 else "UI-UNDERSTOOD-PERSONAL",
                                                    number=hidden)))

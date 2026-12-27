@@ -222,7 +222,10 @@ class AppModelService:
         owns_listener = getattr(process, "listener_is_ours", None)
         if callable(owns_listener) and not owns_listener():
             raise ValueError(_NOT_ANSWERING)
-        result = adapter.complete_json(self._fixed_test_prompt(), {"status"}, schema_name="connection_test")
+        # the reply may be nothing but the word asked for: a small model sometimes wrote another one and failed the check
+        result = adapter.complete_json(self._fixed_test_prompt(), {"status"}, schema_name="connection_test", schema={
+            "type": "object", "properties": {"status": {"type": "string", "enum": ["ready"]}},
+            "required": ["status"], "additionalProperties": False}, template_args={"enable_thinking": False})
         if result.get("parsed", {}).get("status") != "ready":
             raise ValueError(_TEST_FAILED)
 

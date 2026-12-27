@@ -17,6 +17,7 @@ import httpx
 from autorag import app_main
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
+from autorag.engine import plan_way
 from autorag.engine.ai_path import AiRunner
 from autorag.engine.app_model import AppModelService
 from autorag.engine.egress_guard import EgressGuard
@@ -53,6 +54,9 @@ class _Ai:
 
     def enabled(self) -> bool:
         return True
+
+    def has_read(self, system_prompt: str) -> bool:
+        return system_prompt in self.warmed
 
     def ready_adapter(self) -> Any:
         return self
@@ -139,6 +143,185 @@ class StableBeginning(unittest.TestCase):
         ahead = engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
         engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
         self.assertEqual([text for _, text in self.ai.systems][:1], ahead)
+
+
+class TheCodeWayComesFirst(unittest.TestCase):
+    """With the AI on, a question gets what it gets with the AI off, or more."""
+
+    def setUp(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.settings.update(read_whole_sentence="off", read_words="on")
+        self.asked: list[str] = []
+
+    def answer(self, question: str, ai: Any) -> Any:
+        engine = self.world.engine(self.auth)
+        return engine.answer(question, "ann", conversation_id="c", ai=ai)
+
+    def test_the_ai_neither_replaces_a_card_nor_is_asked_for_it(self) -> None:
+        question = "How much takings came from payments?"
+        calls = []
+
+        def condition(*a: Any, **more: Any) -> Any:  # the word step: every unknown word is a condition of its own
+            calls.append(a)
+            return [], ["takings"], []
+
+        engine = self.world.engine(self.auth)
+        question = "How many orders are stored?"
+        without = engine.answer(question, "ann", conversation_id="a")
+        self.assertTrue(without.choices, without.message)
+        engine._plan_way._read_words = condition  # type: ignore[method-assign]  # noqa: SLF001
+        with_ai = engine.answer(question, "ann", conversation_id="b", ai=self.ai)
+        self.assertEqual((with_ai.message_id, [c.value for c in with_ai.choices]),
+                         (without.message_id, [c.value for c in without.choices]))
+        self.assertEqual(calls, [])
+
+
+class AQuestionNeverWaitsForTheFirstReading(unittest.TestCase):
+    def test_until_the_list_is_read_the_question_goes_the_way_without_ai_and_says_so(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.ai.reads_ahead = lambda: True  # type: ignore[attr-defined]
+        engine = self.world.engine(self.auth)
+        first = engine.answer("How much takings came from payments?", "ann", conversation_id="a", ai=self.ai)
+        self.assertEqual(self.ai.systems, [])  # the model is not asked, so the reading goes on
+        self.assertIn("MSG-AI-09", [note.message_id for note in first.answer_notes])
+        self.ai.warmed += engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
+        second = engine.answer("How much takings came from payments?", "ann", conversation_id="b", ai=self.ai)
+        self.assertTrue(self.ai.systems)
+        self.assertNotIn("MSG-AI-09", [note.message_id for note in second.answer_notes])
+
+
+class WhoAsksIsReadNext(unittest.TestCase):
+    def test_a_person_with_other_rights_is_read_after_the_first_question(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.settings["stable_beginning_slots"] = 3  # one person's three texts fill the server
+        self.ai.reads_ahead = lambda: True  # type: ignore[attr-defined]
+        engine = self.world.engine(self.auth)
+        answers = app_main.Answers(engine, None, None, max_records=10)
+        answers.attach_ai(self.ai)
+        self.assertTrue(answers.warm_readings(["ann", "carl"], set()))
+        self.assertFalse(engine._plan_way.ready("carl", self.ai))  # noqa: SLF001
+        self.assertEqual(answers.waiting(), (1, "carl"))
+        self.assertTrue(answers.warm_readings(["ann", "carl"], set()))
+        self.assertTrue(engine._plan_way.ready("carl", self.ai))  # noqa: SLF001
+
+
+class ANewListIsUsedWhenItIsRead(unittest.TestCase):
+    """New words: the list before is used until the new one is read. Something taken away: at once."""
+
+    def setUp(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.engine = self.world.engine(self.auth)
+        self.way = self.engine._plan_way  # noqa: SLF001
+        self.old = self.way.beginnings("ann", self.ai)
+        self.ai.warmed += self.old
+        self.words: dict[str, list[Any]] = {}
+        listing = self.way._listing  # noqa: SLF001
+
+        def changed(catalogue: Any, principal: str) -> list[dict[str, Any]]:
+            return [{**x, "names": [*x["names"], *self.words.get(x["id"], [])]} for x in listing(catalogue, principal)]
+
+        self.way._listing = changed  # type: ignore[method-assign]  # what a learned word does to the list
+
+    def asked(self, conversation: str) -> str:
+        self.ai.systems.clear()
+        self.engine.answer("What is the total takings in orders?", "ann", conversation_id=conversation, ai=self.ai)
+        return next(text for which, text in self.ai.systems if which == "direct")
+
+    def test_new_words_wait_until_the_new_list_is_read(self) -> None:
+        self.words["orders.amount"] = [["haulage money", "ai", "doubtful"]]
+        new = self.way.beginnings("ann", self.ai)
+        self.assertNotEqual(new[0], self.old[0])
+        self.assertEqual(self.asked("a"), self.old[0])
+        self.ai.warmed += new
+        self.assertEqual(self.asked("b"), new[0])
+
+    def test_a_column_closed_a_moment_ago_is_gone_at_once(self) -> None:
+        self.words["orders.amount"] = [["haulage money", "ai", "doubtful"]]
+        self.auth.ensure_role("closed")
+        self.auth.grant_resource("closed", list(mb.table_paths(("payments",), trm.SRC)), deny_rule=True)
+        self.auth.create_user("eve", ta._PW, roles=("analyst", "closed"), must_change=False)  # noqa: SLF001
+        self.assertIn("payments", self.old[0])
+        self.ai.systems.clear()
+        self.engine.answer("What is the total takings in orders?", "eve", conversation_id="c", ai=self.ai)
+        self.assertNotIn("payments", next(text for which, text in self.ai.systems if which == "direct"))
+
+    def test_only_more_words_wait(self) -> None:
+        entry = {"id": "a", "role": "amount", "operations": ["sum"], "names": [["pay", "ai", "doubtful"]], "meaning": "x"}
+        more = {**entry, "meaning": "y", "names": [*entry["names"], ["wage", "ai", "doubtful"]]}
+        self.assertTrue(plan_way.only_adds([entry], [more]))
+        for new in ([{**more, "names": []}], [{**more, "role": "personal"}], [{**more, "operations": []}], [],
+                    [more, {**entry, "id": "b"}]):
+            self.assertFalse(plan_way.only_adds([entry], new), new)
+
+
+class TheLearningGivesWay(unittest.TestCase):
+    """In the started app the background learning calls the model back to back; the lists are read all the same."""
+
+    def test_the_lists_are_read_before_the_learning_goes_on(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.settings["stable_beginning_check_seconds"] = 60  # the loop never gets there
+        self.ai.server_starts, self.ai.forget_read = lambda: 1, lambda: None  # type: ignore[attr-defined]
+        self.ai.close_reading = lambda: None  # type: ignore[attr-defined]
+        answers = app_main.Answers(self.world.engine(self.auth), None, None, max_records=10)
+        answers.attach_ai(self.ai)
+        answers.model_state = lambda: ("ready", "m", True)  # type: ignore[method-assign]
+        stop = app_main.start_advance_reading(answers, self.auth, SimpleNamespace(active_generation=lambda: 1), self.world.svc)
+        self.addCleanup(stop)
+        self.ai.before_learning()  # type: ignore[attr-defined]
+        self.assertEqual(len(self.ai.warmed), 3)
+        self.ai.before_learning()  # type: ignore[attr-defined]
+        self.assertEqual(len(self.ai.warmed), 3)
+
+    def test_an_advance_reading_is_nobody_waiting_and_the_learning_keeps_out_of_its_slot(self) -> None:
+        world, _auth = trm._ready(self)  # noqa: SLF001
+        seen: list[tuple[str, Any]] = []
+        idle: list[bool] = []
+
+        class Model:
+            def complete_json(self, question: str, keys: set[str], **more: Any) -> dict[str, Any]:
+                if more["schema_name"] == "warm":
+                    idle.append(runner.idle())
+                seen.append((more["schema_name"], more.get("id_slot")))
+                return {"parsed": {}}
+
+        adapter = Model()
+        runner = AiRunner(SimpleNamespace(get_adapter=lambda: adapter), world.svc)
+        runner.enabled = lambda: True  # type: ignore[method-assign]
+        order: list[int] = []
+        runner.before_learning = lambda: order.append(len(seen))
+        self.assertTrue(runner.warm("list", 30))
+        runner.learn_form("table", system_prompt="learn", schema={"required": []}, think=False, seconds=5, max_tokens=8)
+        self.assertEqual((idle, order, seen), ([True], [1], [("warm", 0), ("table_words", 3)]))
+
+
+    def test_a_question_stops_a_running_learning_call(self) -> None:
+        world, _auth = trm._ready(self)  # noqa: SLF001
+        started = threading.Event()
+
+        class Model:
+            def complete_json(self, question: str, keys: set[str], **more: Any) -> dict[str, Any]:
+                if more["schema_name"] != "table_words":
+                    return {"parsed": {"operation": "sum"}}
+                started.set()
+                until = time.monotonic() + 10
+                while not more["cancel"].is_cancelled() and time.monotonic() < until:
+                    time.sleep(0.01)
+                return {"parsed": {"late": True}}
+
+        adapter = Model()
+        runner = AiRunner(SimpleNamespace(get_adapter=lambda: adapter), world.svc)
+        runner.enabled = lambda: True  # type: ignore[method-assign]
+        learned: list[Any] = []
+        learning = threading.Thread(target=lambda: learned.append(runner.learn_form(
+            "table", system_prompt="learn", schema={"required": []}, think=False, seconds=20, max_tokens=8)))
+        learning.start()
+        self.assertTrue(started.wait(5))
+        began = time.monotonic()
+        form = runner.plan_form("q", "ann", system_prompt="list", schema={"required": ["operation"]}, think=False,
+                                seconds=20, max_tokens=8)
+        learning.join(5)
+        self.assertLess(time.monotonic() - began, 6)
+        self.assertEqual((form, learned, runner.gave_way, runner.idle()), ({"operation": "sum"}, [None], 1, True))
 
 
 class AQuestionNeverWaits(unittest.TestCase):

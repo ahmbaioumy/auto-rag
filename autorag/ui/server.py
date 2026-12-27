@@ -441,6 +441,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
         else:
             help_path.set(help_section(request.url.path))
+            runner = getattr(answers, "_ai", None)
+            polled = request.method == "GET" and request.headers.get("hx-request", "").lower() == "true"
+            if runner is not None and not polled and not request.url.path.startswith("/static"):
+                runner.used(view=request.method == "GET")  # the background learning gives way
             try:
                 response = await call_next(request)
             except Exception as error:
@@ -865,6 +869,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         for turn in conv.turns:  # an unfinished text of an earlier question is over
             if isinstance(turn.answer, dict):
                 turn.answer["wording_pending"] = False
+        last = conv.turns[-1].answer if conv.turns else None  # a pressed button is shown as it read, not as it sends
+        offered = last.get("choices", []) if isinstance(last, dict) else []
+        question = next((c["label"] for c in offered if c["value"] == question), question)
         if not history.append(principal, ident, Turn(question, answer)):
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
@@ -1079,6 +1086,7 @@ def _unique(values: Any) -> str:
 # the replies that only mean "there is no database": the page says it in its own words (the catalogue text of the first one
 # names command-line options)
 _NO_DATA_IDS = frozenset({"MSG-REP-CLI-need-source", "UI-SOURCE-NOT-CONNECTED"})
+_PROTECTED_IDS = frozenset({"PLAN-SAY-PROTECTED", "CAT-REFUSE-PROTECTED"})
 
 
 def _no_data_html(config: Any, is_admin: bool) -> str:
@@ -1143,6 +1151,10 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     elif message_id and not source:
         said = (_no_data_html(config, is_admin) if message_id in _NO_DATA_IDS
                 else '<p class="answer-text">{}</p>'.format(_escape(text)))
+        if is_admin and message_id in _PROTECTED_IDS:  # the admin reads where it is opened; nobody else is told
+            said += '<p><a href="/admin/understood">{}</a></p>'.format(t("UI-ADMIN-NAMES-WHERE"))
+        elif is_admin and message_id == "PLAN-SAY-NOT-CONFIRMED":
+            said += '<p><a href="/admin/understood">{}</a></p>'.format(t("UI-ADMIN-CONFIRM-WHERE"))
         body = '<h2 class="card-title">{}</h2>{}{}{}'.format(t("UI-NOT-ANSWERED"), said, notes_html, id_html)
         kind = "refusal"
     else:

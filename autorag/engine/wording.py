@@ -49,3 +49,17 @@ def many(phrase: str, endings: Pairs, irregular: Pairs = ()) -> str:
     else:
         last += "s"
     return f"{head} {last}".strip()
+
+
+def pointed(column: str, tables: Sequence[str], others: Sequence[str], ends: Sequence[str],
+            endings: Pairs, irregular: Pairs = ()) -> str:
+    """The table whose key or name a column is ("Customer ID" -> "Customers": the thing's words and one word of `ends`) when no
+    other column of `others` reads the same; "" else, and then the full name stays ("Customer age")."""
+    name = column.casefold().split()
+    for table in tables:
+        start = one(table, endings, irregular).casefold().split()
+        if name[:-1] == start and name[-1] in ends and not any(
+                one(o, endings, irregular).casefold().split() == start
+                or o.casefold().split()[:-1] == start and o.casefold().split()[-1] in ends for o in others):
+            return table
+    return ""

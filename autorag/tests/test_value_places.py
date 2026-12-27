@@ -79,6 +79,14 @@ class ValuePlaces(unittest.TestCase):
             self._number(engine.answer(f"How many people live in {town}?", "ann"),
                          f"SELECT COUNT(*) FROM people WHERE town = '{town}'")
 
+    def test_the_own_column_of_an_answer_given_at_once_is_named_beside_the_figure(self) -> None:
+        engine = self._engine()
+        answer = engine.answer("How many people live in Boston?", "ann")  # breweries have a town too
+        self._number(answer, "SELECT COUNT(*) FROM people WHERE town = 'Boston'")
+        said = " ".join(answer.note_texts).casefold()
+        self.assertIn("only where town of people is boston", said, answer)
+        self.assertEqual(said.count("only where town"), 1, answer)
+
     def test_a_value_only_in_one_parent_table_is_answered_and_named(self) -> None:
         engine = self._engine()
         answer = engine.answer("How many visits were in Harbor?", "ann")
