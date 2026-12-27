@@ -177,8 +177,10 @@ class ProvenLinkTest(unittest.TestCase):
     def test_a_link_with_one_exception_or_two_targets_is_not_proven(self) -> None:
         for kwargs in ({"orphan": True}, {"second": True}):
             with self.subTest(**kwargs):
-                _, _, states = self._engine(**kwargs)
+                _, engine, states = self._engine(**kwargs)
                 self.assertFalse([s for s in states if s.proven])
+                answer = engine.answer("how many sales per category", "ann")
+                self.assertIsNotNone(answer.message_id, answer.text)
 
     def test_a_sum_still_waits_and_the_questions_behind_it_are_counted(self) -> None:
         world, engine, _ = self._engine()
