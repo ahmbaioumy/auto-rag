@@ -433,6 +433,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                                aggregate=mg.ROW_COUNT if operation == gm.ROWS else None),)
         inner = _PLAN_MEASURE
     name, meaning, per = entry.name, entry.meaning, ()
+    if any(e.kind == gm.PRODUCT and e.id.startswith(f"{entry.id}*") for e in catalogue.entries):
+        name = get_message("PLAN-SAY-PIECE", column=entry.name)  # multiplied by a quantity: it is one piece's price
     if plan.per:
         table = known.get(plan.per)
         into = [k for k in catalogue.model.links if k.accepted and not k.private and k.parent_table == plan.per]
