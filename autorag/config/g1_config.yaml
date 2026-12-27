@@ -941,6 +941,12 @@ answer:
     single_record_words: ["single", "one-off"]
     # only a price answers these
     price_adjectives: ["expensive", "priciest", "pricey"]
+    # "which X", "top 3 X", "best X": the result is grouped by X or not given at all
+    group_leads: ["which", "top", "best"]
+    group_skip: ["is", "are", "was", "were", "the", "our", "my", "your", "their", "of", "a", "an", "one", "do", "does"]
+    group_ends: ["by", "with", "has", "have", "had", "in", "for", "from", "that", "who", "did", "do", "does", "is", "are", "was",
+      "were", "on", "per", "most", "least"]
+    name_words: ["name", "title", "company", "first", "last", "full", "contact"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
     "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]
