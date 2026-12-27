@@ -367,12 +367,13 @@ class Learner:
                 _LOG.warning("layer_learn_failed", exc_info=True)
 
     def ask_columns(self, prompt: str, system: str, schema: Mapping[str, Any], tokens: int) -> Any:
-        """`column_model.asking`: one table's columns, asked like every other learning call. None = stop, people wait."""
+        """`column_model.judge_table`: one table's columns, asked like every other learning call. None = stop, people wait."""
         if self._stopped.is_set() or not self._ai.idle() or not self._may():
             return None
         began = getattr(self._ai, "gave_way", 0)
         reply = self._ai.learn_form(prompt, system_prompt=system, schema=schema, think=False,
-                                    seconds=float(self._setting("seconds")), max_tokens=tokens)
+                                    seconds=float(self._svc.engine_setting("generated_measures", "person_model_timeout_seconds")),
+                                    max_tokens=tokens)
         if reply is None and getattr(self._ai, "gave_way", 0) != began:
             return None
         return reply if isinstance(reply, Mapping) else {}
