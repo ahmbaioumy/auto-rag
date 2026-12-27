@@ -232,6 +232,17 @@ def _sqlite_path(raw: str, svc: ConfigService, data_root: Path | None,
     return candidate
 
 
+def server_switched_off(cfg: Any) -> bool:
+    """The admin's SQL Server switch is off (either of the two keys it sets)."""
+    return cfg.get("sources.sql_server_enabled") is False or cfg.get("sources.python_tds_enabled") is False
+
+
+def sql_switch_updates(svc: ConfigService, on: bool) -> dict[str, Any]:
+    """What the one SQL Server switch writes: both keys and the matching driver together; off = the shipped driver again."""
+    driver = "python-tds" if on else svc.safety_floor("sources.sql_driver")
+    return {"sources": {"sql_server_enabled": on, "python_tds_enabled": on, "sql_driver": driver}}
+
+
 def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore, egress: EgressGuard,
                      entry: Mapping[str, Any] | None = None, data_root: Path | None = None,
                      protected_roots: Sequence[Path] = ()) -> kb.KnowledgeSource:

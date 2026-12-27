@@ -391,6 +391,9 @@ class TdsReadOnlyExecutor:
                 pinned_ip = self._host
         else:
             pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
+        # the address the name really leads to, not the name: until OWNER-SQL-02 only a server on this computer
+        if not ipaddress.ip_address(pinned_ip).is_loopback and not is_owner_sql_02_verified(self._config_service):
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-32", server=self._host))
         with LoopbackForwarder(
             pinned_ip,
             self._port,
@@ -521,6 +524,7 @@ class ReadOnlySqlConnector:
         audit_store: AuditStore | None = None,
         principal_checked: bool = False,
         executor: _SqlExecutor | None = None,
+        live_switch_off: Callable[[], bool] | None = None,
     ) -> None:
         svc = config_service or ConfigService()
         if not isinstance(config, EngineConfig):
@@ -541,6 +545,7 @@ class ReadOnlySqlConnector:
         self._allowed_tables = tuple(allowed_tables)
         self._config_service = svc
         self._config = config
+        self._live_switch_off = live_switch_off
         self._audit_store = audit_store
         # Always starts unchecked until verified against the live connection.
         self._principal_checked = False
@@ -563,6 +568,18 @@ class ReadOnlySqlConnector:
     @property
     def dialect(self) -> str:
         return self._dialect
+
+    def server_switched_off(self) -> bool:
+        """A SQL Server connector while SQL Server connections are off, also when switched off after it was made."""
+        if self._dialect == "sqlite":
+            return False
+        if not bool(self._config.get("sources.sql_server_enabled")):
+            return True
+        return self._live_switch_off is not None and self._live_switch_off()
+
+    def _require_switched_on(self) -> None:
+        if self.server_switched_off():
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
 
     @property
     def allowed_tables(self) -> tuple[str, ...]:
@@ -751,6 +768,7 @@ class ReadOnlySqlConnector:
             audit_store=audit_store,
             principal_checked=False,
             executor=executor,
+            live_switch_off=lambda: not bool(svc.load().get("sources.sql_server_enabled")),
         )
 
     @staticmethod
@@ -797,8 +815,7 @@ class ReadOnlySqlConnector:
         self._egress_guard.ensure_healthy()
         self._connection_verified = False
         try:
-            if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
-                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+            self._require_switched_on()
 
             probe = self._executor._probe()  # noqa: SLF001
             self._egress_guard.ensure_healthy()
@@ -902,8 +919,7 @@ class ReadOnlySqlConnector:
             raise ConnectorSecurityError(
                 self._config_service.get_message("MSG-SQL-07", error_type="verification_required")
             )
-        if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
-            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+        self._require_switched_on()
         guarded = validate_and_bound_sql(
             sql,
             allowed_tables=self._allowed_tables,
@@ -929,6 +945,9 @@ class ReadOnlySqlConnector:
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
             raise
+        if self.server_switched_off():  # switched off while the statement ran: its rows are not handed on
+            rows.clear()
+            self._require_switched_on()
         # The engine works on the real, typed rows. Masking happens where rows are SHOWN/EXPORTED/LOGGED/sent to a
         # model: audit.release_rows (by column class), never inside the connector.
         halted: EgressBlockedError | None = None

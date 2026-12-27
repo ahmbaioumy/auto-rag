@@ -60,6 +60,7 @@ from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
 from autorag.engine.rights import AuthAcl, AuthPolicySource
+from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
 _LOG = logging.getLogger("autorag.app")
 _SEC = "g9_security"
@@ -388,6 +389,11 @@ class Answers:
                     entrypoint: Any, refusal: str | None, *, ai: Any = None, without_ai: bool = False,
                     thinking: str | None = None, search_documents: bool = False) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
+        connector = getattr(engine, "_connector", None)
+
+        def switched_off() -> bool:  # SQL Server switched off by the admin, before or while the question is answered
+            return isinstance(connector, ReadOnlySqlConnector) and connector.server_switched_off()
+
         access = self._access(principal_id)
         try:
             kept = self._kept(entrypoint)
@@ -404,16 +410,25 @@ class Answers:
             out = self._pdf_answer(principal_id, question)
         elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
+        elif switched_off():
+            out = ae.Answer("refused", message_id=src.MSG_SERVER_LOCKED)
         else:
             # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
             takes = inspect.signature(engine.answer).parameters
             more: dict[str, Any] = {"conversation_id": conversation_id} if "conversation_id" in takes else {}
             if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
                 more.update(ai=ai, without_ai=without_ai, thinking=thinking)
-            out = engine.answer(question, principal_id, **more)
+            try:
+                out = engine.answer(question, principal_id, **more)
+            except ConnectorSecurityError:
+                if not switched_off():
+                    raise
+                out = ae.Answer("refused", message_id=src.MSG_SERVER_LOCKED)
+            if switched_off():
+                out = ae.Answer("refused", message_id=src.MSG_SERVER_LOCKED)
             # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
             # "nothing in the data is called that" is the reply a question about the documents gets
-            if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
+            if not switched_off() and (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
                 out = self._pdf_answer(principal_id, question, fallback=True) or out
         if from_closed and out.message_id in ("FOLLOW-SAY-NOTHING-BEFORE", "FOLLOW-SAY-NOT-THOSE"):
             out = ae.Answer(ar.REFUSAL, message_id="FOLLOW-SAY-CLOSED", message=get_message("FOLLOW-SAY-CLOSED"))

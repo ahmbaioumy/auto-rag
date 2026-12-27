@@ -598,7 +598,8 @@ class SourcesControllerTests(unittest.TestCase):
 
         current = {"sources.sql_connections": [{"id": "sales", "name": "Sales", "dialect": "sql_server",
                                                   "server": "db", "database": "sales", "username": "reader",
-                                                  "credential_id": "old"}], "sources.selected_tables": ["orders"]}
+                                                  "credential_id": "old"}], "sources.selected_tables": ["orders"],
+                   "sources.sql_server_enabled": True, "sources.python_tds_enabled": True}
         service, vault = Mock(), Mock()
         loaded = Mock()
         loaded.get.side_effect = lambda key: current[key]
@@ -638,6 +639,12 @@ class SourcesAdminRouteTests(unittest.TestCase):
                          admin=self.world.knowledge, sources=self.controller)
         app.state.bound_port = 8000
         self.world.web = app
+
+    def _sql_server_on(self) -> None:
+        """The admin's switch: SQL Server connections are off in a fresh installation."""
+        from autorag.engine.app_sources import sql_switch_updates
+
+        self.world.app.svc.save(sql_switch_updates(self.world.app.svc, True))
 
     def _shown(self, key: str) -> str:
         """The text as the page shows it."""
@@ -688,6 +695,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
 
         admin = self.world.signed_in("ada")
         self.world.app.svc.save({"sources": {"sql_connections": []}})  # one database per installation: none yet
+        self._sql_server_on()
         self.controller.vault = Mock()
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                  "server": "127.0.0.1", "database": "sales",
@@ -702,6 +710,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         from autorag.tests.test_app8_admin_users import _POST
 
         self.controller.probe = Mock(return_value={"ok": False, "error_code": "CONNECT"})
+        self._sql_server_on()
         admin = self.world.signed_in("ada")
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                      "server": "127.0.0.1", "database": "sales",

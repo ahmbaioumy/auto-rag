@@ -399,22 +399,20 @@ sources:
   sql_server_enabled:
     type: bool
     default: false
-    locked: true
     screen: Sources > Databases > Advanced
-    admin_label: Enable live SQL Server connections
-    description: Safety switch that keeps live SQL Server connections turned off until encrypted read-only verification passes. Leave off unless your administrator has verified live database security.
-    help: Locked disabled (false) until live read-only SQL Server TLS proof passes (OWNER-SQL-01).
+    admin_label: Allow SQL Server connections
+    description: Off by default. Only a SQL Server on this computer can be connected. The app only reads. Use test data until the pilot is finished.
+    help: Off by default. Only a SQL Server on this computer can be connected. The app only reads. Use test data until the pilot is finished.
     tier: Advanced
     recommended: false
     group: sources
   python_tds_enabled:
     type: bool
     default: false
-    locked: true
     screen: Sources > Databases > Advanced
     admin_label: Enable python-tds fallback driver
-    description: Safety switch that keeps the backup database driver turned off until encrypted connection verification passes. Leave off unless IT specifically enables it.
-    help: 'Locked disabled (false) until live SQL Server TDS TLS proof passes (OI-35, PM Ruling #3).'
+    description: Set together with 'Allow SQL Server connections' by that one switch; not a separate choice.
+    help: Set together with 'Allow SQL Server connections' by that one switch; not a separate choice.
     tier: Advanced
     recommended: false
     group: sources

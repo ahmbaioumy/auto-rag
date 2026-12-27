@@ -437,8 +437,35 @@ class SourcesController:
         import keyring
         return str(keyring.get_password(self._vault_service(credential_id), username) or "")
 
+    def _server_off(self) -> bool:
+        return app_sources.server_switched_off(self.svc.load())
+
+    def server_switch_changed(self, on: bool) -> None:
+        """After the SQL Server switch was saved: off stops a running build; on brings back the already read data."""
+        entry = next((row for row in self._configured_connections() if row.get("dialect") == "sql_server"), None)
+        if entry is None:
+            return
+        if not on:
+            if self.state().get("state") == "running":
+                self.request_stop()
+            return
+        if self.store is None or self.on_published is None or self.store.active_generation() is None:
+            return
+        if not self._run_lock.acquire(blocking=False):
+            return  # a running build publishes its own source
+        try:
+            self.on_published(app_sources.knowledge_source(
+                self.svc.load(), self.svc, audit=self.audit, egress=self.egress, entry=entry,
+                data_root=self.data_root, protected_roots=self.protected_roots))
+        except Exception as exc:  # the next build connects again
+            _LOG.warning("source_reconnect_failed error_type=%s", type(exc).__name__)
+        finally:
+            self._run_lock.release()
+
     def test_and_save(self, values: Mapping[str, Any]) -> dict[str, Any]:
         submitted = dict(values)
+        if submitted.get("dialect") == "sql_server" and self._server_off():
+            raise SourceOperationError(app_sources.MSG_SERVER_LOCKED)
         if submitted.get("dialect") == "sqlite":
             submitted["database"] = str(self.validate_sqlite_path(str(submitted.get("database") or "")))
         existing = next((row for row in self._configured_connections()
@@ -459,6 +486,8 @@ class SourcesController:
         entry = next((row for row in self._configured_connections() if str(row.get("id") or "") == ident), None)
         if entry is None:
             raise SourceOperationError("UI-SOURCE-NAME-TAKEN")
+        if entry.get("dialect") == "sql_server" and self._server_off():
+            raise SourceOperationError(app_sources.MSG_SERVER_LOCKED)
         connector = self._connector(entry)
         try:
             status = connector.test_connection()
@@ -620,6 +649,8 @@ class SourcesController:
         entry = next((item for item in self._connections() if str(item.get("id") or "") == ident), None)
         if entry is None:
             raise ValueError("connection_not_found")
+        if entry.get("dialect") == "sql_server" and self._server_off():
+            raise SourceOperationError(app_sources.MSG_SERVER_LOCKED)
         connector = self._connector(entry)
         try:
             status = connector.test_connection()
@@ -932,7 +963,12 @@ class SourcesController:
                 source = app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
                                                      data_root=self.data_root, protected_roots=self.protected_roots)
 
+                def require_server_on(entry: Mapping[str, Any] = entry) -> None:
+                    if entry.get("dialect") == "sql_server" and self._server_off():
+                        raise app_sources.SourceRefused(app_sources.MSG_SERVER_LOCKED)
+
                 def progress(step: str, _done: int, _total: int) -> None:
+                    require_server_on()
                     if self._stop.is_set():
                         raise RuntimeError("build_cancelled")
                     label = {"scan": "UI-SOURCE-BUILD-READING", "joins": "UI-SOURCE-BUILD-CHECKING",
@@ -949,6 +985,7 @@ class SourcesController:
                 result = kb.build_knowledge(source, store=self.store, config_service=self.svc, config=cfg,
                                             audit_store=self.audit, progress=progress,
                                             pack=app_sources.assigned_pack(self.svc.load(), self.svc, self.pack) or None)
+                require_server_on()  # a read the switch refused inside the scan is never kept
                 last_source = source
                 completed_connections += 1
                 table_count += len(result.snapshot.tables)
@@ -1024,6 +1061,8 @@ class SourcesController:
                                                "UI-SOURCE-BUILD-STOPPED-KEPT" if restore_ok else "UI-SOURCE-BUILD-RESTORE-FAILED"),
                                     "elapsed_seconds": self._elapsed(self._state),
                                     "error_type": type(exc).__name__})
+                if any(row.get("dialect") == "sql_server" for row in self._configured_connections()) and self._server_off():
+                    self._state["reason"] = app_sources.MSG_SERVER_LOCKED
                 reason = str(self._state["reason"])
                 self._write_state()
             self._record_build_failure(exc, reason=reason)
@@ -1113,7 +1152,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             try:
                 preview = controller.preview_tables(ident, search, page_number, str(query.get("select") or ""))
             except Exception as exc:
-                record = safe_failure_log_record(exc, "UI-SOURCE-TABLES-FAILED")
+                record = safe_failure_log_record(exc, getattr(exc, "message_id", "UI-SOURCE-TABLES-FAILED"))
                 _LOG.warning("source_refused reason=%s error_type=%s", record["reason"], record["error_type"])
                 table_error = record["reason"]
                 if admin_id:

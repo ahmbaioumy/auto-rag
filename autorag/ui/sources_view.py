@@ -204,6 +204,9 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
                                                             t("UI-SOURCE-REMOVE")))
     removal = "<section><h2>{}</h2>{}</section>".format(t("UI-SOURCE-REMOVE-HEADING"), "".join(removals)) if removals else ""
 
+    # SQL Server off: said once, with the way to the switch, whether the connect area is folded or not
+    switch_hint = '<p>{} <a href="/admin/model#sql-server">{}</a></p>'.format(
+        t("UI-SOURCE-SQL-LOCKED"), t("UI-SOURCE-SQL-SWITCH-LINK")) if locked and kind != "sqlite" else ""
     # the connect area: folded away behind "Add" or "Change" once a connection exists
     if connections and not (add or kind or edit_id):
         connect = '<p><a href="/admin/sources?add=1#connect">{}</a></p>'.format(t("UI-SOURCE-ADD"))
@@ -212,13 +215,14 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             name, "&edit=" + escape(quote_plus(edit_id)) if edit_id else "", ' aria-current="true"' if name == kind else "", t(label))
             for name, label in zip(_KINDS, ("UI-SOURCE-KIND-SQL", "UI-SOURCE-KIND-SQLITE")))
         connect = '<h3>{}</h3><p class="choices kind-choice">{}</p>'.format(t("UI-SOURCE-KIND"), choices)
-        if kind == "sql_server":
+        if kind == "sql_server" and not locked:
             connect += "<p>{}</p>".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")))
         if shown_form:
             connect += sql_form if kind == "sql_server" else sqlite_form
     said = str(state.get("test_result") or "")  # a card says the same when the test just worked: told once
     if said == "UI-SOURCE-TEST-OK" and any(str(item.get("status_text") or "") == said for item in connections):
         said = ""
+    connect = switch_hint + connect
     step_messages = (
         ("<p role=\"status\">{}</p>".format(t(said)) if said else "")
         + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "")
@@ -279,7 +283,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             t("UI-SOURCE-STATUS-CHOOSE"), t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"),
             escape(search), t("UI-SOURCE-SEARCH-BUTTON"), choice_count, csrf, escape(selected_connection), table_rows,
             t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
-            '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
+            '<p role="alert">{}</p>'.format(t("MSG-REP-CLI-locked" if state.get("table_error") == "MSG-REP-CLI-locked" else "UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     return (
         '<div class="admin-forms"><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p>'
         '<section><h2>{}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div>{}</section>'
