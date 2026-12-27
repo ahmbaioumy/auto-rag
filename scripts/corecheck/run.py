@@ -188,6 +188,9 @@ def install_local_model_assets(work: Path) -> str:
     return model_file
 
 
+ASKED: list[float] = []  # seconds of every question of this run
+
+
 def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, str, str]:
     """A person types on the open chat page and presses Ask. Returns (kind, answer text, whole card).
     kind: "result" (an answer), "refusal", "ask-back" or "error" (no card at all)."""
@@ -201,7 +204,8 @@ def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, st
     except Exception:  # noqa: BLE001 - an error card has no article
         body = page.inner_text("body")
         return "error", body[:400], body
-    print(f"ASKED seconds={time.monotonic() - began:.1f} | {question}", flush=True)
+    ASKED.append(time.monotonic() - began)
+    print(f"ASKED seconds={ASKED[-1]:.1f} | {question}", flush=True)
     article = page.locator("#answer article").last
     card = article.locator(".turn-answer")
     classes = (card.get_attribute("class") or "").split()
@@ -286,7 +290,7 @@ def wait_learned(page, url: str, limit: float) -> tuple[bool, str]:
         time.sleep(15)
 
 
-def run_database(database: str, out: Path) -> int:
+def run_database(database: str, out: Path, ai: str) -> int:
     from playwright.sync_api import sync_playwright
 
     out.mkdir(parents=True, exist_ok=True)
@@ -440,15 +444,15 @@ def run_database(database: str, out: Path) -> int:
                 snap(page, "01-model")
                 add_step("choose_model", 0, 1, 0, time.monotonic() - t_step, f"{type(exc).__name__}: {exc}", fatal=True)
 
-            # speedjoin proof only: the AI answers questions, as a company that uses the model switches it on
+            # every core check runs twice: with the AI answering no question (as shipped) and answering
             t_step = time.monotonic()
             page.goto(url + "/admin/model")
-            page.select_option("select[name=answers_questions]", "on")
+            page.select_option("select[name=answers_questions]", ai)
             submit(page, "form[action='/admin/model/settings'] button")
             page.goto(url + "/admin/model")
-            on = page.input_value("select[name=answers_questions]") == "on"
-            add_step("ai_answers_on", int(on), int(not on), 0, time.monotonic() - t_step, "switched on" if on else "stayed off",
-                     fatal=not on)
+            set_to = page.input_value("select[name=answers_questions]")
+            add_step("ai_answers", int(set_to == ai), int(set_to != ai), 0, time.monotonic() - t_step, f"AI answers {set_to}",
+                     fatal=set_to != ai)
 
             # 2. Connect on /admin/sources
             t_step = time.monotonic()
@@ -732,8 +736,13 @@ def run_database(database: str, out: Path) -> int:
         if name not in ran:
             add_step(name, 0, 0, 0, 0.0, "NOT RUN", fatal=True)
 
+    add_step("ask_seconds", 0, 0, 0, sum(ASKED), f"questions={len(ASKED)} slowest={max(ASKED, default=0):.1f} s "
+             f"over 30 s: {sum(x > 30 for x in ASKED)}")
+    for step in steps:
+        step["database"] = f"{database} (AI {ai})"
+
     result = {
-        "database": database,
+        "database": f"{database} (AI {ai})",
         "red": bool(red_reasons),
         "red_reasons": red_reasons,
         "total_seconds": round(sum(s["seconds"] for s in steps), 2),
@@ -772,9 +781,9 @@ def combine(folder: Path, out: Path) -> int:
         all_steps.extend(data.get("steps", []))
         if data.get("red"):
             reasons.extend(f"{data['database']}: {r}" for r in data.get("red_reasons", ["red"]))
-    all_steps.sort(key=lambda s: order.get(s["database"], 9))  # stable: the steps stay in the order they ran
+    all_steps.sort(key=lambda s: (order.get(s["database"].split()[0], 9), s["database"]))  # stable: the steps stay in the order they ran
     table = render_table(all_steps)
-    status = "RED" if reasons or len(files) < 3 else "GREEN"
+    status = "RED" if reasons or len(files) < 2 * len(order) else "GREEN"
     unchecked = [f"{s['database']} {s['step']}: {s['note']}" for s in all_steps if s["note"].startswith(("NOT ", "NOT CHECKED"))]
     totals = ""
     for step, label in (("sentences_20", "Sentences"), ("followups_5", "Follow-ups")):
@@ -799,12 +808,13 @@ def main() -> int:
     parser.add_argument("--database", choices=("northwind", "chinook", "excel"))
     parser.add_argument("--combine")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--ai", choices=("off", "on"), default="off")
     args = parser.parse_args()
     if args.combine:
         return combine(Path(args.combine), Path(args.out))
     if not args.database:
         parser.error("--database or --combine is required")
-    return run_database(args.database, Path(args.out))
+    return run_database(args.database, Path(args.out), args.ai)
 
 
 if __name__ == "__main__":
