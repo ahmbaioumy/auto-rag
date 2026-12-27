@@ -906,6 +906,20 @@ answer:
     splits_tried: 5
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    # Topic: answers. Plain name: "Stored pairs that mean yes and no". Each entry is yes: no; the first is shown for a true/false column.
+    yes_pairs: {"yes": "no", "true": "false", "y": "n"}
+    # Topic: answers. Plain name: "Opening words of a yes/no column name that need not be said". Editable words.
+    yesno_prefix: [is, has, was]
+    # Topic: answers. Plain name: "Words that only join a thing to a yes/no column" ("brands that contain honey"). Editable words.
+    yesno_link: [contain, contains, containing, have, has, include, includes, that, which, are, is, with]
+    # Topic: answers. Plain name: "Words that may stand between a column's word and its number" ("rating of 5", "5 in stock").
+    number_joiners: [of, is, in, "with"]
+    # Topic: answers. Plain name: "Words before a number that compare it". A number after one of them is no plain condition.
+    compare_words: [more, less, fewer, over, under, least, most, than, above, below, between, to, and, top, best, worst, first, last]
+    # Topic: answers. Plain name: "Words of a number column name that need not be said" ("5 stars" means the star rating).
+    number_optional: [rating, score, level, grade, count, number, quantity, units]
+    # Topic: answers. Plain name: "Words that offer one condition or another". With two conditions they stop the reading.
+    either_words: ["or", "either", "neither", "nor"]
     # Topic: answers. Plain name: "Words that only state where data lies". Editable phrases; ignored only when no layer name or condition is attached.
     # Topic: answers. Plain name: "Words that only say the data holds something". Editable phrases; one of them is ignored only
     # when none of its words is a name of the data or a stored value said. Everything beside it still has to be explained.
@@ -932,9 +946,26 @@ answer:
     # words that ask for a detail about a person: never shown, and the refusal says so
     personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary",
       "pin"]
+  # Topic: answers. Plain name: "Words of a ranking question". Editable lists.
+  ranking_bindings:
+    # the smallest groups: said as not possible, never answered with the largest
+    smallest_words: ["bottom", "least", "worst", "fewest"]
+    not_smallest_phrases: ["at least"]
+    # the largest single record instead of the total of each group
+    single_record_words: ["single", "one-off"]
+    # only a price answers these
+    price_adjectives: ["expensive", "priciest", "pricey"]
+    # "which X", "top 3 X", "best X": the result is grouped by X or not given at all
+    group_leads: ["which", "top", "best"]
+    group_skip: ["is", "are", "was", "were", "the", "our", "my", "your", "their", "of", "a", "an", "one", "do", "does"]
+    group_ends: ["by", "with", "has", "have", "had", "in", "for", "from", "that", "who", "did", "do", "does", "is", "are", "was",
+      "were", "on", "per", "most", "least"]
+    name_words: ["name", "title", "company", "first", "last", "full", "contact"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
     "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]
+  # Topic: answers. Plain name: "Refusals that are replaced when the question names a yes/no or number column". Range: message ids.
+  question_plan_after_column: ["MSG-SEM-01"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]
   # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year
@@ -970,6 +1001,8 @@ answer:
     top_words: ["top", "biggest", "largest", "highest", "most", "best"]
     # asked with a number they would keep the smallest groups, which a plan can not: refused
     bottom_words: ["bottom", "smallest", "lowest", "least", "worst", "fewest"]
+    # words for the records of the answer before: all its filters and its period stay, or there is no number
+    back_references: ["those", "these", "them", "of that"]
     earlier_year: ["the year before", "year before", "the previous year", "previous year", "the year earlier"]
     later_year: ["the year after", "year after", "next year", "the following year", "following year"]
     earlier_month: ["the month before", "month before", "the previous month", "previous month"]
@@ -984,6 +1017,24 @@ answer:
   # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
   # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
   question_plan_ai: "plan"
+  # Topic: answers. Plain name: "The AI leads the chat and asks back". The model fills one checked form, a card comes before
+  # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
+  dialog_way: "off"
+  # Plain name: "Longest list the leading AI reads (tokens)". Default 5000, recommended 5000, range 600-20000. Over it: the
+  # entries the question names with what they depend on; never a cut text.
+  dialog_list_tokens: 5000
+  # Plain name: "Questions back before the app gives up". Default 3, recommended 3, range 1-5.
+  dialog_rounds: 3
+  # Plain name: "The presets of the AI profiles". The admin picks one on the AI page and may change its times and length
+  # there. reads_first: code = the model only without a complete code reading; model = it reads every question. calls: 2 =
+  # one repair round after a failed check. Range: seconds 5-600, out_tokens 64-512, calls 1-2.
+  dialog_profiles:
+    weak: {turn_seconds: 30, model_seconds: 25, out_tokens: 128, calls: 1, reads_first: code}
+    middle: {turn_seconds: 30, model_seconds: 25, out_tokens: 160, calls: 2, reads_first: code}
+    strong: {turn_seconds: 30, model_seconds: 25, out_tokens: 256, calls: 2, reads_first: model}
+  # Plain name: "Replies of today's own way that the leading AI never takes over". Range: message ids.
+  dialog_code_final: ["CAT-REFUSE-PROTECTED", "PLAN-SAY-PROTECTED", "PLAN-SAY-PERSONAL", "PLAN-SAY-NO-BOTTOM",
+    "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE", "PLAN-SAY-NO-PERIOD", "PLAN-SAY-CHANGED", "MSG-SEM-05", "MSG-SEM-115"]
   # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
   read_whole_sentence: "off"
   # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
@@ -1085,6 +1136,25 @@ answer:
     top_most: 100, most_bindings: 6}
   # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
   question_plan_choices: 3
+  # Topic: answers. Plain name: "Saved meanings". Default on, recommended on, range on | off. A person's Yes is kept for
+  # that person (what a phrase means, never a number); everyone gets it only after an admin published it.
+  meanings: "on"
+  # Topic: answers. Plain name: "Published questions answer without a click". Default on, recommended on, range on | off.
+  # Only for the very same question; the person's rights are checked and the number is calculated new.
+  meanings_answer_published: "on"
+  # Topic: answers. Plain name: "Most saved words per person". Default 200, recommended 200, range 1-10000.
+  meanings_most_per_person: 200
+  # Topic: answers. Plain name: "Suggested questions shown after a Build". Default 10, recommended 10, range 0-50.
+  meanings_pairs_shown: 10
+  # Topic: answers. Plain name: "Longest wording of a published question (letters)". Default 200, range 20-500.
+  meanings_wording_letters: 200
+  # Topic: answers. Plain name: "Wording of the suggested questions". Used in turn; {name} is the figure, {group} the split.
+  meanings_pair_wordings:
+    sum: ["What is the total {name}?", "How much {name} is there?", "Give me the total {name}"]
+    rows: ["How many {name} are there?", "What is the number of {name}?", "Count the {name}"]
+    average: ["What is the average {name}?", "What is the typical (average) {name}?"]
+    split_sum: ["Total {name} by {group}", "How much {name} per {group}?"]
+    split_rows: ["How many {name} by {group}?", "Number of {name} per {group}"]
   # Topic: answers. Plain name: "Words before a place". A word of the question after one of these is never read away by the
   # model: it names a place or a set, and either the plan filters by it or the person is asked. Editable list.
   place_prepositions: ["in", "from", "at", "near", "within", "inside", "outside"]
@@ -1644,6 +1714,11 @@ generated_measures:
     recommended: [score, rating, rank, grade]
     range: words
     topic: measures
+  score_group_max_range:
+    default: 10
+    recommended: 10
+    range: [1, 100000]
+    topic: measures
   count_number_words:
     default: [number, num, nbr]
     recommended: [number, num, nbr]
@@ -1708,6 +1783,16 @@ generated_measures:
   person_fact_words:
     default: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
     recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    range: words
+    topic: measures
+  person_group_words:
+    default: [country, state, province, region, county, segment, status]
+    recommended: [country, state, province, region, county, segment, status]
+    range: words
+    topic: measures
+  person_group_never_words:
+    default: [birth, born, death, died, health, medical]
+    recommended: [birth, born, death, died, health, medical]
     range: words
     topic: measures
   person_role_words:

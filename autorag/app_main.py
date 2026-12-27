@@ -205,6 +205,7 @@ class Answers:
         """B7: the history dropped this turn: its record goes too (never one without the other)."""
         with self._lock:
             self._released.pop((principal_id, release_id), None)
+            self._talk.pop((principal_id, release_id), None)
             self._fixed.pop((principal_id, release_id), None)
 
     def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
@@ -225,6 +226,8 @@ class Answers:
         self._dropped: list[Callable[[str, str], None]] = []  # B7: told when a record goes (the history drops its turn)
         # n12 F6: the fixed catalogue text of a "shown once" refusal, shown instead of it on every later display
         self._fixed: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()
+        # what each turn of a conversation read; kept beside the release records, which a "shown once" reply loses
+        self._talk: collections.OrderedDict[tuple[str, str], tuple[str, _Release]] = collections.OrderedDict()
         self._asked_under: collections.OrderedDict[tuple[str, str], frozenset[str]] = collections.OrderedDict()
         self._retired_connectors: dict[int, Any] = {}
         self._active_answer_uses: dict[int, int] = {}
@@ -289,6 +292,29 @@ class Answers:
     def forget_read(self) -> None:
         if self._ai is not None:
             self._ai.forget_read()
+
+    def meanings_call(self, name: str, *args: Any) -> Any:
+        """One call about saved meanings (`PlanWay.saved` / `forget` / `pairs` / `decide_pair` / `unpublish`) on the engine
+        in use. None: no database."""
+        with self._lock:
+            engine = self._engine
+            if engine is None:
+                return None
+            key = id(engine)
+            self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
+        try:
+            return getattr(engine._plan_way, name)(*args)  # noqa: SLF001
+        finally:
+            engine._tls.catalogue = None  # noqa: SLF001
+            connector = None
+            with self._lock:
+                remaining = self._active_answer_uses.get(key, 0) - 1
+                if remaining > 0:
+                    self._active_answer_uses[key] = remaining
+                else:
+                    self._active_answer_uses.pop(key, None)
+                    connector = self._retired_connectors.pop(key, None)
+            self._close_connector(connector)
 
     def waiting(self) -> tuple[int, str]:
         engine = self._engine
@@ -368,6 +394,9 @@ class Answers:
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
             kept = frozenset()
         self._remember_asked(principal_id, question, entrypoint)
+        from_closed = self._last_read_closed(principal_id, conversation_id, entrypoint)
+        if from_closed and hasattr(engine, "forget_conversation"):  # nothing of a closed answer is continued
+            engine.forget_conversation(principal_id, conversation_id)
         denied = engine.no_access(principal_id) if hasattr(engine, "no_access") else None
         if denied is not None:  # no right to any data: said before anything is read
             out = denied
@@ -386,6 +415,8 @@ class Answers:
             # "nothing in the data is called that" is the reply a question about the documents gets
             if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
                 out = self._pdf_answer(principal_id, question, fallback=True) or out
+        if from_closed and out.message_id in ("FOLLOW-SAY-NOTHING-BEFORE", "FOLLOW-SAY-NOT-THOSE"):
+            out = ae.Answer(ar.REFUSAL, message_id="FOLLOW-SAY-CLOSED", message=get_message("FOLLOW-SAY-CLOSED"))
         handoff = getattr(out, "handoff", None)
         columns: str | None = None
         if handoff is not None:
@@ -406,11 +437,14 @@ class Answers:
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
         with self._lock:
-            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
-                                                                  once, notes,
-                                                                  tuple(c.value for c in getattr(out, "choices", ())),
-                                                                  access, kept,
-                                                                  getattr(out, "quoted", ()))
+            record = self._released[(principal_id, release_id)] = _Release(
+                _shown_texts(out), needed, handoff, state, columns, once, notes,
+                tuple(c.value for c in getattr(out, "choices", ())), access, kept, getattr(out, "quoted", ()))
+            if out.resources:
+                self._talk[(principal_id, release_id)] = (conversation_id, dataclasses.replace(
+                    record, resources=tuple(out.resources)))
+                while len(self._talk) > self.max_records:
+                    self._talk.popitem(last=False)
             if getattr(out, "wording", None) is not None and self._ai is not None:
                 self._to_word[(principal_id, release_id)] = out.wording
                 while len(self._to_word) > self.max_records:
@@ -569,6 +603,38 @@ class Answers:
         with self._lock:
             return self._fixed.get((principal_id, release_id), "")
 
+    def closed_conversations(self, principal_id: str) -> frozenset[str]:
+        """The conversations with a turn that used a column closed since: their questions (typed, or a button's text) may
+        hold what was closed. Unreadable = every one of them."""
+        with self._lock:
+            turns = [talk for (who, _), talk in self._talk.items() if who == principal_id]
+            entrypoint = self._entry
+        try:
+            now = self._kept(entrypoint)
+        except Exception:
+            return frozenset(ident for ident, _ in turns)
+        return frozenset(ident for ident, record in turns if self._read_closed(record, now))
+
+    def _last_read_closed(self, principal_id: str, conversation_id: str, entrypoint: Any) -> bool:
+        """Whether the last turn of this conversation that read data used a column closed since."""
+        with self._lock:
+            last = next((record for (who, _), (ident, record) in reversed(self._talk.items())
+                         if who == principal_id and ident == conversation_id), None)
+        if last is None:
+            return False
+        try:
+            return self._read_closed(last, self._kept(entrypoint))
+        except Exception:
+            return True
+
+    @staticmethod
+    def _read_closed(record: _Release, now: frozenset[tuple[str, ...]]) -> bool:
+        """A column closed since the reply was made was read by it; a reply with buttons names members and carries its tables."""
+        closed = {path[:-1] if path[-1].startswith("\0") else path for path in now - record.kept}
+        used = [tuple(str(r).split("/")[1:]) for r in record.resources]
+        return any(path in closed for path in used) or bool(record.choices) and any(
+            path == column[:-1] for path in used for column in closed)
+
     def shown_question(self, principal_id: str, question: str) -> str:
         """A question as the history list and the transcript show it: the hidden label when it holds a name (or a word of a name)
         that was hidden AFTER it was asked; an unreadable hide list hides it too. A name already hidden when the person typed it
@@ -632,13 +698,18 @@ class Answers:
             decided = kb.confirmations_from_items(reader.read_items())
         kept = gm.kept_hidden(decided) | {tuple(c.subject.rsplit(".", 1)) for c in decided
                                           if c.kind == am.Q_OPENED and c.choice == gm.OPENED_CLOSED}
-        return frozenset((*table.split("."), column) for table, column in kept)
+        closings = []  # every closing ever, each new: an answer from before it stays closed when the column is opened again
+        for c in decided:
+            if c.kind == am.Q_CLOSED:
+                table, column = c.subject.rsplit(".", 1)
+                closings.append((*table.split("."), column, "\0" + c.choice))
+        return frozenset([*((*table.split("."), column) for table, column in kept), *closings])
 
     @classmethod
     def _uses_hidden(cls, record: _Release, entrypoint: Any) -> bool:
         """Whether a stored reply may hold a column the admin hid SINCE it was made. A reply with buttons or notes names members
         or days and carries its tables only: a newly hidden column of such a table drops it too."""
-        hidden = cls._kept(entrypoint) - record.kept
+        hidden = {path[:-1] if path[-1].startswith("\0") else path for path in cls._kept(entrypoint) - record.kept}
         used = [tuple(str(r).split("/")[1:]) for r in record.resources]
         if any(path in hidden for path in used):
             return True
@@ -840,6 +911,8 @@ class AdminKnowledge:
             if found is not None and found.kind == gm.P_FEW_VALUES and choice != gm.HIDDEN:
                 self._accept_column(subject)  # hidden by the privacy rule for few values: the admin's "use" is that review
                 build = self._build()
+            if found is not None and choice == gm.HIDDEN:
+                self._record_closed(found)
             if name.strip() == (found.name if found is not None else ""):
                 name = ""  # the Build's own name: nothing typed
             gm.confirm_one(self.store, build, subject, choice, by=by, name=name, words=words, time_column=time_column,
@@ -863,6 +936,21 @@ class AdminKnowledge:
         opened = am.Confirmation(am.Q_OPENED, subject, str((accepted.get("columns") or {}).get(path, "-")), name=path)
         kb.republish(self.store, generation, add_items=[src_review.review_item(review), kb.confirmation_item(opened)])
 
+    def _record_closed(self, found: Any) -> None:
+        """A column is closed (hidden, or its approval taken back): the physical columns are noted, so that every answer made
+        before is no longer shown, and their stored values go. A table's names card stands for its name columns."""
+        generation = self.store.active_generation()
+        table, _, column = found.subject.rpartition(".")
+        if found.kind == gm.P_NAMES:
+            snapshot = kb.read_structure(self.store, generation, self.source_id)
+            columns = [c for t in snapshot.tables if am.physical_name(snapshot.dialect, t.schema_name, t.name) == table
+                       for c in gm.name_columns(t.name, t, gm.Settings.read(self._svc))]
+        else:
+            columns = column.split("*")
+        kb.republish(self.store, generation, add_items=[kb.confirmation_item(am.Confirmation(
+            am.Q_CLOSED, f"{table}.{c}", secrets.token_hex(8))) for c in columns])
+        value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, c) for c in columns])
+
     def close_column(self, subject: str) -> None:
         """Before the admin's choice for a protected column is taken back: its stored values go now and older replies that read
         it are no longer shown; a column hidden for few values also gets back the review tag it had. Else nothing happens."""
@@ -872,12 +960,8 @@ class AdminKnowledge:
             items = reader.read_items()
         opened = next((c for c in kb.confirmations_from_items(items)
                        if (c.kind, c.subject) == (am.Q_OPENED, subject) and c.choice != gm.OPENED_CLOSED), None)
-        if opened is None and found is not None and found.kind == gm.P_NAMES:  # a table's names: their stored values go too
-            table = subject.rpartition(".")[0]
-            snapshot = kb.read_structure(self.store, generation, self.source_id)
-            columns = [c for t in snapshot.tables if am.physical_name(snapshot.dialect, t.schema_name, t.name) == table
-                       for c in gm.name_columns(t.name, t, gm.Settings.read(self._svc))]
-            value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, c) for c in columns])
+        if opened is None and found is not None and found.kind == gm.P_NAMES:
+            self._record_closed(found)
             return
         if opened is None and (found is None or found.kind not in (gm.P_PERSONAL, gm.P_FEW_VALUES)):
             return
@@ -891,6 +975,8 @@ class AdminKnowledge:
                 columns[opened.name] = opened.choice
             add.append(src_review.review_item({**accepted, "source_id": self.source_id, "columns": columns}))
         kb.republish(self.store, generation, add_items=add)
+        if found is not None:
+            self._record_closed(found)
         table, _, column = subject.rpartition(".")
         value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, column)])
 

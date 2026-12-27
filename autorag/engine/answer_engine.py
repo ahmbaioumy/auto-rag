@@ -43,6 +43,7 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
+from autorag.engine import meanings
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -50,6 +51,7 @@ from autorag.engine import plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
+from autorag.engine import waiting_count
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
@@ -225,6 +227,41 @@ class Calculation:
     answer: Answer
     rows: tuple[tuple[tuple[str, ...], Any], ...] = ()
     read_at: str = ""
+    who: "tuple[_Thing, ...]" = ()  # between calculations only: which thing each row is about; never in a result
+
+
+@dataclass(frozen=True)
+class _Thing:
+    """The thing one row of a plan is about, by its real key values: parts of several calculations are matched by this, never
+    by the shown name. `said`: the shown names; `opens`: per key column of equal names its number when it may be shown."""
+    ident: tuple[str, ...]
+    said: tuple[str, ...]
+    opens: tuple[str | None, ...] = ()
+    time: str | None = None  # the year or month of a split over time, shown at `place`
+    place: int = 0
+
+    @property
+    def match(self) -> tuple[str, ...]:
+        return self.ident if self.time is None else (*self.ident[:self.place], self.time, *self.ident[self.place:])
+
+
+def _labels(who: Sequence[_Thing]) -> list[tuple[str, ...]]:
+    """The labels of the rows of one whole answer: the mark that tells equal names apart is given here, once."""
+    alike: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    for thing in who:
+        things = alike.setdefault(thing.said, [])
+        if thing.ident not in things:
+            things.append(thing.ident)
+    out = []
+    for thing in who:
+        labels = list(thing.said)
+        if thing.time is not None:
+            labels.insert(thing.place, thing.time)
+        things = alike[thing.said]
+        if len(things) > 1:
+            labels += [get_message("CAT-SAME-NAME", number=number or things.index(thing.ident) + 1) for number in thing.opens]
+        out.append(tuple(labels))
+    return out
 
 
 @dataclass(frozen=True)
@@ -336,7 +373,8 @@ def _excel_source_details(service: ConfigService, source_id: str,
 
 
 def _filters_text(out: Answer) -> str:
-    return ", ".join(f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
+    said = tuple(f"{sign} " for op, sign in cg.COMPARISONS.items() if op != "=")  # "stock > 100", never "stock = > 100"
+    return ", ".join(f"{k} {v}" if str(v).startswith(said) else f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
 
 
 def _period_text(out: Answer) -> str:
@@ -484,6 +522,7 @@ class _Call:
     shown_keys: list[Any] = field(default_factory=list)  # n11 K3: their keys as the plan returned them (only a probe filter)
     keys_known: bool = True  # n11 K3: False when a key can not be matched to its shown row
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
+    who: list[_Thing] = field(default_factory=list)  # beside `rows` of a plan: the thing each row is about
     group_by: tuple[str, ...] = ()
     today_requested: bool = False
     latest_day: str | None = None
@@ -627,9 +666,10 @@ def _admin_text(message_id: str, fields: Mapping[str, str]) -> str:
 def _model_for(spec: mb.MetricSpec, model: mg.Model) -> mg.Model:
     """A figure the Build made itself and a link the search found itself are two guesses: the planner then treats that link as
     one that waits for the administrator (refused with the true reason; confirmed = used). The company's figures are unchanged."""
-    if not spec.built_by_app or not any(link.found for link in model.links):
+    if not spec.built_by_app or not any(link.found and not link.proven for link in model.links):
         return model
-    return replace(model, links=tuple(replace(link, accepted=False) if link.found else link for link in model.links))
+    return replace(model, links=tuple(replace(link, accepted=False) if link.found and not link.proven else link
+                                      for link in model.links))
 
 
 _CARD_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
@@ -730,6 +770,8 @@ class AnswerEngine:
         language.load()  # start check: a missing or broken language file stops here with a clear message, never an empty list
         self._ask_back = ask_back.AskBack(self)
         self._plan_way = plan_way.PlanWay(self)
+        root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
+        self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -925,6 +967,9 @@ class AnswerEngine:
         confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
         if confirmed is None:
             confirmed = self._plan_way.follow(question, principal_id, conversation_id, last)
+        self._tls.stale_meaning = ""
+        if confirmed is None:
+            confirmed = self._plan_way.known(question, principal_id, conversation_id)
         if confirmed is not None:
             return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
@@ -960,7 +1005,7 @@ class AnswerEngine:
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
             if not_used and not out.choices:  # the calculated path answered: one line why, once ask back has decided
                 out = self._ai_not_used(out, not_used[-1])
-            if self._plan_way.applies(out, question, principal_id):  # run-ask-plan: no exact answer - our own reading, for a click
+            if self._plan_way.applies(out, question, principal_id) or self._plan_way.applies_by_column(out, question, principal_id):  # run-ask-plan: no exact answer - our own reading, for a click
                 reading = self._plan_way.offer(question, principal_id, conversation_id, out.message_id)
                 if reading is not None and (reading.choices or not out.choices):  # a bare reason never takes buttons away
                     out, extra = reading, {**extra, "plan_shown": bool(reading.choices), "word_reader": out.message_id}
@@ -972,6 +1017,9 @@ class AnswerEngine:
                     raise
             if getting_ready:
                 out = self._ai_not_used(out, ai_reasons.WHY_GETTING_READY)
+            if self._tls.stale_meaning:  # a saved word a Build made unfit is not used, and that is said
+                said = get_message("MEAN-NOTE-UNFIT", words=self._clean(self._tls.stale_meaning))
+                out = replace(out, note_texts=(*out.note_texts, said))
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             if conversation_id and call is not None and call.claims and not out.message_id and not out.choices:
@@ -1110,7 +1158,7 @@ class AnswerEngine:
             rows=data, period=line.period if line else "", source=line.source if line else "",
             verifier_settings=av.VerifierSettings.from_config(self._config),
             periods=(str(plan.year),) if plan.year else (), measures=(name,),
-            filters=tuple(value for _, value in plan.filters), groups=groups, row_limited=out.row_limited,
+            filters=tuple(value for _, value in prepared.shown_filters), groups=groups, row_limited=out.row_limited,
             cut=cut or bool(plan.top), partial=_unfinished({note.kind for note in out.answer_notes}), dated=dated)
 
     # ---- a calculation from the catalogue (run-catalog) ----------------------------------------------------------------------
@@ -1119,6 +1167,10 @@ class AnswerEngine:
         """The catalogue of the active generation."""
         generation = self._store.active_generation() if self._catalogue_for is not None else None
         return self._catalogue_for(generation) if generation is not None else self._base_catalogue
+
+    def forget_conversation(self, principal_id: str, conversation_id: str) -> None:
+        """Nothing said before in this conversation is continued (it used information closed since)."""
+        self._plan_way.forget(principal_id, conversation_id)
 
     def calculate(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
         """One plan {operation, column, filters, split, year, month, top} through the SAME guarded path as a question. What the
@@ -1132,7 +1184,7 @@ class AnswerEngine:
             finally:
                 self._tls.states = None
             if self._one_state(states):
-                return result
+                return replace(result, who=())
         self._tls.made = None
         out = Answer(ar.REFUSAL, message_id=MSG_DATA_UPDATED, message=get_message(MSG_DATA_UPDATED))
         self._record(principal_id, out, _Call())
@@ -1229,14 +1281,15 @@ class AnswerEngine:
         if not self._gate.check(principal_id, tuple(paths)).allowed:
             raise cg.Refused(cg.UNKNOWN, name=plan.column)
 
-    def _calculation(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]]) -> Calculation:
+    def _calculation(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]],
+                     who: Sequence[_Thing] = ()) -> Calculation:
         if out.message_id:
             return Calculation(out)
         read_at = out.source_lines[0].read_at if out.source_lines else self._wall().replace(microsecond=0).isoformat()
         asked = getattr(self._tls, "asked_for", None)
         if asked is not None:
             self._tls.made = (asked, tuple(rows), self._tls.cut or out.row_limited)
-        return Calculation(out, tuple(rows), read_at)
+        return Calculation(out, tuple(rows), read_at, tuple(who))
 
     def _calculate_one(self, prepared: cg.Prepared, principal_id: str,
                  period: tuple[_dt.date, _dt.date] | None) -> tuple[Answer, _Call]:
@@ -1270,7 +1323,7 @@ class AnswerEngine:
         if prepared.plan.time_split:
             return self._over_time(prepared, principal_id)
         out, call = self._calculate_one(prepared, principal_id, cg.span(prepared.plan.year, prepared.plan.month))
-        return self._calculation(out, call.rows)
+        return self._calculation(out, call.rows, call.who)
 
     def _over_time(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         """A split by year or month: the first and last day with data, then every period on its own through the guarded path (so
@@ -1282,7 +1335,7 @@ class AnswerEngine:
         pieces = cg.parts(*call.date_range, plan.time_split)
         if len(pieces) > int(self._service.engine_setting("generated_measures", "max_time_parts")):
             raise cg.Refused(cg.TOO_MANY)
-        rows: list[tuple[tuple[str, ...], Any]] = []
+        found: list[tuple[_Thing, Any]] = []
         last: Answer | None = None
         place = plan.split.index(plan.time_split)
         for label, period in pieces:
@@ -1292,16 +1345,19 @@ class AnswerEngine:
             if out.message_id:
                 return Calculation(out)
             last = out
-            for labels, value in call.rows:
+            for thing, (_, value) in zip(call.who, call.rows):
                 if prepared.operation in (gm.ROWS, gm.DIFFERENT) and value == 0:
                     continue
-                rows.append(((*labels[:place], label, *labels[place:]), value))
+                found.append((replace(thing, time=label, place=place), value))
         if last is None:
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
-        rows = cg_top(rows, plan.top, lambda row: row[1])
+        marked = [(labels, value, thing) for labels, (thing, value)
+                  in zip(_labels([thing for thing, _ in found]), found)]
+        marked = cg_top(marked, plan.top, lambda row: row[1])
+        rows = [(labels, value) for labels, value, _ in marked]
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
                          av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
-        return self._calculation(self._combined(last, rows, places), rows)
+        return self._calculation(self._combined(last, rows, places), rows, [thing for *_, thing in marked])
 
     def _share(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         """Each part as a percentage of the total of the same period: with filters, the total without them (per group of the
@@ -1317,8 +1373,9 @@ class AnswerEngine:
         whole = self._each(replace(base, plan=replace(base.plan, filters=(), split=split), filters=(), groups=groups), principal_id)
         if whole.answer.message_id:
             return whole
-        totals = {labels: value for labels, value in whole.rows}
-        pairs = [(labels, value, totals.get(labels if plan.filters else ())) for labels, value in part.rows]
+        totals = {thing.match: value for thing, (_, value) in zip(whole.who, whole.rows)}
+        pairs = [(labels, value, totals.get(thing.match if plan.filters else ()))
+                 for labels, (thing, (_, value)) in zip(_labels(part.who), zip(part.who, part.rows))]
         if not pairs or not all(_is_number(value) and _is_number(total) for _, value, total in pairs):
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         parts = [av.exact_number(value) for _, value, _ in pairs]
@@ -1862,13 +1919,20 @@ class AnswerEngine:
         """The plan's filters with the exact spellings of the data; a value this person can not see is refused by name."""
         out = []
         for dimension, value in plan.filters:
+            op = plan.compare.get(dimension, "=")
+            if dimension in plan.literal:  # named by its column: true/false or a number, not looked up as a member
+                raw, number = plan.literal[dimension]
+                spelled = tuple(dict.fromkeys(found for d, found in listed
+                                              if d == dimension and found.strip().casefold() == raw.strip().casefold()))
+                out.append(mg.Filter(dimension, cg.shown(value, op), spelled or (raw,), number, op))
+                continue
             raws = tuple(dict.fromkeys(raw for found, raw in listed
                                        if found == dimension and raw.strip().casefold() == value.strip().casefold()))
             if not raws:
                 column = next((d.column for d in self._catalogue.model.dimensions if d.id == dimension), dimension)
                 raise _Stop(Answer(route.kind, message_id=cg.VALUE, message=get_message(
                     cg.VALUE, value=self._clean(value), name=self._clean(column))))
-            out.append(mg.Filter(dimension, raws[0].strip(), raws))
+            out.append(mg.Filter(dimension, cg.shown(raws[0].strip(), op), raws, op=op))
         return tuple(out)
 
     def _plan_rows(self, built: mb.Built, raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
@@ -1890,10 +1954,16 @@ class AnswerEngine:
                     if row.get(column) is not None:
                         row[column] = get_message("CAT-NUMBERED", thing=thing.capitalize(), number=row[column])
             pairs = [(before, row) for (before, _), row in zip(pairs, named)]
+        columns = built.decision.columns[:len(call.group_by)]
+        keys = [columns[place] for place in call.plan.keyed]
+        open_keys = {columns[place] for place in call.plan.open_keys}
+        for before, row in pairs:
+            numbers = [str(row.get(column)) for column in keys]
+            call.who.append(_Thing(
+                tuple(str(before.get(column)) for column in columns),
+                tuple(_group_label(str(row.get(c))) for c in columns if c not in keys and row.get(c) != ""),
+                tuple(n if c in open_keys and n.isdigit() else None for c, n in zip(keys, numbers))))
         if call.plan.keyed:  # the key stands behind the name: shown as a mark only where two rows carry the same name
-            columns = built.decision.columns[:len(call.group_by)]
-            keys = [columns[place] for place in call.plan.keyed]
-            open_keys = {columns[place] for place in call.plan.open_keys}
             names = [column for column in columns if column not in keys]
             alike = collections.Counter(tuple(str(after.get(c)) for c in names) for after in rows)
             seen: collections.Counter = collections.Counter()
@@ -2134,6 +2204,12 @@ class AnswerEngine:
         links, nearest first. One: it is taken and named. Several: the person is asked, never one picked."""
         dims = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
         tables = {i: (dims.get(i) or (i.rpartition(".")[0], ""))[0] for i in found}
+        # a column that points at a key says the same as the key: the value stands in one place, the nearer one
+        columns = {i: dims.get(i) or (i.rpartition(".")[0], i.rpartition(".")[2]) for i in found}
+        repeated = {(k.parent_table, k.parent_column) for k in self._catalogue.model.links
+                    if k.accepted and not k.private and k.child_table != k.parent_table
+                    and (k.child_table, k.child_column) in columns.values()}
+        found = {i for i in found if columns[i] not in repeated}
         own = sorted(i for i in found if tables[i] == counted)
         if own:
             return True, own
@@ -2994,7 +3070,8 @@ class AnswerEngine:
             self._loop_plan_guards(route, question, specs, filters, call)
         elif call.plan is None:  # the words of a question are all accounted for; a plan has none
             self._parsed_plan_guards(route, question, span, filters, applied, call, names, values, specs)
-        if any(str(f.value) not in values for f in filters):
+        typed = call.plan.literal if call.plan is not None else {}  # named by its column: no member of a list
+        if any(str(f.value if f.op == "=" else f.raw_values[0].strip()) not in values for f in filters if f.dimension not in typed):
             # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
             # never answer without it
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
@@ -3430,6 +3507,8 @@ class AnswerEngine:
             return
         if getattr(self._tls, "quiet", False):  # an answer already given and recorded, read again for a follow-up
             return
+        if out.message_id == MSG_UNCONFIRMED and out.resources:  # count31: what the admin's Yes is waited for, by number
+            waiting_count.add(self._store, out.resources)
         notices = {"admin_notices": [km.redact_restricted(item, call.restricted_names)
                                      for item in self._catalogue.admin_notices]} if self._catalogue.admin_notices else {}
         self._write(_REFUSED if out.message_id else _RELEASED,

@@ -104,6 +104,7 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         for text in (entry["name"], entry["table"], table.get("name", ""), *identifier.split(".", 1)[-1].split("*")):
             names += _forms(text) if text else []
     names += [f["value"] for f in form["filters"] if f["value"].casefold() in question.casefold()]
+    names += [w for f in form["filters"] for w in f.get("said", ())]
     names += words["operations"].get(form["operation"], [])
     if form["split"]:
         names += words["split"]
@@ -191,7 +192,7 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     if (years[0] if years else 0) != form["year"] or (months[0] if months else 0) != form["month"]:
         found.append("period")
     if any(not re.search(rf"(?<![\w-]){re.escape(f['value'].casefold())}(?![\w-])", text)
-           for f in form["filters"]):
+           for f in form["filters"] if not f.get("said")):
         found.append("value")
     selected_date = known.get(form.get("date", ""))
     counted = known.get(form["column"])
@@ -216,7 +217,15 @@ def piece_price(column: str, ids: Sequence[str]) -> bool:
 
 def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> str:
     """The plan in words, written by code: every part of the plan is in it. Never the model's text: names are the catalogue's
-    (the administrator's words first), values are those the calculation would use."""
+    (the administrator's words first), values are those the calculation would use. It is what a button SENDS; what a person
+    reads comes from `effective` (the plan after the calculation's own changes)."""
+    return _reading(form, entries, form["operation"], None, False)
+
+
+def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done: str,
+             used: tuple[str, str] | None, edge: bool) -> str:
+    """The parts of a plan as a list. `done`: the operation that is calculated; `used`: the (table, column) of the date it
+    reads, None = the usual one; `edge`: the first or last day of a date column, days after today included."""
     known = _by_id(entries)
 
     def name(identifier: str) -> str:
@@ -231,7 +240,7 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
         said = get_message("PLAN-SAY-OF", column=entry["name"], table=table)
         return get_message("PLAN-SAY-LESS", figure=said, discount=entry["less"]) if entry.get("less") else said
 
-    operation = form["operation"].upper()
+    operation = done.upper()
     said = name(form["column"])
     if piece_price(form["column"], [e["id"] for e in entries]):
         said = get_message("PLAN-SAY-PIECE", column=said)
@@ -245,7 +254,8 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
     elif form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and entry.get("kind") != gm.TABLE \
             and entry.get("role") != gm.R_DATE:  # the grain: one value per record, never per whole order or invoice
         parts.append(get_message("PLAN-SAY-PER-LINE", table=known.get(table, {}).get("name", table)))
-    parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=f["value"]) for f in form["filters"]]
+    parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=cg.shown(f["value"], f.get("op", "=")))
+              for f in form["filters"]]
     parts += [get_message("PLAN-SAY-SPLIT", column=name(s)) for s in form["split"]]
     if form["month"]:
         month = language.load().months[form["month"] - 1].capitalize()
@@ -255,11 +265,13 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
     else:
         parts.append(get_message("PLAN-SAY-ALL-DATES"))
     selected_date = known.get(form.get("date", ""), {})
-    dated = selected_date.get("id", "").rsplit(".", 1)[-1] if selected_date else entry.get("date", "")
-    if dated:  # the core counts rows up to today only, by this one date column
-        if form.get("date") or len([e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]) > 1:
-            parts.append(get_message("PLAN-SAY-DATE-BY", column=selected_date.get("name", dated)))
-        if not form["year"] or form["year"] >= _dt.date.today().year:
+    at = used[0] if used else table
+    dated = used[1] if used else selected_date.get("id", "").rsplit(".", 1)[-1] if selected_date else entry.get("date", "")
+    if dated:
+        if form.get("date") or edge or len([e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]) > 1:
+            said_date = known.get(f"{at}.{dated}") if used else selected_date
+            parts.append(get_message("PLAN-SAY-DATE-BY", column=(said_date or {}).get("name", dated)))
+        if _up_to_today(form, edge):
             parts.append(get_message("PLAN-SAY-UP-TO-TODAY"))
     if form["top"]:
         parts.append(get_message("PLAN-SAY-TOP", top=form["top"]))
@@ -267,6 +279,38 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
 
 
 # ----- the two lines a person reads; `plan_words` above stays the plan's identity (what a button sends) -----
+
+
+def _up_to_today(form: Mapping[str, Any], edge: bool) -> bool:
+    """The core counts rows up to today only; the first or last day of a date column is the one exception."""
+    return not edge and (not form["year"] or form["year"] >= _dt.date.today().year)
+
+
+def effective(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) \
+        -> tuple[str, tuple[str, str] | None, bool, Any]:
+    """The one place where a sentence learns what is calculated: (operation, date (table, column), edge, prepared), after
+    every change the calculation makes to the plan. prepared None = entries without a catalogue; raises `cg.Refused`."""
+    operation = form["operation"]
+    catalogue = getattr(entries, "catalogue", None)
+    if catalogue is None:
+        entry = _by_id(entries).get(form["column"], {})
+        return operation, None, entry.get("role") == gm.R_DATE and operation in (gm.OP_MIN, gm.OP_MAX), None
+    prepared = cg.prepare(catalogue, cg.read_plan(form))
+    if operation == gm.OP_SUM and getattr(prepared, "operation", "") == gm.OP_LAST:  # a state is never added over days
+        operation = gm.OP_LAST
+    return operation, cg.date_read(catalogue, prepared), bool(getattr(prepared, "edge", False)), prepared
+
+
+def bare_facts(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> str:
+    """For a kind with no true sentence: what is calculated, as a list. A plan the catalogue refuses: as it was asked."""
+    try:
+        operation, used, edge, prepared = effective(form, entries)
+    except cg.Refused:
+        return plan_words(form, entries)
+    if prepared is not None and used is None:
+        used = ("", "")  # the calculation reads no date
+    said = _reading(form, entries, operation, used, edge)
+    return f"{said}; {get_message('ASK-TIES')}" if form["top"] else said
 
 _LONG_NAME = 4  # words; a longer name, or one with signs, stands in quotation marks
 
@@ -278,20 +322,46 @@ def _small(name: str) -> str:
     return said if fits else f'"{name}"'
 
 
+def thing_of(identifier: str, entries: Sequence[Mapping[str, Any]], asked: Sequence[str] = (),
+             counted: bool = False) -> str:
+    """The table a column may be called by: it is that thing's key (or, unless its values are `counted`, its name), and no
+    other column of its table or of the question reads the same. "" else: the full name stays."""
+    known = _by_id(entries)
+    column = known[identifier]
+    if column.get("kind") == gm.TABLE or column.get("role") not in (gm.R_ID, gm.R_LINK, gm.R_GROUP, gm.R_NAME):
+        return ""
+    service = ConfigService()
+    ends = [*service.engine_setting("generated_measures", "key_words"),
+            *(() if counted else service.engine_setting("generated_measures", "name_words"))]
+    tables = {e["name"]: e["id"] for e in entries if e.get("kind") == gm.TABLE}
+    others = [e["name"] for e in entries if e.get("kind") != gm.TABLE and e["id"] != identifier
+              and (e["table"] == column["table"] or e["id"] in asked)]
+    return tables.get(wording.pointed(column["name"], list(tables), others, ends, *wording.words(service)), "")
+
+
 def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
           told: bool = False, tied: int = 0) -> tuple[str, tuple[str, ...]]:
     """Line 1 (a question; `told`: the statement above an answer) and the labelled facts of line 2: everything that decides
     the number is in one of them. A kind with no good sentence: the whole reading as one line, no facts. `tied`: how many
     rows share the first place, so that one of them is never announced as the one with the most."""
     known = _by_id(entries)
-    operation, split, top = form["operation"], list(form["split"]), form["top"]
+    split, top = list(form["split"]), form["top"]
+
+    def as_list() -> tuple[str, tuple[str, ...]]:
+        return get_message("PLAN-SAY-READ-AS" if told else "PLAN-SAY-READ", plan=bare_facts(form, entries)), ()
+
+    try:
+        operation, used, edge, prepared = effective(form, entries)
+    except cg.Refused:
+        return as_list()
     entry = known.get(form["column"])
     home = known.get(entry["table"]) if entry else None
     named = [*split, *(f["column"] for f in form["filters"])]
     if entry is None or home is None or form.get("per") or operation == gm.SHARE \
             or any(i not in known and i not in (cg.YEAR, cg.MONTH) for i in named) \
-            or top and (len(split) != 1 or operation not in (gm.ROWS, gm.DIFFERENT, gm.OP_SUM, gm.OP_AVG, gm.OP_MAX)):
-        return get_message("PLAN-SAY-READ-AS" if told else "PLAN-SAY-READ", plan=plan_words(form, entries)), ()
+            or top and (len(split) != 1 or operation not in (gm.ROWS, gm.DIFFERENT, gm.OP_SUM, gm.OP_AVG, gm.OP_MAX,
+                                                             gm.OP_LAST)):
+        return as_list()
     forms = wording.words(ConfigService())
 
     def one(table: str) -> str:
@@ -300,14 +370,12 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
     def things(table: str) -> str:
         return _small(wording.many(wording.one(known[table]["name"], *forms), *forms))
 
-    def linked(column: Mapping[str, Any]) -> str:
-        """The table an identifying column points to by its name ("Customer ID": the customers); "" else."""
-        if column.get("role") not in (gm.R_ID, gm.R_LINK, gm.R_GROUP):
-            return ""
-        tables = {e["name"]: e["id"] for e in entries if e.get("kind") == gm.TABLE}
-        return tables.get(wording.pointed(column["name"], list(tables), *forms), "")
+    asked = [i for i in (form["column"], *named) if i in known]
 
-    def column(identifier: str) -> str:
+    def linked(column: Mapping[str, Any], counted: bool = False) -> str:
+        return thing_of(column["id"], entries, asked, counted)
+
+    def short(identifier: str) -> str:
         """A column to filter or split by; another table's column says whose it is."""
         if identifier in (cg.YEAR, cg.MONTH):
             return get_message(f"PLAN-SAY-{identifier.upper()}")
@@ -317,9 +385,17 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
         if linked(found):
             return one(linked(found))
         name = _small(found["name"])
-        if found["table"] == entry["table"] or name.startswith(one(found["table"])):
+        if found["table"] == entry["table"] or name == one(found["table"]) or name.startswith(one(found["table"]) + " "):
             return name
         return f"{one(found['table'])} {name}"
+
+    def column(identifier: str) -> str:
+        """`short`, unless another column of the question would read the same."""
+        said = short(identifier)
+        if identifier not in known or all(i == identifier or i not in known or short(i) != said for i in named):
+            return said
+        found = known[identifier]
+        return get_message("PLAN-SAY-OF", column=_small(found["name"]), table=one(found["table"]))
 
     table = entry["table"]
     filters = [(column(f["column"]), f["value"] if re.fullmatch(r"[^\W_]+(?:[ '.-][^\W_]+)*", f["value"])
@@ -330,13 +406,13 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
     facts, fields, kind = [], {"tail": tail, "things": things(table), "one": one(table)}, operation.upper()
     if form.get("counts"):
         of = known.get(form["of"], entry)
-        thing = linked(of) or of["table"]
+        thing = linked(of, True) or of["table"]
         kind = form["counts"].upper()
         fields.update(thing=one(thing), many=things(thing))
         if kind == "PIECES":
             facts.append(get_message("ASK-SEVERAL", one=one(thing), many=things(table)))
     elif operation == gm.DIFFERENT and entry.get("kind") != gm.TABLE:
-        thing = linked(entry)
+        thing = linked(entry, True)
         kind = "THINGS"
         fields["many"] = things(thing) if thing else _small(wording.many(entry["name"], *forms))
         if thing == table:
@@ -345,7 +421,8 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
         fields["x"] = _small(entry["name"])
         if entry.get("kind") == gm.PRODUCT:
             price, quantity, *discount = entry.get("parts") or form["column"].split(".", 1)[-1].split("*")
-            if entry["name"] == get_message("CAT-PRODUCT-NAME", price=price, quantity=quantity):
+            if entry["name"] == get_message("CAT-PRODUCT-NAME", price=price, quantity=quantity) and not any(
+                    e["table"] == table and _small(e["name"]) == get_message("ASK-AMOUNT") for e in entries):
                 fields["x"] = get_message("ASK-AMOUNT")
             start = get_message("CAT-PRODUCT-LEFT-OUT", columns="\0").split("\0")[0]
             left = entry["meaning"].partition(start)[2].partition(".")[0]
@@ -358,7 +435,7 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
         if kind != "SUM-TOTALS" and entry.get("kind") != gm.PRODUCT and piece_price(form["column"], list(known)):
             fields["x"] = get_message("ASK-PIECE", column=fields["x"])
     elif operation != gm.ROWS:
-        return get_message("PLAN-SAY-READ-AS" if told else "PLAN-SAY-READ", plan=plan_words(form, entries)), ()
+        return as_list()
     say = "TOLD" if told else "ASK"
     if top:
         by = column(split[0])
@@ -371,15 +448,22 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
     else:
         line = get_message(f"{say}-{kind}", **fields)
 
-    selected = known.get(form.get("date", ""), {})
-    dated = selected.get("name") or entry.get("date", "") or home.get("date", "")
-    dated = next((e["name"] for e in entries if e["id"] == f"{table}.{dated}"), "") or gm.spoken(dated) if dated else ""
+    if prepared is not None:  # the date the calculation reads, never the usual one of the table
+        at, dated = used or (table, "")
+    else:  # entries without a catalogue: the same order as `catalogue.prepare`
+        at, selected = table, known.get(form.get("date", ""), {})
+        dated = selected.get("name") or entry.get("date", "") or home.get("date", "")
+        if edge:
+            dated = entry["name"]
+    dated = next((e["name"] for e in entries if e["id"] == f"{at}.{dated}"), "") or gm.spoken(dated) if dated else ""
     month = language.load().months[form["month"] - 1].capitalize() if form["month"] else ""
     period = f"{month} {form['year']}".strip() if form["year"] else get_message("ASK-ALL-DATES")
-    if dated and (not form["year"] or form["year"] >= _dt.date.today().year):
+    if dated and _up_to_today(form, edge):
         period = f"{period} {get_message('PLAN-SAY-UP-TO-TODAY')}"
     by_date = get_message("ASK-BY-DATE", column=_small(dated)) if dated else ""
     facts.insert(0, get_message("ASK-PERIOD", period=period + by_date))
+    if top:  # the calculation keeps every group that equals the last one of the first `top`
+        facts.append(get_message("ASK-TIES"))
     if len(filters) > 1:
         facts.insert(1, get_message("ASK-FILTER", filters=", ".join(
             get_message("ASK-IS", column=c, value=v) for c, v in filters)))
@@ -389,11 +473,9 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
 def said_name(identifier: str, entries: Sequence[Mapping[str, Any]]) -> str:
     """A column as a note on a card names it: an identifying one by the things it points to."""
     known = _by_id(entries)
-    tables = [e["name"] for e in entries if e.get("kind") == gm.TABLE]
     column = known[identifier]
-    pointed = column.get("role") in (gm.R_ID, gm.R_LINK, gm.R_GROUP) \
-        and wording.pointed(column["name"], tables, *wording.words(ConfigService()))
-    return _small(pointed) if pointed else column["name"]
+    pointed = thing_of(identifier, entries)
+    return _small(known[pointed]["name"]) if pointed else column["name"]
 
 
 def took(words: str, name: str) -> str:
@@ -413,9 +495,9 @@ def buttons(forms: Mapping[str, Mapping[str, Any]], entries: Sequence[Mapping[st
     told = [facts for _, facts in said if facts]
     common = [f for f in told[0] if all(f in facts for facts in told)] if told else []
     labels = []
-    for value, (line, facts) in zip(forms, said):
+    for form, (line, facts) in zip(forms.values(), said):
         own = [f for f in facts if f not in common]
-        labels.append(value if not facts else f"{line} ({'; '.join(own)})" if own else line)
+        labels.append(f"{line} ({'; '.join(own)})" if own else line if facts else bare_facts(form, entries))
     labels = [value if labels.count(label) > 1 else label for value, label in zip(forms, labels)]
     return labels, "; ".join(common)
 

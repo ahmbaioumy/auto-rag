@@ -198,8 +198,9 @@ def _verbs(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     dated = form.get("date", "").rsplit(".", 1)[-1] if _dated_period(form) else ""
     good: list[str] = []
     bad: list[str] = []
+    joining = {w.casefold() for item in form.get("filters", ()) for w in item.get("said", ())}  # "brands that contain honey"
     for family in verb_families().values():
-        said = _said(question, family["verbs"])
+        said = [w for w in _said(question, family["verbs"]) if w.casefold() not in joining]
         if not said:
             continue
         tables = {e["table"]: e for e in entries if _table_of(e, family)}
@@ -214,7 +215,7 @@ def _verbs(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     learnt = learnt_verbs(question, form, entries)
     good += learnt
     bad = [w for w in bad if w.casefold() not in learnt]
-    pure = _said(question, pure_relationship_verbs())
+    pure = [w for w in _said(question, pure_relationship_verbs()) if w.casefold() not in joining]
     if pure:
         linked = any(parent in used_tables and entry["table"] in used_tables
                      for entry in entries for parent in entry.get("parents", ()))
@@ -272,6 +273,8 @@ def validate_reading(original: str, form: Mapping[str, Any], entries: Sequence[M
     inherited = {(item.get("column", ""), str(item.get("value", "")).casefold())
                  for item in inherited_form.get("filters", ())}
     for item in form.get("filters", ()):
+        if item.get("kind") and item.get("column") in known:  # a condition named by its column, written by code
+            continue
         pair = (item.get("column", ""), str(item.get("value", "")).casefold())
         if (pair not in authorised and pair not in inherited) or pair[0] not in known:
             reasons.append("filter")

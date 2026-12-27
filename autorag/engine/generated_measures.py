@@ -120,6 +120,10 @@ class Settings:
     later_date_words: frozenset[str] = frozenset()
     change_date_words: frozenset[str] = frozenset()
     period_words: frozenset[str] = frozenset()
+    group_distinct_share: float | None = None
+    person_list_max_values: int | None = None
+    person_list_repeat: int | None = None
+    score_group_max_range: int | None = None
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -144,7 +148,11 @@ class Settings:
                    wording.words(service)[1], words("no_sum_words"),
                    words("discount_hint_words"), words("per_piece_words"), words("whole_amount_words"),
                    words("person_part_words"), words("later_date_words"),
-                   words("change_date_words"), words("period_words"))
+                   words("change_date_words"), words("period_words"),
+                   float(service.engine_setting(_SECTION, "group_distinct_share")),
+                   int(service.engine_setting(_SECTION, "person_list_max_values")),
+                   int(service.engine_setting(_SECTION, "person_list_repeat")),
+                   int(service.engine_setting(_SECTION, "score_group_max_range")))
 
 
 @dataclass(frozen=True)
