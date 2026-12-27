@@ -811,6 +811,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
                         page=page, reader=reader, make_user=make_user, ask=ask_question, submit=submit, add_step=add_step,
                         url=url, out=out, work=work, seen=seen_texts, database=database, dialect=DIALECT,
                         sqlite_path=sqlite_path, new_val=new_val, update=run_update, restart=restart,
+                        update_question=spec["update"]["question"], update_sql=spec["update"]["sql_check"],
                         wait_build=lambda: wait_for_build(timeout=900),
                         password=lambda: "Nn6-" + secrets.token_urlsafe(18)))
 
