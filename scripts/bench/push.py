@@ -45,7 +45,7 @@ def commit_for(product: str, config: dict, parent: str) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         _run(["git", "read-tree", product], env=env)
-        _run(["git", "rm", "--cached", "-r", "-q", "--ignore-unmatch", ".github/workflows", "scripts/bench"], env=env)
+        _run(["git", "rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", ".github/workflows", "scripts/bench"], env=env)
 
         def add(path: str, blob: str) -> None:
             _run(["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}"], env=env)
@@ -73,8 +73,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--subset", default=str(SETTINGS["subset"]["default"]))
     parser.add_argument("--name", default="", help="own branch suffix, so that this run cancels no other one")
     parser.add_argument("--only", default="", help="sentence ids, comma separated: a short proof run")
+    parser.add_argument("--diagnose", action="store_true", help="record every AI reading and calculate it against the key")
+    parser.add_argument("--variants", default="", metavar="name:k=v,k=v;...",
+                        help="read only: the direct reading of every answerable sentence, once per variant")
+    parser.add_argument("--offered", action="store_true", help="no model: is the right reading among the candidates")
+    parser.add_argument("--learnt", action="store_true",
+                        help="learn the everyday words, then the runs of settings.yaml learnt_runs side by side")
     parser.add_argument("--dry-run", action="store_true", help="make the commit, do not push")
-    parser.add_argument("--shards", type=int, default=0, help="shares per database (0 = the setting)")
     args = parser.parse_args(argv)
 
     product = _run(["git", "rev-parse", "--verify", f"{args.commit}^{{commit}}"], check=False)
@@ -91,9 +96,25 @@ def main(argv: list[str] | None = None) -> int:
         overrides[key] = yaml.safe_load(value) if value not in ("on", "off") else value
     config = {"product_commit": product, "model": args.model, "way": args.way, "subset": args.subset,
               "overrides": overrides, "databases": SETTINGS["databases"]["default"],
-              "shards": args.shards or SETTINGS["shards_per_database"]["default"]}
+              "shards": SETTINGS["shards_per_database"]["default"]}
     if args.only:
         config["only"] = args.only.split(",")
+    if args.diagnose:
+        config["diagnose"] = True
+    if args.offered:
+        config["offered"] = True
+        if args.name == "walk":
+            config["walk"] = True
+    if args.learnt:
+        config["runs"] = SETTINGS["learnt_runs"]["default"]
+        config["shards"] = 1
+    if args.variants:
+        def one(pairs: str) -> dict:
+            read = dict(p.split("=", 1) for p in pairs.split(",") if p)
+            return {k: v if v in ("on", "off") else yaml.safe_load(v) for k, v in read.items()}
+
+        config["variants"] = {name: one(pairs) for name, _, pairs in
+                              (part.partition(":") for part in args.variants.split(";") if part)}
     branch = f"ci/bench-{args.model}-w{args.way}" + (f"-{args.name}" if args.name else "")
     on_origin = _run(["git", "ls-remote", "origin", f"refs/heads/{branch}"])
     if on_origin:

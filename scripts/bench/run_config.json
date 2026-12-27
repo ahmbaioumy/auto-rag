@@ -1,0 +1,46 @@
+{
+ "product_commit": "94f64dd632d78b67b80c0c86fc249b0fdd6bd15d",
+ "model": "4b",
+ "way": "1",
+ "subset": "all",
+ "overrides": {},
+ "databases": [
+  "car_retails",
+  "beer_factory"
+ ],
+ "shards": 1,
+ "runs": [
+  {
+   "name": "words-off_ai-off",
+   "words": false,
+   "ai": false
+  },
+  {
+   "name": "words-on_ai-off",
+   "words": true,
+   "ai": false
+  },
+  {
+   "name": "words-off_ai-on",
+   "words": false,
+   "ai": true
+  },
+  {
+   "name": "words-on_ai-on",
+   "words": true,
+   "ai": true
+  },
+  {
+   "name": "admin-yes_ai-off",
+   "words": true,
+   "true": true,
+   "ai": false
+  },
+  {
+   "name": "admin-yes_ai-on",
+   "words": true,
+   "true": true,
+   "ai": true
+  }
+ ]
+}
