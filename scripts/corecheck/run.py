@@ -217,7 +217,8 @@ def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, st
     card = article.locator(".turn-answer")
     classes = (card.get_attribute("class") or "").split()
     kind = next((k for k in ("result", "refusal", "ask-back") if k in classes), "refusal")
-    if question not in (article.locator(".turn-question").text_content() or "") and "protected" not in (article.text_content() or ""):
+    if question not in (article.locator(".turn-question").text_content() or "") and "protected" not in (article.text_content() or "") \
+            and "this information was closed" not in (article.text_content() or ""):  # its question is hidden on purpose
         raise RuntimeError("the newest card does not belong to the typed question")
     said = article.locator(".answer-text, .answer-table")
     answer = "\n".join(said.all_inner_texts()) if said.count() else card.inner_text()

@@ -299,6 +299,8 @@ def collect_facts(
         distinct_raw = _get(column, "distinct_count")
         distinct = distinct_raw if _is_int(distinct_raw) else None
         distinct_share = (round(distinct / rows, 4) if (distinct is not None and rows and rows > 0) else None)
+        minimum, maximum = _get(column, "min_value"), _get(column, "max_value")
+        range_width = maximum - minimum if _is_int(minimum) and _is_int(maximum) else None
         checked = _as_bool_or_none(_get(column, "checked"))
         if checked is True:
             checked_columns += 1
@@ -333,11 +335,13 @@ def collect_facts(
             "birth_like": True if col_name in birth_set else (False if birth_columns is not None else None),
             "position_pair": True if col_name in pos_set else (False if position_columns is not None else None),
             "looks": _get(column, "looks") or None,
+            "unclear": _get(column, "unclear") or None,
             "crowd": True if _get(column, "crowd") is True else None,
             "cleared": True if _get(column, "cleared") is True else None,
             "fill_rate": fill_rate,
             "distinct_count": distinct,
             "distinct_share": distinct_share,
+            "range_width": range_width,
             "negative": negative,
             "running": running,
             "cumulative_nondecreasing": cum,
@@ -789,6 +793,23 @@ def derive_columns(
         is_fk = col_name in fk_columns
         is_date = item.get("date_candidate") is True
         role = _role_for_column(col_name, item, cfg, protected=is_protected, is_key=is_key, is_fk=is_fk)
+        distinct = item.get("distinct_count")
+        share = item.get("distinct_share")
+        small_key = is_key and _is_int(rows) and rows <= cfg.person_list_max_values
+        repeated_values = (_is_int(rows) and _is_int(distinct) and rows > distinct
+                           and rows >= distinct * cfg.person_list_repeat
+                           and isinstance(share, (int, float)) and share <= cfg.group_distinct_share)
+        key_text = bool((is_key or is_fk) and not is_protected
+                        and item.get("looks") not in {"code", "number_text", "text"}
+                        and item.get("unclear") != "values"
+                        and gm.base_type(str(item.get("type") or "")) in cfg.group_types
+                        and not gm.is_coded(col_name, cfg)
+                        and _is_int(distinct) and distinct > 1 and distinct <= cfg.person_list_max_values
+                        and (small_key or repeated_values))
+        rating_group = bool(role == gm.R_SCORE and gm.base_type(str(item.get("type") or "")) in cfg.integer_discount_types
+                            and _is_int(distinct) and distinct > 1
+                            and distinct <= cfg.person_list_max_values and _is_int(item.get("range_width"))
+                            and item["range_width"] <= cfg.score_group_max_range)
         basis = _basis_for_column(col_name, item, cfg, role, rows, min_rows)
         bad_values = item.get("bad_values") if _is_int(item.get("bad_values")) else None
         numeric_text = item.get("looks") == "number_text"
@@ -819,6 +840,8 @@ def derive_columns(
         )
         output[col_name] = {
             "role": role,
+            "readable_key": key_text,
+            "rating_group": rating_group,
             "basis": basis,
             "key_member": is_key,
             "usual_date": col_name == usual_date,

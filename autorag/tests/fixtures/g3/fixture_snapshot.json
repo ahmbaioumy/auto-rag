@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "content_sha256": "cc3aa1aee3199c8ad16f79564dc7bea223e5403207fa6d593c5e875a28c21311",
+  "content_sha256": "4df902030a547a2d26dd3f940321e7e3a9c323c720625d0e9d732868d71dbb4d",
   "hash_source": "scan",
   "dialect": "sqlite",
   "tables": [
@@ -164,7 +164,255 @@
           "period_key": "2026-03",
           "balance": 130
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "account_balances",
+        "schema": "main",
+        "description": null,
+        "rows": 22,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 5,
+          "total": 5,
+          "complete": true
+        },
+        "keys": [
+          [
+            "balance_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 1,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "account_id"
+              ],
+              "target_columns": [
+                "account_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.account_balances.account_id>main.accounts.account_id"
+            }
+          ]
+        },
+        "incoming": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "columns": {
+          "balance_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 22,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "account_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.1818,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "snapshot_date": {
+            "type": "date",
+            "base_type": "date",
+            "date_candidate": true,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 0.2727,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": true,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true,
+            "record_change": false
+          },
+          "period_key": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": true,
+            "date_form": "month",
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 3,
+            "distinct_share": 0.1364,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true,
+            "record_change": false
+          },
+          "balance": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 22,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 5,
+          "total": 5,
+          "complete": null,
+          "running_columns": [
+            "balance_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [
+            "snapshot_date",
+            "period_key"
+          ],
+          "month_candidates": [
+            "period_key"
+          ]
+        }
+      },
+      "table_judgment": {
+        "kind": "organisation",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "balance_id"
+        ],
+        "usual_date": null,
+        "named_date": {
+          "column": "snapshot_date",
+          "columns": [
+            "snapshot_date",
+            "period_key"
+          ],
+          "sure": false
+        },
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [
+          {
+            "code": "ambiguous_usual_date",
+            "columns": [
+              "snapshot_date",
+              "period_key"
+            ],
+            "message": "Date column meaning is not established as the table's usual date."
+          }
+        ],
+        "fingerprint": "25d4a2457eb52ad15602aa4da4b5a57e856d9af6c493c20eb46573e7d5cb270a",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -253,7 +501,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "unclear": "varied"
         }
       ],
       "primary_key": [
@@ -294,7 +543,226 @@
           "owner_ref": 2,
           "opened_on": "2026-02-01"
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "accounts",
+        "schema": "main",
+        "description": null,
+        "rows": 6,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 4,
+          "total": 4,
+          "complete": true
+        },
+        "keys": [
+          [
+            "account_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 2,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "owner_ref"
+              ],
+              "target_columns": [],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": null
+            },
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.accounts.store_id>main.stores.store_id"
+            }
+          ]
+        },
+        "incoming": {
+          "checked": 1,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "account_id"
+              ],
+              "target_columns": [
+                "account_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.account_balances.account_id>main.accounts.account_id"
+            }
+          ]
+        },
+        "columns": {
+          "account_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "store_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.6667,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "owner_ref": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 3,
+            "distinct_share": 0.5,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "opened_on": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 4,
+          "total": 4,
+          "complete": null,
+          "running_columns": [
+            "account_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "thing",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "account_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [],
+        "fingerprint": "187d2492df718d4b6f29ae75c55deb9d625a4640ba4381510e6556308118189f",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -354,6 +822,7 @@
           "checked": true,
           "key_few_values": false,
           "not_comparable": false,
+          "share_of_one": true,
           "fill_rate": 1.0,
           "distinct_count": 2,
           "min_value": 0,
@@ -402,7 +871,180 @@
           "month_key": "2026-01",
           "is_month_start": 0
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "calendar",
+        "schema": "main",
+        "description": null,
+        "rows": 120,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 3,
+          "total": 3,
+          "complete": true
+        },
+        "keys": [
+          [
+            "cal_date"
+          ]
+        ],
+        "outgoing": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "incoming": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "columns": {
+          "cal_date": {
+            "type": "date",
+            "base_type": "date",
+            "date_candidate": true,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 120,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": true,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true,
+            "record_change": false
+          },
+          "month_key": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": true,
+            "date_form": "month",
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.0333,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true,
+            "record_change": false
+          },
+          "is_month_start": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 2,
+            "distinct_share": 0.0167,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 3,
+          "total": 3,
+          "complete": null,
+          "running_columns": [],
+          "cumulative_columns": [],
+          "date_candidates": [
+            "cal_date",
+            "month_key"
+          ],
+          "month_candidates": [
+            "month_key"
+          ]
+        }
+      },
+      "table_judgment": {
+        "kind": "event",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key"
+        ],
+        "grain_columns": [
+          "cal_date"
+        ],
+        "usual_date": null,
+        "named_date": {
+          "column": "cal_date",
+          "columns": [
+            "cal_date",
+            "month_key"
+          ],
+          "sure": false
+        },
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [
+          {
+            "code": "ambiguous_usual_date",
+            "columns": [
+              "cal_date",
+              "month_key"
+            ],
+            "message": "Date column meaning is not established as the table's usual date."
+          }
+        ],
+        "fingerprint": "5e6222868767009f00199fbc549a4c174b4c1b2e488a4a786623362284564c67",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -558,7 +1200,224 @@
           "core_amount": 105,
           "core_status": "booked"
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "core_metric_sales",
+        "schema": "main",
+        "description": null,
+        "rows": 50000,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 5,
+          "total": 5,
+          "complete": true
+        },
+        "keys": [
+          [
+            "core_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "incoming": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "columns": {
+          "core_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 50000,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "core_day": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 30,
+            "distinct_share": 0.0006,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "core_region": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 2,
+            "distinct_share": 0.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "core_amount": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 23,
+            "distinct_share": 0.0005,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "core_status": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 2,
+            "distinct_share": 0.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 5,
+          "total": 5,
+          "complete": null,
+          "running_columns": [
+            "core_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "unknown",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "core_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [
+          {
+            "code": "table_kind_unknown",
+            "columns": [],
+            "message": "Table kind could not be established from structure, measured facts, or names."
+          }
+        ],
+        "fingerprint": "d66f76c787ef916a598a33d83c92ae24a8801276db5fe17358876512cf2e09a9",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -626,7 +1485,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "unclear": "varied"
         },
         {
           "name": "requested",
@@ -714,7 +1574,238 @@
           "requested": 2,
           "fulfilled": 0
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "daily_fulfilment",
+        "schema": "main",
+        "description": null,
+        "rows": 12,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 5,
+          "total": 5,
+          "complete": true
+        },
+        "keys": [
+          [
+            "fulfil_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 1,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.daily_fulfilment.store_id>main.stores.store_id"
+            }
+          ]
+        },
+        "incoming": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "columns": {
+          "fulfil_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 12,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "store_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.3333,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "fulfil_date": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 7,
+            "distinct_share": 0.5833,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "requested": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 9,
+            "distinct_share": 0.75,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "fulfilled": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 7,
+            "distinct_share": 0.5833,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 5,
+          "total": 5,
+          "complete": null,
+          "running_columns": [
+            "fulfil_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "unknown",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "fulfil_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [
+          {
+            "code": "table_kind_unknown",
+            "columns": [],
+            "message": "Table kind could not be established from structure, measured facts, or names."
+          }
+        ],
+        "fingerprint": "027b8ac3374bc804d24ea2e805505eab7d9224fdb1bbc67861ce9ce986a987d4",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -922,7 +2013,299 @@
           "returns_amount": 0,
           "transactions": 4
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "daily_sales",
+        "schema": "main",
+        "description": null,
+        "rows": 24,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 7,
+          "total": 7,
+          "complete": true
+        },
+        "keys": [
+          [
+            "sale_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 1,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.daily_sales.store_id>main.stores.store_id"
+            }
+          ]
+        },
+        "incoming": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "columns": {
+          "sale_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 24,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "store_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.1667,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "sale_date": {
+            "type": "date",
+            "base_type": "date",
+            "date_candidate": true,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 0.25,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": true,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true,
+            "record_change": false
+          },
+          "status": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 2,
+            "distinct_share": 0.0833,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "sales_amount": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 24,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "returns_amount": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.1667,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "transactions": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.1667,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 7,
+          "total": 7,
+          "complete": null,
+          "running_columns": [
+            "sale_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [
+            "sale_date"
+          ],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "event",
+        "state": "sure",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "sale_id"
+        ],
+        "usual_date": "sale_date",
+        "named_date": {
+          "column": "sale_date",
+          "columns": [
+            "sale_date"
+          ],
+          "sure": true
+        },
+        "temporal_kind": "transaction",
+        "protect_columns": [],
+        "conflicts": [],
+        "fingerprint": "e144f34e58f0fd72b73e3a3a1b016ddb15b73b285ff3710657ec3a02c9ea2bb2",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -1078,7 +2461,250 @@
           "qty": 4,
           "line_amount": 20
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "order_lines",
+        "schema": "main",
+        "description": null,
+        "rows": 21,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 5,
+          "total": 5,
+          "complete": true
+        },
+        "keys": [
+          [
+            "line_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 2,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "product_id"
+              ],
+              "target_columns": [
+                "product_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.order_lines.product_id>main.products.product_id"
+            },
+            {
+              "columns": [
+                "order_id"
+              ],
+              "target_columns": [
+                "order_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.order_lines.order_id>main.orders.order_id"
+            }
+          ]
+        },
+        "incoming": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "columns": {
+          "line_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 21,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "order_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 12,
+            "distinct_share": 0.5714,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "product_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.1905,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "qty": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 0.2857,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "line_amount": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 9,
+            "distinct_share": 0.4286,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 5,
+          "total": 5,
+          "complete": null,
+          "running_columns": [
+            "line_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "unknown",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "line_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [
+          {
+            "code": "table_kind_unknown",
+            "columns": [],
+            "message": "Table kind could not be established from structure, measured facts, or names."
+          }
+        ],
+        "fingerprint": "fa1bade10def6f67e0f27fea3ceaedf6bf3ed257acf39fa96baa5c1bdad7a029",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -1147,7 +2773,8 @@
           "type_inferred": false,
           "type_inference_mixed": false,
           "type_inference_shares": {},
-          "looks": "code"
+          "looks": "code",
+          "unclear": "values"
         },
         {
           "name": "placed_at",
@@ -1168,7 +2795,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "unclear": "varied"
         },
         {
           "name": "buyer_code",
@@ -1287,7 +2915,313 @@
           "shipping_fee": 6,
           "cost_ref": 3
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "orders",
+        "schema": "main",
+        "description": null,
+        "rows": 12,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 7,
+          "total": 7,
+          "complete": true
+        },
+        "keys": [
+          [
+            "order_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 2,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "cost_ref"
+              ],
+              "target_columns": [],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": null
+            },
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.orders.store_id>main.stores.store_id"
+            }
+          ]
+        },
+        "incoming": {
+          "checked": 1,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "order_id"
+              ],
+              "target_columns": [
+                "order_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.order_lines.order_id>main.orders.order_id"
+            }
+          ]
+        },
+        "columns": {
+          "order_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 12,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "store_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.3333,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "order_date": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": "code",
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 11,
+            "distinct_share": 0.9167,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "placed_at": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 12,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "buyer_code": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 0.5,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "shipping_fee": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.3333,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "cost_ref": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.3333,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 7,
+          "total": 7,
+          "complete": null,
+          "running_columns": [
+            "order_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "thing",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "order_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [],
+        "fingerprint": "59ab4f740839e6d6a5645b75bbf06e328923792eab4040d08280d8be7d31bf09",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -1334,7 +3268,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "unclear": "varied"
         },
         {
           "name": "category",
@@ -1425,7 +3360,207 @@
           "category": "garden",
           "unit_price": 15
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "products",
+        "schema": "main",
+        "description": null,
+        "rows": 6,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 4,
+          "total": 4,
+          "complete": true
+        },
+        "keys": [
+          [
+            "product_id"
+          ],
+          [
+            "sku"
+          ]
+        ],
+        "outgoing": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "incoming": {
+          "checked": 1,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "product_id"
+              ],
+              "target_columns": [
+                "product_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.order_lines.product_id>main.products.product_id"
+            }
+          ]
+        },
+        "columns": {
+          "product_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "sku": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "category": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 2,
+            "distinct_share": 0.3333,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "unit_price": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": null,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 4,
+          "total": 4,
+          "complete": null,
+          "running_columns": [
+            "product_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "list",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "settings-words",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "product_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [],
+        "fingerprint": "3e9ad2fc4e2d97f512afced6b281201ba5a0628959014f4e309de4f8c3ccc797",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -1559,7 +3694,204 @@
           "month_key": "2026-01",
           "target_amount": 2100
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "store_month_targets",
+        "schema": "main",
+        "description": null,
+        "rows": 16,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 4,
+          "total": 4,
+          "complete": true
+        },
+        "keys": [
+          [
+            "target_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 1,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.store_month_targets.store_id>main.stores.store_id"
+            }
+          ]
+        },
+        "incoming": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "columns": {
+          "target_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 16,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "store_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.25,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "month_key": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 4,
+            "distinct_share": 0.25,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "target_amount": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 16,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 4,
+          "total": 4,
+          "complete": null,
+          "running_columns": [
+            "target_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "organisation",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "settings-words",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "target_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [],
+        "fingerprint": "afab51f2244f6970ba73712ebb7656c0144555a1c64e77680fca5602891baa2f",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -1715,7 +4047,233 @@
           "segment": "standard",
           "valid_from": "2026-01-01"
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "store_segments",
+        "schema": "main",
+        "description": null,
+        "rows": 8,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 5,
+          "total": 5,
+          "complete": true
+        },
+        "keys": [
+          [
+            "seg_id"
+          ]
+        ],
+        "outgoing": {
+          "checked": 1,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.store_segments.store_id>main.stores.store_id"
+            }
+          ]
+        },
+        "incoming": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "columns": {
+          "seg_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 8,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "store_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 0.75,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "segment": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 2,
+            "distinct_share": 0.25,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "valid_from": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 3,
+            "distinct_share": 0.375,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "valid_to": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": true,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 0.25,
+            "distinct_count": null,
+            "distinct_share": null,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": true,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 5,
+          "total": 5,
+          "complete": null,
+          "running_columns": [
+            "seg_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "organisation",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "settings-words",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "seg_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [],
+        "fingerprint": "94a3d99fbf1ee5b73b2097a80bc4d4659bee26ee8f434529735f77ce58b7e9ec",
+        "version": "table-judgment-2"
+      }
     },
     {
       "schema_name": "main",
@@ -1764,7 +4322,8 @@
           "type_inferred": false,
           "type_inference_mixed": false,
           "type_inference_shares": {},
-          "cleared": true
+          "cleared": true,
+          "unclear": "varied"
         },
         {
           "name": "region",
@@ -1857,7 +4416,267 @@
           "region": "east",
           "channel": "web"
         }
-      ]
+      ],
+      "table_facts": {
+        "table": "stores",
+        "schema": "main",
+        "description": null,
+        "rows": 6,
+        "rules": {
+          "few": 8,
+          "distinct": 0.8,
+          "list_max": 30
+        },
+        "min_value_check_rows": 5,
+        "coverage": {
+          "checked": 4,
+          "total": 4,
+          "complete": true
+        },
+        "keys": [
+          [
+            "store_id"
+          ],
+          [
+            "store_code"
+          ]
+        ],
+        "outgoing": {
+          "checked": 0,
+          "total": null,
+          "complete": null,
+          "items": []
+        },
+        "incoming": {
+          "checked": 6,
+          "total": null,
+          "complete": null,
+          "items": [
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.accounts.store_id>main.stores.store_id"
+            },
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.daily_fulfilment.store_id>main.stores.store_id"
+            },
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.daily_sales.store_id>main.stores.store_id"
+            },
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.orders.store_id>main.stores.store_id"
+            },
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.store_month_targets.store_id>main.stores.store_id"
+            },
+            {
+              "columns": [
+                "store_id"
+              ],
+              "target_columns": [
+                "store_id"
+              ],
+              "declared": true,
+              "accepted": null,
+              "cardinality": "many_to_one",
+              "rel_id": "main.store_segments.store_id>main.stores.store_id"
+            }
+          ]
+        },
+        "columns": {
+          "store_id": {
+            "type": "INTEGER",
+            "base_type": "integer",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": true,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "store_code": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 6,
+            "distinct_share": 1.0,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "region": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 3,
+            "distinct_share": 0.5,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          },
+          "channel": {
+            "type": "TEXT",
+            "base_type": "text",
+            "date_candidate": false,
+            "date_form": null,
+            "comment": null,
+            "person_evidence": null,
+            "sensitive": null,
+            "value_kinds": [],
+            "birth_like": false,
+            "position_pair": false,
+            "looks": null,
+            "crowd": null,
+            "cleared": true,
+            "fill_rate": 1.0,
+            "distinct_count": 2,
+            "distinct_share": 0.3333,
+            "negative": false,
+            "running": false,
+            "cumulative_nondecreasing": null,
+            "bad_values": 0,
+            "first_date": null,
+            "type_inferred": false,
+            "type_inference_mixed": false,
+            "type_inference_shares": null,
+            "not_comparable": false,
+            "nullable": false,
+            "checked": true
+          }
+        },
+        "temporal": {
+          "checked": 4,
+          "total": 4,
+          "complete": null,
+          "running_columns": [
+            "store_id"
+          ],
+          "cumulative_columns": [],
+          "date_candidates": [],
+          "month_candidates": []
+        }
+      },
+      "table_judgment": {
+        "kind": "list",
+        "state": "doubtful",
+        "origin": "code",
+        "evidence_ids": [
+          "declared-key",
+          "measured-links",
+          "settings-words",
+          "consecutive-integers"
+        ],
+        "grain_columns": [
+          "store_id"
+        ],
+        "usual_date": null,
+        "named_date": null,
+        "temporal_kind": "unknown",
+        "protect_columns": [],
+        "conflicts": [],
+        "fingerprint": "a2ee0579c1cb46ef319e6808951ba1d8155ed0f4a771769b1ed4fa484583328b",
+        "version": "table-judgment-2"
+      }
     }
   ],
   "views": [
@@ -2079,5 +4898,5 @@
       "error_type": null
     }
   ],
-  "queries_used": 128
+  "queries_used": 130
 }

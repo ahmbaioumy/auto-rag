@@ -455,6 +455,48 @@ answer:
     topic: "Answers"
     advanced: true
     help: "Shorter words are not repaired this way."
+  meanings:
+    name: "Saved meanings"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "A person's Yes is remembered for that person: what a phrase means, never a number. Everyone gets it only after an admin published it."
+  meanings_answer_published:
+    name: "Published questions answer without a click"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "Only for the very same question. Rights are checked again and the number is calculated new."
+  meanings_most_per_person:
+    name: "Most saved words per person"
+    default: 200
+    recommended: 200
+    range: [1, 10000]
+    topic: "Answers"
+    help: "A full list saves nothing more until the person forgets a word."
+  meanings_pairs_shown:
+    name: "Suggested questions shown after a Build"
+    default: 10
+    recommended: 10
+    range: [0, 50]
+    topic: "Answers"
+    help: "Optional. 0 shows none."
+  meanings_wording_letters:
+    name: "Longest wording of a published question (letters)"
+    default: 200
+    recommended: 200
+    range: [20, 500]
+    topic: "Answers"
+    help: "For the admin's own wording."
+  meanings_pair_wordings:
+    name: "Wording of the suggested questions"
+    default: {sum: ["What is the total {name}?", "How much {name} is there?", "Give me the total {name}"], rows: ["How many {name} are there?", "What is the number of {name}?", "Count the {name}"], average: ["What is the average {name}?", "What is the typical (average) {name}?"], split_sum: ["Total {name} by {group}", "How much {name} per {group}?"], split_rows: ["How many {name} by {group}?", "Number of {name} per {group}"]}
+    recommended: {sum: ["What is the total {name}?", "How much {name} is there?", "Give me the total {name}"], rows: ["How many {name} are there?", "What is the number of {name}?", "Count the {name}"], average: ["What is the average {name}?", "What is the typical (average) {name}?"], split_sum: ["Total {name} by {group}", "How much {name} per {group}?"], split_rows: ["How many {name} by {group}?", "Number of {name} per {group}"]}
+    range: "text with {name} and {group}"
+    topic: "Answers"
+    help: "Used in turn."
   ask_back_obvious_typo:
     name: "Obvious typing mistakes"
     default: "answer_and_say"
@@ -625,6 +667,12 @@ generated_measures:
     recommended: [score, rating, rank, grade]
     range: words
     topic: "Measures"
+  score_group_max_range:
+    name: "Largest numeric range for a score grouping"
+    default: 10
+    recommended: 10
+    range: [1, 100000]
+    topic: "Measures"
   quantity_words:
     name: "Words of a quantity (a price may be multiplied with it)"
     default: [qty, quantity, units, count, views, votes, wins, laps, enrolled, enrollment, attendance]
@@ -677,6 +725,18 @@ generated_measures:
     name: "Words of a fact about one person"
     default: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
     recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    range: words
+    topic: "Privacy"
+  person_group_words:
+    name: "Last words of a column that holds a group of many persons (counted, never listed)"
+    default: [country, state, province, region, county, segment, status]
+    recommended: [country, state, province, region, county, segment, status]
+    range: words
+    topic: "Privacy"
+  person_group_never_words:
+    name: "Words that keep such a column closed (birth, health)"
+    default: [birth, born, death, died, health, medical]
+    recommended: [birth, born, death, died, health, medical]
     range: words
     topic: "Privacy"
   person_role_words:
@@ -941,6 +1001,67 @@ ai:
     recommended: 10
     range: [0, 240]
     topic: "AI model"
+  profile:
+    name: "AI profile (how strong the model is)"
+    default: "weak"
+    recommended: "weak"
+    range: ["weak", "middle", "strong"]
+    topic: "AI profile"
+    help: "Weak: a small model on a PC without a graphics card; it is asked only when the app cannot read the question itself. Strong: a large model or a company server; it reads every question."
+  turn_seconds:
+    name: "Longest time for one question back and forth (seconds)"
+    default: 0
+    recommended: 0
+    range: [0, 600]
+    lowest: 5
+    topic: "AI profile"
+    help: "From the moment the question arrives. 0 = as the profile says."
+  model_seconds:
+    name: "Longest time for one call of the model (seconds)"
+    default: 0
+    recommended: 0
+    range: [0, 600]
+    lowest: 5
+    topic: "AI profile"
+    help: "0 = as the profile says."
+  out_tokens:
+    name: "Longest form the model writes (tokens)"
+    default: 0
+    recommended: 0
+    range: [0, 512]
+    lowest: 64
+    topic: "AI profile"
+    help: "0 = as the profile says. Too short: the app asks again instead of using half a form."
+  profile_middle_memory_gb:
+    name: "Memory from which Middle is recommended (GB)"
+    default: 15
+    recommended: 15
+    range: [1, 4096]
+    topic: "AI profile"
+  profile_strong_memory_gb:
+    name: "Memory from which Strong is recommended (GB)"
+    default: 31
+    recommended: 31
+    range: [1, 4096]
+    topic: "AI profile"
+  profile_strong_processors:
+    name: "Processors from which Strong is recommended"
+    default: 12
+    recommended: 12
+    range: [1, 1024]
+    topic: "AI profile"
+  profile_middle_model_mb:
+    name: "Model file size from which Middle is recommended (MB)"
+    default: 3500
+    recommended: 3500
+    range: [1, 999999]
+    topic: "AI profile"
+  profile_strong_model_mb:
+    name: "Model file size from which Strong is recommended (MB)"
+    default: 8000
+    recommended: 8000
+    range: [1, 999999]
+    topic: "AI profile"
   plan_wait_seconds:
     name: "Longest wait for the model (seconds)"
     default: 180

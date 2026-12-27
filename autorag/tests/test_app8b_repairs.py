@@ -463,6 +463,13 @@ class OlderStoredSnapshot(unittest.TestCase):
                     column.update(type_name=column["declared_type_name"], min_value=None, max_value=None)
                 for name in self.ADDED:
                     del column[name]
+        for table in stored["tables"]:  # table judgement (4634f2ac) records these per table; the older file had neither
+            table.pop("table_facts", None)
+            table.pop("table_judgment", None)
+            for column in table["columns"]:
+                for name in ("unclear", "share_of_one", "running", "cleared", "looks", "date_form"):
+                    column.pop(name, None)
+        stored["queries_used"] = 128  # the scan of today asks two queries more
         stored["content_sha256"] = self.OLDER_HASH
         body = {k: v for k, v in stored.items() if k not in ("content_sha256", "hash_source")}
         raw = six.json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")

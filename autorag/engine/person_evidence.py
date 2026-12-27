@@ -42,6 +42,8 @@ class _Rules:
         self.group_share, self.group_length = float(get("group_distinct_share")), int(get("group_max_length"))
         self.facts = frozenset(str(w).casefold() for w in get("person_fact_words"))
         self.roles = frozenset(str(w).casefold() for w in get("person_role_words"))
+        self.groups = frozenset(str(w).casefold() for w in get("person_group_words"))
+        self.never = frozenset(str(w).casefold() for w in get("person_group_never_words"))
 
 
 def _name_word(word: str) -> bool:
@@ -68,6 +70,14 @@ def _kinds(values: Sequence[Any], rules: _Rules) -> set[str]:
         elif enough(sum(len(w) == 1 and len(w[0]) > 1 for w in named)):
             found.add(NAME_LIKE)
     return found
+
+
+def _group_column(name: str, settings: Any, rules: _Rules) -> bool:
+    """A column whose LAST word says it holds a group ("address_country", "account_status") and no word of it pay, birth or
+    health: counting persons by it tells nothing about one person (small groups are not shown)."""
+    words = _words(name)
+    parts = gm._name_parts(name)  # noqa: SLF001
+    return bool(words) and words[-1] in rules.groups and not parts & (rules.never | settings.personal_words)
 
 
 def _number(text: str) -> bool:
@@ -245,7 +255,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
         t = at[place]
         positions = {n for one, two in zip(t.columns, t.columns[1:]) if _position(one, two, rules) for n in (one.name, two.name)}
         return tj.collect_facts(
-            t, [_edge(a, b) for a, b in links], settings=settings,
+            t, [_edge(a, b, at) for a, b in links], settings=settings,
             value_kinds={c.name: kinds[(*place, c.name)] for c in t.columns},
             birth_columns={c.name for c in t.columns if _born(c, rules)}, position_columns=positions,
             min_value_check_rows=int(service.load().get("auto_build.min_value_check_rows")),
@@ -345,6 +355,11 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                     why = NAME_LIKE
             if not why and c.bad_values and c.bad_values > (1 - rules.share) * (c.bad_values + len(values.get(key, ()))):
                 why, c.cleared, c.crowd = UNREADABLE, False, False
+            # count31: a group of many persons behind a contact word ("address state"): groups and filters of totals only
+            if (why in ("", PERSON_TABLE) and text and shared and key not in keys and not found & {MAIL, PHONE, FREE_TEXT}
+                    and _group_column(c.name, settings, rules)
+                    and gm.is_personal(c.name, settings, t.name, bool(why), c.cleared)):
+                why, c.cleared, c.crowd = "", True, True
             c.person = why
     if read is not None:
         _copied(at, persons, things, values, keys, settings, rules, read)
@@ -356,10 +371,14 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             c.name for c in t.columns if gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared))
 
 
-def _edge(child: tuple[str, str, str], parent: tuple[str, str, str]) -> dict[str, Any]:
-    return {"from_schema": child[0], "from_table": child[1], "from_cols": (child[2],), "to_schema": parent[0],
-            "to_table": parent[1], "to_cols": (parent[2],), "trust_level": "declared", "cardinality": "many_to_one",
-            "accepted": None, "rel_id": ".".join(child) + ">" + ".".join(parent)}
+def _edge(child: tuple[str, str, str], parent: tuple[str, str, str], scanned: Mapping[tuple[str, str], Any]) -> dict[str, Any]:
+    """A declared link as evidence. To or from a table that was not scanned (hidden, not chosen) it still counts, but the
+    facts are stored with the snapshot, so nothing of that table is written: neither its columns nor the link's id."""
+    child_in, parent_in = child[:2] in scanned, parent[:2] in scanned
+    return {"from_schema": child[0], "from_table": child[1], "from_cols": (child[2],) if child_in else (),
+            "to_schema": parent[0], "to_table": parent[1], "to_cols": (parent[2],) if parent_in else (),
+            "trust_level": "declared", "cardinality": "many_to_one", "accepted": None,
+            "rel_id": ".".join(child) + ">" + ".".join(parent) if child_in and parent_in else None}
 
 
 def _tokens(text: str) -> list[str]:

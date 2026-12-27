@@ -22,6 +22,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import layer_changes as lc
 from autorag.engine import source_review as src_review
+from autorag.engine import waiting_count
 from autorag.engine import wording
 from autorag.engine import pdf_library
 from autorag.engine.knowledge_store import StoreRefusedError
@@ -132,7 +133,11 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         "limit": _limit(knowledge._svc), "readable": _readable(knowledge._svc),  # noqa: SLF001
         "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
     data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
+    data["asked"] = waiting_count.read(store)  # count31: the questions that waited for a Yes, per column
     data["doubts"] = _doubts(data)
+    for doubt in data["doubts"]:
+        doubt["questions"] = waiting_count.of(data["asked"], [i["subject"] for i in doubt.get("items", (doubt,))])
+    data["doubts"].sort(key=lambda d: -d["questions"])  # stable: among equals the order of `_ordered` stays
     seen = lambda subject: knowledge._may_see(principal, paths.get(subject, ""))  # noqa: E731, SLF001
     data["taken"] = _taken(data, hidden, seen)
     data["new"] = _new(data, lc.new_since(items, hidden), visible)
@@ -450,6 +455,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         query = request.query_params
         if data is not None:
             data["types"] = _types(ctx)
+            call = getattr(app.state, "meanings_call", None)
+            data["pairs"] = call("pairs", principal) if call is not None else None
         return understood_view.page(data, lambda key, **values: _text(ctx.config, key, **values),
                                     request.cookies.get("csrf", ""), open_id=query.get("open", ""),
                                     saved=query.get("saved") == "1", learn=query.get("learn") == "1",
@@ -504,6 +511,25 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     async def understood_take_back(request: Request) -> Response:
         return await post(request, "understood_take_back", lambda admin, data: take_back(
             ctx.knowledge, admin, data.get("kind", ""), data.get("subject", ""), data.get("generation", "")), PATH + "?saved=1&taken=1")
+
+    def meaning(name: str, *args: Any) -> str:
+        call = getattr(app.state, "meanings_call", None)
+        return (call(name, *args) if call is not None else None) or "MEAN-GONE"
+
+    @app.post(PATH + "/pair")
+    async def understood_pair(request: Request) -> Response:
+        return await post(request, "understood_pair", lambda admin, data: meaning(
+            "decide_pair", admin, data.get("key", ""), data.get("choice", ""), data.get("wording", "")), PATH + "?saved=1")
+
+    @app.post(PATH + "/share")
+    async def understood_share(request: Request) -> Response:
+        return await post(request, "understood_share", lambda admin, data: meaning(
+            "share", admin, int(data["key"]) if data.get("key", "").isdigit() else 0), PATH + "?saved=1")
+
+    @app.post(PATH + "/unpublish")
+    async def understood_unpublish(request: Request) -> Response:
+        return await post(request, "understood_unpublish", lambda admin, data: meaning(
+            "unpublish", admin, int(data["key"]) if data.get("key", "").isdigit() else 0), PATH + "?saved=1")
 
     @app.post(PATH + "/learn")
     async def understood_learn(request: Request) -> Response:

@@ -7,6 +7,7 @@ from autorag.engine.config import ConfigService
 from autorag.engine.generated_measures import Settings, _products
 from autorag.engine import knowledge_model as km
 from autorag.engine.join_evidence import JoinEdge
+from autorag.engine import generated_measures as gm
 from autorag.engine.table_judgment import collect_facts, derive_columns, judge
 from autorag.engine import knowledge_build as kb
 from autorag.tests import test_app3_rights as tr
@@ -25,6 +26,19 @@ def table(name: str, columns: list[ColumnInfo], **kwargs: object) -> TableInfo:
 
 
 class TableJudgmentTests(unittest.TestCase):
+    def test_readable_text_key_keeps_id_role_and_gets_separate_measured_fact(self) -> None:
+        info = table(
+            "ProductKinds",
+            [column("product_line", "varchar", distinct_count=3, max_length=18, checked=True)],
+            primary_key=("product_line",),
+            row_count=40,
+        )
+        facts = collect_facts(info, [])
+        judged = judge(facts)
+        projected = derive_columns(judged, facts)
+        self.assertEqual(projected["product_line"]["role"], gm.R_ID)
+        self.assertTrue(projected["product_line"]["readable_key"])
+
     def test_depot_contacts_do_not_make_people_and_are_protected(self) -> None:
         depot = table(
             "Depot",
