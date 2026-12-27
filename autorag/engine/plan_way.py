@@ -319,6 +319,19 @@ def _said(text: str, words: Sequence[str]) -> list[str]:
     return [w for w in words if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text, re.IGNORECASE)]
 
 
+def _personal(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> list[str]:
+    """The words that ask for a personal detail. "How many addresses" of a table that is called so asks for a number of its
+    records, not for an address: a count is no personal value. Every other place where such a word stands still counts."""
+    tables = {stem for x in entries if x["kind"] == gm.TABLE
+              for stem in plan_list.stems(gm.words_of(x["table"].split(".")[-1])[-1])}
+    counted = [w for w in words["personal"] if tables & set(plan_list.stems(w))]
+    rows = "|".join(re.escape(w) for w in words["operations"]["rows"])
+    if counted:
+        called = "|".join(re.escape(w) for w in counted)
+        question = re.sub(rf"(?<![\w-])(?:{rows})\s+(?:{called})(?![\w-])", " ", question, flags=re.IGNORECASE)
+    return _said(question, words["personal"])
+
+
 def _score(question: set[str], entry: Mapping[str, Any], table: str, explained: Sequence[str]) -> float:
     """How well the question's words name this entry. 0: not at all."""
     name = set(_tokens(" ".join(gm.words_of(entry["name"])) + " " + entry["name"]))
@@ -1275,7 +1288,7 @@ class PlanWay:
             question = read_words.replaced(question, spelling)
             values = self._values(catalogue, entries, question, principal_id)
         said_values = " ".join(value for _, value in values).casefold()
-        if [w for w in _said(question, words["personal"]) if w not in said_values] or _cannot(question, words) \
+        if [w for w in _personal(question, entries, words) if w not in said_values] or _cannot(question, words) \
                 or plan_rules.undefined(question, entries, [v for _, v in values]):
             return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
         if self._is_fragment(typed, entries, words, values):  # nothing to continue: never read as something else
@@ -1530,7 +1543,7 @@ class PlanWay:
                 or e._may_see_column(principal_id, x.table, x.column, catalogue.source_id)]  # noqa: SLF001
         kind, stopped = word_reason(question, entries, told, [v for _, v in values], words,
                                     bool(self._set("missing_right_reason")))
-        if [w for w in _said(question, words["personal"]) if w not in said]:
+        if [w for w in _personal(question, entries, words) if w not in said]:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
         elif _cannot(question, words):
             message_id, fields = _cannot(question, words), {}
