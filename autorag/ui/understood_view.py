@@ -57,6 +57,9 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     if data["waiting"]:
         one = "-ONE" if data["waiting"] == 1 else ""
         out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING" + one, number=data["waiting"])))
+    if data.get("rules_only"):
+        out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-RULES-ONLY")))
+    out.append(view.finds())
     meanings = data.get("meanings")
     if meanings and meanings["done"] and meanings.get("state") in (None, "done", "no_model"):
         out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
@@ -78,6 +81,7 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     out.append(view.doubts())
     out.append(view.unlikely())
     out.append(view.taken())
+    out.append(view.pairs())
     out.append(view.cards())
     out.append(view.documents())
     out.append('<p><a href="/admin/data">{}</a></p><details id="help"{}><summary>{}</summary><p>{}</p></details>'.format(
@@ -176,6 +180,43 @@ class _View:
                 '<p><button type="submit">{}</button></p></form>').format(
                     self.hidden, escape(subject), inner, self.say("UI-UNDERSTOOD-SAVE"))
 
+    # ---------------------------------------------------------------------------------------------- suggested questions
+
+    def pairs(self) -> str:
+        found = self.data.get("pairs") or {}
+        drafts, published = found.get("drafts") or [], found.get("published") or []
+        words = found.get("words") or []
+        if not drafts and not published and not words:
+            return ""
+        lines = lambda text: escape(text).replace("\n", "<br>")  # noqa: E731
+        out = ['<section id="pairs"><h2>{}</h2><p class="muted">{}</p>'.format(
+            self.say("UI-PAIRS-TITLE"), self.say("UI-PAIRS-HELP"))]
+        for d in drafts:
+            out.append(
+                '<form class="card" method="post" action="/admin/understood/pair" data-pair="{key}">{hidden}'
+                '<input type="hidden" name="key" value="{key}"><label for="w-{key}">{label}</label>'
+                '<input id="w-{key}" name="wording" type="text" value="{question}"><p>{means}</p>'
+                '<p><strong>{says}</strong> {answer}</p><p><button type="submit" name="choice" value="yes">{yes}</button> '
+                '<button type="submit" name="choice" value="no" class="secondary">{no}</button></p></form>'.format(
+                    key=escape(d["key"]), hidden=self.hidden, label=self.say("UI-PAIRS-WORDING"),
+                    question=escape(d["question"]), means=lines(d["means"]), says=self.say("UI-PAIRS-ANSWER"),
+                    answer=lines(d["answer"]), yes=self.say("UI-PAIRS-YES"), no=self.say("UI-PAIRS-NO")))
+        if words:
+            out.append('<details><summary>{} ({})</summary><ul>'.format(self.say("UI-PAIRS-WORDS"), len(words)))
+            for row in words:
+                out.append('<li><strong>{}</strong> {}{}</li>'.format(
+                    escape(row["phrase"]), lines(row["means"]),
+                    self.button("share", {"key": str(row["id"])}, "UI-PAIRS-SHARE", True)))
+            out.append('</ul></details>')
+        if published:
+            out.append('<details><summary>{} ({})</summary><ul>'.format(self.say("UI-PAIRS-PUBLISHED"), len(published)))
+            for row in published:
+                out.append('<li><strong>{}</strong> {} <span class="muted">{}</span>{}</li>'.format(
+                    escape(row["phrase"]), lines(row["means"]), self.say("UI-MEAN-STATE-" + row["state"]),
+                    self.button("unpublish", {"key": str(row["id"])}, "UI-PAIRS-REMOVE", True)))
+            out.append('</ul></details>')
+        return "".join(out) + "</section>"
+
     # ---------------------------------------------------------------------------------------------- new, and taken back
 
     def new_since(self) -> str:
@@ -223,6 +264,26 @@ class _View:
         return "<details><summary>{}</summary>{}</details>".format(
             self.say("UI-UNDERSTOOD-DECISIONS", number=len(found)), "".join(lines))
 
+    def finds(self) -> str:
+        """What the AI found in the columns the rules left open: closed by it, or only listed; one button per table."""
+        out = []
+        for state, buttons in (("closed", ("open", "keep")), ("suggested", ("close", "keep"))):
+            rows = [r for r in self.data.get("finds", ()) if r["state"] == state]
+            if not rows:
+                continue
+            out.append("<h2>{}</h2>".format(self.say("UI-UNDERSTOOD-AI-" + state.upper())))
+            for row in rows:
+                forms = "".join(
+                    '<form method="post" action="/admin/understood/ai-columns">{}<input type="hidden" name="table" value="{}">'
+                    '<input type="hidden" name="state" value="{}"><button type="submit" name="choice" value="{}">{}</button>'
+                    '</form>'.format(self.hidden, escape(row["table"]), state, choice,
+                                     self.say("UI-UNDERSTOOD-AI-BUTTON-" + choice)) for choice in buttons)
+                # not "u-doubt": that is a question with data-doubt, answered one by one
+                out.append('<article class="card u-find"><p><strong>{}</strong>: {}</p><div class="u-buttons">{}</div></article>'
+                           .format(escape(self.data["readable"](gm.spoken(row["table"].split(".")[-1]))),
+                                   escape(", ".join(row["columns"])), forms))
+        return "".join(out)
+
     # ---------------------------------------------------------------------------------------------- the doubts
 
     def doubts(self) -> str:
@@ -259,9 +320,15 @@ class _View:
                           if doubt.get(choice) is not None)
         change = self.change_link(entry)
         return ('<article class="card u-doubt" data-doubt="{}"><p><span class="u-cause">{}:</span> <strong>{}</strong></p>'
-                '<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(
+                '{}<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(
                     escape(doubt["key"]), self.say("UI-UNDERSTOOD-CAUSE-" + cause), self.say(ask, **values),
+                    self.asked(doubt),
                     self.say("UI-UNDERSTOOD-WHY", why=entry.evidence), self.say(after, **values), buttons, change)
+
+    def asked(self, doubt: Mapping[str, Any]) -> str:
+        """count31: how many questions waited for this Yes; nothing when none did."""
+        number = doubt.get("questions") or 0
+        return "<p><strong>{}</strong></p>".format(self.say("UI-UNDERSTOOD-ASKED", number=number)) if number else ""
 
     def change_link(self, entry: Any) -> str:
         table_entry = self.tables.get(entry.table)
@@ -299,11 +366,11 @@ class _View:
                 parts.append(self.say(key, names="\x00").replace("\x00", self.joined(names)))
         button = '<button type="submit" name="choice" value="{}"{}>{}</button>'
         return ('<article class="card u-doubt" data-doubt="{key}"><p><span class="u-cause">{cause}:</span> '
-                '<strong>{table}</strong></p><p>{proposal}.</p><form method="post" action="/admin/understood/sums">{hidden}'
+                '<strong>{table}</strong></p>{asked}<p>{proposal}.</p><form method="post" action="/admin/understood/sums">{hidden}'
                 '<input type="hidden" name="key" value="{key}"><div class="u-buttons">{yes}</div>'
                 '<details><summary>{change}</summary>{ticks}<ul>{reasons}</ul><div class="u-buttons">{none}{table_link}</div>'
                 '</details></form></article>').format(
-                    key=escape(doubt["key"]), cause=self.say("UI-UNDERSTOOD-CAUSE-sums"),
+                    key=escape(doubt["key"]), cause=self.say("UI-UNDERSTOOD-CAUSE-sums"), asked=self.asked(doubt),
                     table=self.table_name(table.table), proposal="; ".join(parts), hidden=self.hidden,
                     yes=button.format("yes", "", self.say("UI-UNDERSTOOD-YES")), change=self.say("UI-UNDERSTOOD-CHANGE"),
                     ticks="".join(ticks), reasons="".join(reasons),
@@ -426,6 +493,9 @@ class _View:
         text = self.say("UI-UNDERSTOOD-LINK-" + link.count, child=self.row_of(link.table), parent=self.row_of(parent))
         if sum(o.to.rsplit(".", 1)[0] == parent for o in others) > 1:
             text += " " + self.say("UI-UNDERSTOOD-LINK-BY", column=gm.spoken(link.column))
+        state = self.data["states"].get(link.id)
+        if state is not None and state.proven:  # count31: in use without a Yes, and the card says why
+            text += " " + self.say("UI-UNDERSTOOD-PROVEN")
         return text
 
     def more(self, number: int, table: Any, columns: list[Any], links: list[Any], dates: list[Any]) -> str:

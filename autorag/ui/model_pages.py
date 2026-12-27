@@ -26,11 +26,23 @@ _PLAN_KEYS = {"plan_thinking": "question_plan_thinking", "plan_wait_seconds": "q
               "plan_think_wait_seconds": "question_plan_think_seconds"}  # the engine setting used until the admin saves
 _WAITS = ("plan_wait_seconds", "plan_think_wait_seconds")
 _THINKING = ("automatic", "always")
+_SLOW = "slow_words_per_second"
+# The group "AI profile": key -> (name, explanation). The admin's own values the chat reads instead of the profile's preset.
+_PROFILE_NUMBERS = {"turn_seconds": ("TURN", "TURN-HELP"), "model_seconds": ("MODEL", "MODEL-HELP"),
+                    "out_tokens": ("OUT", "OUT-HELP")}
+# What only the preset holds (answer.dialog_profiles), and what is the same for every profile (answer.*): shown, not changed.
+_PROFILE_FIXED = {"calls": ("CALLS", "CALLS-HELP"), "reads_first": ("READS", "READS-HELP")}
+_PROFILE_SHARED = {"dialog_list_tokens": ("LIST", "LIST-HELP"), "dialog_rounds": ("ROUNDS", "ROUNDS-HELP")}
+# What this page reads for its recommendation.
+_PROFILE_LIMITS = {"profile_middle_memory_gb": "MIDDLE-MEMORY", "profile_strong_memory_gb": "STRONG-MEMORY",
+                   "profile_strong_processors": "STRONG-PROCESSORS", "profile_middle_model_mb": "MIDDLE-SIZE",
+                   "profile_strong_model_mb": "STRONG-SIZE",
+                   "slow_words_per_second": "SLOW-SPEED"}
 
 
 def setting_entries() -> dict[str, Any]:
     return {key: setting_entry(key) for key in ("answers_questions", *_PLAN_KEYS, "users_may_change",
-                                                "learn_quiet_minutes")}
+                                                "learn_quiet_minutes", "closes_columns", "profile", *_PROFILE_NUMBERS, *_PROFILE_LIMITS)}
 
 
 def _now(ctx: AdminContext, key: str) -> Any:
@@ -40,7 +52,134 @@ def _now(ctx: AdminContext, key: str) -> Any:
     return ctx.config.engine_setting("answer", _PLAN_KEYS[key]) if value is None else value
 
 
-def _settings_form(ctx: AdminContext, csrf: str, notice: str) -> str:
+def recommended_profile(ctx: AdminContext, snapshot: dict[str, Any]) -> tuple[str, str]:
+    """(profile, the sentence that says why): a company server, else what this PC carries, never more than the model is."""
+    weak, middle, strong = setting_entry("profile")["range"]
+    if snapshot.get("selected", {}).get("source") == "company":
+        return strong, _text(ctx.config, "UI-ADMIN-PROFILE-WHY-COMPANY")
+    limit = {key: admin_choice(ctx.config, key) for key in _PROFILE_LIMITS}
+    memory = int(snapshot.get("total_memory") or 0) / 2 ** 30
+    processors = int(snapshot.get("processors") or 0)
+    level = 0
+    if memory >= limit["profile_middle_memory_gb"]:
+        level = 1
+    if memory >= limit["profile_strong_memory_gb"] and processors >= limit["profile_strong_processors"]:
+        level = 2
+    facts = {"memory": round(memory), "processors": processors}
+    chosen = Path(str(snapshot.get("selected", {}).get("model_file") or "")).name
+    size = next((item["size"] for item in snapshot.get("files", ()) if item["name"] == chosen), None)
+    if size is None:
+        return (weak, middle, strong)[level], _text(ctx.config, "UI-ADMIN-PROFILE-WHY-PC", **facts)
+    size = size / 2 ** 20
+    carries = (size >= limit["profile_middle_model_mb"]) + (size >= limit["profile_strong_model_mb"])
+    return (weak, middle, strong)[min(level, carries)], _text(ctx.config, "UI-ADMIN-PROFILE-WHY-MODEL",
+                                                             size=round(size), **facts)
+
+
+def _new_chat_on(ctx: AdminContext) -> bool:
+    try:
+        return str(ctx.config.engine_setting("answer", "dialog_way")) == "on"
+    except Exception:  # noqa: BLE001 - a version without the new chat
+        return False
+
+
+def _allowed(ctx: AdminContext, entry: dict[str, Any]) -> str:
+    low, high = entry["range"]
+    if "lowest" in entry:
+        return _text(ctx.config, "UI-ADMIN-PROFILE-RANGE-OR-ZERO", low=entry["lowest"], high=high)
+    return _text(ctx.config, "UI-ADMIN-PROFILE-RANGE", low=low, high=high)
+
+
+def _profile_group(ctx: AdminContext, snapshot: dict[str, Any]) -> str:
+    """One group: the profile, the recommendation and, under "Show details", every value with who uses it."""
+    entries = setting_entries()
+    names = entries["profile"]["range"]
+    presets = ctx.config.engine_setting("answer", "dialog_profiles")
+    recommended, why = recommended_profile(ctx, snapshot)
+    who = _t(ctx, "UI-ADMIN-PROFILE-USED" if _new_chat_on(ctx) else "UI-ADMIN-PROFILE-NOT-USED")
+
+    def say(key: str) -> str:
+        return _t(ctx, "UI-ADMIN-PROFILE-" + key)
+
+    def of(name: str) -> str:
+        return say(name.upper())
+
+    def shown(value: Any) -> str:
+        return say("READS-" + value.upper()) if isinstance(value, str) else _escape(str(value))
+
+    def number(key: str, value_entry: dict[str, Any]) -> str:
+        low, high = value_entry["range"]
+        return ('<input name="{}" type="number" min="{}" max="{}" value="{}" data-recommended="{}" required '
+                'aria-label="{}">').format(key, low, high, int(admin_choice(ctx.config, key)),
+                                           value_entry["recommended"], say(_PROFILE_LIMITS.get(key)
+                                           or _PROFILE_NUMBERS[key][0]))
+
+    def row(label: str, cells: list[str]) -> str:
+        return "<tr><th scope=\"row\">{}</th>{}</tr>".format(say(label), "".join("<td>{}</td>".format(c) for c in cells))
+
+    def table(heads: list[str], rows: list[str]) -> str:
+        return '<div class="table-scroll"><table class="run-table"><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+            "".join('<th scope="col">{}</th>'.format(say(h)) for h in heads), "".join(rows))
+
+    def explain(meaning: str, user: str, default: Any = None, recommended: Any = None, allowed: str = "") -> str:
+        """One cell: what it means, the default, the recommended value and the allowed ones, and who uses it."""
+        numbers = "" if default is None else _t(ctx, "UI-ADMIN-PROFILE-NUMBERS", default=str(default),
+                                                recommended=str(recommended))
+        if allowed:
+            numbers += " " + _t(ctx, "UI-ADMIN-PROFILE-ALLOWED", allowed=allowed)
+        return "{}<br>{}{}<em>{}</em>".format(say(meaning), numbers, "<br>" if numbers else "", user)
+
+    values = []
+    for key, (label, explanation) in _PROFILE_NUMBERS.items():
+        entry = entries[key]
+        values.append(row(label, [*(shown(presets[n][key]) for n in names), number(key, entry), explain(
+            explanation, who, _text(ctx.config, "UI-ADMIN-PROFILE-SAME"),
+            _text(ctx.config, "UI-ADMIN-PROFILE-SAME"), _allowed(ctx, entry))]))
+    for key, (label, explanation) in _PROFILE_FIXED.items():
+        values.append(row(label, [*(shown(presets[n][key]) for n in names), say("FIXED"), explain(explanation, who)]))
+    for key, (label, explanation) in _PROFILE_SHARED.items():
+        value = shown(ctx.config.engine_setting("answer", key))
+        values.append(row(label, [value, value, value, say("SHARED"), explain(explanation, who)]))
+    limits = [row(label, [number(key, entries[key]), explain(
+        "THRESHOLD-HELP", say("USED-SLOW" if key == _SLOW else "USED-PAGE"), entries[key]["default"], entries[key]["recommended"],
+        _allowed(ctx, entries[key]))]) for key, label in _PROFILE_LIMITS.items()]
+    now = str(admin_choice(ctx.config, "profile"))
+    select = '<select name="profile" data-recommended="{}">{}</select>'.format(recommended, "".join(
+        '<option value="{}"{}>{}</option>'.format(n, " selected" if n == now else "", of(n)) for n in names))
+    summary = _t(ctx, "UI-ADMIN-PROFILE-SUMMARY", default=_text(ctx.config, "UI-ADMIN-PROFILE-" +
+                 str(entries["profile"]["default"]).upper()),
+                 recommended=_text(ctx.config, "UI-ADMIN-PROFILE-" + recommended.upper()))
+    return ('<fieldset id="ai-profile"><legend>{}</legend><p>{}</p><p><label>{} {}</label> {}</p><p>{}<br>{}<br>{}</p>'
+            '<details><summary>{}</summary>{}{}</details>'
+            # a link, not a button: the form's only button stays "Save"
+            '<p><a href="#ai-profile" class="button-link" role="button" data-profile-reset>{}</a> {}</p></fieldset>').format(
+        say("HEADING"), say("INTRO"), say("LABEL"), select, who, say("HELP"), summary, _escape(why), say("DETAILS"),
+        table(["SETTING", "WEAK", "MIDDLE", "STRONG", "YOURS", "MEANING"], values),
+        table(["SETTING", "YOURS", "MEANING"], limits),
+        say("RESET"), say("RESET-HELP"))
+
+
+def _profile_choices(data: Any, entries: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """(the sent values of the group, the first key with a wrong value or ""). A field that was not sent stays as it is."""
+    choices: dict[str, Any] = {}
+    if "profile" in data:
+        if data["profile"] not in entries["profile"]["range"]:
+            return {}, "profile"
+        choices["profile"] = data["profile"]
+    for key in (*_PROFILE_NUMBERS, *_PROFILE_LIMITS):
+        if key not in data:
+            continue
+        text = str(data[key]).strip()
+        entry = entries[key]
+        low, high = entry["range"]
+        value = int(text) if text.isascii() and text.isdigit() and len(text) < 7 else None
+        if value is None or not low <= value <= high or 0 < value < entry.get("lowest", low):
+            return {}, key
+        choices[key] = value
+    return choices, ""
+
+
+def _settings_form(ctx: AdminContext, csrf: str, notice: str, snapshot: dict[str, Any]) -> str:
     """Every setting of the AI that acts, each with its value now, the default and the recommended value."""
     entries = setting_entries()
 
@@ -72,11 +211,16 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str) -> str:
         low, high, int(_now(ctx, "learn_quiet_minutes")))
     fields.append(field("UI-ADMIN-AI-LEARN-QUIET", control, "learn_quiet_minutes", "UI-ADMIN-AI-LEARN-QUIET-HELP", str,
                         low=low, high=high))
+    fields.append(field("UI-ADMIN-AI-CLOSES", choose("closes_columns", on_off,
+                  "on" if _now(ctx, "closes_columns") else "off"), "closes_columns", "UI-ADMIN-AI-CLOSES-HELP",
+                  lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
     fields.append(field("UI-ADMIN-AI-USERS", choose("users_may_change", on_off,
                   "on" if _now(ctx, "users_may_change") else "off"), "users_may_change", "UI-ADMIN-AI-USERS-HELP",
                   lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
+    fields.append(_profile_group(ctx, snapshot))
     return ('<h2 id="ai">{}</h2>{}<form method="post" action="/admin/model/settings">'
-            '<input type="hidden" name="csrf_token" value="{}">{}<button>{}</button></form>').format(
+            '<input type="hidden" name="csrf_token" value="{}">{}<button>{}</button></form>'
+            '<script src="/static/ai_profile.js" defer></script>').format(
         _t(ctx, "UI-ADMIN-AI-HEADING"), notice, csrf, "".join(fields), _t(ctx, "UI-ADMIN-AI-SAVE"))
 
 
@@ -93,6 +237,16 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
             ctx, snapshot["reason_id"], **{k: _mb(v) if isinstance(v, int) else v for k, v in snapshot.get("reason_values", {}).items()}))
         if snapshot["state"] == "ready":
             reason = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-OLD-KEPT")) + reason
+    measured = ""
+    test_seconds = snapshot.get("test_seconds")
+    words_per_second = snapshot.get("test_words_per_second")
+    if test_seconds is not None and words_per_second is not None:
+        measured = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-TEST-MEASURED",
+                                          seconds="{:.1f}".format(test_seconds),
+                                          words_per_second="{:.1f}".format(words_per_second)))
+        if words_per_second < _now(ctx, _SLOW):  # the switch for AI answers stands below; nothing is switched here
+            measured += "<p class=\"error-card\">{} <a href=\"#ai\">{}</a></p>".format(
+                _t(ctx, "UI-ADMIN-MODEL-SLOW"), _t(ctx, "UI-ADMIN-AI-ANSWERS"))
     selected = snapshot.get("selected", {})
     if selected.get("source") == "local":
         selected_text = _t(ctx, "UI-ADMIN-MODEL-SELECTED-LOCAL",
@@ -140,11 +294,11 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
     shown = request.query_params.get("saved") == "1"
     if shown and not notice:
         notice = '<p class="card" role="status">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-SAVED"))
-    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}<h2>{}</h2>{}<h3>{}</h3>'
+    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}{}<h2>{}</h2>{}<h3>{}</h3>'
             '<ul>{}</ul></section>{}').format(
-        _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), state, selected_text, reason,
+        _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), state, selected_text, reason, measured,
         _t(ctx, "UI-ADMIN-MODEL-CHOOSE"), form, _t(ctx, "UI-ADMIN-MODEL-FILES"), "".join(entries),
-        _settings_form(ctx, csrf, notice))
+        _settings_form(ctx, csrf, notice, snapshot))
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
@@ -179,13 +333,23 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         quiet = str(data.get("learn_quiet_minutes", "")).strip()
         if quiet.isascii() and quiet.isdigit() and len(quiet) < 7:
             choices["learn_quiet_minutes"] = int(quiet)
+        if data.get("closes_columns") in ("on", "off"):
+            choices["closes_columns"] = data["closes_columns"] == "on"
         if users in ("on", "off"):
             choices["users_may_change"] = users == "on"
-        if complete and await run_in_threadpool(save_choices, ctx.config, choices):
+        profile, wrong = _profile_choices(data, entries)
+        choices.update(profile)
+        if not wrong and complete and await run_in_threadpool(save_choices, ctx.config, choices):
             ctx.auth.audit_admin_action(admin, "ai_settings", "configured_model")
             return done(ctx, token, "/admin/model?saved=1#ai")
         low, high = entries[_WAITS[0]]["range"]
         notice = '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-NOT-SAVED", low=low, high=high))
+        if wrong:
+            label = {**{k: v[0] for k, v in _PROFILE_NUMBERS.items()}, **_PROFILE_LIMITS}.get(wrong, "LABEL")
+            allowed = (", ".join(_text(ctx.config, "UI-ADMIN-PROFILE-" + n.upper()) for n in entries[wrong]["range"])
+                       if wrong == "profile" else _allowed(ctx, entries[wrong]))
+            notice = '<p class="error-card">{}</p>'.format(_t(
+                ctx, "UI-ADMIN-PROFILE-NOT-SAVED", name=_text(ctx.config, "UI-ADMIN-PROFILE-" + label), allowed=allowed))
         result = ctx.page(await model_body(ctx, request, notice), 400)
         ctx.keep_session(result, token)
         return result

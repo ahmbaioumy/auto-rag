@@ -89,7 +89,8 @@ class TestLlamaChild(unittest.TestCase):
 
             class _FakeProc:
                 returncode = 1
-                stderr = None
+                stderr = stdout = None
+                _handle = 0  # wo-aijoin-6 (71b62d67): the server is put in its own job; the job call is replaced below
 
                 def poll(self) -> int:
                     return 1
@@ -104,7 +105,9 @@ class TestLlamaChild(unittest.TestCase):
                 cors_origins="http://127.0.0.1", health_timeout_sec=5.0, health_poll_sec=0.05,
                 shutdown_timeout_sec=1.0, kill_wait_sec=1.0, port=18999,
             )
-            with patch.dict(os.environ, _HOSTILE_ENV, clear=False), patch.object(subprocess, "Popen", fake_popen):
+            with patch.dict(os.environ, _HOSTILE_ENV, clear=False), patch.object(subprocess, "Popen", fake_popen), \
+                    patch("autorag.engine.model_adapter.assign_job_object", lambda *args, **kwargs: None), \
+                    patch("autorag.engine.model_adapter.resume_suspended_process", lambda *args, **kwargs: None):
                 with self.assertRaises(ModelAdapterError):
                     proc.start()
             cmd = list(seen["cmd"])  # type: ignore[arg-type]

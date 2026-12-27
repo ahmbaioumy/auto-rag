@@ -22,6 +22,7 @@ _MAY_QUERY = {
     "engine/answer_engine.py": "THE calculation core: every figure of an answer",
     "engine/answer_factory.py": "the member list of one user (names only, no figure)",
     "engine/sql_connector.py": "the connector itself",
+    "engine/app_sources.py": "a wrapper: re-reads the changed workbook, then hands the caller's query to the connector",
     "engine/discovery.py": "build time: what the tables hold",
     "engine/binding_proof.py": "build time: which column is meant",
     "engine/join_evidence.py": "build time: how tables join",
