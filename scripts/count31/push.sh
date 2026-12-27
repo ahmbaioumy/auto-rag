@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 product=$(git rev-parse --verify "$1^{commit}")
 before=$(git rev-parse --verify "$2^{commit}")
-branch=ci/join3-named-count31
+branch="ci/join3-named-count31${3:+-$3}"
 person=ci/person6-2
 git fetch -q origin "$person"
 person=$(git rev-parse FETCH_HEAD)

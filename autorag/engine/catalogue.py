@@ -23,6 +23,7 @@ from sqlglot import exp
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
+from autorag.engine import rates
 from autorag.engine import wording
 from autorag.engine.config import ConfigService, get_message
 
@@ -46,7 +47,7 @@ TEXT_TYPES = _TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nc
 _PLAN_ID = "plan_figure"
 _PLAN_MEASURE = "gm_plan"
 _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM: "SUM({})", gm.OP_AVG: "AVG({})",
-            gm.OP_MIN: "MIN({})", gm.OP_MAX: "MAX({})", gm.OP_LAST: "SUM({})"}
+            gm.OP_MIN: "MIN({})", gm.OP_MAX: "MAX({})", gm.OP_LAST: "SUM({})", gm.RATE: "{}"}
 _ADDING = frozenset({gm.OP_SUM, gm.OP_AVG})
 _SECOND_STEPS = {gm.OP_AVG: exp.Avg, gm.OP_MIN: exp.Min, gm.OP_MAX: exp.Max}
 _PER_GROUP = "gm_per"
@@ -323,7 +324,7 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
     dates = {t.name: (t.date_via[0] if t.date_via else t.time_column or "") for t in catalogue.model.tables}
     out = []
     for e in catalogue.entries:
-        columns = [c for c, _ in e.parts] if e.kind == gm.PRODUCT else [e.column]
+        columns = [c for c, _ in e.parts] if e.kind in (gm.PRODUCT, gm.RATE) else [e.column]
         if not all(allowed(e.table, c) for c in columns):
             continue
         if e.role == gm.R_PERSONAL and not any(ready for _, ready in e.operations):
@@ -378,7 +379,7 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
             raise Refused(UNKNOWN, name=name)
         if entry.role == gm.R_PERSONAL and not any(ready for _, ready in entry.operations):
             raise Refused(PROTECTED)  # never the name of the column or of its table
-        out += [(entry.table, c) for c, _ in entry.parts] if entry.kind == gm.PRODUCT else [(entry.table, entry.column)]
+        out += [(entry.table, c) for c, _ in entry.parts] if entry.kind in (gm.PRODUCT, gm.RATE) else [(entry.table, entry.column)]
     return tuple(dict.fromkeys(out))
 
 
@@ -549,10 +550,18 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         raise Refused(NO_DATE, name=entry.name)
 
     types = {m.column: m.column_type for m in catalogue.model.measures if m.table == entry.table}
+    rate_parts: tuple[tuple[str, str], ...] = ()
+    unit = ""
     if over is not None:
         columns = tuple(dict.fromkeys((*columns, (fact, over[1]), (fact, over[2]))))
     additivity = "additive" if operation in _ADDING or operation == gm.ROWS else "non_additive"
-    if entry.kind == gm.PRODUCT:
+    if entry.kind == gm.RATE:
+        definition, row_column, column_types = rates.loads(entry.rule)
+        compiled = rates.compile_rate(definition, row_column, column_types)
+        measures, inner = compiled.measures, compiled.formula
+        unit = "percent" if definition.percent else ""
+        rate_parts = rates.parts_of(compiled)
+    elif entry.kind == gm.PRODUCT:
         measures = tuple(gm.product_measures(entry, "additive"))
         inner = gm.product_formula([m.id for m in measures])
     elif over is not None:  # each thing once per group, counted on the rows of the link table
@@ -603,8 +612,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         ends = service.engine_setting("generated_measures", "key_words")  # a name is no key: names may repeat
         pointed = wording.pointed(name, tables, others, ends, *forms)
         name = wording.many(wording.one(pointed, *forms), *forms) if pointed else name
-    spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
-                         built_by_app=True)
+    spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), unit, name, definition=meaning,
+                         built_by_app=True, parts=rate_parts)
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
                     numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",

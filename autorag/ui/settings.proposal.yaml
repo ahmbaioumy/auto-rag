@@ -1493,3 +1493,28 @@ answer_loop:
     recommended: 2
     range: [0, 5]
     topic: "AI model"
+rates:
+  max_parts:
+    name: "Parts above and below the line of a rate"
+    default: 2
+    recommended: 2
+    range: [1, 6]
+    topic: "Measures"
+  max_conditions:
+    name: "Conditions of one part of a rate"
+    default: 3
+    recommended: 3
+    range: [0, 6]
+    topic: "Measures"
+  max_number_lines:
+    name: "Lines of a rate answer that show the two numbers"
+    default: 50
+    recommended: 50
+    range: [1, 1000]
+    topic: "Measures"
+  asking_words:
+    name: "Words that ask for a rate"
+    default: [rate, ratio, share, percentage, percent, level]
+    recommended: [rate, ratio, share, percentage, percent, level]
+    range: "words"
+    topic: "Measures"

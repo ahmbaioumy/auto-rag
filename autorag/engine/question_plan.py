@@ -185,7 +185,7 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     rest = language.blank(text, language.phrase_spans(text, own, []))
     asked = [op for op, group in words["operations"].items()
              if any(re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", rest) for w in group)]
-    if asked and form["operation"] not in asked:
+    if asked and form["operation"] not in asked and form["operation"] != gm.RATE:  # a rate is asked by its name
         found.append("operation")
     years = [int(y) for y in _YEAR.findall(question)]
     months = _months_named(question)

@@ -456,7 +456,7 @@ def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
         return None
     asked = [op for op, group in words["operations"].items() if _said(question.casefold(), group)]
     ranking = bool(_said(question.casefold(), words["rank"]))
-    if asked and form["operation"] not in asked and not (form["operation"] == gm.ROWS and ranking) \
+    if asked and form["operation"] not in (*asked, gm.RATE) and not (form["operation"] == gm.ROWS and ranking) \
             and not (form["operation"] == gm.DIFFERENT and event_words):
         return None
     return explained
@@ -779,7 +779,9 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     blocked_verbs: list[str] = []
     for score, entry, explained in ranked:
         allowed = (*entry["operations"], *entry["waiting"])
-        if per:
+        if entry["kind"] == gm.RATE:  # a rate is what the admin called it: only when it is named
+            operations = [gm.RATE] if plan_list.relevance(text, entry) == 2 and not per else []
+        elif per:
             operations = [op for op in asked if op in _SECOND] if gm.OP_SUM in allowed else []
         elif by_group and not asked:
             own = bool(named) and entry["table"] == named[0][1].rsplit(".", 1)[0]
@@ -869,7 +871,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                     checked = {**checked, "split": [per]} if per else checked  # "per order" is in the two steps
                     if [c for c in qp.checks(question, checked, entries, words) if c not in ("unused", "operation")]:
                         continue
-                    if asked and operation not in asked and not (operation == gm.ROWS and ranking) \
+                    if asked and operation not in (*asked, gm.RATE) and not (operation == gm.ROWS and ranking) \
                             and not (operation == gm.DIFFERENT and event_words) and not by_group:
                         continue
                     weight = score + 0.1 * sum(f["column"].rsplit(".", 1)[0] == entry["table"] for f in chosen)
@@ -1792,6 +1794,8 @@ class PlanWay:
             message_id, fields = "PLAN-SAY-NO-SPLIT", {}
         else:
             return None
+        if message_id == NOTHING_CALLED and _said(question, get_engine_setting("rates", "asking_words")):
+            message_id = "RATE-NOT-DEFINED"  # a rate nobody defined is never guessed: the admin says what it is
         said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
         return e._worded(Answer(ar.REFUSAL, message_id=message_id, message=said))  # noqa: SLF001
 

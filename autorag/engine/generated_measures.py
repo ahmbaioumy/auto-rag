@@ -56,8 +56,9 @@ R_LINK, R_FIGURE, R_VALUE = "link", "figure", "value"
 LINK, FIGURE, VALUE = "LINK", "FIGURE", "VALUE"  # entry kinds beside the calculable ones (`ModelBuild.layer`)
 DOCUMENT, R_DOCUMENT = "document", "document"  # a PDF file: never a figure, a link or a name out of its text
 ROWS, DIFFERENT, SHARE = "rows", "different", "share"
+RATE = "rate"  # a figure divided by a figure the admin defined (`rates`): operation and entry kind
 OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST = "sum", "average", "smallest", "largest", "last"
-OPERATIONS = (ROWS, DIFFERENT, OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST, SHARE)
+OPERATIONS = (ROWS, DIFFERENT, OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST, SHARE, RATE)
 # order of a figure in every list: the company's own (pack or confirmed by the admin) first, the counts after them, extremes last
 RANK_OWN, RANK_COUNT, RANK_EXTREME = 0, 1, 2
 _MONEY_TYPES = frozenset({"money", "smallmoney"})
@@ -192,6 +193,8 @@ class GeneratedSpec:
     table: str
     column: str
     rank: int = RANK_OWN
+    unit: str = ""
+    parts: tuple[tuple[str, str], ...] = ()  # a rate: (what, formula) of the numbers it is calculated from
 
 
 @dataclass(frozen=True)
@@ -261,6 +264,7 @@ class Entry:
     table_kind: str = ""  # table judgment kind (persons|organisation|thing|event|place|list|link_table|unknown)
     key_member: bool = False  # column belongs to a declared/measured key (may coexist with date role)
     verbs: tuple[str, ...] = ()  # learned: what people say happened ("sold" a table, "hired" a date, "paid" an amount)
+    rule: str = ""  # a rate: its definition (`rates.dumps`)
 
     @property
     def ready(self) -> tuple[str, ...]:

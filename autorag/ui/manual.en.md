@@ -101,6 +101,16 @@ If the data changed, the page tells you what to do:
 - “Choose the tables again”: a chosen table is gone. Select it, choose the tables and build.
 - “Check and confirm the data”: some of your choices no longer fit. Select it and confirm again.
 
+## Rates
+
+A rate is one figure divided by another, for example the share of orders that came back, or minutes per finished job. Open Rates from the Administration page.
+
+- Choose the table, then what is above the line: the number of rows or the sum of a column, each with conditions if you like. A second line can be added or taken away.
+- Choose what it is divided by.
+- Give it the name people use, try it on the data, read the sentence and the numbers, and say Yes.
+- The app calculates a rate again from its two numbers for every group and period. When there is nothing to divide by it says that there is no data.
+- Without a definition the app does not guess a rate.
+
 ## Asking
 
 Open “Chat”. Type one clear question in English. Select “Ask”, or press Enter.
@@ -119,6 +129,7 @@ Select “New conversation” to start again. Select “Sign out” when you fin
 
 ## Glossary
 
+- **Rate**: one figure divided by another, as the administrator defined it on the Rates page.
 - AI model: the part of the app that can help read a question.
 - AI profile: how much the app asks of the AI model, chosen to fit this PC.
 - Token: a piece of a word; the length of what an AI reads or writes is counted in tokens.

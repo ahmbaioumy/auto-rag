@@ -12,7 +12,7 @@ _LINK = re.compile(r"\[([^\]]+)\]\(#([a-z0-9-]+)\)")
 # the "?" of an admin page (/admin/<name>...) leads to this section
 HELP_SECTIONS = {"": "administration", "model": "choose-the-ai-model", "sources": "connect-data", "data": "confirm-data",
                  "users": "users-and-rights", "roles": "users-and-rights", "rights": "users-and-rights",
-                 "update": "daily-update"}
+                 "update": "daily-update", "rates": "rates"}
 
 
 def help_section(path: str) -> str:

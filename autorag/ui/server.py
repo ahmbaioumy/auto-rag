@@ -1056,6 +1056,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     model_pages.register(app, admin_context)
     from autorag.ui import understood_pages
     understood_pages.register(app, admin_context)
+    from autorag.ui import rate_pages
+    rate_pages.register(app, admin_context)
     return app
 
 

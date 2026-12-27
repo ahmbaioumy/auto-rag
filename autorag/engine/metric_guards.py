@@ -706,6 +706,17 @@ def _names(node: Any) -> list[str]:
     return [n["n"] for n in _walk_nodes(node) if n.get("t") == "col"]
 
 
+def _added(node: Any) -> list[str]:
+    """The columns whose values are added up inside an aggregate: what a CASE only compares (its conditions) is not."""
+    if isinstance(node, list):
+        return [name for item in node for name in _added(item)]
+    if not isinstance(node, dict):
+        return []
+    if node.get("t") == "col":
+        return [node["n"]]
+    return [name for key, value in node.items() if key not in ("t", "c") for name in _added(value)]
+
+
 def _is_aggregate(node: Any) -> bool:
     return isinstance(node, dict) and node.get("t") == "fn" and node.get("n") in _AGGREGATES
 
@@ -1011,7 +1022,7 @@ def _metric_additivity(request: Request, world: _World, names: Iterable[str]) ->
 
 def _check_column_types(world: _World, request: Request, ast: Any, where_ast: Any) -> None:
     """Fail closed before any SQL is built: every measure and filter column has a recognised type; SUM / AVG need a numeric one."""
-    summed = {n for node in _walk_nodes(ast) if _is_aggregate(node) and node.get("n") in _SUMMING and not node.get("d") for n in _names(node)}
+    summed = {n for node in _walk_nodes(ast) if _is_aggregate(node) and node.get("n") in _SUMMING and not node.get("d") for n in _added(node)}
     used = {*_names(ast), *_names(where_ast), *request.group_by, *(f.dimension for f in request.filters)}
     for name in sorted(used):
         item = world.measures.get(name) or world.dimensions.get(name)

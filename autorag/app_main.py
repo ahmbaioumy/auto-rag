@@ -304,7 +304,8 @@ class Answers:
             key = id(engine)
             self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
         try:
-            return getattr(engine._plan_way, name)(*args)  # noqa: SLF001
+            target = engine if name == "try_rate" else engine._plan_way  # noqa: SLF001
+            return getattr(target, name)(*args)
         finally:
             engine._tls.catalogue = None  # noqa: SLF001
             connector = None

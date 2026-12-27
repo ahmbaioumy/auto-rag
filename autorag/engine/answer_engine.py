@@ -45,6 +45,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import meanings
 from autorag.engine import metric_builder as mb
+from autorag.engine import rates
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine import plan_way
@@ -117,6 +118,7 @@ MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed b
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
 MSG_SHARE_TOTAL, MSG_SHARE_ROUNDED = "CAT-NOTE-SHARE-TOTAL", "CAT-NOTE-SHARE-ROUNDED"
+MSG_RATE_PARTS, MSG_RATE_MISSING, MSG_RATE_EMPTY = "RATE-NOTE-PARTS", "RATE-NOTE-MISSING", "RATE-REFUSE-EMPTY"
 _WHOLE_TOLERANCE = Decimal("1e-9")  # technical constant: the exact shares of one whole add up to 100 but for this
 _SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_missing": "UI-SOURCE-EXCEL-MISSING",
                  "source_locked": "UI-SOURCE-EXCEL-LOCKED",
@@ -127,6 +129,7 @@ _SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_miss
 _NOTE_IDS = {
     "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
     "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
+    "rate_parts": "RATE-NOTE-PARTS", "rate_empty": "RATE-NOTE-MISSING",
     "filter_elsewhere": MSG_FILTER_ELSEWHERE,
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
@@ -549,6 +552,7 @@ class _Call:
     latest_forced: bool = False
     principal: str = ""  # who asks, for the rights check of a column that was not searched
     claims: list[av.ClaimRecord] = field(default_factory=list)  # the released figures of the core (for the loop's cells)
+    beside: dict = field(default_factory=dict)  # a rate: (metric, certificate) -> the plans of the numbers it is made of
     additive: set[str] = field(default_factory=set)  # measures whose groups add up (a share may be said)
     summable: set[str] = field(default_factory=set)  # measures of which "total" may be said
 
@@ -1219,6 +1223,26 @@ class AnswerEngine:
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
 
+    def try_rate(self, rule: str, principal_id: str) -> Calculation:
+        """A rate the administrator is still putting together, calculated on the data with that person's rights, on the same
+        guarded path as any figure. Nothing is stored."""
+        catalogue = self.catalogue_now()
+        entry, reason, _ = rates.entry(rates.loads(rule)[0], catalogue.entries)
+        if entry is None:
+            return Calculation(Answer(ar.REFUSAL, message_id=reason, message=get_message(reason)))
+        tried = replace(catalogue, entries=(*(e for e in catalogue.entries if e.id != entry.id), entry))
+        self._tls.states = None
+        try:
+            asked = cg.read_plan({"operation": gm.RATE, "column": entry.id, "filters": [], "split": [], "year": 0, "month": 0,
+                                  "top": 0})
+            self._plan_rights(tried, asked, principal_id)
+            prepared = cg.prepare(tried, asked, operation_words=asked.operation)
+            self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False
+            out, call = self._calculate_one(prepared, principal_id, None)
+        except cg.Refused as refused:
+            return Calculation(self._refusal(refused, principal_id))
+        return self._calculation(out, call.rows)
+
     def newest_day(self, plan: Mapping[str, Any], principal_id: str) -> _dt.date | None:
         """The newest day with data of a plan's figure and filters, in any period, through the guarded path."""
         try:
@@ -1337,6 +1361,7 @@ class AnswerEngine:
             raise cg.Refused(cg.TOO_MANY)
         found: list[tuple[_Thing, Any]] = []
         last: Answer | None = None
+        numbers: list[str] = []  # a rate: the two numbers of every period
         place = plan.split.index(plan.time_split)
         for label, period in pieces:
             out, call = self._calculate_one(replace(prepared, plan=replace(plan, top=0)), principal_id, period)
@@ -1345,6 +1370,7 @@ class AnswerEngine:
             if out.message_id:
                 return Calculation(out)
             last = out
+            numbers += [f"{label} {dict(note.values)['lines']}" for note in out.answer_notes if note.kind == "rate_parts"]
             for thing, (_, value) in zip(call.who, call.rows):
                 if prepared.operation in (gm.ROWS, gm.DIFFERENT) and value == 0:
                     continue
@@ -1357,7 +1383,16 @@ class AnswerEngine:
         rows = [(labels, value) for labels, value, _ in marked]
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
                          av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
-        return self._calculation(self._combined(last, rows, places), rows, [thing for *_, thing in marked])
+        if prepared.spec.unit == "percent":  # fractions, written as the other percentages are
+            combined = self._combined(last, [(labels, av.exact_number(value) * 100 if _is_number(value) else value)
+                                             for labels, value in rows], percent=True)
+        else:
+            combined = self._combined(last, rows, places)
+        if numbers:  # the numbers of every period, never only those of the last one read
+            notes = tuple(replace(n, values=(("measure", dict(n.values)["measure"]), ("lines", "; ".join(numbers))))
+                          if n.kind == "rate_parts" else n for n in combined.answer_notes)
+            combined = replace(combined, answer_notes=notes, note_texts=note_sentences(notes))
+        return self._calculation(combined, rows, [thing for *_, thing in marked])
 
     def _share(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         """Each part as a percentage of the total of the same period: with filters, the total without them (per group of the
@@ -2919,6 +2954,8 @@ class AnswerEngine:
         dimensions = tuple(item.id for item in self._catalogue.model.dimensions)
         by_spec = {id(spec): sources for spec, sources in groups} if groups is not None else {}
         for spec, _ in builds:
+            if spec.parts:  # a rate counts its own rows without a value (`_rate_parts`)
+                continue
             checked = fa.check_formula(spec.formula, measures=measures, dimensions=dimensions, where=spec.where,
                                        parameters=self._catalogue.parameters, parameter_values=self._catalogue.parameters)
             divisions = [node for node in mg._walk_nodes(checked.ast) if node.get("t") == "div"] if checked.ast is not None else []
@@ -3212,6 +3249,16 @@ class AnswerEngine:
             if call.plan is not None and call.plan.build_groups:
                 built = call.plan.second_step(built)
             builds.append((spec, built))
+            for what, formula in spec.parts:  # a rate: its two numbers (and the rows without a value), same plan arguments
+                beside = mb.build(
+                    replace(spec, formula=formula, parts=(), unit=""), _model_for(spec, cat.model), declared=cat.parameters,
+                    overrides=route.parameters, period=period, filters=filters,
+                    group_by=(*call.group_by, *(call.plan.build_groups if call.plan is not None else ())),
+                    group_members=tuple(group_members), source_id=source,
+                    row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
+                if not beside.decision.allowed:
+                    raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+                call.beside.setdefault((spec.metric_id, built.certificate["certificate_id"]), []).append((what, beside))
         return builds
 
     def _table_paths(self, tables: Collection[str]) -> tuple[str, ...]:
@@ -3357,6 +3404,9 @@ class AnswerEngine:
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
             label = spec.name or spec.metric_id
+            if spec.parts:
+                self._rate_parts(label, call.beside.get((spec.metric_id, built.certificate["certificate_id"]), []), built, raw,
+                                 rows, call)
             known = {m.id: m for m in (*self._catalogue.model.measures, *(call.plan.measures if call.plan else ()))}
             used = [known[c.name] for c in sqlglot.parse_one(spec.formula, dialect=self._connector.dialect).find_all(exp.Column)
                     if c.name in known]
@@ -3408,6 +3458,44 @@ class AnswerEngine:
                 bound = [replace(claim, label=get_message(MSG_MEASURE_GROUP, measure=label, group=claim.label)) for claim in bound]
             claims += bound
         return claims
+
+    def _rate_parts(self, label: str, beside: Sequence[tuple[str, mb.Built]], built: mb.Built,
+                    raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], call: _Call) -> None:
+        """A rate is said with the two numbers it is made of, for every line shown. Rows of a summed column without a value
+        are counted and said; more of them than `answer.max_empty_value_share` = no rate."""
+        keys = built.decision.columns[:len(call.group_by)]
+        found: dict[str, dict[tuple[str, ...], Any]] = {}
+        for what, other in beside:
+            read = self._connector.execute_query(other.decision.sql(self._connector.dialect))
+            hidden = {check.column for check in other.decision.checks}
+            read = self._release([{n: v for n, v in row.items() if n not in hidden} for row in read], other.decision, {})
+            found[what] = {tuple(str(row.get(c)) for c in other.decision.columns[:len(call.group_by)]): row.get(mg.VALUE_COLUMN)
+                           for row in read}
+        settings = av.VerifierSettings.from_config(self._config)
+        lines, without, limit = [], {}, float(self._service.engine_setting("answer", "max_empty_value_share"))
+        for before, after in zip(raw, rows):
+            key = tuple(str(before.get(c)) for c in keys)
+            top, bottom = found.get("top", {}).get(key), found.get("bottom", {}).get(key)
+            for what, values in found.items():
+                if what.startswith("missing:"):
+                    place, column = what.split(":", 2)[1:]
+                    lost, every = values.get(key) or 0, found.get(f"rows:{place}:{column}", {}).get(key) or 0
+                    if lost:
+                        if lost / every > limit:
+                            raise _Stop(Answer(ar.REFUSAL, message_id=MSG_RATE_EMPTY, message=get_message(
+                                MSG_RATE_EMPTY, name=label, column=gm.spoken(column), empty=lost, total=every)))
+                        without[column] = without.get(column, 0) + lost
+            if _is_number(top) and _is_number(bottom) and bottom:
+                name = " ".join(_group_label(str(after.get(c))) for c in keys if after.get(c) != "")
+                said = get_message("RATE-NUMBERS", top=av.number_text(top, settings), bottom=av.number_text(bottom, settings))
+                lines.append(f"{name}: {said}" if name else said)
+        limit_lines = int(self._service.engine_setting("rates", "max_number_lines"))
+        if len(lines) > limit_lines:
+            lines = [*lines[:limit_lines], get_message(MSG_AND_MORE, names="", count=len(lines) - limit_lines).strip()]
+        if lines:
+            call.group_notes.append(AnswerNote("rate_parts", (("measure", label), ("lines", "; ".join(lines))), MSG_RATE_PARTS))
+        for column, lost in without.items():
+            call.group_notes.append(AnswerNote("rate_empty", (("empty", lost), ("column", gm.spoken(column))), MSG_RATE_MISSING))
 
     @staticmethod
     def _two_periods(text: str, spans: Sequence[tuple[int, int]]) -> str:

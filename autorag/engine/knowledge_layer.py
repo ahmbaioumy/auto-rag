@@ -534,7 +534,14 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                       fingerprint=_digest(entry.parts), over_things=True, over_time=True,
                       date=f"{entry.table}.{date}" if date else "")
 
-    make = {gm.TABLE: table, gm.COLUMN: column, gm.PRODUCT: product}
+    def rate(entry: Any) -> Any:
+        date = dated.get(entry.table, "")
+        return finish(entry, origin=ADMIN, state=CONFIRMED, evidence=say("LAYER-EV-ADMIN"),
+                      names=names_of(entry.id, [(w, ADMIN, CONFIRMED) for w, _, _ in entry.names]),
+                      depends_on=tuple(f"{entry.table}.{c}" for c, _ in entry.parts), fingerprint=_digest(entry.rule),
+                      date=f"{entry.table}.{date}" if date else "")
+
+    make = {gm.TABLE: table, gm.COLUMN: column, gm.PRODUCT: product, gm.RATE: rate}
     entries = tuple(make[e.kind](e) for e in build.entries)
     listed = {e.id for e in entries}
 

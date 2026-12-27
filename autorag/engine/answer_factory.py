@@ -527,10 +527,10 @@ def generated_metrics(generated: Sequence[Any], pack_metrics: Sequence[mb.Metric
     for g in ready:
         spellings = {w.casefold(): w for w in reversed((g.name, *g.aliases))}  # "in invoice" and "in Invoice" are one word
         words = [w for w in reversed(spellings.values()) if w.casefold() not in pack_words]
-        specs.append(mb.MetricSpec(g.metric_id, "", g.formula, None, tuple(w for w in words if owners[w.casefold()] == 1), "",
+        specs.append(mb.MetricSpec(g.metric_id, "", g.formula, None, tuple(w for w in words if owners[w.casefold()] == 1), g.unit,
                                    g.name, tuple(w for w in words if owners[w.casefold()] > 1), definition=g.definition,
                                    rank=gm.RANK_COUNT if g.rank == gm.RANK_OWN and (g.table, g.column) in covered else g.rank,
-                                   built_by_app=True))
+                                   built_by_app=True, parts=g.parts))
     waiting = []
     for g in generated:
         if g.state != "waiting":

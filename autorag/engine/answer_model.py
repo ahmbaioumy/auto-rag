@@ -19,6 +19,7 @@ from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
+from autorag.engine import rates
 from autorag.engine import wording
 from autorag.engine.config import ConfigService
 from autorag.engine.join_evidence import DENSE_OVERLAP, NOT_ASKED, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
@@ -79,6 +80,7 @@ class Confirmation:
     column_kind: str = ""  # the column's base type when decided: another kind later = asked again, not used
     by: str = ""
     at: str = ""
+    rule: str = ""  # kind "rate": the definition (`rates.dumps`)
 
 
 @dataclass(frozen=True)
@@ -403,6 +405,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
         admin_items.append(AdminRecord(Q_COMPLETENESS, "source", "not_confirmed",
                                        tuple(("table", table) for table in unknown_tables),
                                        ("complete_all", *unknown_tables)))
+    rate_specs, rate_measures, rate_entries = _rates(chosen, made.entries)
+    measures += rate_measures
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units,
                      usual_ways=tuple(sorted((*c.subject.split(">", 1), c.choice) for c in confirmations
                                              if c.kind == Q_WAY and c.choice and ">" in c.subject)))
@@ -413,13 +417,36 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     said = {(c.table, c.column): tuple(w for w in (c.name, *c.words) if w) for c in confirmations
             if c.kind == gm.Q_MEASURE and c.choice == gm.USE}
     group_words = {d.id: said[(d.table, d.column)] for d in dimensions if said.get((d.table, d.column))}
+    generated = (*generated, *rate_specs)
     from autorag.engine import knowledge_layer as kl  # late import: it imports this module
 
     result = ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
                       generated, made.proposals, tuple(sorted(found_links, key=lambda e: e.subject)), group_words, tuple(sorted(kept)),
-                      tuple(sorted((d.table, d.column) for d in waiting)), _one_state_each(link_states), entries=made.entries,
+                      tuple(sorted((d.table, d.column) for d in waiting)), _one_state_each(link_states), entries=(*made.entries, *rate_entries),
                       marks=tuple((name, table_mark(info)) for name, info in names.values()))
     return kl.enrich(result, snapshot, items, confirmations, config_service=config_service, hidden=tuple(hidden_names))
+
+
+def _rates(chosen: Mapping[tuple[str, str], Confirmation], entries: Sequence[Any]
+           ) -> tuple[list[gm.GeneratedSpec], list[mg.Measure], list[Any]]:
+    """The rates the admin defined, as figures of the model. One whose table or columns are not usable now (gone, hidden,
+    personal, another kind) is left out: never calculated on something else."""
+    specs, measures, made = [], [], []
+    for (kind, subject), record in sorted(chosen.items()):
+        if kind != rates.Q_RATE or record.choice != rates.SET:
+            continue
+        entry = rates.entry(rates.loads(record.rule)[0], entries)[0]
+        if entry is None:
+            continue
+        definition, rows, types = rates.loads(entry.rule)
+        compiled = rates.compile_rate(definition, rows, types)
+        specs.append(gm.GeneratedSpec(subject, definition.name, compiled.formula, (definition.name, *definition.words),
+                                      entry.meaning, gm.READY, definition.table, "",
+                                      unit="percent" if definition.percent else "", parts=rates.parts_of(compiled)))
+        known = {m.id for m in measures}
+        measures += [m for m in compiled.measures if m.id not in known]
+        made.append(entry)
+    return specs, measures, made
 
 
 def _pack_words(pack: Mapping[str, Any]) -> set[str]:

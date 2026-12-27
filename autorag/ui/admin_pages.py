@@ -410,7 +410,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                         '<p><a class="button-link" href="{}">{}</a></p></li>'.format(
                             _t(ctx, key), " done" if complete else "", _t(ctx, mark(key, complete)),
                             _t(ctx, note, at=update_at), href, _t(ctx, key)) for key, href, complete, note in steps)
-        understood = '<p><a href="/admin/understood">{}</a></p>'.format(_t(ctx, "UI-UNDERSTOOD-TITLE"))
+        understood = '<p><a href="/admin/understood">{}</a></p><p><a href="/admin/rates">{}</a></p>'.format(
+            _t(ctx, "UI-UNDERSTOOD-TITLE"), _t(ctx, "UI-RATES-TITLE"))
         return "<h1>{}</h1><ol>{}</ol>{}".format(_t(ctx, "UI-ADMIN"), cards, understood)
 
     @app.get("/admin")
