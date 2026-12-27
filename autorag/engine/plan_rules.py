@@ -367,6 +367,41 @@ def no_substitute(question: str, everything: Sequence[Mapping[str, Any]], entrie
     return None
 
 
+def row_value(question: str, form: Mapping[str, Any], everything: Sequence[Mapping[str, Any]],
+              words: Mapping[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+    """The value or amount of a whole row, line or order is price times quantity, never one column of it: (the word said, the
+    calculations that stand for it) when the question asks for it and the plan names a column that does not say it. A word
+    learnt for a column explains nothing here; only the column's own name or one the admin gave does."""
+    operations = [w for group in words["operations"].values() for w in group]
+    said = _said(question, [w for w in words["figure_words"] if w not in operations])
+    if not said or set(asked_operations(question, everything, words)) & {gm.ROWS, gm.DIFFERENT}:
+        return None
+    known = {e["id"]: e for e in everything}
+    entry = known.get(form["column"])
+    if entry is None or entry["kind"] == gm.PRODUCT:
+        return None
+    tables = [e for e in everything if e["kind"] == gm.TABLE]
+    named = {e["table"] for e in tables if any(plan_list.found(question, n) for n, _ in plan_list.every_name(e))}
+    products = [p for p in everything if p["kind"] == gm.PRODUCT
+                and (p["table"] == entry["table"] or named & {p["table"], *p.get("parents", ())})]
+    if not products:
+        return None
+    of_tables = " ".join((*(n for e in tables for n, _ in plan_list.every_name(e)),
+                          *(" ".join(gm.words_of(e["table"])) for e in tables)))
+    plain = set(plan_list.stems(" ".join((of_tables, *words["figure_words"], *words.get("harmless", ()),
+                                          *language.load().filler_words))))
+    given = [w for w, origin, state in entry.get("names", ()) if state == "confirmed" or origin == "admin"]
+    column = " ".join(gm.words_of(entry["id"].split(".")[-1]))
+    asked = set(plan_list.stems(question))
+    if asked & (set(plan_list.stems(" ".join((column, *given)))) - plain):
+        return None  # "the freight amount": the column itself is said
+    if set(plan_list.stems(column)) & set(plan_list.stems(" ".join(said))) \
+            and (entry["table"] in named or any(p["table"] == entry["table"] for p in products)):
+        return None  # a column that is itself called "value" or "amount", of the rows that are asked about
+    products.sort(key=lambda p: p["table"] != entry["table"])
+    return said[0], tuple(p["id"] for p in products)
+
+
 def ordered(code: Sequence[Any], read: Sequence[Any]) -> list[Any]:
     """Code's plans and the model's (each (form, words)) in the order they are offered: when several figures fit and code
     reads the model's one too, the model does not choose which of them stands first."""

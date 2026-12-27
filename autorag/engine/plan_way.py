@@ -1236,6 +1236,17 @@ class PlanWay:
         selected_plans = plans if differing_readers else plans[: most * most]
         which: list[str] = []  # a value of several places: what the question back says besides the buttons
         for place, (first, explained) in enumerate(selected_plans):
+            of_rows = plan_rules.row_value(question, first, everything, words)
+            if of_rows is not None:  # the value of a row or order: the calculation that stands for it, else no number
+                word, products = of_rows
+                product = next((known[p] for p in products if p in known), None)
+                if product is None or first["operation"] not in (*product["operations"], *product["waiting"]):
+                    why.append(("PLAN-SAY-WORD-LEFT", {"words": word}))
+                    continue
+                if first["operation"] not in product["operations"]:  # waits for the admin's Yes
+                    why.append(("PLAN-SAY-NOT-CONFIRMED", {"word": word.capitalize()}))
+                    continue
+                first = {**first, "column": product["id"]}
             # a count with two meanings is offered as both of them or not at all
             if rule is not None and first["column"] not in rule.allowed:
                 continue
@@ -1613,6 +1624,9 @@ class PlanWay:
         if rule is not None and (not rule.allowed or form["column"] in rule.figures - rule.allowed):
             message_id, fields = _blocked(rule)
             return said(message_id, get_message(message_id, **{k: e._clean(v) for k, v in fields.items()}))  # noqa: SLF001
+        of_rows = plan_rules.row_value(asked, form, self._everything(catalogue), words)
+        if of_rows is not None:  # a follow-up never puts one column in the place of a row's value
+            return said("PLAN-SAY-WORD-LEFT", get_message("PLAN-SAY-WORD-LEFT", words=of_rows[0]))
         known = {x["id"]: x for x in entries}
         forms, not_looked = self._placed(catalogue, form, values, known, principal_id,
                                          kept=[f["column"] for f in last.form["filters"]])
