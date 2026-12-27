@@ -1,0 +1,12 @@
+{
+ "product_commit": "bb4622feace9128dd767fc1dcf537be592e34f5c",
+ "model": "4b",
+ "way": "1",
+ "subset": "all",
+ "overrides": {},
+ "databases": [
+  "books",
+  "superstore"
+ ],
+ "shards": 4
+}
