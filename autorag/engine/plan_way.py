@@ -705,7 +705,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                     if unexplained:
                         blocked_verbs.extend(unexplained)
                         continue
-                    if plan_rules.date_problem(question, form, entries):
+                    if plan_rules.date_problem(question, form, entries) \
+                            or plan_rules.misplaced(question, form, entries, values):
                         continue
                     seen.append(form)
                     if by_group:
@@ -762,7 +763,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     # word reached ("replacement cost" of films) is no second reading
     def in_named(form: Mapping[str, Any]) -> bool:
         table = tables.get(form["column"].rsplit(".", 1)[0], form["column"])
-        groups = {t for s in form["split"] for t in _tokens(tables.get(s.rsplit(".", 1)[0], ""))}  # "for each product"
+        groups = {t for s in form["split"] if s.rsplit(".", 1)[0] != form["column"].rsplit(".", 1)[0]  # "for each product"
+                  for t in _tokens(tables.get(s.rsplit(".", 1)[0], ""))}
         return bool(set(_tokens(table)) & (asked_words - groups))
 
     if any(in_named(form) for _, form, _ in out):
@@ -874,8 +876,8 @@ class PlanWay:
         return kept
 
     def _placed(self, catalogue: Any, form: Mapping[str, Any], values: Sequence[tuple[str, str]],
-                known: Mapping[str, Mapping[str, Any]], principal_id: str, kept: Sequence[str] = ()
-                ) -> tuple[list[dict[str, Any]], list[tuple[str, dict[str, str]]]]:
+                known: Mapping[str, Mapping[str, Any]], principal_id: str, kept: Sequence[str] = (),
+                question: str = "") -> tuple[list[dict[str, Any]], list[tuple[str, dict[str, str]]]]:
         """The rule of the filters for a reading (`AnswerEngine.places_of`). No form, why: the reading may not be shown.
         One form: it may. Several: a value stands in several places; one complete reading for each, nearest first, and the
         person chooses. `kept`: columns of the confirmed reading a follow-up continues (chosen by the person before)."""
@@ -894,7 +896,8 @@ class PlanWay:
             said = chosen["value"].casefold()
             listed = {c for c, v in values if v.casefold() == said}
             other = {dim for dim, v in unlisted if v.strip().casefold() == said}
-            own, places = e.places_of(listed | other, counted)
+            meant = plan_rules.meant_columns(question, sorted(listed | other), list(known.values()), counted)
+            own, places = e.places_of(set(meant), counted)
             if own and chosen["column"] not in places and len(places) == 1:
                 column = places[0].rsplit(".", 1)[-1]
                 return [], [("PLAN-SAY-NOT-IN-LAYER", {"column": column})] if set(places) <= other else []
@@ -1355,10 +1358,13 @@ class PlanWay:
             # a count with two meanings is offered as both of them or not at all
             if rule is not None and first["column"] not in rule.allowed:
                 continue
-            readings = plan_rules.pieces(question, first, entries, words)
+            if plan_rules.misplaced(question, first, entries, values):  # the question names another column
+                continue
+            twice = plan_rules.word_used_twice(question, first, entries)  # one word, value and date: both are asked
+            readings = twice or plan_rules.pieces(question, first, entries, words)
             if len(readings) > 1 and any(plan_rules.counts_already(f, readings[0]["of"], entries) for f, _ in shown.values()):
                 readings = [first]  # the thing is offered already, counted from its own table: no second pair beside it
-            spread, spread_notes = self._placed(catalogue, first, values, known, principal_id)
+            spread, spread_notes = self._placed(catalogue, first, values, known, principal_id, question=question)
             several = len(spread) > 1
             if several:  # only the places are asked now: one complete reading for each, nearest first
                 if len(readings) > 1:
@@ -1386,7 +1392,7 @@ class PlanWay:
                 if several:
                     not_looked = [n for n in spread_notes if n[0] != "PLAN-SAY-VALUE-ALSO"]
                 else:
-                    placed, not_looked = self._placed(catalogue, form, values, known, principal_id)
+                    placed, not_looked = self._placed(catalogue, form, values, known, principal_id, question=question)
                     if len(placed) != 1:
                         why.extend(not_looked)
                         break
@@ -1443,7 +1449,7 @@ class PlanWay:
                 if by_date:
                     used += [f"{p}/{by_date}" for p in mb.table_paths((known[form["column"]]["table"],), catalogue.source_id)]
                 ready.append((value, form, sentence, used))
-            if not several and len(ready) != len(readings):
+            if not several and len(ready) != len(readings) and not (twice and ready):
                 continue
             if several and ready:
                 said = ", ".join(dict.fromkeys(f["value"] for f in first["filters"]))
@@ -1736,8 +1742,9 @@ class PlanWay:
             return said("PLAN-SAY-WORD-LEFT", get_message("PLAN-SAY-WORD-LEFT", words=of_rows[0]))
         known = {x["id"]: x for x in entries}
         forms, not_looked = self._placed(catalogue, form, values, known, principal_id,
-                                         kept=[f["column"] for f in last.form["filters"]])
-        if not forms or any(plan_rules.unexplained_verbs(question, f, entries) for f in forms):
+                                         kept=[f["column"] for f in last.form["filters"]], question=asked)
+        if not forms or any(plan_rules.unexplained_verbs(question, f, entries) or plan_rules.word_used_twice(asked, f, entries)
+                            for f in forms):
             return said("FOLLOW-SAY-UNCLEAR", get_message("FOLLOW-SAY-UNCLEAR", words=question.strip(" ?.!")))
         if len(forms) > 1:  # the value stands in several places: asked, like a first question
             most = int(self._set("question_plan_choices"))
