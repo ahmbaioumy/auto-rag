@@ -641,6 +641,8 @@ class AnswerLoop:
             fallback = not bool(choices)
             if fallback:
                 choices = available
+        # a choice is a button: none whose click would be refused, decided before the list is cut, shown or kept
+        choices = [c for c in choices if not box.e._click_refuses(c, box.s.principal_id)]  # noqa: SLF001
         unique = tuple(dict.fromkeys(choices)) if limit is None else tuple(dict.fromkeys(choices))[:limit]
         return unique, fallback
 
