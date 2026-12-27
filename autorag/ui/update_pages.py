@@ -227,7 +227,7 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
             reason = _text(ctx.config, reason_id, items=", ".join(failed.changed_items))
         else:
             reason = _text(ctx.config, reason_id)
-        action_id = classify_update_action(failed.failure_kind)
+        action_id = classify_update_action(failed.failure_kind, failed.message_id)
         next_step = _text(ctx.config, action_id, error_id=failed.message_id or "MSG-REF-04")
         failure = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
                              reason=reason,
