@@ -57,6 +57,9 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     if data["waiting"]:
         one = "-ONE" if data["waiting"] == 1 else ""
         out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING" + one, number=data["waiting"])))
+    if data.get("rules_only"):
+        out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-RULES-ONLY")))
+    out.append(view.finds())
     meanings = data.get("meanings")
     if meanings and meanings["done"] and meanings.get("state") in (None, "done", "no_model"):
         out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
@@ -260,6 +263,26 @@ class _View:
                 "take-back", {"kind": kind, "subject": one["subject"]}, "UI-UNDERSTOOD-TAKE-BACK", True)))
         return "<details><summary>{}</summary>{}</details>".format(
             self.say("UI-UNDERSTOOD-DECISIONS", number=len(found)), "".join(lines))
+
+    def finds(self) -> str:
+        """What the AI found in the columns the rules left open: closed by it, or only listed; one button per table."""
+        out = []
+        for state, buttons in (("closed", ("open", "keep")), ("suggested", ("close", "keep"))):
+            rows = [r for r in self.data.get("finds", ()) if r["state"] == state]
+            if not rows:
+                continue
+            out.append("<h2>{}</h2>".format(self.say("UI-UNDERSTOOD-AI-" + state.upper())))
+            for row in rows:
+                forms = "".join(
+                    '<form method="post" action="/admin/understood/ai-columns">{}<input type="hidden" name="table" value="{}">'
+                    '<input type="hidden" name="state" value="{}"><button type="submit" name="choice" value="{}">{}</button>'
+                    '</form>'.format(self.hidden, escape(row["table"]), state, choice,
+                                     self.say("UI-UNDERSTOOD-AI-BUTTON-" + choice)) for choice in buttons)
+                # not "u-doubt": that is a question with data-doubt, answered one by one
+                out.append('<article class="card u-find"><p><strong>{}</strong>: {}</p><div class="u-buttons">{}</div></article>'
+                           .format(escape(self.data["readable"](gm.spoken(row["table"].split(".")[-1]))),
+                                   escape(", ".join(row["columns"])), forms))
+        return "".join(out)
 
     # ---------------------------------------------------------------------------------------------- the doubts
 

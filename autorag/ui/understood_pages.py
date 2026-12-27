@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import column_model
 from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
@@ -134,6 +135,8 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
     data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
     data["asked"] = waiting_count.read(store)  # count31: the questions that waited for a Yes, per column
+    data["rules_only"] = column_model.by_rules_only(knowledge.source_id, knowledge._svc)  # noqa: SLF001
+    data["finds"] = _finds(knowledge, data, hidden, visible)
     data["doubts"] = _doubts(data)
     for doubt in data["doubts"]:
         doubt["questions"] = waiting_count.of(data["asked"], [i["subject"] for i in doubt.get("items", (doubt,))])
@@ -176,7 +179,7 @@ def _taken(data: dict[str, Any], hidden: Any, seen: Any) -> list[dict[str, Any]]
     links = {s.subject: data["entries"].get(ident) for ident, s in data["states"].items()}
     out = []
     for (kind, subject), c in sorted(data["decisions"].items()):
-        if kind not in _DECIDED or c.choice == gm.WITHDRAWN:  # "taken back" is not read at all
+        if kind not in _DECIDED or c.choice == gm.WITHDRAWN or getattr(c, "by", "") == column_model.BY_AI:  # in "finds"  # "taken back" is not read at all
             continue
         ident = subject.split("|", 1)[0] if kind == am.Q_NAME else subject
         entry = links.get(subject) if kind == am.Q_LINK else data["entries"].get(ident)
@@ -214,6 +217,50 @@ def _new(data: dict[str, Any], found: list[dict[str, Any]], visible: Any) -> lis
             table, column = data["new_columns"][one["id"]]
             out.append({**one, "table": table, "column": column})
     return out
+
+
+def _finds(knowledge: Any, data: Mapping[str, Any], hidden: Any, visible: Any) -> list[dict[str, Any]]:
+    """The model's finds the admin has not looked at, one row per table and state (listed only, or closed by the app)."""
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for subject, item in sorted(column_model.found(knowledge.source_id).items()):
+        state, table, column = item.get("state"), item.get("table"), item.get("column")
+        if state not in (column_model.SUGGESTED, column_model.CLOSED) or table not in visible \
+                or src_review.redacted(column, hidden):
+            continue
+        held = data["decisions"].get((gm.Q_MEASURE, subject))
+        if held is not None and held.choice != gm.WITHDRAWN and (state, held.by) != (column_model.CLOSED, column_model.BY_AI):
+            continue  # the admin has said something else about it since
+        row = rows.setdefault((table, state), {"table": table, "state": state, "columns": [], "subjects": []})
+        row["columns"].append(column)
+        row["subjects"].append(subject)
+    return list(rows.values())
+
+
+def look_at(knowledge: Any, admin: str, table: str, state: str, choice: str) -> str:
+    """The one button of a table's row. Closed by the AI: "open" takes the decision back, "keep" makes it the admin's.
+    Listed only: "close" hides the columns, "keep" drops them from the list."""
+    data = collect(knowledge, admin)
+    row = next((r for r in data["finds"] if (r["table"], r["state"]) == (table, state)), None) if data else None
+    allowed = {column_model.CLOSED: ("open", "keep"), column_model.SUGGESTED: ("close", "keep")}
+    if row is None or choice not in allowed[state]:
+        return _CHANGED
+    for subject in row["subjects"]:
+        if choice == "open":  # closed first, then taken back: never more open in between
+            try:
+                knowledge.close_column(subject)
+                outcome = _save(knowledge, [am.Confirmation(gm.Q_MEASURE, subject, gm.TAKEN, by=admin)])
+            except StoreRefusedError as exc:
+                outcome = exc.message_id
+            after = column_model.OPENED
+        elif choice == "close" or state == column_model.CLOSED:
+            outcome = knowledge.choose(subject, gm.HIDDEN, by=admin, name="", words=(), time_column="")
+            after = column_model.DISMISSED
+        else:
+            outcome, after = "saved", column_model.DISMISSED
+        if outcome != "saved":
+            return outcome
+        column_model.note(knowledge.source_id, subject, state=after)
+    return "saved"
 
 
 def take_back(knowledge: Any, admin: str, kind: str, subject: str, generation: str) -> str:
@@ -491,6 +538,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     async def understood_answer(request: Request) -> Response:
         return await post(request, "understood_answer", lambda admin, data: answer(
             ctx.knowledge, admin, data.get("key", ""), data.get("choice", ""), data.get("generation", "")), PATH + "?saved=1")
+
+    @app.post(PATH + "/ai-columns")
+    async def understood_ai_columns(request: Request) -> Response:
+        return await post(request, "understood_ai_columns", lambda admin, data: look_at(
+            ctx.knowledge, admin, data.get("table", ""), data.get("state", ""), data.get("choice", "")), PATH + "?saved=1")
 
     @app.post(PATH + "/names")
     async def understood_names(request: Request) -> Response:
