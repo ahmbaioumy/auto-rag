@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       max-parallel: 2
+      max-parallel: 2
       fail-fast: false
       matrix:
         set: [own, twin, twin2]
@@ -51,6 +52,7 @@ jobs:
     timeout-minutes: 55
     strategy:
       max-parallel: 2
+      max-parallel: 2
       fail-fast: false
       matrix:
         include:
@@ -74,6 +76,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     strategy:
+      max-parallel: 2
       max-parallel: 2
       fail-fast: false
       matrix:

@@ -58,3 +58,75 @@ def one_record_for_a_total(question: str, form: Mapping[str, Any], entry: Mappin
 def price_asked(question: str) -> list[str]:
     """"expensive": only a price answers it."""
     return said(question, settings()["price_adjectives"])
+
+
+def _stem(word: str) -> str:
+    word = word.casefold()
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 4 and word.endswith(("ses", "xes", "ches", "shes")):
+        return word[:-2]
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+def _stems(text: str) -> set[str]:
+    return {_stem(w) for w in re.findall(r"[^\W\d_]+", text)}
+
+
+def head(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
+         words: Mapping[str, Any]) -> tuple[str, set[str]] | None:
+    """What stands right after "which" / "top N" / "best N": (the word as typed, the ids a result may be grouped by for it).
+    None: the question has no such beginning. An empty set: the word leads to no group."""
+    own = settings()
+    typed = re.findall(r"[^\W_]+", question)
+    low = [w.casefold() for w in typed]
+    lead = next((i for i, w in enumerate(low) if w in own["group_leads"]), None)
+    if lead is None:
+        return None
+    numbers = {w for n, group in words["numbers"].items() for w in (n, *group)}
+    skip = {*own["group_leads"], *own["group_skip"], *numbers, *words["rank"], *words.get("rank_by_group", ()),
+            *(w for _, value in values for w in value.casefold().split())}
+    at = lead + 1
+    while at < len(low) and (low[at] in skip or low[at].isdigit()):
+        at += 1
+    phrase = []
+    while at < len(low) and low[at] not in own["group_ends"]:
+        phrase.append(typed[at])
+        at += 1
+    if not phrase:
+        return None
+    tables = {e["id"]: e for e in entries if e.get("kind") == gm.TABLE}
+    columns = [e for e in entries if e.get("kind") == gm.COLUMN and e.get("group")]
+
+    def names(entry: Mapping[str, Any]) -> set[str]:
+        return {s for n in entry.get("names", ()) for s in _stems(n[0])}
+
+    def table_of(stem: str) -> set[str]:
+        return {i for i, t in tables.items() if stem in _stems(" ".join((t["name"], *gm.words_of(t["table"])))) | names(t)}
+
+    def columns_of(stem: str) -> set[str]:
+        out = set()
+        for e in columns:
+            table = tables.get(e["table"], {"name": e["table"]})
+            mine = _stems(" ".join((e["name"], *gm.words_of(e["id"].split(".")[-1])))) - {"name", "title"}
+            mine -= _stems(" ".join((table["name"], *gm.words_of(e["table"]))))
+            if stem in mine | names(e):
+                out.add(e["id"])
+        return out
+
+    for place, word in enumerate(phrase):
+        stem = _stem(word)
+        if stem in (_stem(w) for w in words["time"]):
+            return word, {"year", "month"}
+        found_tables, found = table_of(stem), columns_of(stem)
+        for later in phrase[place + 1:]:  # "customer city": the column of that table
+            narrow = {i for i in columns_of(_stem(later)) if i.rsplit(".", 1)[0] in found_tables}
+            if narrow:
+                return later, narrow
+        for table in found_tables:  # the thing itself: its number, or the columns that name one of them
+            found |= {table} | {e["id"] for e in columns if e["table"] == table
+                                and _stems(" ".join(gm.words_of(e["id"].split(".")[-1]))) - _stems(
+                                    " ".join((tables[table]["name"], *gm.words_of(table), *own["name_words"]))) == set()}
+        if found:
+            return word, found
+    return phrase[0], set()

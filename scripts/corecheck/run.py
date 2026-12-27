@@ -841,6 +841,9 @@ def render_table(steps: list[dict[str, Any]]) -> str:
 def too_few(steps: list[dict[str, Any]], lowest: dict[str, Any]) -> list[str]:
     """One red reason for each AI mode and question kind that answered less than the lowest number: a tick alone says nothing."""
     out = []
+    asked = any(s["step"] == "sentences_20" for s in steps)  # a full run lists it even when it did not run
+    if not asked and any(s["step"] in names_path.STEPS for s in steps):
+        return out  # CORECHECK_ONLY=names asks no sentence: nothing to count
     for mode in sorted({s["database"].partition("(")[2].rstrip(")") for s in steps}):
         for step, key in (("sentences_20", "lowest_sentences_answered"), ("followups_5", "lowest_followups_answered")):
             answered = sum(s.get(k, 0) for s in steps if s["step"] == step and s["database"].endswith(f"({mode})")
