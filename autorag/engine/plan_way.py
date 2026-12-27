@@ -207,16 +207,20 @@ def word_reason(question: str, entries: Sequence[Mapping[str, Any]], everything:
 
 def asks_closed_names(question: str, entries: Sequence[Mapping[str, Any]], everything: Sequence[Any],
                       words: Mapping[str, Any]) -> bool:
-    """"Which customer has the most ...?" while the customers' names are not opened: a ranking that names a table this person
-    sees, whose name column they do not. Only the reason of a refusal; a table without the right is never in `entries`."""
+    """"Which customer has the most ...?" while the customers' names are not opened: a ranking whose FIRST named table (the
+    thing ranked: an order's "ShipName" says nothing about "which customer ... orders") has a name column this person does not
+    see. Only the reason of a refusal; a table without the right is never in `entries`."""
     if not _said(question.casefold(), words["rank"]):
         return False
     seen = {e["id"] for e in entries}
-    asked = {s for w in _tokens(question) for s in plan_list.stems(w)}
     closed = {e.table for e in everything if e.id not in seen and e.role == gm.R_PERSONAL and e.state != "confirmed"  # no Yes
               and "name" in {w.casefold() for w in gm.words_of(e.id.split(".")[-1])}}
-    return any(e["table"] in closed and set(plan_list.stems(gm.words_of(e["table"].split(".")[-1])[-1])) & asked
-               for e in entries)
+    called = {e["table"]: set(plan_list.stems(gm.words_of(e["table"].split(".")[-1])[-1])) for e in entries}
+    for word in _tokens(question):
+        named = {table for table, stems in called.items() if stems & set(plan_list.stems(word))}
+        if named:
+            return bool(named & closed)
+    return False
 
 
 def dated(question: str, today: Any, *, first: bool) -> str:
