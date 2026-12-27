@@ -1156,6 +1156,10 @@ class AnswerEngine:
         generation = self._store.active_generation() if self._catalogue_for is not None else None
         return self._catalogue_for(generation) if generation is not None else self._base_catalogue
 
+    def forget_conversation(self, principal_id: str, conversation_id: str) -> None:
+        """Nothing said before in this conversation is continued (it used information closed since)."""
+        self._plan_way.forget(principal_id, conversation_id)
+
     def calculate(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
         """One plan {operation, column, filters, split, year, month, top} through the SAME guarded path as a question. What the
         catalogue does not allow is refused with the true reason; a person without the right learns nothing about a column.

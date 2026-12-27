@@ -205,6 +205,7 @@ class Answers:
         """B7: the history dropped this turn: its record goes too (never one without the other)."""
         with self._lock:
             self._released.pop((principal_id, release_id), None)
+            self._talk.pop((principal_id, release_id), None)
             self._fixed.pop((principal_id, release_id), None)
 
     def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
@@ -225,6 +226,8 @@ class Answers:
         self._dropped: list[Callable[[str, str], None]] = []  # B7: told when a record goes (the history drops its turn)
         # n12 F6: the fixed catalogue text of a "shown once" refusal, shown instead of it on every later display
         self._fixed: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()
+        # what each turn of a conversation read; kept beside the release records, which a "shown once" reply loses
+        self._talk: collections.OrderedDict[tuple[str, str], tuple[str, _Release]] = collections.OrderedDict()
         self._asked_under: collections.OrderedDict[tuple[str, str], frozenset[str]] = collections.OrderedDict()
         self._retired_connectors: dict[int, Any] = {}
         self._active_answer_uses: dict[int, int] = {}
@@ -368,6 +371,9 @@ class Answers:
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
             kept = frozenset()
         self._remember_asked(principal_id, question, entrypoint)
+        from_closed = self._last_read_closed(principal_id, conversation_id, entrypoint)
+        if from_closed and hasattr(engine, "forget_conversation"):  # nothing of a closed answer is continued
+            engine.forget_conversation(principal_id, conversation_id)
         denied = engine.no_access(principal_id) if hasattr(engine, "no_access") else None
         if denied is not None:  # no right to any data: said before anything is read
             out = denied
@@ -386,6 +392,8 @@ class Answers:
             # "nothing in the data is called that" is the reply a question about the documents gets
             if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
                 out = self._pdf_answer(principal_id, question, fallback=True) or out
+        if from_closed and out.message_id in ("FOLLOW-SAY-NOTHING-BEFORE", "FOLLOW-SAY-NOT-THOSE"):
+            out = ae.Answer(ar.REFUSAL, message_id="FOLLOW-SAY-CLOSED", message=get_message("FOLLOW-SAY-CLOSED"))
         handoff = getattr(out, "handoff", None)
         columns: str | None = None
         if handoff is not None:
@@ -406,11 +414,14 @@ class Answers:
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
         with self._lock:
-            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
-                                                                  once, notes,
-                                                                  tuple(c.value for c in getattr(out, "choices", ())),
-                                                                  access, kept,
-                                                                  getattr(out, "quoted", ()))
+            record = self._released[(principal_id, release_id)] = _Release(
+                _shown_texts(out), needed, handoff, state, columns, once, notes,
+                tuple(c.value for c in getattr(out, "choices", ())), access, kept, getattr(out, "quoted", ()))
+            if out.resources:
+                self._talk[(principal_id, release_id)] = (conversation_id, dataclasses.replace(
+                    record, resources=tuple(out.resources)))
+                while len(self._talk) > self.max_records:
+                    self._talk.popitem(last=False)
             if getattr(out, "wording", None) is not None and self._ai is not None:
                 self._to_word[(principal_id, release_id)] = out.wording
                 while len(self._to_word) > self.max_records:
@@ -568,6 +579,38 @@ class Answers:
         release_id = str((answer.get("release_id", "") if isinstance(answer, Mapping) else getattr(answer, "release_id", "")) or "")
         with self._lock:
             return self._fixed.get((principal_id, release_id), "")
+
+    def closed_conversations(self, principal_id: str) -> frozenset[str]:
+        """The conversations with a turn that used a column closed since: their questions (typed, or a button's text) may
+        hold what was closed. Unreadable = every one of them."""
+        with self._lock:
+            turns = [talk for (who, _), talk in self._talk.items() if who == principal_id]
+            entrypoint = self._entry
+        try:
+            now = self._kept(entrypoint)
+        except Exception:
+            return frozenset(ident for ident, _ in turns)
+        return frozenset(ident for ident, record in turns if self._read_closed(record, now))
+
+    def _last_read_closed(self, principal_id: str, conversation_id: str, entrypoint: Any) -> bool:
+        """Whether the last turn of this conversation that read data used a column closed since."""
+        with self._lock:
+            last = next((record for (who, _), (ident, record) in reversed(self._talk.items())
+                         if who == principal_id and ident == conversation_id), None)
+        if last is None:
+            return False
+        try:
+            return self._read_closed(last, self._kept(entrypoint))
+        except Exception:
+            return True
+
+    @staticmethod
+    def _read_closed(record: _Release, now: frozenset[tuple[str, ...]]) -> bool:
+        """A column closed since the reply was made was read by it; a reply with buttons names members and carries its tables."""
+        closed = {path[:-1] if path[-1].startswith("\0") else path for path in now - record.kept}
+        used = [tuple(str(r).split("/")[1:]) for r in record.resources]
+        return any(path in closed for path in used) or bool(record.choices) and any(
+            path == column[:-1] for path in used for column in closed)
 
     def shown_question(self, principal_id: str, question: str) -> str:
         """A question as the history list and the transcript show it: the hidden label when it holds a name (or a word of a name)

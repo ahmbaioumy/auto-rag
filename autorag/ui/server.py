@@ -666,13 +666,30 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         except Exception:
             return _text(config_service, "MSG-KRP-HIDDEN-FIELD")
 
+    def closed_conversations(principal_id: str) -> frozenset[str] | None:
+        """Conversations that used a column closed since (their questions are not shown); None: not known, so all."""
+        check = getattr(answers, "closed_conversations", None)
+        if not callable(check):
+            return frozenset()
+        try:
+            return frozenset(check(principal_id))
+        except Exception:
+            return None
+
     def chat_body(request: Request, principal_id: str, current: str = "", oob: bool = False) -> str:
         """Every turn is checked again on every display (`can_release`), the turn just answered included."""
+        closed = closed_conversations(principal_id)
+
+        def asked_in(ident: str, question: str) -> str:
+            if closed is None or ident in closed:
+                return _text(config_service, "UI-CLOSED-QUESTION")
+            return shown_question(principal_id, question)
+
         chats = []
         for ident, conv in history.for_principal(principal_id):
             if not conv.turns:  # a question that failed leaves no empty entry in the list
                 continue
-            label = shown_question(principal_id, conv.turns[-1].question)
+            label = asked_in(ident, conv.turns[-1].question)
             marked = ' aria-current="page"' if ident == current else ""
             chats.append('<li><a href="/chat?conversation_id={}"{}>{}</a></li>'.format(ident, marked, _escape(label)))
         transcript = []
@@ -691,7 +708,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         released = callable(release_check) and bool(release_check(principal_id, turn.answer))
                     except Exception:
                         released = False
-                    question = shown_question(principal_id, turn.question)
+                    question = asked_in(current, turn.question)
                     if released:
                         shown = turn.answer
                         since_getter = getattr(answers, "since_notes", None)
@@ -727,7 +744,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 except Exception as error:
                     _log_fault(error)
             transcript.append(page if page is not None else
-                              "".join(_refused_turn(shown_question(principal_id, turn.question), config_service) for turn in conv.turns))
+                              "".join(_refused_turn(asked_in(current, turn.question), config_service) for turn in conv.turns))
         if oob:
             oob_id = '<input id="conversation-id" type="hidden" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(
                 _escape(current))
