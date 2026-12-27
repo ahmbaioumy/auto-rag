@@ -78,6 +78,7 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     out.append(view.doubts())
     out.append(view.unlikely())
     out.append(view.taken())
+    out.append(view.pairs())
     out.append(view.cards())
     out.append(view.documents())
     out.append('<p><a href="/admin/data">{}</a></p><details id="help"{}><summary>{}</summary><p>{}</p></details>'.format(
@@ -175,6 +176,43 @@ class _View:
         return ('<form method="post" action="/admin/understood/change">{}<input type="hidden" name="subject" value="{}">{}'
                 '<p><button type="submit">{}</button></p></form>').format(
                     self.hidden, escape(subject), inner, self.say("UI-UNDERSTOOD-SAVE"))
+
+    # ---------------------------------------------------------------------------------------------- suggested questions
+
+    def pairs(self) -> str:
+        found = self.data.get("pairs") or {}
+        drafts, published = found.get("drafts") or [], found.get("published") or []
+        words = found.get("words") or []
+        if not drafts and not published and not words:
+            return ""
+        lines = lambda text: escape(text).replace("\n", "<br>")  # noqa: E731
+        out = ['<section id="pairs"><h2>{}</h2><p class="muted">{}</p>'.format(
+            self.say("UI-PAIRS-TITLE"), self.say("UI-PAIRS-HELP"))]
+        for d in drafts:
+            out.append(
+                '<form class="card" method="post" action="/admin/understood/pair" data-pair="{key}">{hidden}'
+                '<input type="hidden" name="key" value="{key}"><label for="w-{key}">{label}</label>'
+                '<input id="w-{key}" name="wording" type="text" value="{question}"><p>{means}</p>'
+                '<p><strong>{says}</strong> {answer}</p><p><button type="submit" name="choice" value="yes">{yes}</button> '
+                '<button type="submit" name="choice" value="no" class="secondary">{no}</button></p></form>'.format(
+                    key=escape(d["key"]), hidden=self.hidden, label=self.say("UI-PAIRS-WORDING"),
+                    question=escape(d["question"]), means=lines(d["means"]), says=self.say("UI-PAIRS-ANSWER"),
+                    answer=lines(d["answer"]), yes=self.say("UI-PAIRS-YES"), no=self.say("UI-PAIRS-NO")))
+        if words:
+            out.append('<details><summary>{} ({})</summary><ul>'.format(self.say("UI-PAIRS-WORDS"), len(words)))
+            for row in words:
+                out.append('<li><strong>{}</strong> {}{}</li>'.format(
+                    escape(row["phrase"]), lines(row["means"]),
+                    self.button("share", {"key": str(row["id"])}, "UI-PAIRS-SHARE", True)))
+            out.append('</ul></details>')
+        if published:
+            out.append('<details><summary>{} ({})</summary><ul>'.format(self.say("UI-PAIRS-PUBLISHED"), len(published)))
+            for row in published:
+                out.append('<li><strong>{}</strong> {} <span class="muted">{}</span>{}</li>'.format(
+                    escape(row["phrase"]), lines(row["means"]), self.say("UI-MEAN-STATE-" + row["state"]),
+                    self.button("unpublish", {"key": str(row["id"])}, "UI-PAIRS-REMOVE", True)))
+            out.append('</ul></details>')
+        return "".join(out) + "</section>"
 
     # ---------------------------------------------------------------------------------------------- new, and taken back
 

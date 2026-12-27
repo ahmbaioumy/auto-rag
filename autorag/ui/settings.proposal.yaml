@@ -455,6 +455,48 @@ answer:
     topic: "Answers"
     advanced: true
     help: "Shorter words are not repaired this way."
+  meanings:
+    name: "Saved meanings"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "A person's Yes is remembered for that person: what a phrase means, never a number. Everyone gets it only after an admin published it."
+  meanings_answer_published:
+    name: "Published questions answer without a click"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "Only for the very same question. Rights are checked again and the number is calculated new."
+  meanings_most_per_person:
+    name: "Most saved words per person"
+    default: 200
+    recommended: 200
+    range: [1, 10000]
+    topic: "Answers"
+    help: "A full list saves nothing more until the person forgets a word."
+  meanings_pairs_shown:
+    name: "Suggested questions shown after a Build"
+    default: 10
+    recommended: 10
+    range: [0, 50]
+    topic: "Answers"
+    help: "Optional. 0 shows none."
+  meanings_wording_letters:
+    name: "Longest wording of a published question (letters)"
+    default: 200
+    recommended: 200
+    range: [20, 500]
+    topic: "Answers"
+    help: "For the admin's own wording."
+  meanings_pair_wordings:
+    name: "Wording of the suggested questions"
+    default: {sum: ["What is the total {name}?", "How much {name} is there?", "Give me the total {name}"], rows: ["How many {name} are there?", "What is the number of {name}?", "Count the {name}"], average: ["What is the average {name}?", "What is the typical (average) {name}?"], split_sum: ["Total {name} by {group}", "How much {name} per {group}?"], split_rows: ["How many {name} by {group}?", "Number of {name} per {group}"]}
+    recommended: {sum: ["What is the total {name}?", "How much {name} is there?", "Give me the total {name}"], rows: ["How many {name} are there?", "What is the number of {name}?", "Count the {name}"], average: ["What is the average {name}?", "What is the typical (average) {name}?"], split_sum: ["Total {name} by {group}", "How much {name} per {group}?"], split_rows: ["How many {name} by {group}?", "Number of {name} per {group}"]}
+    range: "text with {name} and {group}"
+    topic: "Answers"
+    help: "Used in turn."
   ask_back_obvious_typo:
     name: "Obvious typing mistakes"
     default: "answer_and_say"

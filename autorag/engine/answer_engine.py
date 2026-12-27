@@ -43,6 +43,7 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
+from autorag.engine import meanings
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -766,6 +767,8 @@ class AnswerEngine:
         language.load()  # start check: a missing or broken language file stops here with a clear message, never an empty list
         self._ask_back = ask_back.AskBack(self)
         self._plan_way = plan_way.PlanWay(self)
+        root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
+        self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -961,6 +964,9 @@ class AnswerEngine:
         confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
         if confirmed is None:
             confirmed = self._plan_way.follow(question, principal_id, conversation_id, last)
+        self._tls.stale_meaning = ""
+        if confirmed is None:
+            confirmed = self._plan_way.known(question, principal_id, conversation_id)
         if confirmed is not None:
             return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
@@ -1008,6 +1014,9 @@ class AnswerEngine:
                     raise
             if getting_ready:
                 out = self._ai_not_used(out, ai_reasons.WHY_GETTING_READY)
+            if self._tls.stale_meaning:  # a saved word a Build made unfit is not used, and that is said
+                said = get_message("MEAN-NOTE-UNFIT", words=self._clean(self._tls.stale_meaning))
+                out = replace(out, note_texts=(*out.note_texts, said))
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             if conversation_id and call is not None and call.claims and not out.message_id and not out.choices:
