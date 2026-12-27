@@ -941,12 +941,73 @@ ai:
     recommended: 10
     range: [0, 240]
     topic: "AI model"
+  profile:
+    name: "AI profile (how strong the model is)"
+    default: "weak"
+    recommended: "weak"
+    range: ["weak", "middle", "strong"]
+    topic: "AI profile"
+    help: "Weak: a small model on a PC without a graphics card; it is asked only when the app cannot read the question itself. Strong: a large model or a company server; it reads every question."
+  turn_seconds:
+    name: "Longest time for one question back and forth (seconds)"
+    default: 0
+    recommended: 0
+    range: [0, 600]
+    lowest: 5
+    topic: "AI profile"
+    help: "From the moment the question arrives. 0 = as the profile says."
+  model_seconds:
+    name: "Longest time for one call of the model (seconds)"
+    default: 0
+    recommended: 0
+    range: [0, 600]
+    lowest: 5
+    topic: "AI profile"
+    help: "0 = as the profile says."
+  out_tokens:
+    name: "Longest form the model writes (tokens)"
+    default: 0
+    recommended: 0
+    range: [0, 512]
+    lowest: 64
+    topic: "AI profile"
+    help: "0 = as the profile says. Too short: the app asks again instead of using half a form."
+  profile_middle_memory_gb:
+    name: "Memory from which Middle is recommended (GB)"
+    default: 15
+    recommended: 15
+    range: [1, 4096]
+    topic: "AI profile"
+  profile_strong_memory_gb:
+    name: "Memory from which Strong is recommended (GB)"
+    default: 31
+    recommended: 31
+    range: [1, 4096]
+    topic: "AI profile"
+  profile_strong_processors:
+    name: "Processors from which Strong is recommended"
+    default: 12
+    recommended: 12
+    range: [1, 1024]
+    topic: "AI profile"
+  profile_middle_model_mb:
+    name: "Model file size from which Middle is recommended (MB)"
+    default: 3500
+    recommended: 3500
+    range: [1, 999999]
+    topic: "AI profile"
+  profile_strong_model_mb:
+    name: "Model file size from which Strong is recommended (MB)"
+    default: 8000
+    recommended: 8000
+    range: [1, 999999]
+    topic: "AI profile"
   slow_words_per_second:
     name: "Slow model: fewer words per second than this"
     default: 1
     recommended: 1
     range: [1, 100]
-    topic: "AI model"
+    topic: "AI profile"
   plan_wait_seconds:
     name: "Longest wait for the model (seconds)"
     default: 180

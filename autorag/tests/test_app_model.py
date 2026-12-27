@@ -105,7 +105,7 @@ class _Adapter:
 
 class AppModelTests(unittest.TestCase):
     def test_connection_test_records_elapsed_seconds_and_words_per_second(self):
-        service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
+        service = AppModelService(config_service=_Config({"model.context_tokens": 512}), egress_guard=mock.Mock(), audit_store=None,
                                   vault=_Vault(), data_dir=Path("/app"), local_candidate_factory=lambda **_kw: (None, _Adapter()))
         self.addCleanup(service.stop)
         service._start_monitor = lambda: None  # its thread would read the patched clock
@@ -116,7 +116,7 @@ class AppModelTests(unittest.TestCase):
         self.assertEqual(service.snapshot()["test_words_per_second"], 2.0)
 
     def test_a_failed_test_shows_no_speed(self):
-        service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
+        service = AppModelService(config_service=_Config({"model.context_tokens": 512}), egress_guard=mock.Mock(), audit_store=None,
                                   vault=_Vault(), data_dir=Path("/app"),
                                   local_candidate_factory=lambda **_kw: (None, _Adapter(fail=True)))
         self.addCleanup(service.stop)
@@ -125,7 +125,7 @@ class AppModelTests(unittest.TestCase):
         self.assertIsNone(service.snapshot()["test_words_per_second"])
 
     def test_timeout_missing_file_and_low_memory_keep_distinct_reasons(self):
-        service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
+        service = AppModelService(config_service=_Config({"model.context_tokens": 512}), egress_guard=mock.Mock(), audit_store=None,
                                   vault=_Vault(), data_dir=Path("/app"),
                                   local_candidate_factory=lambda **_kw: (_ for _ in ()).throw(TimeoutError()))
         self.addCleanup(service.stop)
@@ -145,7 +145,7 @@ class AppModelTests(unittest.TestCase):
             def complete_json(self, *_args, **_kwargs):
                 raise ModelEmptyAnswerError("empty")
 
-        service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
+        service = AppModelService(config_service=_Config({"model.context_tokens": 512}), egress_guard=mock.Mock(), audit_store=None,
                                   vault=_Vault(), data_dir=Path("/app"),
                                   local_candidate_factory=lambda **_kw: (None, EmptyAdapter()))
         self.addCleanup(service.stop)

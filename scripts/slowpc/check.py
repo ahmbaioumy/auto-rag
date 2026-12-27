@@ -31,7 +31,7 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="slowpc-", dir=os.environ.get("RUNNER_TEMP") or None)).resolve()
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(os.environ["LOCALAPPDATA"]) / "ms-playwright")
     os.environ["LOCALAPPDATA"] = str(work / "localappdata")
-    loaded = real.write_settings({"sources": {"sql_connections": []}, "model": {"request_timeout_sec": 10}})
+    loaded = real.write_settings({"sources": {"sql_connections": []}, "model": {"request_timeout_sec": 10, "malformed_output_retries": 0}})
     from autorag import app_main
     from autorag.engine.config import ConfigService
 
@@ -93,6 +93,7 @@ def main() -> int:
             app.start(float(SETTINGS["startup_timeout_seconds"]))
             real.sign_in_on(page, url, user, password)
             page.goto(url + "/admin/model")
+            page.click("#ai-profile summary")  # the limit stands under "Show details" of the AI profile
             page.fill("input[name=slow_words_per_second]", "100")  # the speed limit set so that this PC counts as slow
             with page.expect_navigation():
                 page.click("form[action='/admin/model/settings'] button")
