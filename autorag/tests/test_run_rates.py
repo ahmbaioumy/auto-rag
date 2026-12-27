@@ -175,6 +175,26 @@ class Returns(_Base):
             want = self._sql("SELECT 100.0*SUM(returned)/COUNT(*) FROM sales" + where)[0][0]
             self.assertIn(f"{want:.2f}%", out.text, question)
 
+    def test_per_month_per_group_and_a_follow_up_are_said_never_a_crash(self) -> None:
+        engine = self.world.engine(self.auth)
+
+        def asked(question: str) -> Any:
+            out = engine.answer(question, "ann", conversation_id="chat")
+            if out.choices:  # "Do you mean ...?": the first reading is pressed
+                out = engine.answer(out.choices[0].value, "ann", conversation_id="chat")
+            self.assertIsNone(out.message_id, (question, out.message_id, out.message))
+            return out
+
+        for label, share in self._sql("SELECT substr(sale_date,1,7), 100.0*SUM(returned)/COUNT(*) FROM sales GROUP BY 1"):
+            self.assertIn(f"{label}: {share:.2f}%", asked("Return share by month in 2025").text)
+        for shop, share in self._sql("SELECT shop, 100.0*SUM(returned)/COUNT(*) FROM sales GROUP BY shop"):
+            self.assertIn(f"{shop}: {share:.2f}%", asked("Return share by shop").text)
+        one = "SELECT 100.0*SUM(returned)/COUNT(*) FROM sales WHERE {}"
+        for question, where in (("What was the return share for North?", "shop='North'"), ("and for South?", "shop='South'"),
+                                ("What was the return share in March 2025?", "sale_date LIKE '2025-03%'"),
+                                ("and in February 2025?", "sale_date LIKE '2025-02%'")):
+            self.assertIn(f"{self._sql(one.format(where))[0][0]:.2f}%", asked(question).text, question)
+
     def test_a_rate_over_a_closed_column_is_closed(self) -> None:
         closed = tr._auth(self)  # noqa: SLF001
         closed.grant_resource("analyst", [f"{trm.SRC}/{self.table.replace('.', '/')}/{c}" for c in ("id", "shop", "value")])
