@@ -214,10 +214,12 @@ def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, st
         raise RuntimeError("the newest card does not belong to the typed question")
     said = article.locator(".answer-text, .answer-table")
     answer = "\n".join(said.all_inner_texts()) if said.count() else card.inner_text()
+    CARDS.append([question, article.inner_text()])  # what a person reads, kept as text
     return kind, answer, article.text_content() or ""
 
 
 # the buttons of a question back that offer no reading
+CARDS: list[list[str]] = []  # (what was typed or pressed, the card as read)
 NOT_A_READING = ("none of these", "no, something else")
 # how a sentence ended, in the order of the table's columns
 VERDICTS = ("right", "one_click", "several", "refused", "wrong")
@@ -232,6 +234,7 @@ def offered(page) -> list[int]:
 def press(page, place: int, timeout_ms: int = 240000) -> tuple[str, str, str]:
     """A person presses one button of the newest card. Returns (kind, answer text, whole card) of what comes."""
     before = page.locator("#answer article").count()
+    pressed = page.locator("#answer article").last.locator(".choices button").nth(place).inner_text()
     with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=timeout_ms):
         page.locator("#answer article").last.locator(".choices button").nth(place).click()
     page.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=before, timeout=30000)
@@ -241,6 +244,7 @@ def press(page, place: int, timeout_ms: int = 240000) -> tuple[str, str, str]:
     kind = next((k for k in ("result", "refusal", "ask-back") if k in classes), "refusal")
     said = article.locator(".answer-text, .answer-table")
     answer = "\n".join(said.all_inner_texts()) if said.count() else card.inner_text()
+    CARDS.append([f"(pressed) {pressed}", article.inner_text()])
     return kind, answer, article.text_content() or ""
 
 
@@ -748,6 +752,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
         "total_seconds": round(sum(s["seconds"] for s in steps), 2),
         "steps": steps,
     }
+    (out / "cards.json").write_text(real.redact(json.dumps(CARDS, indent=1)), encoding="utf-8")
     (out / "result.json").write_text(real.redact(json.dumps(result, indent=2)), encoding="utf-8")
     table = render_table(steps)
     (out / "table.md").write_text(table + "\n", encoding="utf-8")

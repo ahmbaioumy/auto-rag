@@ -56,7 +56,7 @@ class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
 
     def test_ten_wrong_plans_are_each_visible_as_wrong(self) -> None:
         right = qp.sentence(RIGHT, ENTRIES)
-        for part in ("Total", "Canada", "Country", "March 2012"):
+        for part in ("total", "Canada", "country", "March 2012"):
             self.assertIn(part, right)
         seen = {right}
         for name, change in WRONG.items():
@@ -64,6 +64,39 @@ class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
             self.assertNotIn(said, seen, name)
             seen.add(said)
         self.assertEqual(len(seen), len(WRONG) + 1)
+
+    def test_every_button_of_a_card_reads_differently_and_loses_nothing(self) -> None:
+        forms = {qp.plan_words({**RIGHT, **change}, ENTRIES): {**RIGHT, **change} for change in ({}, *WRONG.values())}
+        labels, common = qp.buttons(forms, ENTRIES)
+        self.assertEqual(len(set(labels)), len(forms))
+        for label, form in zip(labels, forms.values()):
+            said = f"{label} {common}"
+            self.assertIn(str(form["year"] or "all dates"), said)
+            for part in form["filters"]:
+                self.assertIn(part["value"], said)
+
+    def test_lines_are_a_whole_question_and_labelled_facts(self) -> None:
+        entries = [{**ENTRIES[0], "name": "orders"}, {**ENTRIES[3], "name": "region"},
+                   {**ENTRIES[1], "name": "amount"},
+                   {"id": "Invoice.CustomerId", "kind": "column", "table": "Invoice", "name": "Customer ID", "role": "id",
+                    "group": True, "operations": ["different"], "waiting": [], "meaning": "", "date": "InvoiceDate"},
+                   {**ENTRIES[0], "id": "Customer", "table": "Customer", "name": "Customers", "date": ""}]
+        base = {"operation": "rows", "column": "Invoice", "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
+        ask = lambda **change: qp.lines({**base, **change}, entries)
+        self.assertEqual(ask(), ("How many orders are there?",
+                                 ("Period: all dates up to today (by invoicedate)",)))
+        self.assertEqual(ask(split=["Invoice.Country"])[0], "How many orders are there per region?")
+        self.assertEqual(ask(split=["Invoice.Country"], top=5)[0], "Which 5 regions have the most orders?")
+        self.assertEqual(ask(operation="sum", column="Invoice.Total", year=2012),
+                         ("What is the total amount of all orders?", ("Period: 2012 (by invoicedate)",)))
+        self.assertEqual(ask(operation="average", column="Invoice.Total")[0], "What is the average amount of an order?")
+        self.assertEqual(ask(operation="different", column="Invoice.CustomerId")[0],
+                         "How many different customers are there in orders?")
+        two = ask(filters=[{"column": "Invoice.Country", "value": v} for v in ("West", "North")])
+        self.assertIn("Filter: region is West, region is North", two[1])
+        told = qp.lines({**base, "split": ["Invoice.Country"]}, entries, told=True)[0]
+        self.assertEqual(told, "I counted: orders per region.")
+        self.assertNotIn("Right?", told)
 
     def test_words_not_used_are_named(self) -> None:
         self.assertIn("unpaid", qp.sentence(RIGHT, ENTRIES, unused=("unpaid",)))

@@ -262,7 +262,8 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
                     "operations": [op for op, ready in e.operations if ready], "not_confirmed": list(e.automatic),
                     "waiting": [op for op, ready in e.operations if not ready],
                     "group": e.numbered if e.kind == gm.TABLE else (e.table, e.column) in groups,
-                    "date": dates.get(e.table, ""), **_form(e)})
+                    "date": dates.get(e.table, ""), **_form(e),
+                    **({"parts": [gm.spoken(c) for c, _ in e.parts]} if e.kind == gm.PRODUCT else {})})
     return out
 
 
