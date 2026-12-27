@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import contextlib
-import re
 import sqlite3
 import time
 from typing import Any
@@ -128,15 +127,12 @@ def run(k: Any) -> None:
     ok = admin.locator(button).count() == 1
     if ok:
         k.submit(admin, button)
-    for child in spec.get("links", ()):  # a link the search found waits for its own Yes on the Confirm data page
+    if spec.get("confirm_data"):  # links found by the search wait on Confirm data: the page's one button, as an admin presses it
         admin.goto(url + "/admin/data")
-        admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
-        yes = admin.locator("li[data-reference]").filter(has_text=re.compile(rf"{child}\.\w+ \W+ {card.split('.')[0]}\.")).locator(
-            "form:has(input[name=choice][value=accept]) button")
-        picture(admin, f"names-2-link-{child}")
+        yes = admin.locator("form[action='/admin/data/recommended'] button")
+        picture(admin, "names-2-confirm-data")
         if yes.count():
-            with admin.expect_navigation():
-                yes.first.click()
+            k.submit(admin, "form[action='/admin/data/recommended'] button")
     layer_page("names-2-layer-after")
     others_after = admin.locator("form[action='/admin/understood/names']").count()
     ok = ok and admin.locator(button).count() == 0 and others_after == others_before - 1 and admin.locator(back).count() == 1
