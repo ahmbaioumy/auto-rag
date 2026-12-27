@@ -41,6 +41,16 @@ def run(k: Any) -> None:
         page.goto(url + "/chat")
         return k.ask(page, question)
 
+    def kept(page) -> list[str]:
+        """The names on every kept conversation, each opened (the bare chat page shows their titles only)."""
+        page.goto(url + "/chat")
+        links = page.eval_on_selector_all("a[href*='conversation_id=']", "els => els.map(e => e.getAttribute('href'))")
+        found = named(page.inner_text("body"))
+        for link in dict.fromkeys(links):
+            page.goto(url + link)
+            found += named(page.inner_text("body"))
+        return found
+
     def right(answer: str, item: dict, whole: str = "") -> str:
         """"" = every expected name stands on a line with its number (ties: any of the tied names, the top number shown)."""
         found = rows(item["sql"])  # (name, value) or (name, other name, value)
@@ -206,8 +216,7 @@ def run(k: Any) -> None:
         _k, answer, _w = k.ask(page, question)
         bad += int(bool(named(answer)))
         notes.append(f"{label} {_k}: names={len(named(answer))} {' '.join(answer.split())[:100]!r}")
-    reader.goto(url + "/chat")
-    kept_names = named(reader.inner_text("body"))
+    kept_names = kept(reader)
     bad += int(bool(kept_names))
     notes.append(f"kept answers on the chat page: names={len(kept_names)}")
     picture(reader, "names-5-closed-chat")
@@ -219,18 +228,15 @@ def run(k: Any) -> None:
     t = time.monotonic()
     layer_page()
     k.submit(admin, button)
-    reader.goto(url + "/chat")
-    before_new = len(named(reader.inner_text("body")))  # answers from before the first closing stay closed
+    before_new = len(kept(reader))  # answers from before the first closing stay closed
     verdict, note = asked(spec["questions"][-1], "names-7-opened-again")
-    reader.goto(url + "/chat")
-    seen_open = len(named(reader.inner_text("body")))
+    seen_open = len(kept(reader))  # the new answer is kept and readable: the check below looks at something
     admin.goto(url + "/admin/data")
     admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
     form = f"form[action='/admin/data/column']:has(input[name=subject][value='{card}'])"
     admin.select_option(form + " select[name=choice]", "hidden")
     k.submit(admin, form + " button[type=submit]")
-    reader.goto(url + "/chat")
-    after = named(reader.inner_text("body"))
+    after = kept(reader)
     picture(reader, "names-7-hidden-chat")
     good, shown, more = closed("7-hidden-again", reader)
     bad = before_new + len(after) + shown
