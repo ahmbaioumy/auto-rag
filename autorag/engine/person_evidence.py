@@ -116,16 +116,25 @@ def _sensitive(name: str, key: bool, settings: Any, rules: _Rules) -> bool:
     """A word of health, birth, religion, origin or disability (`person_group_never_words`) or of pay (`personal_words`)."""
     words = _words(name)
     pointer = key or bool(words) and words[-1] in settings.key_words
-    return bool(gm._name_parts(name) & (rules.never if pointer else rules.never | settings.personal_words))  # noqa: SLF001
+    parts = gm._name_parts(name)  # noqa: SLF001
+    return bool(_not_a_band(parts, parts & (rules.never if pointer else rules.never | settings.personal_words), settings))
 
 
-def _protected(name: str, key: bool, settings: Any, rules: _Rules) -> bool:
+def _not_a_band(parts: set[str], hit: set[str], settings: Any) -> set[str]:
+    """A band of ages ("age class") is a group, not one person's age: the same reading as `gm.says_personal`."""
+    return hit - settings.age_words if parts & settings.age_words and parts & settings.band_words else hit
+
+
+def _protected(name: str, key: bool, settings: Any, rules: _Rules, of_persons: bool = True) -> bool:
     """Whether a word of a protected list stands in the name. A key ("user_id") only points at a row, unless its words say
     birth or health (`person_group_never_words`): then it is closed like any other column."""
     parts = gm._name_parts(name)  # noqa: SLF001
     words = _words(name)
     pointer = key or bool(words) and words[-1] in settings.key_words
-    return bool(parts & (rules.never if pointer else _protected_words(settings, rules)))
+    hit = _not_a_band(parts, parts & (rules.never if pointer else _protected_words(settings, rules)), settings)
+    # "item name" in a table that is not called after persons names a thing: the bare word "name" says nothing there
+    thing = not of_persons and parts & settings.person_thing_words and hit <= parts & settings.person_name_words & {"name"}
+    return bool(hit) and not thing
 
 
 def _says_who(column: str, rules: _Rules, settings: Any) -> bool:
@@ -518,7 +527,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                 why, c.cleared, c.crowd = "", True, True
             # count33: THE last gate, nothing that clears may come after it: in a table about people a word of any protected
             # list keeps the column closed however often its values repeat; only the admin opens it
-            if (person or gm.about_persons(t.name, settings)) and _protected(c.name, (*place, c.name) in keys, settings, rules):
+            if (person or gm.about_persons(t.name, settings)) and _protected(
+                    c.name, (*place, c.name) in keys, settings, rules, gm.about_persons(t.name, settings)):
                 why, c.cleared, c.crowd = why or PERSON_TABLE, False, False
             # count34: the same in a table that only links to a person, for health, birth, religion, origin and pay
             elif place in near and _sensitive(c.name, (*place, c.name) in keys, settings, rules):
