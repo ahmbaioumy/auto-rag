@@ -13,6 +13,7 @@ import html
 import json
 import os
 import platform
+import re
 import secrets
 import sys
 import tempfile
@@ -66,7 +67,7 @@ def write_page(out: Path, commit: str, steps: list[dict], failed: str) -> None:
     calls = [sum(s["calls"] or 0 for s in steps if s["title"].startswith(f"Question {n} of")) for n in range(1, 13)
              if any(s["title"].startswith(f"Question {n} of") for s in steps)]
     used = (f"AI answering is switched on. Of {len(calls)} questions the AI model was asked for {sum(map(bool, calls))}; "
-            f"the other {calls.count(0)} never needed it.")
+            f"the other {calls.count(0)} never needed it. Questions were asked after the AI had finished learning words.")
     warn = f'<p class="bad">This run did not finish as expected: {html.escape(failed)}</p>' if failed else ""
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
@@ -93,7 +94,6 @@ def record(commit: str, out: Path) -> int:
 
     out.mkdir(parents=True, exist_ok=True)
     spec = yaml.safe_load(core.QUESTIONS_FILE.read_text(encoding="utf-8"))
-    learn_limit = float(spec["settings"]["learn_limit_seconds"])
     spec = spec[DATABASE]
     items = {i["id"]: i for i in spec["sentences"] + spec["followups"]}
     work = Path(tempfile.mkdtemp(prefix="record-", dir=os.environ.get("RUNNER_TEMP") or None)).resolve()
@@ -118,6 +118,7 @@ def record(commit: str, out: Path) -> int:
     steps: list[dict] = []
     wrong: list[str] = []
     asked_back: list[str] = []
+    no_reply: list[int] = []  # questions for which the model was tried and never replied in time
     asked_model: list[int] = []  # model calls of each question, from the server log
     failed = ""
 
@@ -145,25 +146,36 @@ def record(commit: str, out: Path) -> int:
         steps.append({"title": title, "seconds": round(seconds, 1), "took": took, "calls": ai, "said": said, "picture": name})
         real.say(f"STEP {len(steps)} {title}: {took} calls={ai} {said[:200]}")
 
+    def log_text() -> str:
+        return (work / "server.log").read_text(encoding="utf-8", errors="replace")
+
     def model_calls() -> int:
-        text = (work / "server.log").read_text(encoding="utf-8", errors="replace")
+        """Replies of the model, without the reading-ahead ("call=warm")."""
+        text = log_text()
         return text.count('/v1/chat/completions "') - text.count("PLAN-MODEL time call=warm")
 
-    def model_quiet(quiet: float = 45.0, limit: float = 600.0) -> None:
-        """The AI learns words by itself after a Build: the questions start when it has stopped, so that every call
-        counted during a question belongs to that question."""
+    def model_tries() -> int:
+        """Readings of a question the app started with the model, with or without a reply in time."""
+        return log_text().count("PLAN-MODEL think=")
+
+    def model_quiet(quiet: float = 240.0, limit: float = 3600.0) -> None:
+        """The AI learns words by itself after a Build, one call of up to some minutes after the other. Wait until it has
+        stopped, so that every call counted during a question belongs to that question."""
         began = since = time.monotonic()
         seen = model_calls()
         while time.monotonic() - since < quiet:
             if time.monotonic() - began > limit:
-                raise RuntimeError("the model did not come to rest before the questions")
-            time.sleep(5)
+                raise RuntimeError("the model did not come to rest")
+            time.sleep(10)
             if model_calls() != seen:
                 seen, since = model_calls(), time.monotonic()
 
-    def said_calls(calls: int) -> str:
-        return (f"The AI model was asked {calls} time(s) for this." if calls
-                else "This question never needed the AI model: 0 model calls.")
+    def said_calls(calls: int, tried: int = 0) -> str:
+        if calls:
+            return f"The AI model was asked and replied {calls} time(s) for this."
+        if tried:
+            return ("The app turned to the AI model, but no reply came within the time limit; the app went on without it.")
+        return "This question never needed the AI model: 0 model calls."
 
     def submit(page, selector: str) -> None:
         with page.expect_navigation(timeout=300000):
@@ -238,10 +250,14 @@ def record(commit: str, out: Path) -> int:
                  must="The knowledge layer is ready")
 
             began = time.monotonic()
-            _all, learned = core.wait_learned(page, url, learn_limit)
+            model_quiet()
+            waited = time.monotonic() - began - 240.0  # the last four minutes only prove that it has stopped
             page.goto(url + "/admin/understood")
-            shot(page, "Layer page: what the app understood", time.monotonic() - began,
-                 f"The page is there right after the Build. Here the recording waited while the AI learned everyday words: {learned}.",
+            found = re.search(r"Meanings: \d+ of \d+ tables", page.inner_text("body"))
+            learned = found.group(0) if found else "no count on the page"
+            shot(page, "Layer page: what the app understood", max(waited, 0.0),
+                 f"The page is there right after the Build. The AI then learns everyday words by itself; the recording waited until it "
+                 f"had stopped ({learned}). Questions asked earlier can be slower.",
                  must="This is what I understood")
 
             began = time.monotonic()
@@ -302,23 +318,23 @@ def record(commit: str, out: Path) -> int:
             def turn(kind: str, item: dict, number: int) -> None:
                 expected = None if item["expect"] == "refused" else core.query_scalar(sqlite_path, item["sql"])
                 head = f"Question {number} of 12{kind}: {item['text']}"
-                before = model_calls()
+                before, tries = model_calls(), model_tries()
                 began = time.monotonic()
                 got, answer, _whole = core.ask_question(reader, item["text"])
                 seconds = time.monotonic() - began
-                calls = model_calls() - before
-                total = calls
+                calls, tried = model_calls() - before, model_tries() - tries
+                total, total_tried = calls, tried
                 card = reader.locator("#answer article").last
                 if got == "ask-back" and expected is not None and len(core.offered(reader)) >= 1:
                     asked_back.append(item["id"])
-                    shot(reader, head + " (a card asks back)", seconds, "The user picks a reading. " + said_calls(calls), element=card,
-                         ai=calls)
-                    before = model_calls()
+                    shot(reader, head + " (a card asks back)", seconds, "The user picks a reading. " + said_calls(calls, tried), element=card,
+                         ai=calls or tried)
+                    before, tries = model_calls(), model_tries()
                     began = time.monotonic()
                     got, answer, _whole = core.press(reader, core.offered(reader)[0])
                     seconds = time.monotonic() - began
-                    calls = model_calls() - before
-                    total += calls
+                    calls, tried = model_calls() - before, model_tries() - tries
+                    total, total_tried = total + calls, total_tried + tried
                     card = reader.locator("#answer article").last
                     head = f"Question {number} of 12: after one click on the card"
                 if expected is None:
@@ -334,7 +350,8 @@ def record(commit: str, out: Path) -> int:
                 else:
                     said = f"Not answered. The database says {expected}."
                 asked_model.append(total)
-                shot(reader, head, seconds, f"{said} {said_calls(calls)}", element=card, ai=calls)
+                no_reply.append(int(bool(total_tried and not total)))
+                shot(reader, head, seconds, f"{said} {said_calls(calls, tried)}", element=card, ai=calls or tried)
 
             model_quiet()
             reader.goto(url + "/chat")
@@ -362,7 +379,7 @@ def record(commit: str, out: Path) -> int:
     if wrong:
         failed = (failed + " " if failed else "") + "wrong answers: " + ", ".join(wrong)
     write_page(out, commit, steps, failed)
-    (out / "steps.json").write_text(json.dumps({"commit": commit, "failed": failed, "cards": asked_back, "model_calls": asked_model, "steps": steps}, indent=1), encoding="utf-8")
+    (out / "steps.json").write_text(json.dumps({"commit": commit, "failed": failed, "cards": asked_back, "model_calls": asked_model, "no_reply": no_reply, "steps": steps}, indent=1), encoding="utf-8")
     real.say(f"RECORD {'RED ' + failed if failed else 'GREEN'} steps={len(steps)} cards={len(asked_back)} model_calls={asked_model}")
     return 1 if failed else 0
 
