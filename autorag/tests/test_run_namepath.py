@@ -80,7 +80,7 @@ class NamesOfTwoColumns(unittest.TestCase):
         self.assertIn("/admin/understood/names", self.page())
 
     def test_a_ranking_of_a_table_with_closed_names_is_refused_as_protected_only_to_who_sees_the_table(self) -> None:
-        everything = [types.SimpleNamespace(id=f"Customer.{c}", table="Customer", role=gm.R_PERSONAL)
+        everything = [types.SimpleNamespace(id=f"Customer.{c}", table="Customer", role=gm.R_PERSONAL, state="doubtful")
                       for c in ("FirstName", "LastName")]
         seen = [{"id": "Customer", "table": "Customer"}, {"id": "Invoice.Total", "table": "Invoice"}]
         words = {"rank": ["most", "best", "top"]}
@@ -91,6 +91,9 @@ class NamesOfTwoColumns(unittest.TestCase):
                       {"id": "Customer.LastName", "table": "Customer"}]
             self.assertFalse(plan_way.asks_closed_names(question, opened, everything, words))
         self.assertFalse(plan_way.asks_closed_names("How many customers are there?", seen, everything, words))
+        for entry in everything:  # opened: never "protected" again, also when a reading's list leaves the name column out
+            entry.state = "confirmed"
+        self.assertFalse(plan_way.asks_closed_names("Which customer has the most orders?", seen, everything, words))
 
     def test_only_the_administrator_reads_where_it_is_opened(self) -> None:
         answer = self.calculate().answer
