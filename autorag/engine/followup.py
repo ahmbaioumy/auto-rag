@@ -319,10 +319,12 @@ def _kept(last: Mapping[str, Any], form: Mapping[str, Any], entries: Sequence[Ma
 
     out = []
     if (last["operation"], last["column"]) == (form["operation"], form["column"]):
-        counted = known.get(form["column"], {})
-        out.append(wording.many(wording.one(counted["name"], *forms), *forms).lower()
-                   if form["operation"] == gm.ROWS and counted.get("kind") == gm.TABLE
-                   and (forms := wording.words(ConfigService())) else get_message(f"PLAN-SAY-{form['operation'].upper()}", name=name(form["column"])))
+        counted = known[form["column"]]
+        kept = counted["name"]
+        if form["operation"] == gm.ROWS and counted.get("kind") == gm.TABLE:
+            forms = wording.words(ConfigService())
+            kept = wording.many(wording.one(kept, *forms), *forms)
+        out.append(kept.lower())
     out += [f["value"] for f in last["filters"] if f in form["filters"]]
     month = language.load().months[last["month"] - 1].capitalize() if last["month"] else ""
     if last["year"] and last["month"] and (last["year"], last["month"]) == (form["year"], form["month"]):
