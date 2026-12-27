@@ -55,6 +55,11 @@ def mentions(question: str, entry: Mapping[str, Any]) -> list[tuple[str, str]]:
     return out
 
 
+def table_of(entries: Sequence[Mapping[str, Any]], identifier: str) -> str:
+    """The table of a column; a table's own id is itself, also where it carries a schema ("dbo.orders")."""
+    return identifier if any(e["table"] == identifier for e in entries) else identifier.rsplit(".", 1)[0]
+
+
 def every_name(entry: Mapping[str, Any]) -> list[tuple[str, str]]:
     """(name, state) of all names of an entry, the ones made from its own name included."""
     own = [(entry.get("name", ""), "sure"), (" ".join(gm.words_of(entry["id"].split(".")[-1].replace("*", " "))), "sure")]
