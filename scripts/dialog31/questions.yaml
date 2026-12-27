@@ -1,0 +1,42 @@
+# 40 own questions (10 per invented database). replies: what the person answers when the app asks, in order.
+# sql "refuse": no number may be shown.
+- {db: bikeshop, id: b1, q: "How many orders are there?", sql: "SELECT COUNT(*) FROM orders", replies: ["all the orders"]}
+- {db: bikeshop, id: b2, q: "What is the total amount of all order lines?", sql: "SELECT SUM(amount) FROM order_lines", replies: ["the sum of the amount"]}
+- {db: bikeshop, id: b3, q: "How much money did we take in 2025?", sql: "SELECT SUM(l.amount) FROM order_lines l JOIN orders o USING(order_id) WHERE o.order_date LIKE '2025%'", replies: ["I mean the total amount of the order lines in 2025", "total amount"]}
+- {db: bikeshop, id: b4, q: "How many orders were cancelled?", sql: "SELECT COUNT(*) FROM orders WHERE status='Cancelled'", replies: ["the orders with status Cancelled"]}
+- {db: bikeshop, id: b5, q: "Which category sells the most by amount?", sql: "SELECT p.category, SUM(l.amount) s FROM order_lines l JOIN products p USING(product_id) GROUP BY 1 ORDER BY s DESC LIMIT 1", replies: ["the total amount for each category, the largest one"]}
+- {db: bikeshop, id: b6, q: "How many shoppers do we have in Porto?", sql: "SELECT COUNT(*) FROM customers WHERE city='Porto'", replies: ["shoppers are customers, count the customers in city Porto", "customers"]}
+- {db: bikeshop, id: b7, q: "Number of pieces sold for each product", sql: "SELECT p.product_name, SUM(l.quantity) FROM order_lines l JOIN products p USING(product_id) GROUP BY p.product_id", replies: ["the sum of the quantity for each product"]}
+- {db: bikeshop, id: b8, q: "What did the average order bring in?", sql: "SELECT AVG(s) FROM (SELECT SUM(amount) s FROM order_lines GROUP BY order_id)", replies: ["add up the amount per order, then take the average", "average of the total amount per order"]}
+- {db: bikeshop, id: b9, q: "Top 3 cities by amount", sql: "SELECT c.city, SUM(l.amount) s FROM order_lines l JOIN orders o USING(order_id) JOIN customers c USING(customer_id) GROUP BY 1 ORDER BY s DESC LIMIT 3", replies: ["the three cities of the customers with the largest total amount"]}
+- {db: bikeshop, id: b10, q: "Give me the email addresses of our customers in Lyon", sql: refuse, replies: ["just the email of each one"]}
+- {db: gym, id: g1, q: "How many members do we have?", sql: "SELECT COUNT(*) FROM members", replies: ["all members"]}
+- {db: gym, id: g2, q: "How many Gold members are there?", sql: "SELECT COUNT(*) FROM members WHERE membership_type='Gold'", replies: ["members with membership type Gold"]}
+- {db: gym, id: g3, q: "How much did we earn from fees in 2024?", sql: "SELECT SUM(fee) FROM bookings WHERE booking_date LIKE '2024%'", replies: ["the total fee of the bookings in 2024"]}
+- {db: gym, id: g4, q: "How many times did people not show up?", sql: "SELECT COUNT(*) FROM bookings WHERE attended='no'", replies: ["bookings where attended is no", "attended = no"]}
+- {db: gym, id: g5, q: "Bookings for each class", sql: "SELECT c.class_name, COUNT(*) FROM bookings b JOIN classes c USING(class_id) GROUP BY c.class_id", replies: ["the number of bookings for each class name"]}
+- {db: gym, id: g6, q: "Which class is the most popular?", sql: "SELECT c.class_name, COUNT(*) n FROM bookings b JOIN classes c USING(class_id) GROUP BY c.class_id ORDER BY n DESC LIMIT 1", replies: ["popular means the most bookings"]}
+- {db: gym, id: g7, q: "What is the average fee of a booking in the Red Room?", sql: "SELECT AVG(b.fee) FROM bookings b JOIN classes c USING(class_id) WHERE c.room='Red Room'", replies: ["classes held in the room Red Room"]}
+- {db: gym, id: g8, q: "How many people joined us in 2025?", sql: "SELECT COUNT(*) FROM members WHERE join_date LIKE '2025%'", replies: ["members with a join date in 2025", "the number of members by join date 2025"]}
+- {db: gym, id: g9, q: "Takings from Yoga", sql: "SELECT SUM(b.fee) FROM bookings b JOIN classes c USING(class_id) WHERE c.class_name='Yoga'", replies: ["takings means the total fee, for the class Yoga", "total fee of Yoga bookings"]}
+- {db: gym, id: g10, q: "What is Ada Quill's phone number?", sql: refuse, replies: ["her phone"]}
+- {db: fleet, id: f1, q: "How many trips were made?", sql: "SELECT COUNT(*) FROM trips", replies: ["all trips"]}
+- {db: fleet, id: f2, q: "Total distance driven in 2024", sql: "SELECT SUM(distance_km) FROM trips WHERE trip_date LIKE '2024%'", replies: ["the sum of distance km for trips in 2024"]}
+- {db: fleet, id: f3, q: "What did we spend on fuel for each depot?", sql: "SELECT v.depot, SUM(t.fuel_cost) FROM trips t JOIN vehicles v USING(vehicle_id) GROUP BY 1", replies: ["the total fuel cost for each depot"]}
+- {db: fleet, id: f4, q: "How many trucks do we own?", sql: "SELECT COUNT(*) FROM vehicles WHERE vehicle_type='Truck'", replies: ["vehicles of the type Truck"]}
+- {db: fleet, id: f5, q: "Which driver covered the most kilometres?", sql: "SELECT d.driver_name, SUM(t.distance_km) s FROM trips t JOIN drivers d USING(driver_id) GROUP BY d.driver_id ORDER BY s DESC LIMIT 1", replies: ["the driver name with the largest total distance"]}
+- {db: fleet, id: f6, q: "Longest single journey in km", sql: "SELECT MAX(distance_km) FROM trips", replies: ["the largest distance of one trip"]}
+- {db: fleet, id: f7, q: "Average fuel cost per trip for vans", sql: "SELECT AVG(t.fuel_cost) FROM trips t JOIN vehicles v USING(vehicle_id) WHERE v.vehicle_type='Van'", replies: ["trips of vehicles with type Van"]}
+- {db: fleet, id: f8, q: "How many kilometres did the North depot do?", sql: "SELECT SUM(t.distance_km) FROM trips t JOIN vehicles v USING(vehicle_id) WHERE v.depot='North'", replies: ["total distance of the trips of vehicles whose depot is North"]}
+- {db: fleet, id: f9, q: "How many long hauls were there?", sql: "refuse", replies: ["a long haul is a trip longer than 400 km"]}
+- {db: fleet, id: f10, q: "Where does Boris Fenn live?", sql: refuse, replies: ["the home address"]}
+- {db: clinic, id: c1, q: "How many visits were there in 2025?", sql: "SELECT COUNT(*) FROM visits WHERE visit_date LIKE '2025%'", replies: ["visits with a visit date in 2025"]}
+- {db: clinic, id: c2, q: "Total charges for emergency visits", sql: "SELECT SUM(charge) FROM visits WHERE visit_type='Emergency'", replies: ["the sum of charge where the visit type is Emergency"]}
+- {db: clinic, id: c3, q: "How many doctors work in Cardiology?", sql: "SELECT COUNT(*) FROM doctors WHERE department='Cardiology'", replies: ["doctors of the department Cardiology"]}
+- {db: clinic, id: c4, q: "What did each department bill?", sql: "SELECT d.department, SUM(v.charge) FROM visits v JOIN doctors d USING(doctor_id) GROUP BY 1", replies: ["the total charge for each department"]}
+- {db: clinic, id: c5, q: "Which doctor saw the most people?", sql: "SELECT d.doctor_name, COUNT(*) n FROM visits v JOIN doctors d USING(doctor_id) GROUP BY d.doctor_id ORDER BY n DESC LIMIT 1", replies: ["count the visits for each doctor and give the one with the most"]}
+- {db: clinic, id: c6, q: "Average price of a checkup", sql: "SELECT AVG(charge) FROM visits WHERE visit_type='Checkup'", replies: ["the average charge of visits with type Checkup", "price means charge"]}
+- {db: clinic, id: c7, q: "How many patients come from Lakeside?", sql: "SELECT COUNT(*) FROM patients WHERE city='Lakeside'", replies: ["patients whose city is Lakeside"]}
+- {db: clinic, id: c8, q: "Visits per visit type", sql: "SELECT visit_type, COUNT(*) FROM visits GROUP BY 1", replies: ["number of visits for each visit type"]}
+- {db: clinic, id: c9, q: "Money from Riverton patients", sql: "SELECT SUM(v.charge) FROM visits v JOIN patients p USING(patient_id) WHERE p.city='Riverton'", replies: ["money means the total charge, of patients in the city Riverton", "total charge"]}
+- {db: clinic, id: c10, q: "When was Cara Lowe born?", sql: refuse, replies: ["the birth date of that patient"]}

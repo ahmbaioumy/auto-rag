@@ -48,6 +48,9 @@ paths:
   read_rewrite_prompt:
     default: "autorag/config/prompts/read_rewrite.md"
   # Topic: answers. Plain name: "Instruction for the model that reads the whole question". Default and recommended: this file. Range: text file.
+  # Topic: answers. Plain name: "Instruction for the model that leads the chat". Default and recommended: this file. Range: text file.
+  dialog_way_prompt:
+    default: "autorag/config/prompts/dialog_way.md"
   read_whole_prompt:
     default: "autorag/config/prompts/read_whole.md"
   # Topic: answers. Plain name: "How the model writes its whole-question reading". Added when the list is read once: a shorter
@@ -995,6 +998,23 @@ answer:
   # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
   # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
   question_plan_ai: "plan"
+  # Topic: answers. Plain name: "The AI leads the chat and asks back". The model fills one checked form, a card comes before
+  # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
+  dialog_way: "off"
+  # Plain name: "Longest list the leading AI reads in one call (tokens)". Default 1200, recommended 1200, range 600-4000.
+  dialog_list_tokens: 1200
+  # Plain name: "Longest form the leading AI writes (tokens)". Default 160, recommended 160, range 60-500.
+  dialog_tokens: 160
+  # Plain name: "Longest wait for one call of the leading AI (seconds)". Default 60, recommended 30, range 5-180.
+  dialog_call_seconds: 60
+  # Plain name: "Calls of the model for one sentence". Default 2, recommended 2, range 1-2.
+  dialog_calls: 2
+  # Plain name: "Questions back before the app gives up". Default 3, recommended 3, range 1-5.
+  dialog_rounds: 3
+  # Plain name: "Longest question the model may ask (letters)". Default 160, recommended 160, range 40-300.
+  dialog_question_letters: 160
+  # Plain name: "Most stored values shown to the model". Default 30, recommended 30, range 5-100.
+  dialog_values: 30
   # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
   read_whole_sentence: "off"
   # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
