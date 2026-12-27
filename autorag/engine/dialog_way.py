@@ -1,36 +1,45 @@
-"""dialog31 (prototype): the AI leads the chat and asks back. An own way beside the reading of `plan_way` (switch
+"""dialog31/33: the AI leads the chat and asks back. An own way beside the reading of `plan_way` (switch
 `answer.dialog_way`, default off).
 
-One turn: code cuts the layer by the person's rights and by the question, the model fills ONE strict form (a calculation,
-a question to the person, a search of the layer, the stored values of a column; at most `dialog_calls` calls), the existing
-checks and the calculator do the rest. Never a number without a card. What a check can not account for is a question to the
-person; the reply continues the same question."""
+One turn: what goes without a card today still does (a code answer; in the weak profile also a code card that uses every
+word and replaces none). Else the model reads the question with this person's part of the layer and writes ONE of two
+strict forms: a plan, or a question back (unclear words and up to three entries). The existing checks and the calculator do
+the rest. A card stands before every number the model had a part in. What a check can not account for is a question to the
+person; the free reply continues the same question. One deadline from arrival. Profiles (`ai.profile`): weak = the model
+only without a complete code reading; strong = the model reads every question and must agree with the code's reading.
+
+Design known from text-to-query over a semantic layer (Snowflake Cortex Analyst, Databricks Genie, Wren AI); ideas only."""
 from __future__ import annotations
 
 import collections
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
-from autorag.engine import ask_back, language, plan_list, plan_rules, plan_way
+from autorag.engine import ask_back, plan_list, plan_rules, plan_way
 from autorag.engine import catalogue as cg
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_builder as mb
 from autorag.engine import question_plan as qp
 from autorag.engine import ranking_bindings as rb
+from autorag.engine.ai_path import admin_choice
 from autorag.engine.config import get_message
 
 _LOG = logging.getLogger("autorag.dialog_way")
-QUERY, ASK_USER, SEARCH, LOOKUP = "checked_query", "ask_user", "search_layer", "lookup_values"
+QUERY, ASK_USER = "plan", "ask_user"
+_OPTIONAL = ("split", "year", "month", "top", "per")  # only these may be left out of a plan
+_LATE = "DIALOG-SAY-LATE"
 _NUMBER = re.compile(r"\d+")
 
 
 @dataclass
 class _Open:
-    """One question that is not settled yet. A later saving of meanings reads `word` and the reply that follows it."""
+    """One question that is not settled yet."""
 
     question: str
     access: Any
@@ -40,6 +49,10 @@ class _Open:
     word: tuple[str, ...] = ()  # the words asked about
     explained: list[str] = field(default_factory=list)  # asked about and replied to
     form: dict[str, Any] | None = None  # the half-read plan
+    rejected: list[str] = field(default_factory=list)  # readings the person said no to
+    code: list[dict[str, Any]] = field(default_factory=list)  # strong profile: the code's own reading of the question
+    numbers: tuple[Any, ...] = ()  # strong profile: the figures the code would have shown at once
+    began: float = 0.0  # when the sentence of this turn arrived
 
 
 class _Stop(Exception):
@@ -62,44 +75,116 @@ class DialogWay:
     def _set(self, key: str) -> Any:
         return self.engine._service.engine_setting("answer", key)  # noqa: SLF001
 
-    def take(self, question: str, principal_id: str, conversation_id: str) -> Any:
-        """A pressed button: the confirmed answer. None: the text is no button (then `turn`)."""
-        key = (principal_id, conversation_id)
-        if question.strip() == get_message("PLAN-SAY-NONE") and key in self._open:
-            return None
-        out = self.way.clicked(question, principal_id, conversation_id)
-        if out is not None:
-            self._open.pop(key, None)
+    def profile(self) -> dict[str, Any]:
+        """The preset of the admin's profile, with what the admin changed (0 = as the profile says)."""
+        service = self.engine._service  # noqa: SLF001
+        out = dict(self._set("dialog_profiles")[str(admin_choice(service, "profile"))])
+        for key in ("turn_seconds", "model_seconds", "out_tokens"):
+            out[key] = admin_choice(service, key) or out[key]
         return out
 
-    def turn(self, question: str, principal_id: str, conversation_id: str, planner: Any) -> Any:
+    def texts(self, seen: list[dict[str, Any]], planner: Any) -> list[str]:
+        """The beginning of every question of the people who may see exactly `seen` (read ahead, one per set of rights).
+        None when the list is too long to be the same for every question."""
+        if not qp.listed(seen):
+            return []
+        prompt = self.engine._service.load_prompt("dialog_way_prompt")  # noqa: SLF001
+        fitted = plan_list.fit("", seen, planner.count_tokens, int(self._set("dialog_list_tokens")), prompt=prompt)
+        if fitted is None or len(fitted[1]) != len(qp.listed(seen)):
+            return []
+        return [prompt + "\n" + fitted[0]]
+
+    def answer(self, question: str, principal_id: str, conversation_id: str, planner: Any,
+               code: Callable[[], Any]) -> tuple[Any, str]:
+        """(the reply, who made it: "click" a confirmed card, "code" today's own reply, "ai" this way). `code`: today's reply
+        to this sentence with the AI off."""
+        began = time.monotonic()
+        way = self.way
+        key = (principal_id, conversation_id)
+        none = question.strip() == get_message("PLAN-SAY-NONE")
+        if not (none and key in self._open):
+            confirmed = way.clicked(question, principal_id, conversation_id)
+            if confirmed is not None:
+                self._open.pop(key, None)
+                return confirmed, "click"
+        state = self._open.pop(key, None)
+        way._pending.pop(key, None)  # noqa: SLF001 - a typed text takes the old buttons away
+        profile = self.profile()
+        today = None
+        if state is None:
+            today = code()
+            if today.message_id in set(self._set("dialog_code_final")):
+                return today, "code"
+            if profile["reads_first"] == "code" and self._complete(today, question, principal_id, key):
+                return today, "code"
+        out = self._turn_of(state, question, principal_id, conversation_id, planner, profile, today, began)
+        if out is None:  # the code's answer stands: agreed with the model, or the model ran out of time
+            return today, "code"
+        return out, "ai"
+
+    def _complete(self, today: Any, question: str, principal_id: str, key: tuple[str, str]) -> bool:
+        """Today's reply needs no model: a number, or a card whose readings use every word of the question and replace none."""
+        if today.message_id is None and not today.choices:
+            return True
+        pending = self.way._pending.get(key)  # noqa: SLF001
+        if today.message_id != plan_way.ASK or pending is None:
+            return False
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        catalogue = e.catalogue_now()
+        e._tls.catalogue = catalogue  # noqa: SLF001
+        entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
+        e._tls.catalogue = None  # noqa: SLF001
+        words = qp.words_of_the_app(e._service)  # noqa: SLF001
+        asked = plan_way.dated(question, e._wall().date(), first=True)  # noqa: SLF001
+        return all(not qp.unused(asked, plan_list.filled(form), entries, words)
+                   and not plan_rules.unexplained_verbs(asked, form, entries) for form, _ in pending.shown.values())
+
+    def _turn_of(self, state: _Open | None, question: str, principal_id: str, conversation_id: str, planner: Any,
+                 profile: Mapping[str, Any], today: Any, began: float) -> Any:
         from autorag.engine.answer_engine import Answer
 
-        e = self.engine
+        e, way = self.engine, self.way
         key = (principal_id, conversation_id)
+        code_forms: list[dict[str, Any]] = []
+        numbers: tuple[Any, ...] = ()
+        if state is None and profile["reads_first"] == "model":
+            pending, direct = way._pending.get(key), way._direct.get(key)  # noqa: SLF001
+            if today.message_id == plan_way.ASK and pending is not None \
+                    and self._complete(today, question, principal_id, key):
+                code_forms = [form for form, _ in pending.shown.values()]
+            elif today.message_id is None and not today.choices and direct is not None:
+                numbers = direct.numbers
+        way._pending.pop(key, None)  # noqa: SLF001
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
         e._tls.catalogue = catalogue  # noqa: SLF001
         e._tls.ask_members = None  # noqa: SLF001
         access, mark = e._ask_back._access(principal_id), plan_way._mark(catalogue)  # noqa: SLF001
-        state = self._open.pop(key, None)
-        self.way._pending.pop(key, None)  # noqa: SLF001 - a typed text takes the old buttons away
         if state is not None and (state.access, state.mark) != (access, mark):  # nothing of before is carried over
             return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED",  # noqa: SLF001
                                     message=get_message("PLAN-SAY-CHANGED")))
         if state is None:
-            state = _Open(question, access, mark)
+            state = _Open(question, access, mark, code=code_forms, numbers=numbers)
         else:
             if question.strip() == get_message("PLAN-SAY-NONE"):
+                state.rejected.append(state.asked)
                 state.asked = get_message("DIALOG-SAY-OTHER")
                 self._keep(key, state)
                 return self._said(state.asked, "DIALOG-SAY-OTHER")
             state.turns.append((state.asked, question))
             state.explained += [w for w in state.word if w not in state.explained]
             state.word = ()
+        state.began = began
         try:
-            return self._turn(state, key, principal_id, catalogue, planner)
+            return self._turn(state, key, principal_id, catalogue, planner, profile)
         except _Stop as stop:
+            if stop.message_id == "DIALOG-SAY-AGREED":
+                return None
+            if stop.message_id == _LATE and today is not None and (today.message_id is None or today.choices):
+                if today.choices:  # the code's card was taken away for the model: put back
+                    return self._again(question, principal_id, conversation_id)
+                return None
             if stop.ask and len(state.turns) >= int(self._set("dialog_rounds")):
                 stop = _Stop("DIALOG-SAY-CANNOT", words=", ".join(stop.word) or state.question)
             message = stop.text or get_message(stop.message_id,
@@ -107,8 +192,15 @@ class DialogWay:
             if stop.ask:
                 state.asked, state.word = message, stop.word
                 self._keep(key, state)
+                way._direct.pop(key, None)  # noqa: SLF001 - an answer that was not shown is continued by nobody
+                way._confirmed.pop(key, None)  # noqa: SLF001
             _LOG.warning("DIALOG stop=%s ask=%s", stop.message_id, stop.ask)
             return self._said(message, stop.message_id)
+
+    def _again(self, question: str, principal_id: str, conversation_id: str) -> Any:
+        """The model ran out of time and the code had a card: the card of the code, made again."""
+        self.engine._tls.planner = None  # noqa: SLF001
+        return self.way.offer(question, principal_id, conversation_id)
 
     def _keep(self, key: tuple[str, str], state: _Open) -> None:
         self._open[key] = state
@@ -123,7 +215,8 @@ class DialogWay:
 
     # ---- one turn ----------------------------------------------------------------------------------------------------------
 
-    def _turn(self, state: _Open, key: tuple[str, str], principal_id: str, catalogue: Any, planner: Any) -> Any:
+    def _turn(self, state: _Open, key: tuple[str, str], principal_id: str, catalogue: Any, planner: Any,
+              profile: Mapping[str, Any]) -> Any:
         e, way = self.engine, self.way
         entries = way._listing(catalogue, principal_id)  # noqa: SLF001
         everything = way._everything(catalogue)  # noqa: SLF001
@@ -131,6 +224,11 @@ class DialogWay:
         today = e._wall().date()  # noqa: SLF001
         first = plan_way.dated(state.question, today, first=True)
         replies = [plan_way.dated(reply, today, first=False) for _, reply in state.turns]
+        meant: dict[str, str] = {}  # saved words of this person (meanings31): word -> entry
+        saved = getattr(way, "_saved_words", None)
+        if saved is not None:
+            first, readings, _ = saved(first, principal_id, catalogue, entries)
+            meant = dict(readings[0]) if len(readings) == 1 else {}
         text = " . ".join((first, *replies))
         values: list[tuple[str, str]] = []
         for part in (first, *replies):
@@ -148,110 +246,115 @@ class DialogWay:
         seen = way._for_model(entries)  # noqa: SLF001
         if not qp.listed(seen):
             raise _Stop("PLAN-SAY-PROTECTED")
-        form = self._read(state, principal_id, planner, seen, values, first, replies, words)
-        return self._card(state, key, principal_id, catalogue, entries, everything, words, values, first, text, form)
+        note = ""
+        calls = int(profile["calls"])
+        for attempt in range(calls):  # a failed check: one repair round where the profile has it, else a question back
+            try:
+                form = self._read(state, principal_id, planner, profile, seen, values, first, replies, meant, note)
+                return self._card(state, key, principal_id, catalogue, entries, everything, words, values, first, text,
+                                  form, meant)
+            except _Stop as stop:
+                if not stop.ask or stop.message_id in (_LATE, "DIALOG-SAY-OPTIONS", "DIALOG-SAY-TWO") \
+                        or attempt + 1 >= calls:
+                    raise
+                note = stop.text or get_message(stop.message_id, **stop.fields)
+        raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
 
-    def _schema(self, seen: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, Any]],
-                more: bool) -> dict[str, Any]:
+    def _schema(self, seen: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """One strict form per branch. Filters and unresolved must be written; only `_OPTIONAL` may be left out."""
         limits = self._set("question_plan_limits")
         word = {"type": "string", "maxLength": limits["value_length"]}
 
-        def branch(action: str, **fields: Any) -> dict[str, Any]:
+        def branch(action: str, optional: Sequence[str] = (), **fields: Any) -> dict[str, Any]:
             fields = {"action": {"type": "string", "enum": [action]}, **fields}
-            return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+            return {"type": "object", "properties": fields, "required": [f for f in fields if f not in optional],
+                    "additionalProperties": False}
 
         out = []
         for plan in plan_list.schema(seen, shown, limits)["anyOf"]:
-            fields = {k: v for k, v in plan["properties"].items() if k != "bindings"}
-            out.append(branch(QUERY, **fields, unresolved={"type": "array", "maxItems": limits["most_unknown"],
-                                                             "items": word}))
-        out.append(branch(ASK_USER, question={"type": "string", "maxLength": int(self._set("dialog_question_letters"))}))
-        if more:
-            if len(shown) < len(qp.listed(seen)):
-                out.append(branch(SEARCH, words=word))
-            groups = [x["id"] for x in shown if x["group"] is True and x["kind"] != "table"]
-            if groups:
-                out.append(branch(LOOKUP, column={"type": "string", "enum": groups}))
+            fields = plan["properties"]
+            if fields["column"]["enum"] == [cg.NONE]:  # "nothing fits" is said with the question-back form
+                continue
+            ordered = {k: fields[k] for k in ("operation", "column", "filters")}
+            ordered["unresolved"] = {"type": "array", "maxItems": limits["most_unknown"], "items": word}
+            ordered.update({k: fields[k] for k in _OPTIONAL})
+            out.append(branch(QUERY, optional=_OPTIONAL, **ordered))
+        options = {"type": "array", "maxItems": int(self._set("question_plan_choices")),
+                   "items": {"type": "string", "enum": [x["id"] for x in shown]}}
+        out.append(branch(ASK_USER, words=word, options=options))
         return {"anyOf": out, "required": ["action"]}
 
-    def _read(self, state: _Open, principal_id: str, planner: Any, seen: Sequence[Mapping[str, Any]],
-              values: Sequence[tuple[str, str]], first: str, replies: Sequence[str],
-              words: Mapping[str, Any]) -> dict[str, Any]:
-        """The model's form of a calculation; a question of the model, or no usable form, ends the turn."""
+    def _read(self, state: _Open, principal_id: str, planner: Any, profile: Mapping[str, Any],
+              seen: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]], first: str, replies: Sequence[str],
+              meant: Mapping[str, str], note: str) -> dict[str, Any]:
+        """The model's plan; its question back, or no usable form, ends the turn."""
         e = self.engine
         prompt = e._service.load_prompt("dialog_way_prompt")  # noqa: SLF001
         said = [f"QUESTION: {first}"]
         if values:
             said.append("STORED VALUES IN THE WORDS: " + "; ".join(f"{c} = '{v}'" for c, v in values))
+        if meant:
+            said.append("WORDS THIS PERSON USES: " + "; ".join(f"'{w}' = {i}" for w, i in meant.items()))
         if state.form:
             said.append("PLAN SO FAR: " + json.dumps(state.form, ensure_ascii=False, separators=(",", ":")))
         for (asked, _), reply in zip(state.turns, replies):
             said += [f"YOU ASKED: {asked}", f"PERSON ANSWERED: {reply}"]
-        search, extra = " ".join((first, *replies)), []
-        calls = int(self._set("dialog_calls"))
-        for number in range(calls):
-            limit = int(self._set("dialog_list_tokens"))
-            fitted = None
-            for size in (limit, 2 * limit):
-                fitted = plan_list.fit(search, seen, planner.count_tokens, size, values=values, prompt=prompt)
-                if fitted is not None:
-                    break
-            if fitted is None:
-                raise _Stop("PLAN-SAY-TOO-BIG", ask=True)
-            listed, shown = fitted
-            reply = planner.plan_form("\n".join((*said, *extra)), principal_id, system_prompt=prompt + "\n" + listed,
-                                      schema=self._schema(seen, shown, number + 1 < calls), think=False,
-                                      seconds=float(self._set("dialog_call_seconds")),
-                                      max_tokens=int(self._set("dialog_tokens")), schema_name="dialog")
-            if reply is None:
-                raise _Stop("DIALOG-SAY-LATE", ask=True)
-            action = reply.get("action")
-            _LOG.warning("DIALOG call=%d action=%s shown=%d", number + 1, action, len(shown))
-            if action == SEARCH:
-                search = f"{search} {reply.get('words', '')}"
-                continue
-            if action == LOOKUP:
-                extra.append(self._stored(reply.get("column", ""), principal_id))
-                continue
-            if action == ASK_USER:
-                raise self._asks(str(reply.get("question", "")), " ".join((first, *replies)))
-            if action == QUERY:
-                unresolved = [str(w) for w in reply.pop("unresolved", ())]
-                reply.pop("action")
-                form = plan_list.filled({**reply, "words_not_understood": unresolved})
-                return plan_rules.completed(" . ".join((first, *replies)), form, seen, words)
-            break
-        raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
+        said += [f"THE PERSON SAID NO TO: {x}" for x in state.rejected]
+        if note:
+            said.append(f"YOUR LAST FORM WAS NOT ACCEPTED: {note}")
+        limit = int(self._set("dialog_list_tokens"))
+        fitted = plan_list.fit(" ".join((first, *replies)), seen, planner.count_tokens, limit, values=values,
+                               prompt=prompt)
+        if fitted is None:  # over the limit: what the question names does not fit; asked, never cut text
+            raise _Stop("PLAN-SAY-TOO-BIG", ask=True)
+        listed, shown = fitted
+        deadline = state.began + float(profile["turn_seconds"])  # one deadline from arrival
+        seconds = min(float(profile["model_seconds"]), deadline - time.monotonic())
+        if seconds <= 0:
+            raise _Stop(_LATE, ask=True)
+        schema = self._schema(seen, shown)
+        reply = planner.plan_form("\n".join(said), principal_id, system_prompt=prompt + "\n" + listed, schema=schema,
+                                  think=False, seconds=seconds, max_tokens=int(profile["out_tokens"]),
+                                  schema_name="dialog", deadline=deadline)
+        if reply is None or time.monotonic() > deadline:  # a late reply is thrown away
+            raise _Stop(_LATE, ask=True)
+        if not fits_form(reply, schema):  # a missing field, a wrong type, a column not listed: nothing is filled in
+            raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
+        _LOG.warning("DIALOG action=%s shown=%d", reply["action"], len(shown))
+        if reply["action"] == ASK_USER:
+            raise self._asks(reply, seen, " ".join((first, *replies)))
+        reply = dict(reply)
+        unresolved = [str(w) for w in reply.pop("unresolved")]
+        reply.pop("action")
+        form = plan_list.filled({**reply, "words_not_understood": unresolved})
+        return plan_rules.completed(" . ".join((first, *replies)), form, seen,
+                                    qp.words_of_the_app(e._service))  # noqa: SLF001
 
-    def _stored(self, column: str, principal_id: str) -> str:
-        """The stored values of one column, read with this person's rights."""
-        e = self.engine
-        names = {d.id: f"{d.table}.{d.column}" for d in e.catalogue_now().model.dimensions}
-        hidden = e._hidden()  # noqa: SLF001
-        found = [v for dim, v in e._ask_back._members(principal_id)  # noqa: SLF001
-                 if names.get(dim, dim) == column and not km.find_restricted(v, hidden)]
-        return f"STORED VALUES of {column}: " + ", ".join(found[: int(self._set("dialog_values"))])
-
-    def _asks(self, question: str, said: str) -> _Stop:
-        """The model's own question, only when it names no number the person did not say and nothing hidden."""
-        e = self.engine
-        question = " ".join(question.split())
-        if not question or set(_NUMBER.findall(question)) - set(_NUMBER.findall(said)) \
-                or km.find_restricted(question, e._hidden()):  # noqa: SLF001
+    def _asks(self, reply: Mapping[str, Any], seen: Sequence[Mapping[str, Any]], said: str) -> _Stop:
+        """The model's question back, written by code: only words the person said, only entries the person may see."""
+        word = plan_list.found(said, str(reply.get("words", "")))
+        names = list(dict.fromkeys(qp.said_name(i, seen) for i in reply.get("options", ())))
+        if not word:
             return _Stop("DIALOG-SAY-UNCLEAR", ask=True)
-        return _Stop("DIALOG-SAY-MODEL", ask=True, text=question)
+        if not names:
+            return _Stop("DIALOG-SAY-WORD", ask=True, word=(word,), words=word)
+        return _Stop("DIALOG-SAY-OPTIONS", ask=True, word=(word,), words=word, options=", ".join(names))
 
     # ---- the checks and the card ---------------------------------------------------------------------------------------------
 
     def _card(self, state: _Open, key: tuple[str, str], principal_id: str, catalogue: Any,
               entries: Sequence[Mapping[str, Any]], everything: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
-              values: Sequence[tuple[str, str]], first: str, text: str, form: dict[str, Any]) -> Any:
+              values: Sequence[tuple[str, str]], first: str, text: str, form: dict[str, Any],
+              meant: Mapping[str, str]) -> Any:
         e, way = self.engine, self.way
         known = {x["id"]: x for x in entries}
+        used = {form.get("column"), *form.get("split", ()), *(f["column"] for f in form["filters"])}
+        explained = [*state.explained, *(w for w, i in meant.items() if i in used)]
         unresolved = [w for w in form.pop("words_not_understood", ())
-                      if w and plan_list.found(text, w) and w not in values]
+                      if w and plan_list.found(text, w) and w not in explained]
         state.form = {k: v for k, v in form.items() if v not in ("", 0, [], cg.NONE) and k != "bindings"}
-        again = [w for w in unresolved if w.casefold() in {x.casefold() for x in state.explained}]
+        again = [w for w in unresolved
+                 if w.casefold() in {x.casefold() for x in state.explained}]
         if again:  # the person has explained it and it still can not be written: said what, no number
             raise _Stop("DIALOG-SAY-CANNOT", words=", ".join(again))
         if form.get("column") not in known:
@@ -279,23 +382,25 @@ class DialogWay:
         filters = []
         for item in form["filters"]:
             value = str(item["value"]).strip()
-            if not re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", text, re.IGNORECASE) or not value:
+            if not value or not re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", text, re.IGNORECASE):
                 raise _Stop("DIALOG-SAY-FILTER", ask=True, column=known.get(item["column"], {}).get("name", "it"),
                             value=value)
             filters.append({**item, "value": stored.get((item["column"], value.casefold()), value)})
         form = {**form, "filters": filters}
         if form["year"] and str(form["year"]) not in text:
             raise _Stop("DIALOG-SAY-PERIOD", ask=True)
+        if form["month"] and form["month"] not in qp._months_named(text):  # noqa: SLF001
+            raise _Stop("DIALOG-SAY-PERIOD", ask=True)
         if not form["split"]:
             form["top"] = 0
 
         # what no part of the plan accounts for: a question, never a figure
         left = [w for w in qp.unused(first, form, entries, words,
-                                     (*state.explained, *plan_way._related(first, form),
+                                     (*explained, *plan_way._related(first, form),
                                       *plan_rules.explained_verbs(first, form, entries),
                                       *plan_way._said(first.casefold(), words["roles"].get(entry["role"], ()))))
                 if w != qp.TWO_QUESTIONS]
-        left += [w for w in plan_rules.unexplained_verbs(first, form, entries) if w not in state.explained]
+        left += [w for w in plan_rules.unexplained_verbs(first, form, entries) if w not in explained]
         left += [w for w in unresolved if w not in left and w.casefold() not in
                  {x["value"].casefold() for x in form["filters"]}
                  and not any(plan_list.found(known[i]["name"], w) for i in (form["column"], *form["split"]) if i in known)]
@@ -321,10 +426,33 @@ class DialogWay:
             raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
         elif len(readings) == 1:
             readings = spread
-        return self._buttons(state, key, principal_id, catalogue, entries, readings)
+        self._agrees(state, principal_id, catalogue, entries, readings)
+        return self._buttons(state, key, principal_id, catalogue, entries, readings, meant)
+
+    def _agrees(self, state: _Open, principal_id: str, catalogue: Any, entries: Sequence[Mapping[str, Any]],
+                readings: Sequence[Mapping[str, Any]]) -> None:
+        """Strong profile, first turn: the model's reading against the code's. Figures shown at once stay without a card only
+        when the model's plan gives the same; another reading is a question back, never one of the two."""
+        if state.turns or not (state.code or state.numbers):
+            return
+        e = self.engine
+        if state.numbers:
+            e._tls.quiet = True  # noqa: SLF001
+            try:
+                got = [e.calculate(form, principal_id) for form in readings]
+            finally:
+                e._tls.quiet = False  # noqa: SLF001
+                e._tls.catalogue = catalogue  # noqa: SLF001
+            if any(g.answer.message_id is None and plan_way._as_numbers([v for _, v in g.rows])
+                   == plan_way._as_numbers(state.numbers) for g in got):
+                raise _Stop("DIALOG-SAY-AGREED")
+        elif any(plan_rules.same_to_read(a, plan_list.filled(b), entries) for a in readings for b in state.code):
+            return
+        raise _Stop("DIALOG-SAY-TWO", ask=True, reading=qp.sentence(readings[0], entries))
 
     def _buttons(self, state: _Open, key: tuple[str, str], principal_id: str, catalogue: Any,
-                 entries: Sequence[Mapping[str, Any]], readings: Sequence[dict[str, Any]]) -> Any:
+                 entries: Sequence[Mapping[str, Any]], readings: Sequence[dict[str, Any]],
+                 meant: Mapping[str, str]) -> Any:
         from autorag.engine.answer_engine import Answer
 
         e, way = self.engine, self.way
@@ -347,7 +475,7 @@ class DialogWay:
                     fields["reason"] = get_message(fields["reason"], **fields)
                 raise _Stop(refused.message_id, **fields) from None
             table = known[form["column"]]["table"]
-            dates = [x["name"] for x in entries if x["table"] == table and x["role"] == "date"]
+            dates = [x["name"] for x in entries if x["table"] == table and x["role"] == gm.R_DATE]
             if form["year"] and not known[form["column"]]["date"] and len(dates) > 1:
                 raise _Stop("PLAN-SAY-WHICH-DATE", ask=True, dates=", ".join(dates))
             e._tls.trial_resources = []  # noqa: SLF001
@@ -372,7 +500,7 @@ class DialogWay:
         if state.access != e._ask_back._access(principal_id) or (  # noqa: SLF001
                 resources and not e._gate.check(principal_id, tuple(resources)).allowed):  # noqa: SLF001
             raise _Stop("PLAN-SAY-CHANGED")
-        way._pending[key] = plan_way._Pending(shown, state.question, state.access, state.mark, True)  # noqa: SLF001
+        way._pending[key] = self._pend(state, shown)  # noqa: SLF001
         while len(way._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             way._pending.popitem(last=False)  # noqa: SLF001
         state.asked, state.word = sentences[0], ()
@@ -384,3 +512,43 @@ class DialogWay:
             qp.two_lines(get_message(plan_way.ASK), [common] if common else [])
         return e._hidden_now_pass(Answer(  # noqa: SLF001
             ar.METRIC, message_id=plan_way.ASK, message=message, choices=buttons, resources=tuple(resources)))
+
+    def _pend(self, state: _Open, shown: dict[str, tuple[dict[str, Any], str]]) -> Any:
+        """The card's memory. After a reply that added a condition or a period, the reading is not that of the first question
+        alone (`follow`: nothing is saved under it). `learnt` (meanings31): the explained words the plan now stands for."""
+        asked = state.question.casefold()
+        follow = bool(state.turns) and any(
+            str(f["value"]).casefold() not in asked for form, _ in shown.values() for f in form["filters"]) \
+            or bool(state.turns) and any(form["year"] and str(form["year"]) not in asked for form, _ in shown.values())
+        extra: dict[str, Any] = {"follow": bool(follow)}
+        if "learnt" in plan_way._Pending.__dataclass_fields__:
+            replies = " ".join(reply for _, reply in state.turns)
+            extra["learnt"] = {
+                value: {w: i for w in state.explained for i in (form["column"], *form["split"])
+                        if plan_list.found(replies, " ".join(gm.words_of(i.split(".")[-1])))}
+                for value, (form, _) in shown.items()}
+        return plan_way._Pending(shown, state.question, state.access, state.mark, True, **extra)  # noqa: SLF001
+
+
+def fits_form(reply: Any, schema: Mapping[str, Any]) -> bool:
+    """The reply against the forms offered, whoever wrote it (a company server may not force them): one branch, every field it
+    must hold, no other field, the right types, only listed values. A cut-off or half reply fits none."""
+    def fits(value: Any, spec: Mapping[str, Any]) -> bool:
+        if "anyOf" in spec:
+            return any(fits(value, s) for s in spec["anyOf"])
+        kind = spec.get("type")
+        if kind == "object":
+            fields = spec["properties"]
+            return isinstance(value, Mapping) and set(spec["required"]) <= set(value) <= set(fields) \
+                and all(fits(v, fields[k]) for k, v in value.items())
+        if kind == "array":
+            return isinstance(value, list) and len(value) <= spec.get("maxItems", len(value)) \
+                and all(fits(v, spec["items"]) for v in value)
+        if kind == "integer":
+            ok = isinstance(value, int) and not isinstance(value, bool) \
+                and spec.get("minimum", value) <= value <= spec.get("maximum", value)
+        else:
+            ok = isinstance(value, str) and len(value) <= spec.get("maxLength", len(value))
+        return ok and value in spec.get("enum", [value])
+
+    return fits(reply, schema)

@@ -26,11 +26,13 @@ _PLAN_KEYS = {"plan_thinking": "question_plan_thinking", "plan_wait_seconds": "q
               "plan_think_wait_seconds": "question_plan_think_seconds"}  # the engine setting used until the admin saves
 _WAITS = ("plan_wait_seconds", "plan_think_wait_seconds")
 _THINKING = ("automatic", "always")
+_PROFILES = ("weak", "middle", "strong")
+_PROFILE_NUMBERS = ("turn_seconds", "model_seconds", "out_tokens")
 
 
 def setting_entries() -> dict[str, Any]:
     return {key: setting_entry(key) for key in ("answers_questions", *_PLAN_KEYS, "users_may_change",
-                                                "learn_quiet_minutes")}
+                                                "learn_quiet_minutes", "profile", *_PROFILE_NUMBERS)}
 
 
 def _now(ctx: AdminContext, key: str) -> Any:
@@ -75,6 +77,15 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str) -> str:
     fields.append(field("UI-ADMIN-AI-USERS", choose("users_may_change", on_off,
                   "on" if _now(ctx, "users_may_change") else "off"), "users_may_change", "UI-ADMIN-AI-USERS-HELP",
                   lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
+    fields.append(field("UI-ADMIN-AI-PROFILE", choose("profile", [(v, "UI-ADMIN-AI-PROFILE-" + v.upper())
+                  for v in _PROFILES], str(_now(ctx, "profile"))), "profile", "UI-ADMIN-AI-PROFILE-HELP",
+                  lambda v: _text(ctx.config, "UI-ADMIN-AI-PROFILE-" + str(v).upper())))
+    for key in _PROFILE_NUMBERS:
+        low, high = entries[key]["range"]
+        control = '<input name="{}" type="number" min="{}" max="{}" value="{}" required>'.format(
+            key, low, high, int(_now(ctx, key)))
+        fields.append(field("UI-ADMIN-AI-PROFILE-" + key.upper().replace("_", "-"), control, key,
+                            "UI-ADMIN-AI-PROFILE-NUMBER-HELP", str))
     return ('<h2 id="ai">{}</h2>{}<form method="post" action="/admin/model/settings">'
             '<input type="hidden" name="csrf_token" value="{}">{}<button>{}</button></form>').format(
         _t(ctx, "UI-ADMIN-AI-HEADING"), notice, csrf, "".join(fields), _t(ctx, "UI-ADMIN-AI-SAVE"))
@@ -181,6 +192,12 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             choices["learn_quiet_minutes"] = int(quiet)
         if users in ("on", "off"):
             choices["users_may_change"] = users == "on"
+        if data.get("profile") in _PROFILES:
+            choices["profile"] = data["profile"]
+        for key in _PROFILE_NUMBERS:
+            text = str(data.get(key, "")).strip()
+            if text.isascii() and text.isdigit() and len(text) < 7:
+                choices[key] = int(text)
         if complete and await run_in_threadpool(save_choices, ctx.config, choices):
             ctx.auth.audit_admin_action(admin, "ai_settings", "configured_model")
             return done(ctx, token, "/admin/model?saved=1#ai")

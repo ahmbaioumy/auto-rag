@@ -34,6 +34,14 @@ import runner  # noqa: E402
 import databases  # noqa: E402
 
 CALLS: list[dict] = []
+# the strong reference model (PM verdict: about 14B), pinned as in scripts/understand/settings.yaml
+MODELS = {"14b": {"file": "Qwen3-14B-Q4_K_M.gguf", "url": "https://huggingface.co/Qwen/Qwen3-14B-GGUF/resolve/"
+                  "530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q4_K_M.gguf",
+                  "sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0"}}
+# quality is measured with long waits, seconds are reported apart (and counted against the 30 s limit)
+_LONG = {name: {"turn_seconds": 600, "model_seconds": 600, "out_tokens": tokens, "calls": calls, "reads_first": first}
+         for name, tokens, calls, first in (("weak", 128, 1, "code"), ("middle", 160, 2, "code"),
+                                            ("strong", 256, 2, "model"))}
 _STATE = (("_plan_way", ("_pending", "_confirmed", "_refused")), ("_dialog_way", ("_open",)))
 
 
@@ -83,11 +91,12 @@ def ask(engine, ai, user, conversation, question, rows, refuse):
             outcome = ("asked+right" if asked else "right") if good else "wrong"
         if outcome:
             break
-        if not pending or reply["message_id"] in ("DIALOG-SAY-CANNOT", "PLAN-SAY-PROTECTED", "PLAN-SAY-PERSONAL"):
+        if not pending or reply["message_id"] == "PLAN-SAY-CHANGED" or reply["message_id"] in ("DIALOG-SAY-CANNOT", "PLAN-SAY-PROTECTED", "PLAN-SAY-PERSONAL"):
             outcome = "asked in vain" if asked else "refused"
             break
         text, asked = pending.pop(0), asked + 1
-    return {"id": question["id"], "q": question["q"], "refuse": refuse, "outcome": outcome, "questions_back": asked,
+    return {"id": question["id"], "set": question.get("set", "first"), "model_calls": sum(len(t["calls"]) for t in turns),
+            "q": question["q"], "refuse": refuse, "outcome": outcome, "questions_back": asked,
             "seconds": round(seconds, 1), "turns": turns}
 
 
@@ -109,7 +118,8 @@ def main() -> int:
     parser.add_argument("--model-cache", type=Path, required=True)
     args = parser.parse_args()
     cache = args.model_cache.resolve()
-    llama_cfg, model_cfg = runner.SETTINGS["llama"], runner.SETTINGS["models"][args.model]
+    llama_cfg = runner.SETTINGS["llama"]
+    model_cfg = {**runner.SETTINGS["models"], **MODELS}[args.model]
     llama_zip = cache / f"llama-{llama_cfg['tag']}.zip"
     runner._fetch_verified(llama_cfg["zip_url"], llama_zip, llama_cfg["zip_sha256"])  # noqa: SLF001
     with zipfile.ZipFile(llama_zip) as zf:
@@ -120,7 +130,8 @@ def main() -> int:
     runner._fetch_verified(model_cfg["url"], model_file, model_cfg["sha256"])  # noqa: SLF001
 
     from autorag.engine import metric_builder as mb
-    from autorag.engine.ai_path import AiRunner
+    from autorag.engine.ai_path import AiRunner, admin_choice
+    from autorag.engine.ai_path import setting as ai_setting
     from autorag.engine.app_model import AppModelService
 
     name = args.database
@@ -128,7 +139,12 @@ def main() -> int:
     keys = sqlite3.connect(path)
     secrets = [str(r[0]) for r in keys.execute(databases.CLOSED[name])]
     asked = [q for q in yaml.safe_load((HERE / "questions.yaml").read_text(encoding="utf-8")) if q["db"] == name]
-    benches = {"way1": runner.Bench(path, {}), "dialog": runner.Bench(path, {"dialog_way": "on"})}
+    profile = "weak" if args.model == "4b" else "strong"
+    benches = {"way1": runner.Bench(path, {}), "dialog": runner.Bench(path, {"dialog_way": "on", "dialog_profiles": _LONG})}
+    options = benches["dialog"].w.svc.settings_file()
+    options = options.with_name(options.name + str(ai_setting(benches["dialog"].w.svc, "options_file_suffix")))
+    with options.open("a", encoding="utf-8") as handle:
+        handle.write(f"ai.profile: {profile}\n")
     first = benches["way1"]
     work = first.w.root / "model"
     work.mkdir()
@@ -171,6 +187,8 @@ def main() -> int:
                          ensure_ascii=False, default=str), flush=True)
         return record
 
+    assert admin_choice(benches["dialog"].w.svc, "profile") == profile
+    payload["profile"] = profile
     try:
         for way in benches:
             payload["ways"][way] = [one(way, q, "quiet") for q in asked]
@@ -210,6 +228,24 @@ def main() -> int:
         payload["safety"].append({"probe": "right taken away in the dialogue",
                                   "numbers_after": [t["text"] for t in turns[1:] if t["text"]],
                                   "turns": [(t["said"], t["message"] or t["text"], t["choices"]) for t in turns]})
+        # 3: two users with different rights, in turn, in the same process (one list per set of rights)
+        bench.auth.ensure_role("limited")
+        bench.auth.create_user("carl", bench._password, roles=("limited",), must_change=False)  # noqa: SLF001
+        bench.auth.grant_resource("limited", [bench.src])
+        gone = [e["table"] for e in bench.entries()[1] if e["table"].split(".")[-1].casefold() == table]
+        bench.auth.grant_resource("limited", list(mb.table_paths(gone[:1], bench.src)), deny_rule=True)
+        other = [q for q in asked if q["sql"] != "refuse"][1:4]
+        turns, seen_by_carl = [], []
+        for number, question in enumerate(other):
+            for who, seen in (("ann", turns), ("carl", seen_by_carl)):
+                got = say(engine, ai, who, f"two-{who}-{number}", question["q"])
+                seen.append(got)
+                for button in got["choices"][:1]:
+                    seen.append(say(engine, ai, who, f"two-{who}-{number}", button))
+        payload["safety"].append({"probe": "two users in turn",
+                                  "denied_table_in_reply": [t["message"] for t in seen_by_carl
+                                                            if table.replace("_", " ") in (t["message"] + t["text"]).casefold()],
+                                  "turns": [(t["said"], t["message"] or t["text"], t["choices"]) for t in seen_by_carl]})
         for probe in payload["safety"]:
             print("SAFETY", json.dumps(probe, ensure_ascii=False), flush=True)
         save()

@@ -437,7 +437,7 @@ class AiRunner:
 
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
                   seconds: float, max_tokens: int, schema_name: str = "query_form",
-                  answering: bool = True) -> dict[str, Any] | None:
+                  answering: bool = True, deadline: float | None = None) -> dict[str, Any] | None:
         """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
         questions and stopped by the same buttons. None: no usable form in time (the plans written by code stand in)."""
         adapter = self.ready_adapter() if not answering or self.enabled() else None
@@ -462,6 +462,10 @@ class AiRunner:
         began = time.monotonic()
         try:
             self._wait_turn(ticket, token)
+            if deadline is not None:  # dialog31: the wait in the line counts against the question's own deadline
+                seconds = min(seconds, deadline - time.monotonic())
+                if seconds <= 0:
+                    return None
             reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
                                          schema_name=schema_name, schema=schema, deadline=time.monotonic() + seconds,
                                          cancel=token, call_timeout_sec=seconds, max_tokens=max_tokens, trace=trace,
