@@ -91,6 +91,9 @@ class NamesOfTwoColumns(unittest.TestCase):
                       {"id": "Customer.LastName", "table": "Customer"}]
             self.assertFalse(plan_way.asks_closed_names(question, opened, everything, words))
         self.assertFalse(plan_way.asks_closed_names("How many customers are there?", seen, everything, words))
+        ship = [types.SimpleNamespace(id="Orders.ShipName", table="Orders", role=gm.R_PERSONAL, state="doubtful")]
+        orders = [*seen, {"id": "Orders", "table": "Orders"}]
+        self.assertFalse(plan_way.asks_closed_names("Which customer has the most orders?", orders, ship, words))
         for entry in everything:  # opened: never "protected" again, also when a reading's list leaves the name column out
             entry.state = "confirmed"
         self.assertFalse(plan_way.asks_closed_names("Which customer has the most orders?", seen, everything, words))
