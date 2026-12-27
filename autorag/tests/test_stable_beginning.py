@@ -176,6 +176,35 @@ class TheCodeWayComesFirst(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+class AQuestionNeverWaitsForTheFirstReading(unittest.TestCase):
+    def test_until_the_list_is_read_the_question_goes_the_way_without_ai_and_says_so(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.ai.reads_ahead = lambda: True  # type: ignore[attr-defined]
+        engine = self.world.engine(self.auth)
+        first = engine.answer("How much takings came from payments?", "ann", conversation_id="a", ai=self.ai)
+        self.assertEqual(self.ai.systems, [])  # the model is not asked, so the reading goes on
+        self.assertIn("MSG-AI-09", [note.message_id for note in first.answer_notes])
+        self.ai.warmed += engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
+        second = engine.answer("How much takings came from payments?", "ann", conversation_id="b", ai=self.ai)
+        self.assertTrue(self.ai.systems)
+        self.assertNotIn("MSG-AI-09", [note.message_id for note in second.answer_notes])
+
+
+class WhoAsksIsReadNext(unittest.TestCase):
+    def test_a_person_with_other_rights_is_read_after_the_first_question(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.settings["stable_beginning_slots"] = 3  # one person's three texts fill the server
+        self.ai.reads_ahead = lambda: True  # type: ignore[attr-defined]
+        engine = self.world.engine(self.auth)
+        answers = app_main.Answers(engine, None, None, max_records=10)
+        answers.attach_ai(self.ai)
+        self.assertTrue(answers.warm_readings(["ann", "carl"], set()))
+        self.assertFalse(engine._plan_way.ready("carl", self.ai))  # noqa: SLF001
+        self.assertEqual(answers.waiting(), (1, "carl"))
+        self.assertTrue(answers.warm_readings(["ann", "carl"], set()))
+        self.assertTrue(engine._plan_way.ready("carl", self.ai))  # noqa: SLF001
+
+
 class ANewListIsUsedWhenItIsRead(unittest.TestCase):
     """New words: the list before is used until the new one is read. Something taken away: at once."""
 
