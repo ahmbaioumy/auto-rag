@@ -15,6 +15,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from autorag.engine import answer_model as am
 from autorag.engine import answer_verifier as av
@@ -268,6 +269,7 @@ class CardAndClickTest(unittest.TestCase):
         self.auth = tr._auth(self)  # noqa: SLF001
         self.auth.grant_resource("analyst", [trm.SRC])
         world.build()
+        self.world = world
         return world.engine(self.auth)
 
     def test_the_card_is_offered_and_its_click_answers(self) -> None:
@@ -278,8 +280,28 @@ class CardAndClickTest(unittest.TestCase):
         self.assertIsNone(got.message_id, got.message)
         self.assertIn("20", got.text)
 
+    def test_a_column_that_only_shares_a_word_with_the_app_keeps_the_card(self) -> None:
+        engine = self.engine("record_email TEXT, ")
+        asked = engine.answer(self.QUESTION, "ann", conversation_id="c")
+        self.assertTrue(asked.choices, asked.message)
+        got = engine.answer(asked.choices[0].value, "ann", conversation_id="c")
+        self.assertIsNone(got.message_id, got.message)
+        self.assertIn("20", got.text)
+
+    def test_a_column_without_the_right_reads_like_an_invented_word(self) -> None:
+        engine = self.engine("billing_postal_code TEXT, ")
+        admin = engine.answer("How many invoices by billing postal code?", "ann", conversation_id="a")
+        self.assertIn(admin.message_id, ("CAT-REFUSE-PROTECTED", "PLAN-SAY-PROTECTED"), admin.message)
+        self.auth.grant_resource("analyst", [f"{trm.SRC}/invoices/billing_postal_code"], deny_rule=True)
+        said = []
+        for name in ("billing postal code", "billing zorble mark"):
+            out = engine.answer(f"How many invoices by {name}?", "ann", conversation_id=name)
+            said.append((out.message_id, (out.message or out.text).replace(name, "<name>"),
+                         tuple(c.label.replace(name, "<name>") for c in out.choices)))
+        self.assertEqual(said[0], said[1])
+
     def test_no_card_whose_click_is_refused_as_protected(self) -> None:
-        engine = self.engine("record_email TEXT, ")  # the card says "records": the click reads it as this column
+        engine = self.engine("dates_email TEXT, ")  # the card says "all dates": the click reads it as this column
         asked = engine.answer(self.QUESTION, "ann", conversation_id="c")
         for choice in asked.choices[:-1]:
             got = engine.answer(choice.value, "ann", conversation_id="c")
@@ -288,11 +310,37 @@ class CardAndClickTest(unittest.TestCase):
         self.assertNotEqual(asked.message_id, "CAT-REFUSE-PROTECTED")
         self.assertNotIn("email", (asked.message or asked.text).casefold())
 
+    def test_a_split_answered_from_two_states_is_calculated_again_or_not_at_all(self) -> None:
+        engine = self.engine("")
+        plan = {"operation": "rows", "column": "invoices", "filters": [], "split": ["year"], "year": 0, "month": 0,
+                "top": 0}
+        clean = engine.calculate(plan, "ann")
+        self.assertIsNone(clean.answer.message_id, clean.answer.message)
+        store, part = self.world.store, engine._calculate_one  # noqa: SLF001
+        for moves, message_id in ((1, None), (99, "PLAN-SAY-DATA-UPDATED")):
+            done: list[int] = []
+
+            def hooked(*args: Any, **kwargs: Any) -> Any:
+                done.append(1)
+                if 1 < len(done) <= 1 + moves:  # an update arrives between two parts
+                    store.publish_items(list(store._active_items()), watermarks={"update": str(len(done)) + str(moves)},  # noqa: SLF001
+                                        expected_generation=store.active_generation(), keep_active_files=True)
+                return part(*args, **kwargs)
+
+            with patch.object(engine, "_calculate_one", hooked):
+                got = engine.calculate(plan, "ann")
+            self.assertEqual(got.answer.message_id, message_id, (moves, got.answer.message, len(done)))
+            if message_id:
+                self.assertEqual(got.rows, ())
+            else:
+                self.assertEqual(got.rows, clean.rows)
+                self.assertGreater(len(done), 2)
+
     def test_a_column_closed_between_card_and_click_is_refused(self) -> None:
         engine = self.engine("")
         asked = engine.answer(self.QUESTION, "ann", conversation_id="c")
         self.assertTrue(asked.choices, asked.message)
-        self.auth.grant_resource("analyst", [f"{trm.SRC}/main/invoices/billing_country"], deny_rule=True)
+        self.auth.grant_resource("analyst", [f"{trm.SRC}/invoices/billing_country"], deny_rule=True)
         got = engine.answer(asked.choices[0].value, "ann", conversation_id="c")
         self.assertIsNotNone(got.message_id, got.text)
 

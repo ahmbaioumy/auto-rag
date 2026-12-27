@@ -1311,7 +1311,10 @@ class PlanWay:
 
         e = self.engine
         said = " ".join(value for _, value in values).casefold()
-        kind, stopped = word_reason(question, entries, catalogue.entries, [v for _, v in values], words,
+        # a personal column counts only for a person with the right to it: without, its name is like an invented one
+        told = [x for x in catalogue.entries if x.role != gm.R_PERSONAL
+                or e._may_see_column(principal_id, x.table, x.column, catalogue.source_id)]  # noqa: SLF001
+        kind, stopped = word_reason(question, entries, told, [v for _, v in values], words,
                                     bool(self._set("missing_right_reason")))
         if [w for w in _said(question, words["personal"]) if w not in said]:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
