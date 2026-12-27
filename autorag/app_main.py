@@ -440,11 +440,11 @@ class Answers:
             record = self._released[(principal_id, release_id)] = _Release(
                 _shown_texts(out), needed, handoff, state, columns, once, notes,
                 tuple(c.value for c in getattr(out, "choices", ())), access, kept, getattr(out, "quoted", ()))
-            if out.resources:
-                self._talk[(principal_id, release_id)] = (conversation_id, dataclasses.replace(
-                    record, resources=tuple(out.resources)))
-                while len(self._talk) > self.max_records:
-                    self._talk.popitem(last=False)
+            # a turn that read nothing is kept too: its question may hold a value of a column closed later
+            self._talk[(principal_id, release_id)] = (conversation_id, dataclasses.replace(
+                record, resources=tuple(out.resources)))
+            while len(self._talk) > self.max_records:
+                self._talk.popitem(last=False)
             if getattr(out, "wording", None) is not None and self._ai is not None:
                 self._to_word[(principal_id, release_id)] = out.wording
                 while len(self._to_word) > self.max_records:
@@ -619,7 +619,7 @@ class Answers:
         """Whether the last turn of this conversation that read data used a column closed since."""
         with self._lock:
             last = next((record for (who, _), (ident, record) in reversed(self._talk.items())
-                         if who == principal_id and ident == conversation_id), None)
+                         if who == principal_id and ident == conversation_id and record.resources), None)
         if last is None:
             return False
         try:
@@ -632,6 +632,8 @@ class Answers:
         """A column closed since the reply was made was read by it; a reply with buttons names members and carries its tables."""
         closed = {path[:-1] if path[-1].startswith("\0") else path for path in now - record.kept}
         used = [tuple(str(r).split("/")[1:]) for r in record.resources]
+        if not used:  # read nothing (a refusal): hidden once anything open when it was typed is closed
+            return bool(closed)
         return any(path in closed for path in used) or bool(record.choices) and any(
             path == column[:-1] for path in used for column in closed)
 

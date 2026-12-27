@@ -27,9 +27,13 @@ class ClosedNamesHideTheQuestion(t7._Opened):  # noqa: SLF001
         self.assertIn("Lopez", answers.ask("ann", "c", card.choices[0].value).text)
         typed = answers.ask("ann", "typed", "What is the total for Maria Lopez?")
         answers.ask("ann", "other", "What is the total amount?")
+        refused = answers.ask("ann", "refused", "What is the gizmo of Maria Lopez?")  # reads nothing
+        self.assertFalse(refused.resources, f"{refused.message_id} {refused.text}")
+        refused = answers.ask("ann", "refused", "What is the gizmo of Maria Lopez?")  # reads nothing
+        self.assertFalse(refused.resources, f"{refused.message_id} {refused.text}")
         self.assertEqual(answers.closed_conversations("ann"), frozenset())
         close()
-        self.assertEqual(answers.closed_conversations("ann"), frozenset({"c", "typed"}), f"{typed.message_id} {typed.choices}")
+        self.assertEqual(answers.closed_conversations("ann"), frozenset({"c", "typed", "refused"}), f"{typed.message_id} {typed.choices}")
         again = answers.ask("ann", "c", "And the 3 best?")
         self.assertEqual(again.message, get_message("FOLLOW-SAY-CLOSED"), f"{again.message_id} {again.text}")
         self.assertNotIn("Lopez", f"{again.text} {again.message}")
