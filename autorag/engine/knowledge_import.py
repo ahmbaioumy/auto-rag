@@ -21,7 +21,7 @@ from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine.config import ConfigService, EngineConfig, get_message
-from autorag.engine.join_evidence import HIDDEN_LINK_ONLY, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
+from autorag.engine.join_evidence import HIDDEN_LINK_ONLY, NOT_ASKED, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
 from autorag.engine.pack_validator import validate_pack
 
 CODE_PACK_INVALID = "PACK_INVALID"
@@ -345,6 +345,8 @@ def _edge_item(
 ) -> None:
     if hidden.is_hidden_table(edge.from_table) or hidden.is_hidden_table(edge.to_table):
         return
+    if edge.dropped and edge.cardinality == "one_to_one" and NOT_ASKED in edge.corroboration_flags and "declared_fk" not in edge.sources:
+        return  # links36: never asked, listed or used (one row each, no name points there): nothing to publish
     trust = km.map_trust(edge.trust_level)
     refs = hidden.ids_for_columns(edge.from_table, edge.from_cols)
     for ident in hidden.ids_for_columns(edge.to_table, edge.to_cols):
