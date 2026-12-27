@@ -1924,6 +1924,12 @@ value_store:
   # Topic: answers. Plain name: "Longest text kept for word search, characters on average". Default 200, recommended 200,
   # range 20-10000. A column of longer texts (documents, notes) is not kept; its words are looked up in the source when asked.
   max_average_value_length: 200
+  # Topic: answers. Plain name: "Longest time for reading values at Build and update, in seconds". Default 600, recommended 600,
+  # range 30-7200. Columns not read by then are looked up in the source when asked.
+  max_prepare_seconds: 600
+  # Topic: answers. Plain name: "SQL Server error numbers that mean stopped for time". Default -2, 1222, 8645, 8649 (query
+  # timeout, lock wait, memory wait, cost limit). A column stopped like this is looked up in the source when asked.
+  time_limit_error_numbers: [-2, 1222, 8645, 8649]
   # Topic: answers. Plain name: "Longest name looked up in the source, in words". Default 6, recommended 6, range 1-12.
   lookup_max_words: 6
   # Topic: answers. Plain name: "Most word groups of one question looked up in the source". Default 40, recommended 40,

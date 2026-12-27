@@ -12,6 +12,7 @@ import json
 import types
 import unittest
 from typing import Any
+from unittest.mock import patch
 
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_layer as kl
@@ -198,6 +199,69 @@ class ClickTest(_Case):
         self.assertIsNone(confirmed.message_id, confirmed.message)
         again = engine.answer("and the largest carriage?", "ann", conversation_id="c")
         self.assertIsNotNone(again.message_id, again.text)
+
+
+class WhileLearningTest(_Case):
+    """Words learned while a question is under way change no right: it finishes with the list it began with."""
+
+    def ask(self, *, early: Any = None, late: Any = None) -> Any:
+        """One question; `early` happens between the catalogue read and the handoff, `late` right after the handoff."""
+        engine = self.world.engine(self.auth)
+        prepare, done = engine._entry.prepare, []  # noqa: SLF001
+
+        def hooked(*args: Any, **kwargs: Any) -> Any:
+            first = not done
+            done.append(1)
+            if first and early is not None:
+                early()
+            handoff = prepare(*args, **kwargs)
+            if first and late is not None:
+                late()
+            return handoff
+
+        with patch.object(engine._entry, "prepare", hooked):  # noqa: SLF001
+            out = engine.answer("How many trips are there?", "ann", conversation_id="c")
+        self.assertTrue(done)
+        return out
+
+    def learn(self) -> None:
+        before = self.world.store.active_generation()
+        self.assertTrue(self.learner().step())
+        self.assertGreater(self.world.store.active_generation(), before)
+
+    def test_learned_words_arriving_mid_question_end_no_question(self) -> None:
+        out = self.ask(late=self.learn)
+        self.assertIsNone(out.message_id, out.message)
+
+    def test_learned_words_arriving_again_and_again_before_the_handoff_end_no_question(self) -> None:
+        engine = self.world.engine(self.auth)
+        prepare, learner = engine._entry.prepare, self.learner()  # noqa: SLF001
+        learner.step()
+
+        def hooked(*args: Any, **kwargs: Any) -> Any:
+            learner.learn_now(again=True)
+            learner.step()
+            self.model.bad = self.model.bad ^ {"tolls"}  # the next round says something else
+            return prepare(*args, **kwargs)
+
+        with patch.object(engine._entry, "prepare", hooked):  # noqa: SLF001
+            out = engine.answer("How many trips are there?", "ann", conversation_id="c")
+        self.assertIsNone(out.message_id, out.message)
+
+    def test_a_right_taken_away_while_words_are_learned_is_refused(self) -> None:
+        def both() -> None:
+            self.learn()
+            self.auth.revoke_resource("analyst", [trm.SRC])
+
+        self.assertIsNotNone(self.ask(late=both).message_id)
+
+    def test_what_a_person_decides_about_a_word_still_counts_at_once(self) -> None:
+        def decide() -> None:
+            learner = self.learner()
+            self.assertTrue(learner.step())
+            self.assertTrue(learner.add_name("trips.freight", "carriage fee", by="admin"))
+
+        self.assertEqual(self.ask(late=decide).message_id, "MSG-ACC-02")
 
 
 class SharedNameTest(_Case):

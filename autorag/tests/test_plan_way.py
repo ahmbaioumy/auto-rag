@@ -401,7 +401,7 @@ class _Offer(unittest.TestCase):
             _service=SimpleNamespace(engine_setting=lambda section, key: {
                 "question_plan_choices": 3, "release_records_max": 10,
                 "missing_right_reason": False}.get(key, WORDS)),
-            _ask_back=SimpleNamespace(_access=lambda pid: self.access, _members=lambda pid: ()),
+            _click_refuses=lambda button, pid: False, _ask_back=SimpleNamespace(_access=lambda pid: self.access, _members=lambda pid: ()),
             _gate=SimpleNamespace(check=lambda pid, paths: SimpleNamespace(allowed=True)),
             _hidden=lambda: self.hidden, _hidden_now_pass=lambda out: out, _worded=lambda out: out,
             _record=lambda *a, **k: None, _clean=lambda w: w,

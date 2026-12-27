@@ -102,7 +102,7 @@ def period_phrase_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _number_setting(key: str) -> int:
-    """`numbers.<key>` of g1_config.yaml (the app's own settings, the file `engine_setting` reads)."""
+    """`numbers.<key>` of the config (the app's own settings, the file `engine_setting` reads)."""
     return int(shared_proof_config(_G1_PATHS_CONFIG)["numbers"][key])
 
 

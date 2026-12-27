@@ -267,6 +267,7 @@ class KnowledgeStore:
     ) -> None:
         self.derive: Callable[[Path, int, Mapping[str, str]], dict[str, bytes]] | None = None  # knowledge_layer.attach
         self.layer_sources: dict[str, Any] = {}
+        self._words_parent: dict[int, int] = {}  # generation -> the one it came from, when only learned words are new
         self.settings = settings
         self.root = resolve_store_root(settings)
         self.probe = probe or ProcessProbe()
@@ -289,6 +290,17 @@ class KnowledgeStore:
         self._init_meta()
 
     # ---- paths and small helpers -------------------------------------------------
+
+    def note_words_only(self, parent: int, child: int) -> None:
+        """Only the learner calls this: `child` is `parent` plus words the AI learned. Kept in memory: unknown = a change."""
+        if child > parent:
+            self._words_parent[child] = parent
+
+    def only_words_since(self, began: int, now: int) -> bool:
+        """Whether every generation after `began` up to `now` came from learning words (a Build or a person's word: False)."""
+        while None not in (began, now) and now > began and now in self._words_parent:
+            now = self._words_parent[now]
+        return now == began
 
     def gen_dir(self, gen_id: int) -> Path:
         return self.root / _GEN_DIR_FORMAT.format(gen_id)

@@ -368,6 +368,16 @@ def _per_words(question: str, per: str, entries: Sequence[Mapping[str, Any]], wo
     return (*found, *_said(question.casefold(), words["figure_words"]), "per")
 
 
+def only_adds(old: Sequence[Mapping[str, Any]], new: Sequence[Mapping[str, Any]]) -> bool:
+    """True: `new` differs from `old` only by words and meanings of the same entries. An entry more or less, a name gone, another
+    role, operation or link: False."""
+    was, now = {x["id"]: x for x in old}, {x["id"]: x for x in new}
+    words = ("meaning", "row", "names")
+    return was.keys() == now.keys() and all(
+        all(k in now[i] and now[i][k] == v for k, v in was[i].items() if k not in words)
+        and all(name in now[i].get("names", ()) for name in was[i].get("names", ())) for i in was)
+
+
 def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
              words: Mapping[str, Any], bound: Sequence[str] = ()) -> tuple[str, ...] | None:
     """The model's plan under the same checks as a plan written by code. The words understood by the column's meaning, or
@@ -687,6 +697,7 @@ def _named_amount(entry: Mapping[str, Any]) -> bool:
 class PlanWay:
     def __init__(self, engine: Any) -> None:
         self.engine = engine
+        self._kept: list[list[dict[str, Any]]] = []  # the lists offered for reading in advance, the newest last
         self._pending: collections.OrderedDict[tuple[str, str], _Pending] = collections.OrderedDict()
         self._confirmed: collections.OrderedDict[tuple[str, str], followup.Confirmed] = collections.OrderedDict()
         self._direct: collections.OrderedDict[tuple[str, str], _Direct] = collections.OrderedDict()
@@ -898,6 +909,37 @@ class PlanWay:
             parts.append(load("read_compact_prompt"))
         return "\n".join(part.strip() for part in parts) if len(parts) > 1 else parts[0]
 
+    def _whole_list(self, seen: Sequence[Mapping[str, Any]], planner: Any,
+                    whole_sentence: bool) -> tuple[str, tuple[str, list[Any]]] | None:
+        """(the system text of a plan, the list in it) when the whole list fits, so that it is the same for every question."""
+        load = self.engine._service.load_prompt  # noqa: SLF001
+        prompt = self._direct_prompt() if whole_sentence else load("question_plan_prompt")
+        fitted = plan_list.fit(
+            "", seen, planner.count_tokens,
+            int(self._set("whole_sentence_list_tokens" if whole_sentence else "question_plan_list_tokens")),
+            prompt="\n".join((prompt, load("read_rewrite_prompt"))) if whole_sentence else "",
+            include_examples=whole_sentence)
+        if fitted is None or {x["id"] for x in fitted[1]} != {x["id"] for x in qp.listed(seen)}:
+            return None
+        return (self._system(prompt, *fitted) if whole_sentence else prompt + "\n" + fitted[0]), fitted
+
+    def _as_read(self, seen: list[dict[str, Any]], planner: Any, whole_sentence: bool) -> list[dict[str, Any]]:
+        """A list that only got new words or meanings is used when the model has read it; until then the one before it, with
+        its own names and meanings. Anything taken away or protected counts at once, however long the model then reads."""
+        has_read = getattr(planner, "has_read", None)
+        if has_read is None or not self._stable():
+            return seen
+        new = self._whole_list(seen, planner, whole_sentence)
+        if new is None or has_read(new[0]):
+            return seen
+        for old in reversed(self._kept):
+            if only_adds(old, seen) and self._for_model(old) == old:  # also checked against today's hidden names
+                before = self._whole_list(old, planner, whole_sentence)
+                if before is not None and has_read(before[0]):
+                    words = {x["id"]: {k: x[k] for k in ("meaning", "row", "names") if k in x} for x in old}
+                    return [{**x, **words[x["id"]]} for x in seen]  # what this question added to the entries stays
+        return seen
+
     def beginnings(self, principal_id: str, planner: Any) -> list[str]:
         """The system texts this person's next questions will start with, when they do not depend on the question (the whole
         list fits). Made only from this person's own entries. Switch off: none, nothing is read in advance."""
@@ -922,14 +964,12 @@ class PlanWay:
         out: list[str] = []
         if not whole_sentence and str(self._set("read_words")) == "on":  # the word step reads its list in both orders
             out += read_words.systems(seen, load("read_words_prompt"), int(self._set("read_words_asks")))
-        prompt = self._direct_prompt() if whole_sentence else load("question_plan_prompt")
-        fitted = plan_list.fit(
-            "", seen, planner.count_tokens,
-            int(self._set("whole_sentence_list_tokens" if whole_sentence else "question_plan_list_tokens")),
-            prompt="\n".join((prompt, load("read_rewrite_prompt"))) if whole_sentence else "",
-            include_examples=whole_sentence)
-        if fitted is not None and {x["id"] for x in fitted[1]} == whole:  # a list chosen per question is never read ahead
-            out.append(self._system(prompt, *fitted) if whole_sentence else prompt + "\n" + fitted[0])
+        fitted = self._whole_list(seen, planner, whole_sentence)
+        if fitted is not None:  # a list chosen per question is never read ahead
+            system, fitted = fitted
+            out.append(system)
+            if seen not in self._kept:
+                self._kept = [*self._kept, seen][-2 * int(self._set("stable_beginning_people")):]
             if whole_sentence:  # the rewrite starts with the same list and is kept in a slot of its own
                 out.append(self._system(load("read_rewrite_prompt"), *fitted))
         if whole_sentence:  # a question code reads exactly still gets the model's plan of way 1: its list is read too
@@ -951,6 +991,7 @@ class PlanWay:
             return ModelRead()
         began = time.monotonic()
         whole_sentence = deadline is not None
+        seen = self._as_read(seen, planner, whole_sentence)
         prompt = (self._direct_prompt() if whole_sentence
                   else e._service.load_prompt("question_plan_prompt"))  # noqa: SLF001
         list_limit = self._set("whole_sentence_list_tokens") if whole_sentence else self._set("question_plan_list_tokens")
@@ -1249,7 +1290,8 @@ class PlanWay:
                     sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=right)
                 for message_id, fields in not_looked:
                     sentence += " " + get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
-                if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden):
+                if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden) \
+                        or e._click_refuses(value, principal_id):  # noqa: SLF001 - never a button that answers "protected"
                     if several:
                         continue
                     break
@@ -1310,7 +1352,10 @@ class PlanWay:
 
         e = self.engine
         said = " ".join(value for _, value in values).casefold()
-        kind, stopped = word_reason(question, entries, catalogue.entries, [v for _, v in values], words,
+        # a personal column counts only for a person with the right to it: without, its name is like an invented one
+        told = [x for x in catalogue.entries if x.role != gm.R_PERSONAL
+                or e._may_see_column(principal_id, x.table, x.column, catalogue.source_id)]  # noqa: SLF001
+        kind, stopped = word_reason(question, entries, told, [v for _, v in values], words,
                                     bool(self._set("missing_right_reason")))
         if [w for w in _said(question, words["personal"]) if w not in said]:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
@@ -1581,6 +1626,8 @@ class PlanWay:
         if refusal is not None:
             return said(refusal.message_id, refusal.message)
         value, none = qp.plan_words(form, entries), get_message("PLAN-SAY-NONE")
+        if e._click_refuses(value, principal_id):  # noqa: SLF001 - no such button: read as an ordinary sentence
+            return None
         self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,
                                                                  thought=True, follow=True)
         return said(ASK, get_message("PLAN-SAY-ONE", sentence=got.said), route=ar.METRIC,

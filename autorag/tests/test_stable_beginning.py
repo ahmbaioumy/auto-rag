@@ -17,6 +17,7 @@ import httpx
 from autorag import app_main
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
+from autorag.engine import plan_way
 from autorag.engine.ai_path import AiRunner
 from autorag.engine.app_model import AppModelService
 from autorag.engine.egress_guard import EgressGuard
@@ -53,6 +54,9 @@ class _Ai:
 
     def enabled(self) -> bool:
         return True
+
+    def has_read(self, system_prompt: str) -> bool:
+        return system_prompt in self.warmed
 
     def ready_adapter(self) -> Any:
         return self
@@ -139,6 +143,55 @@ class StableBeginning(unittest.TestCase):
         ahead = engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
         engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
         self.assertEqual([text for _, text in self.ai.systems][:1], ahead)
+
+
+class ANewListIsUsedWhenItIsRead(unittest.TestCase):
+    """New words: the list before is used until the new one is read. Something taken away: at once."""
+
+    def setUp(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.engine = self.world.engine(self.auth)
+        self.way = self.engine._plan_way  # noqa: SLF001
+        self.old = self.way.beginnings("ann", self.ai)
+        self.ai.warmed += self.old
+        self.words: dict[str, list[Any]] = {}
+        listing = self.way._listing  # noqa: SLF001
+
+        def changed(catalogue: Any, principal: str) -> list[dict[str, Any]]:
+            return [{**x, "names": [*x["names"], *self.words.get(x["id"], [])]} for x in listing(catalogue, principal)]
+
+        self.way._listing = changed  # type: ignore[method-assign]  # what a learned word does to the list
+
+    def asked(self, conversation: str) -> str:
+        self.ai.systems.clear()
+        self.engine.answer("What is the total takings in orders?", "ann", conversation_id=conversation, ai=self.ai)
+        return next(text for which, text in self.ai.systems if which == "direct")
+
+    def test_new_words_wait_until_the_new_list_is_read(self) -> None:
+        self.words["orders.amount"] = [["haulage money", "ai", "doubtful"]]
+        new = self.way.beginnings("ann", self.ai)
+        self.assertNotEqual(new[0], self.old[0])
+        self.assertEqual(self.asked("a"), self.old[0])
+        self.ai.warmed += new
+        self.assertEqual(self.asked("b"), new[0])
+
+    def test_a_column_closed_a_moment_ago_is_gone_at_once(self) -> None:
+        self.words["orders.amount"] = [["haulage money", "ai", "doubtful"]]
+        self.auth.ensure_role("closed")
+        self.auth.grant_resource("closed", list(mb.table_paths(("payments",), trm.SRC)), deny_rule=True)
+        self.auth.create_user("eve", ta._PW, roles=("analyst", "closed"), must_change=False)  # noqa: SLF001
+        self.assertIn("payments", self.old[0])
+        self.ai.systems.clear()
+        self.engine.answer("What is the total takings in orders?", "eve", conversation_id="c", ai=self.ai)
+        self.assertNotIn("payments", next(text for which, text in self.ai.systems if which == "direct"))
+
+    def test_only_more_words_wait(self) -> None:
+        entry = {"id": "a", "role": "amount", "operations": ["sum"], "names": [["pay", "ai", "doubtful"]], "meaning": "x"}
+        more = {**entry, "meaning": "y", "names": [*entry["names"], ["wage", "ai", "doubtful"]]}
+        self.assertTrue(plan_way.only_adds([entry], [more]))
+        for new in ([{**more, "names": []}], [{**more, "role": "personal"}], [{**more, "operations": []}], [],
+                    [more, {**entry, "id": "b"}]):
+            self.assertFalse(plan_way.only_adds([entry], new), new)
 
 
 class TheLearningGivesWay(unittest.TestCase):

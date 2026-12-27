@@ -578,7 +578,8 @@ class Learner:
                                   "learned_from": content.get("learned_from", "")}
         items = [kl.suggestion_item(**{**s, "names": [w for w in s["names"] if keeps(subject, w)]})
                  for subject, s in fresh.items()]
-        kb.republish(knowledge.store, generation, add_items=items)  # raced: kept, next round
+        made = kb.republish(knowledge.store, generation, add_items=items)  # raced: kept, next round
+        knowledge.store.note_words_only(generation, made.gen_id)
         tables = sum(bool(held.get("items")) for held in pending.values())
         self._keep(knowledge, {t: {**held, "items": []} for t, held in pending.items() if held.get("figures")},
                    [word for word, subject in owner.items() if not subject])

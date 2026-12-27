@@ -549,6 +549,32 @@ _LINK_FLAGS = frozenset({
 })
 
 
+def _offered_links(
+    items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str]
+) -> list[km.KnowledgeItem]:
+    """What is hidden is left out, it never stops the publication: a link whose end is in no table of this reading (a table
+    no longer chosen), or whose column is marked in its own table or hidden by its name alone, is not stored at all."""
+    if structure is None:
+        return list(items)
+    tables = {f"{t.schema_name}.{t.name}": {c.name: c.sensitive for c in t.columns} for t in structure.tables}
+    hidden = {km.normalize_hidden_name(str(n)) for n in hidden_names}
+    marked = {km.normalize_hidden_name(n) for columns in tables.values() for n, flag in columns.items() if flag}
+
+    def offered(item: km.KnowledgeItem) -> bool:
+        for side, key in (("from", "from_cols"), ("to", "to_cols")):
+            columns = tables.get(str(item.content.get(side)))
+            if columns is None:
+                return False
+            names = item.content.get(key)
+            for name in names if isinstance(names, (list, tuple)) else ():
+                low = km.normalize_hidden_name(str(name))
+                if columns.get(name) or (name in columns and low in hidden and low not in marked):
+                    return False
+        return True
+
+    return [item for item in items if item.kind != km.SOURCE_KIND_RELATION or offered(item)]
+
+
 def _relation_column_lists(
     items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str]
 ) -> dict[str, dict[str, list[str]]]:
@@ -1457,6 +1483,7 @@ class RefreshCoordinator:
                 selected = frozenset().union(*(n[1] for n in notes))
                 withheld = [pair for n in notes for pair in n[2]]
                 scanned = next((cap.structure for cap in mine), None)
+                own = _offered_links(own, scanned, judge)
                 if len(notes) < len(mine):  # ready-made items are split here, before storage
                     raw_fields, _ = _source_fields(own)
                     hidden_field_names[source_id] = [
@@ -2127,6 +2154,10 @@ class AnswerOrchestrator:
             )
         if fresh is None:
             return blocked_msg or _MSG_PRIVACY
+        began = handoff.pin.generation
+        if self.store.only_words_since(began, fresh.cache_identity.knowledge_generation):
+            # only learned words are new: no change for this question; every other field stays as read now
+            return dataclasses.replace(fresh.cache_identity, knowledge_generation=began)
         return fresh.cache_identity
 
     def current_hidden_names(self) -> frozenset[str]:
