@@ -219,7 +219,8 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
         if entry["kind"] == gm.TABLE:
             return entry["name"]
         table = known.get(entry["table"], {}).get("name", entry["table"])
-        return get_message("PLAN-SAY-OF", column=entry["name"], table=table)
+        said = get_message("PLAN-SAY-OF", column=entry["name"], table=table)
+        return get_message("PLAN-SAY-LESS", figure=said, discount=entry["less"]) if entry.get("less") else said
 
     operation = form["operation"].upper()
     parts = [get_message(f"PLAN-SAY-{operation}", name=name(form["column"]))]

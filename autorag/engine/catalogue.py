@@ -285,6 +285,8 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
                     "waiting": [op for op, ready in e.operations if not ready],
                     "group": e.numbered if e.kind == gm.TABLE else (e.table, e.column) in groups,
                     "date": dates.get(e.table, ""), **_form(e)})
+        if e.kind == gm.PRODUCT and len(e.parts) > 2:  # the discount it takes off: said on the button
+            out[-1]["less"] = " ".join(gm.words_of(e.parts[2][0])).lower()
     return out
 
 
