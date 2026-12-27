@@ -19,9 +19,9 @@ from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
+from autorag.engine import wording
 from autorag.engine.config import ConfigService
 from autorag.engine.join_evidence import DENSE_OVERLAP, NOT_ASKED, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
-from autorag.engine.join_evidence import name_fits_parent
 from autorag.engine.join_evidence import name_score as link_name_score
 
 if TYPE_CHECKING:
@@ -575,7 +575,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         elif reason == R_NOT_PROVEN and not item.admin_conflict and _only_values_point_there(edge):
             why = W_CHANCE if DENSE_OVERLAP in edge.corroboration_flags else reason
             values_only.append(((child, child_cols[0]), LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=True)))
-    out, states[:] = _proven(out, states, edges, items, names)
+    out, states[:] = _proven(out, states, edges, items, names, service)
     used = {(k.child_table, k.child_column) for k in out}
     states.extend(state for column, state in values_only if column not in used)
     still = _still_open(open_links, out)
@@ -588,20 +588,39 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     return out, joined
 
 
+def _names_it(column: str, table: str, key: str, forms: tuple[Any, Any]) -> int:
+    """How exactly a column name names a target: 2 = the table (alone, or with its key), 1 = only a key of several words,
+    0 = neither. Whole words only: "item ref" or "old product id" name no "product"."""
+    split = lambda name: [w.casefold() for w in gm.words_of(name)]  # noqa: E731
+    child, target, own = split(column), split(table.split(".")[-1]), split(key)
+    if not child or not target:
+        return 0
+    one = [*target[:-1], wording.one(target[-1], *forms).casefold()]
+    for said in (target, one):
+        if child in (said, [*said, *own]) or child == own and own[:len(said)] == said:
+            return 2
+    return 1 if child == own and len(own) > 1 else 0
+
+
 def _proven(links: list[mg.Link], states: list[LinkState], edges: Mapping[str, JoinEdge], items: Sequence[km.KnowledgeItem],
-            names: Mapping[str, tuple[str, discovery.TableInfo]]) -> tuple[list[mg.Link], list[LinkState]]:
-    """count31: a link the search found that the data itself proves needs no Yes: every row has its partner, the parent key
-    never repeats, dense running numbers do not explain the overlap, the names say the same, and no second target is known."""
-    targets = Counter((s.child, s.child_column) for s in states)
+            names: Mapping[str, tuple[str, discovery.TableInfo]], service: ConfigService
+            ) -> tuple[list[mg.Link], list[LinkState]]:
+    """count31: a link the search found needs no Yes only when the column names the target table or its key, every value
+    exists there, the key never repeats, and no other table is named as well."""
+    forms = wording.words(service)
+    unique = [(plan, c.name) for plan, info in names.values() for c in info.columns
+              if tuple(info.primary_key) == (c.name,) or info.row_count and c.distinct_count == info.row_count]
     sure = set()
     for s in states:
-        if s.state != L_UNCONFIRMED or s.why != W_FOUND or s.share != 1 or targets[(s.child, s.child_column)] != 1:
+        if s.state != L_UNCONFIRMED or s.why != W_FOUND or s.share != 1:
             continue
         item = next((i for i in items if i.item_id == s.subject), None)
         edge = None if item is None else edges.get(str(item.content.get("rel_id"))) or _published_edge(item.content)
-        if (edge is not None and edge.accepted and edge.unique_parent_key and edge.orphan_rows == 0
-                and edge.cardinality in _ONE_PARENT and DENSE_OVERLAP not in edge.corroboration_flags
-                and name_fits_parent(s.child_column, s.parent.split(".")[-1], s.parent_column)):
+        named = _names_it(s.child_column, s.parent, s.parent_column, forms)
+        if (named and edge is not None and edge.accepted and edge.unique_parent_key and edge.orphan_rows == 0
+                and edge.cardinality in _ONE_PARENT
+                and not any(_names_it(s.child_column, plan, key, forms) >= named
+                            for plan, key in unique if plan not in (s.child, s.parent))):
             sure.add((s.child, s.child_column, s.parent, s.parent_column))
     return ([dataclasses.replace(k, proven=True) if k.found and (k.child_table, k.child_column, k.parent_table, k.parent_column)
              in sure else k for k in links],
@@ -637,7 +656,7 @@ def is_asked(state: LinkState) -> bool:
 
 def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
     """The links one click may confirm: those nothing speaks against, and every declared one whose values all have a parent."""
-    return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))
+    return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))  # never a proven one: in use already
 
 
 def listed_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
@@ -649,7 +668,7 @@ def listed_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
         return column == s.parent_column.casefold() and s.parent.split(".")[-1].casefold().rstrip("s") in column
 
     return tuple(s for s in states if (s.clear and s.state == L_WAITING)
-                 or (s.state == L_UNCONFIRMED and s.can_accept and s.share == 1 and fits(s)))
+                 or (s.state == L_UNCONFIRMED and s.can_accept and not s.proven and s.share == 1 and fits(s)))
 
 
 def accept_recommended(store: Any, build: Any, *, by: str) -> int:
