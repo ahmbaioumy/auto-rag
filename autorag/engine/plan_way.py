@@ -836,7 +836,7 @@ class PlanWay:
                 known[table, column] = e._gate.check(principal_id, tuple(paths)).allowed  # noqa: SLF001
             return known[table, column]
 
-        return self._with_many(catalogue, self._with_parents(catalogue, cg.listing(catalogue, allowed)))
+        return cg.Listing(self._with_many(catalogue, self._with_parents(catalogue, cg.listing(catalogue, allowed))), catalogue)
 
     @staticmethod
     def _with_parents(catalogue: Any, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
