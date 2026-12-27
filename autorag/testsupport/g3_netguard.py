@@ -20,7 +20,13 @@ def _blocked(*_args: object, **_kwargs: object) -> None:
 def sockets_blocked() -> Iterator[None]:
     with (
         mock.patch.object(socket.socket, "connect", _blocked),
+        mock.patch.object(socket.socket, "connect_ex", _blocked),
+        mock.patch.object(socket.socket, "sendto", _blocked),
         mock.patch.object(socket, "create_connection", _blocked),
         mock.patch.object(socket, "getaddrinfo", _blocked),
     ):
-        yield
+        if hasattr(socket.socket, "sendmsg"):
+            with mock.patch.object(socket.socket, "sendmsg", _blocked):
+                yield
+        else:
+            yield
