@@ -759,6 +759,13 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                     weight = score + 0.1 * sum(f["column"].rsplit(".", 1)[0] == entry["table"] for f in chosen)
                     out.append((weight, form, (*explained, *split_names)))
     out.sort(key=lambda item: -item[0])
+    if named_by_column:  # "films with a rental duration of 7": the thing said by its whole name, never a table that shares a word
+        stems = {_stem(w) for w in asked_words}
+        whole = {e["id"] for e in usable if e["kind"] == gm.TABLE
+                 and any({_stem(w) for w in _tokens(n)} <= stems for n in (
+                     " ".join(gm.words_of(e["table"])), *(name for name, _ in plan_list.every_name(e))))}
+        if whole:
+            out = [item for item in out if item[1]["operation"] != gm.ROWS or item[1]["column"] in whole]
     # "the best customers", "... by total amount": no figure is named - every amount of the thing is a button, never at once
     things = [i.rsplit(".", 1)[0] for _, i in named if i in _name_columns(i.rsplit(".", 1)[0], entries, words)]
     if not out and ranking and things and not per and set(asked) <= {gm.OP_SUM}:
