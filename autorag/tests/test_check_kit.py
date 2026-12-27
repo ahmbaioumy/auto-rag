@@ -262,6 +262,20 @@ class TestCheckKit(unittest.TestCase):
         self.assertEqual(ck._validate_value("k.f", ["SUM"], spec), [])
         self.assertTrue(ck._validate_value("k.f", ["SUM", "EXEC"], spec))
 
+    def test_kit_manifest_and_schema_valid(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        schema_path = _CHECK_KIT_PATH.parent.parent / "config" / "config.schema.yaml"
+        schema = ck.yaml.safe_load(schema_path.read_text(encoding="utf-8"))
+        ret = schema.get("retrieval", {})
+        self.assertIn("chunk_max_tokens", ret)
+        self.assertIn("chunk_overlap_tokens", ret)
+        self.assertIn("parent_max_words", ret)
+        self.assertEqual(ret["chunk_max_tokens"]["default"], 128)
+        self.assertEqual(ret["chunk_overlap_tokens"]["default"], 16)
+        self.assertEqual(ret["parent_max_words"]["default"], 350)
+
 
 if __name__ == "__main__":
     unittest.main()
