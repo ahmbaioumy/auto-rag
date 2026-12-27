@@ -147,6 +147,9 @@ def record(commit: str, out: Path) -> int:
                         " if (a[1]) node.before(b); else node.prepend(b); window.scrollTo(0, 0);"
                         " if (a[1]) b.scrollIntoView({block: 'start'}); }", [label, bool(at) and element is None])
         if element is not None:
+            # the question box sticks to the bottom of the window and would lie over a long answer in its picture
+            page.evaluate("() => document.querySelectorAll('body *').forEach(n => {"
+                          " if (['sticky', 'fixed'].includes(getComputedStyle(n).position)) n.style.position = 'static'; })")
             element.screenshot(path=str(out / name))
         else:
             page.screenshot(path=str(out / name))
@@ -178,6 +181,18 @@ def record(commit: str, out: Path) -> int:
             time.sleep(10)
             if model_calls() != seen:
                 seen, since = model_calls(), time.monotonic()
+
+    def read_quiet(quiet: float = 90.0, limit: float = 1200.0) -> None:
+        """After a Build or a changed right the model first reads each person's list ("call=warm"); a question asked before
+        that is answered without the AI. Wait until no such reading has ended for a while."""
+        began = since = time.monotonic()
+        seen = log_text().count("PLAN-MODEL time call=warm")
+        while time.monotonic() - since < quiet:
+            if time.monotonic() - began > limit:
+                raise RuntimeError("the model did not finish reading the lists")
+            time.sleep(10)
+            if log_text().count("PLAN-MODEL time call=warm") != seen:
+                seen, since = log_text().count("PLAN-MODEL time call=warm"), time.monotonic()
 
     def said_calls(calls: int, tried: int = 0) -> str:
         if calls:
@@ -358,13 +373,18 @@ def record(commit: str, out: Path) -> int:
                 calls, tried = model_calls() - before, model_tries() - tries
                 total, total_tried = calls, tried
                 card = reader.locator("#answer article").last
+                if "still getting ready" in card.inner_text():
+                    raise RuntimeError(f"question {number} was asked before the AI was ready")
                 if got == "ask-back" and expected is not None and len(core.offered(reader)) >= 1:
                     asked_back.append(item["id"])
                     shot(reader, head + " (a card asks back)", seconds, "The user picks a reading. " + said_calls(calls, tried), element=card,
                          ai=calls or tried)
                     before, tries = model_calls(), model_tries()
                     began = time.monotonic()
-                    got, answer, _whole = core.press(reader, core.offered(reader)[0])
+                    places = core.offered(reader)  # the person presses the reading that says what was typed
+                    buttons = card.locator(".choices button")
+                    place = next((i for i in places if "total amount" in buttons.nth(i).inner_text()), places[0])
+                    got, answer, _whole = core.press(reader, place)
                     seconds = time.monotonic() - began
                     calls, tried = model_calls() - before, model_tries() - tries
                     total, total_tried = total + calls, total_tried + tried
@@ -387,6 +407,7 @@ def record(commit: str, out: Path) -> int:
                 shot(reader, head, seconds, f"{said} {said_calls(calls, tried)}", element=card, ai=calls or tried)
 
             model_quiet(quiet)
+            read_quiet()
             reader.goto(url + "/chat")
             number = 0
             for name in SENTENCES:
@@ -404,12 +425,10 @@ def record(commit: str, out: Path) -> int:
 
             def customers_card():
                 page.goto(url + "/admin/understood")
-                open_all(page)
                 return page.locator("article.card").filter(has=page.locator(names_form))
 
             began = time.monotonic()
             card = customers_card().first
-            card_id = card.get_attribute("id")
             shot(page, "Customer names are protected", time.monotonic() - began,
                  "Until the administrator says Yes, no answer names a customer.", element=card,
                  must="Yes, show these names in answers")
@@ -417,11 +436,15 @@ def record(commit: str, out: Path) -> int:
             with page.expect_navigation():
                 page.locator(names_form + " button").click()
             page.goto(url + "/admin/understood")
-            open_all(page)
-            if page.locator(names_form).count():
+            taken = page.locator("details:has(form[action='/admin/understood/take-back'] input[value='"
+                                 f"{named['table']}.*names'])").last
+            if page.locator(names_form).count() or not taken.count():
                 raise RuntimeError("the customers' names are still closed after the Yes")
+            taken.evaluate("e => e.open = true")
             shot(page, "The administrator says Yes to customer names", time.monotonic() - began,
-                 "One button, pressed once. From here on answers may name customers.", element=page.locator(f"#{card_id}"))
+                 "One button, pressed once; it can be taken back. From here on answers may name customers.", element=taken,
+                 must="Take back")
+            read_quiet()  # the lists now have customers' names: the model reads them again before the next question
 
             for name in (*AFTER_NAMES, LAST_REFUSED):
                 reader.goto(url + "/chat")
