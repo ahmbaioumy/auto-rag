@@ -117,7 +117,7 @@ def one(engine: Any, way: Any, user: str, row: dict[str, Any], key_rows: list[An
         if all(filters) else []
     tries = 0
     for measure, time_, picked, grouped in itertools.product(by["measure"], when or [None], filter_sets, group_sets):
-        if tries >= 300 or key["periods"] and not when:
+        if tries >= 90 or len(record["right_forms"]) >= 6 or key["periods"] and not when:
             break
         picks = {"measure": [measure["id"]], "filter": picked, "time": [time_["id"]] if time_ else [], "group": grouped,
                  "order": [by["order"][0]["id"]] if key["top"] and by["order"] and grouped else []}

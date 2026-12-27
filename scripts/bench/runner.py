@@ -499,7 +499,7 @@ def cmd_matrix(_args: argparse.Namespace) -> int:
     databases = cfg.get("databases") or _setting("databases")
     shards = int(cfg.get("shards") or _setting("shards_per_database"))
     matrix = {"include": [{"database": d, "shard": s, "variant": ""} for d in databases for s in range(shards)]}
-    if cfg.get("offered"):
+    if cfg.get("offered") and not cfg.get("walk"):
         matrix = {"include": [{"database": d, "shard": 0, "variant": ""} for d in databases]}
     if cfg.get("variants"):  # read only: one job per variant and database, the model's beginning stays cached in it
         matrix = {"include": [{"database": d, "shard": 0, "variant": v} for v in cfg["variants"] for d in databases]}
@@ -527,7 +527,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
         bench = Bench(db_path, cfg.get("overrides") or {})
         payload: dict[str, Any] = {"database": database, "shard": args.shard, "records": []}
         try:
-            for row in rows:
+            for row in [r for g in mine for r in g] if cfg.get("walk") else rows:
                 if cfg.get("walk"):
                     import walk
 
@@ -541,7 +541,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
                     payload["records"].append(record)
                     print(f"WALK {row['id']} {record.get('code_verdict')} right={len(record.get('right_forms', []))} "
                           f"{record.get('fault', '')}", flush=True)
-                    (out_dir / f"SHARD-{database}-walk.json").write_text(json.dumps(payload, default=str), encoding="utf-8")
+                    (out_dir / f"SHARD-{database}-{args.shard}-walk.json").write_text(json.dumps(payload, default=str), encoding="utf-8")
                     continue
                 if _sql_kind(row) != "answer":
                     continue
