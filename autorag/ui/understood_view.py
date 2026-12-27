@@ -259,9 +259,15 @@ class _View:
                           if doubt.get(choice) is not None)
         change = self.change_link(entry)
         return ('<article class="card u-doubt" data-doubt="{}"><p><span class="u-cause">{}:</span> <strong>{}</strong></p>'
-                '<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(
+                '{}<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(
                     escape(doubt["key"]), self.say("UI-UNDERSTOOD-CAUSE-" + cause), self.say(ask, **values),
+                    self.asked(doubt),
                     self.say("UI-UNDERSTOOD-WHY", why=entry.evidence), self.say(after, **values), buttons, change)
+
+    def asked(self, doubt: Mapping[str, Any]) -> str:
+        """count31: how many questions waited for this Yes; nothing when none did."""
+        number = doubt.get("questions") or 0
+        return "<p><strong>{}</strong></p>".format(self.say("UI-UNDERSTOOD-ASKED", number=number)) if number else ""
 
     def change_link(self, entry: Any) -> str:
         table_entry = self.tables.get(entry.table)
@@ -299,11 +305,11 @@ class _View:
                 parts.append(self.say(key, names="\x00").replace("\x00", self.joined(names)))
         button = '<button type="submit" name="choice" value="{}"{}>{}</button>'
         return ('<article class="card u-doubt" data-doubt="{key}"><p><span class="u-cause">{cause}:</span> '
-                '<strong>{table}</strong></p><p>{proposal}.</p><form method="post" action="/admin/understood/sums">{hidden}'
+                '<strong>{table}</strong></p>{asked}<p>{proposal}.</p><form method="post" action="/admin/understood/sums">{hidden}'
                 '<input type="hidden" name="key" value="{key}"><div class="u-buttons">{yes}</div>'
                 '<details><summary>{change}</summary>{ticks}<ul>{reasons}</ul><div class="u-buttons">{none}{table_link}</div>'
                 '</details></form></article>').format(
-                    key=escape(doubt["key"]), cause=self.say("UI-UNDERSTOOD-CAUSE-sums"),
+                    key=escape(doubt["key"]), cause=self.say("UI-UNDERSTOOD-CAUSE-sums"), asked=self.asked(doubt),
                     table=self.table_name(table.table), proposal="; ".join(parts), hidden=self.hidden,
                     yes=button.format("yes", "", self.say("UI-UNDERSTOOD-YES")), change=self.say("UI-UNDERSTOOD-CHANGE"),
                     ticks="".join(ticks), reasons="".join(reasons),
@@ -426,6 +432,9 @@ class _View:
         text = self.say("UI-UNDERSTOOD-LINK-" + link.count, child=self.row_of(link.table), parent=self.row_of(parent))
         if sum(o.to.rsplit(".", 1)[0] == parent for o in others) > 1:
             text += " " + self.say("UI-UNDERSTOOD-LINK-BY", column=gm.spoken(link.column))
+        state = self.data["states"].get(link.id)
+        if state is not None and state.proven:  # count31: in use without a Yes, and the card says why
+            text += " " + self.say("UI-UNDERSTOOD-PROVEN")
         return text
 
     def more(self, number: int, table: Any, columns: list[Any], links: list[Any], dates: list[Any]) -> str:

@@ -31,6 +31,7 @@ from autorag.engine import question_plan as qp
 from autorag.engine import ranking_bindings as rb
 from autorag.engine import read_words
 from autorag.engine import value_store as vs
+from autorag.engine import wording
 from autorag.engine.config import get_engine_setting, get_message
 
 _LOG = logging.getLogger(__name__)
@@ -159,6 +160,7 @@ def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: 
         return []
     known = [w for e in entries for text in (e["name"], e["id"], e["table"], e["meaning"], *(n[0] for n in e.get("names", ())))
              for w in (*re.findall(r"[^\W_]+", text), *gm.words_of(text))]
+    known += [w for e in entries for w in e.get("verbs", ())]
     known += [w for part in ("operations", "numbers") for group in words[part].values() for w in group]
     known += [*words["split"], *words["rank"], *words["time"], *language.load().months]
     known += [w + "s" for w in known] + [w.removesuffix("s") for w in known]
@@ -317,6 +319,19 @@ def _related(question: str, form: Mapping[str, Any]) -> list[str]:
 
 def _said(text: str, words: Sequence[str]) -> list[str]:
     return [w for w in words if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text, re.IGNORECASE)]
+
+
+def _personal(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any], forms: tuple[Any, Any]) -> list[str]:
+    """The words that ask for a personal detail. "How many addresses" of a table that is called so asks for a number of its
+    records, not for an address: a count is no personal value. Every other place where such a word stands still counts."""
+    one = lambda name: wording.one(name, *forms).casefold()  # noqa: E731
+    tables = {one(gm.words_of(x["table"].split(".")[-1])[-1]) for x in entries if x["kind"] == gm.TABLE}
+    counted = [w for w in words["personal"] if one(w) in tables]
+    rows = "|".join(re.escape(w) for w in words["operations"]["rows"])
+    if counted:
+        called = "|".join(re.escape(w) for w in counted)
+        question = re.sub(rf"(?<![\w-])(?:{rows})\s+(?:of\s+)?(?:{called})(?![\w-])", " ", question, flags=re.IGNORECASE)
+    return _said(question, words["personal"])
 
 
 def _score(question: set[str], entry: Mapping[str, Any], table: str, explained: Sequence[str]) -> float:
@@ -619,10 +634,13 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             mine = {_stem(w) for w in own - of_table}  # one shared word of a long name ("order") names nothing
             named_itself = len(mine & asked_stems) * 2 > len(mine)
             # "units on order", "units in stock": a state, never what a word like "sold" means by itself
-            if e["id"] not in event_keys and not named_itself and not only \
+            if e["id"] not in event_keys and not named_itself and not only and not plan_rules.learnt_said(question, e) \
                     and not taught[e["id"]] and (not explained or {"on", "in"} & own):
                 continue
         score = _score(asked_words, e, tables.get(e["table"], e["table"]), explained)
+        verbs = plan_rules.learnt_said(question, e) if e["kind"] == gm.TABLE or e["role"] != gm.R_DATE else []
+        if verbs:  # "sold", "paid": what was said to happen names the table or the amount
+            score += 3
         if taught[e["id"]]:
             score, explained = score + 3, (*explained, *taught[e["id"]])
         if score > 0:
@@ -842,8 +860,16 @@ class PlanWay:
                 return _OWN_MODE[settings.policy.effective(own)]
         return str(self._ai("plan_thinking", "question_plan_thinking"))
 
-    def applies(self, out: Any) -> bool:
-        return out.message_id is not None and out.message_id in set(self._set("question_plan_after"))
+    def applies(self, out: Any, question: str = "", principal_id: str = "") -> bool:
+        if out.message_id is None:
+            return False
+        if out.message_id in set(self._set("question_plan_after")):
+            return True
+        # "shipped in 2005": the figure of the state "Shipped" could not be checked; the date of shipping may still be offered
+        if out.message_id != "MSG-SEM-01" or not question:  # answer_verifier.MSG_REFUSED
+            return False
+        entries = self._listing(self.engine.catalogue_now(), principal_id)
+        return any(plan_rules.said_as_event(question, w, entries) for w in set(re.findall(r"[^\W\d_]+", question)))
 
     # ---- offer -------------------------------------------------------------------------------------------------------------
 
@@ -904,7 +930,8 @@ class PlanWay:
                  and _said(question, [value])]
         # a value inside a longer value said ("York" in "New York") is that longer value only
         kept = [(c, v) for c, v in found
-                if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)]
+                if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)
+                and not plan_rules.said_as_event(question, v, entries)]
         for entry in entries:  # a stored value said is never taken as a word that only says where the data lies
             entry["said_values"] = tuple(v for c, v in kept if c == entry["id"])
         return kept
@@ -1290,7 +1317,7 @@ class PlanWay:
             question = read_words.replaced(question, spelling)
             values = self._values(catalogue, entries, question, principal_id)
         said_values = " ".join(value for _, value in values).casefold()
-        if [w for w in _said(question, words["personal"]) if w not in said_values] or _cannot(question, words) \
+        if [w for w in _personal(question, entries, words, wording.words(e._service)) if w not in said_values] or _cannot(question, words) \
                 or rb.cannot(question) or plan_rules.undefined(question, entries, [v for _, v in values]):
             return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
         if self._is_fragment(typed, entries, words, values):  # nothing to continue: never read as something else
@@ -1463,7 +1490,7 @@ class PlanWay:
                     break
                 table = known[form["column"]]["table"]
                 dates = [e["name"] for e in entries if e["table"] == table and e["role"] == gm.R_DATE]
-                if form["year"] and not known[form["column"]]["date"] and len(dates) > 1:  # none is the usual one: ask
+                if form["year"] and not form.get("date") and not known[form["column"]]["date"] and len(dates) > 1:  # none is the usual one: ask
                     why.append(("PLAN-SAY-WHICH-DATE", {"dates": ", ".join(dates)}))
                     break
                 columns = [(table, column) for table, column in prepared.columns]
@@ -1561,7 +1588,7 @@ class PlanWay:
                 or e._may_see_column(principal_id, x.table, x.column, catalogue.source_id)]  # noqa: SLF001
         kind, stopped = word_reason(question, entries, told, [v for _, v in values], words,
                                     bool(self._set("missing_right_reason")))
-        if [w for w in _said(question, words["personal"]) if w not in said]:
+        if [w for w in _personal(question, entries, words, wording.words(e._service)) if w not in said]:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
         elif _cannot(question, words) or rb.cannot(question):
             message_id, fields = _cannot(question, words) or rb.cannot(question), {}

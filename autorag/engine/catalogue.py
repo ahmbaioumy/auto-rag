@@ -316,7 +316,8 @@ def _form(e: gm.Entry) -> dict[str, Any]:
             "evidence": e.evidence, "depends_on": list(e.depends_on), "fingerprint": e.fingerprint, "version": e.version,
             "ready": list(e.ready), "click": list(e.click), "needs_yes": list(e.needs_yes), "row": e.row, "shape": e.shape,
             "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time, "basis": e.basis,
-            "source": list(e.source)}
+            "source": list(e.source),
+            "verbs": list(e.verbs)}
 
 
 def layer(catalogue: Any, allowed: Any, may_read: Any = None) -> list[dict[str, Any]]:
