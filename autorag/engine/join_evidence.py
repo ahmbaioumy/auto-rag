@@ -554,6 +554,7 @@ class _Joiner:
         self.over_time: list[_Pair] = []  # pairs stopped by their time budget
         self.failed: list[_Pair] = []  # pairs whose measurement failed
         self.counts: dict[str, dict[str, int]] = {}
+        self.key_names: dict[str, int] = {}  # key column name -> tables whose key carries it
 
     def _count(self, place: str, reason: str, n: int = 1) -> None:
         """Record how many candidates ended at a filter place and why (counts only, never names)."""
@@ -1257,7 +1258,8 @@ class _Joiner:
                 child_family = self.family(child.type_name) if child is not None else None
                 parent_family = self.family(parent.type_name) if parent is not None else None
                 type_ok = child_family is not None and child_family == parent_family
-                score = name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0])
+                running = self.row_number_key(edge)
+                score = None if running else name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0])
                 view_match = "view_sql" in edge.sources
                 named = score is not None or view_match
                 self.record_name_evidence(edge, score, view_match)
@@ -1281,7 +1283,7 @@ class _Joiner:
                 chance_ok = edge.chance_p is not None and edge.chance_p <= self.alpha
                 child_table_info = self.tables.get((edge.from_schema, edge.from_table))
                 child_stat = self.stats.get((edge.from_schema, edge.from_table, edge.from_cols[0]))
-                generic_own_key = (
+                generic_own_key = running or (
                     _norm(edge.from_cols[0]) in {"id", "code"}
                     and child_table_info is not None
                     and (
@@ -1453,6 +1455,20 @@ class _Joiner:
             dropped += not_asked_count
             self.spot("not_asked", count=not_asked_count)
         return kept, dropped
+
+    def row_number_key(self, edge: JoinEdge) -> bool:
+        """links36: the child's own key, carried as the key of many tables and naming none of them: a running number. Its equal
+        values are no connection (300 such tables would otherwise make 90,000 pairs, more than a Build may publish)."""
+        column = edge.from_cols[0]
+        child = self.tables.get((edge.from_schema, edge.from_table))
+        if (child is None or column not in self.single_keys(child) or _norm(column) != _norm(edge.to_cols[0])
+                or table_name_score(column, edge.to_table) is not None or table_name_score(column, edge.from_table) is not None):
+            return False
+        name = _norm(column)
+        if name not in self.key_names:
+            self.key_names[name] = sum(any(_norm(k) == name for k in self.single_keys(t)) for t in self.tables.values())
+        setting = self.j("generic_key_tables")
+        return self.key_names[name] >= int(setting["default"] if isinstance(setting, dict) else setting)
 
     def may_point_upwards(self, child: tuple[str, str, str], parent: tuple[str, str, str]) -> bool:
         """Before measuring, from the column counts alone: an empty "top" row, several repeated values, all inside the key's range."""

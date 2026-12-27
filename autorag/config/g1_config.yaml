@@ -746,6 +746,12 @@ join_evidence:
     label: Rows without a partner allowed in an automatic link (share, 0 = none)
     help: 0.001 allows one row in a thousand. Such rows stay in totals and are an own group in breakdowns; filtering over the link is refused.
     default: 0
+  generic_key_tables:
+    label: Tables with the same key name from which it is only a row number
+    help: A table's own key (for example record_no) that is also the key of this many tables, and names none of them, says nothing about a connection. Equal numbers then make no connection and no question.
+    default: 6
+    recommended: 6
+    range: "3 or more"
   max_question_groups:
     label: Question groups shown first
     help: Every group remains in question_groups; this sets the visible review queue size.
