@@ -270,6 +270,24 @@ def entries_by_id(catalogue: Any) -> dict[str, gm.Entry]:
     return {e.id: e for e in catalogue.entries}
 
 
+class Listing(list):
+    """A listing that knows its catalogue: the sentence about a plan asks `prepare` what the calculation really reads."""
+    def __init__(self, entries: Sequence[dict[str, Any]], catalogue: Any) -> None:
+        super().__init__(entries)
+        self.catalogue = catalogue
+
+
+def date_read(catalogue: Any, prepared: "Prepared") -> tuple[str, str] | None:
+    """(table, column) of the date this calculation reads; None when it reads no date."""
+    if not getattr(prepared, "time_column", ""):
+        return None
+    table = prepared.measures[0].table
+    used = prepared.dated or next((t for t in catalogue.model.tables if t.name == table), None)
+    if used is not None and used.date_via:
+        return used.date_via[1], used.date_via[3]
+    return table, prepared.time_column
+
+
 def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
     """The catalogue as one person may see it. `allowed(table, column)`: that person's rights (column "" = the table)."""
     groups = {(d.table, d.column) for d in catalogue.model.dimensions}
@@ -500,8 +518,13 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         columns = tuple(dict.fromkeys((*columns, (entry.table, via[0]), (via[1], via[2]), (via[1], via[3]))))
     if operation == gm.DIFFERENT and over is None and entry.role in (gm.R_ID, gm.R_LINK, gm.R_GROUP):  # "Customers"
         tables = [e.name for e in catalogue.entries if e.kind == gm.TABLE]
-        forms = wording.words(ConfigService())
-        pointed = wording.pointed(name, tables, *forms)
+        service = ConfigService()
+        forms = wording.words(service)
+        asked = (*(c for c, _ in plan.filters), *plan.groups)
+        others = [e.name for e in catalogue.entries
+                  if e.kind == gm.COLUMN and e.id != entry.id and (e.table == entry.table or e.id in asked)]
+        ends = service.engine_setting("generated_measures", "key_words")  # a name is no key: names may repeat
+        pointed = wording.pointed(name, tables, others, ends, *forms)
         name = wording.many(wording.one(pointed, *forms), *forms) if pointed else name
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
