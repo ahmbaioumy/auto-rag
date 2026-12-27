@@ -115,8 +115,7 @@ def main(out: Path) -> None:
         page.click("#ai-profile summary")
         picture("08-recommended-saved")
         print("after back to recommended:", stored_choice(restarted, "turn_seconds"), stored_choice(restarted, "profile"))
-        page.click("#ai-profile summary")
-        page.fill("input[name=out_tokens]", "1")
+        page.fill("input[name=out_tokens]", "1")  # the details are still open
         save()
         page.screenshot(path=str(out / "09-wrong-value-refused.png"), full_page=True)
         print("after the wrong value:", stored_choice(restarted, "out_tokens"))
