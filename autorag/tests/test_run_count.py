@@ -11,12 +11,14 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from autorag import app_main
 from autorag.engine import answer_model as am
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import person_evidence as pe
 from autorag.engine import waiting_count
 from autorag.engine.config import ConfigService
+from autorag.ui import links_view
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
 from autorag.tests import test_run_measures as trm
@@ -27,37 +29,97 @@ tearDownModule = tr.tearDownModule  # noqa: N816
 
 _STATES = ["Bavaria", "Hesse", "Saxony", "Bremen", "Berlin", "Hamburg"]
 _LANDS = ["Germany", "France", "Austria", "Italy"]
-_GROUPS = ("address_country", "address_state", "postal_state", "zip_country", "street_country", "account_status",
-           "user_segment", "shipping_address_state", "address_status")
-_CLOSED = ("birth_country", "home_address", "postal_code", "email_state_of_health", "salary_status", "health_status_of_address",
-           "address_line", "gender")
+# count32: a word of ANY protected list keeps a column closed, whatever its last word says
+_CLOSED = ("gender_status", "salary_status", "address_state", "address_country", "postal_state", "zip_country",
+           "account_status", "user_segment", "birth_country", "email_status", "phone_status", "health_status_of_address",
+           "shipping_address_state", "note_status", "name_region", "home_address", "postal_code", "address_line", "gender")
 
 
 def _cycle(values: list[str], count: int) -> list[str]:
     return [values[i % len(values)] for i in range(count)]
 
 
+def _word(number: int) -> str:
+    return "N" + "".join(chr(97 + number // 26 ** place % 26) for place in range(3))
+
+
+def _staff(count: int, *names: str) -> tuple[Any, dict[str, Any]]:
+    """Persons whose names stand in columns of a language nobody listed, then the columns in question."""
+    columns: dict[str, tuple[str, list[Any]]] = {
+        "id": ("INTEGER", list(range(count))), "birth_date": ("DATE", _cycle(trp._BIRTH, count)),  # noqa: SLF001
+        "vorname": ("TEXT", [_word(i) for i in range(count)]), "nachname": ("TEXT", [_word(i + 1000) for i in range(count)])}
+    for name in names:
+        columns[name] = ("TEXT", [_word(2000 + i % 37) for i in range(count)])
+    table, values = trp._table("customer", columns, "id")  # noqa: SLF001
+    pe.judge([table], values, (), ConfigService())
+    settings = gm.Settings.read(ConfigService())
+    return table, {c.name: (gm.is_personal(c.name, settings, "customer", c.about_a_person, c.cleared), c.crowd)
+                   for c in table.columns}
+
+
 class JudgeTest(unittest.TestCase):
-    def test_a_group_behind_a_contact_word_is_a_group_of_many_persons(self) -> None:
-        count = 40
-        columns: dict[str, tuple[str, list[Any]]] = {
-            "id": ("INTEGER", list(range(count))), "first_name": ("TEXT", trp._FIRST[:count]),  # noqa: SLF001
-            "last_name": ("TEXT", trp._LAST[:count]), "birth_date": ("DATE", trp._BIRTH[:count])}  # noqa: SLF001
-        for name in _GROUPS + _CLOSED:
-            columns[name] = ("TEXT", _cycle(_STATES, count))
-        columns["home_state_address"] = ("TEXT", _cycle(_STATES, count))  # the last word says what the column is
-        columns["lonely_address_state"] = ("TEXT", [f"Land{chr(65 + i // 26)}{chr(97 + i % 26)}" for i in range(count)])
-        table, values = trp._table("customer", columns, "id")  # noqa: SLF001
+    def test_a_group_of_many_persons_beside_the_names_is_counted(self) -> None:
+        for name in ("region", "marital_status"):
+            with self.subTest(column=name):
+                self.assertEqual(_staff(200, name)[1][name], (False, True))
+
+    def test_a_word_of_a_protected_list_keeps_the_column_closed(self) -> None:
+        for name in _CLOSED:
+            with self.subTest(column=name):
+                self.assertTrue(_staff(200, name)[1][name][0])
+        self.assertTrue(_staff(200, "region")[1]["nachname"][0])
+
+    def test_a_protected_column_stays_closed_however_often_its_values_repeat(self) -> None:
+        held = {"health_status": ("Diabetic", "Healthy"), "blood_group": ("A", "Zero"), "religion": ("Catholic", "Muslim"),
+                "salary_band": ("low", "high"), "gender_status": ("female", "male"), "region": ("North", "South")}
+        columns = {"id": ("INTEGER", list(range(200))), "birth_date": ("DATE", _cycle(trp._BIRTH, 200)),  # noqa: SLF001
+                   "vorname": ("TEXT", [_word(i) for i in range(200)]), "nachname": ("TEXT", [_word(i + 1000) for i in range(200)]),
+                   **{name: ("TEXT", _cycle(list(two), 200)) for name, two in held.items()},
+                   "religion_id": ("INTEGER", _cycle([1, 2], 200))}
+        table, values = trp._table("person", columns, "id")  # noqa: SLF001
         pe.judge([table], values, (), ConfigService())
+        found = {c.name: c for c in table.columns}
         settings = gm.Settings.read(ConfigService())
-        found = {c.name: (gm.is_personal(c.name, settings, "customer", c.about_a_person, c.cleared), c.crowd)
-                 for c in table.columns}
-        for name in _GROUPS:
+        for name in (*held, "religion_id"):
+            c = found[name]
             with self.subTest(column=name):
-                self.assertEqual(found[name], (False, True))
-        for name in (*_CLOSED, "home_state_address", "lonely_address_state", "first_name", "last_name"):
-            with self.subTest(column=name):
-                self.assertTrue(found[name][0])
+                self.assertEqual(gm.is_personal(name, settings, "person", c.about_a_person, c.cleared), name != "region")
+                self.assertEqual(c.crowd, name == "region")
+
+    def test_a_table_of_things_keeps_its_groups(self) -> None:
+        for table_name, column in (("orders", "order_status"), ("product", "product_health")):
+            with self.subTest(column=column):
+                table, values = trp._table(table_name, {"id": ("INTEGER", list(range(200))),  # noqa: SLF001
+                                                        column: ("TEXT", _cycle(["good", "poor"], 200))}, "id")
+                pe.judge([table], values, (), ConfigService())
+                c = table.columns[1]
+                self.assertFalse(gm.is_personal(column, gm.Settings.read(ConfigService()), table_name,
+                                                c.about_a_person, c.cleared))
+
+    def test_a_table_that_only_links_to_a_person_keeps_health_and_pay_closed(self) -> None:
+        def person(name: str) -> tuple[Any, dict[str, Any]]:
+            return trp._table(name, {"id": ("INTEGER", list(range(200))),  # noqa: SLF001
+                                     "birth_date": ("DATE", _cycle(trp._BIRTH, 200)),  # noqa: SLF001
+                                     "vorname": ("TEXT", [_word(i) for i in range(200)]),
+                                     "nachname": ("TEXT", [_word(i + 1000) for i in range(200)])}, "id")
+
+        for table_name, pointer, target, closed, opened in (
+                ("medical_record", "patient_id", "patient", ("diagnosis", "religion_id"), ()),
+                ("absence", "employee_id", "employee", ("reason_illness", "disability_grade"), ()),
+                ("orders", "customer_id", "customer", (), ("status", "payment_type"))):
+            for declared in (True, False):
+                columns = {"id": ("INTEGER", list(range(200))), pointer: ("INTEGER", _cycle(list(range(50)), 200)),
+                           **{name: ("TEXT", _cycle(["first", "second"], 200)) for name in (*closed, *opened)}}
+                table, values = trp._table(table_name, columns, "id")  # noqa: SLF001
+                other, more = person(target)
+                links = ((("main", table_name, pointer), ("main", target, "id")),) if declared else ()
+                pe.judge([table, other], {**values, **more}, links, ConfigService())
+                found = {c.name: c for c in table.columns}
+                settings = gm.Settings.read(ConfigService())
+                for name in (*closed, *opened):
+                    c = found[name]
+                    with self.subTest(table=table_name, column=name, declared=declared):
+                        self.assertEqual(gm.is_personal(name, settings, table_name, c.about_a_person, c.cleared), name in closed)
 
 
 def _db(path: Path) -> Path:
@@ -67,7 +129,7 @@ def _db(path: Path) -> Path:
         CREATE TABLE address (id INTEGER PRIMARY KEY, address_line TEXT NOT NULL, region_id INTEGER NOT NULL REFERENCES region(id),
             postal_code TEXT NOT NULL);
         CREATE TABLE person (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL,
-            email_address TEXT NOT NULL, address_country TEXT NOT NULL, segment TEXT NOT NULL);
+            email_address TEXT NOT NULL, country TEXT NOT NULL, segment TEXT NOT NULL);
         CREATE TABLE supplier (id INTEGER PRIMARY KEY, company_name TEXT NOT NULL, contact_name TEXT NOT NULL,
             country TEXT NOT NULL);
         """)
@@ -120,14 +182,14 @@ class CountTest(unittest.TestCase):
                 answer = self.engine.answer(question, "ann")
                 self.assertTrue(answer.message_id, answer.text)
 
-    def test_a_group_behind_a_contact_word_is_counted_and_small_groups_are_not_shown(self) -> None:
-        answer = self.engine.answer("how many people per address country", "ann")
+    def test_a_group_of_persons_is_counted_and_small_groups_are_not_shown(self) -> None:
+        answer = self.engine.answer("how many people per country", "ann")
         self.assertIsNone(answer.message_id, answer.message)
-        for land, count in self._truth("SELECT address_country, COUNT(*) FROM person GROUP BY 1 HAVING COUNT(*) >= 5"):
+        for land, count in self._truth("SELECT country, COUNT(*) FROM person GROUP BY 1 HAVING COUNT(*) >= 5"):
             self.assertIn(f"{land}: {count}", answer.text)
         self.assertNotIn("Norway", answer.text)
         few = self.engine.calculate(trc._plan("rows", "person",  # noqa: SLF001
-                                              filters=[{"column": "person.address_country", "value": "Norway"}]), "ann")
+                                              filters=[{"column": "person.country", "value": "Norway"}]), "ann")
         self.assertEqual(few.answer.message_id, "CAT-REFUSE-TOO-FEW")
 
     def test_suppliers_are_no_persons(self) -> None:
@@ -161,6 +223,7 @@ class ProvenLinkTest(unittest.TestCase):
         world.hidden = ()
         auth = tr._auth(self)  # noqa: SLF001
         auth.grant_resource("analyst", [trm.SRC])
+        self.auth = auth
         world.build()
         return world, world.engine(auth), [s for s in world.model().link_states if s.child_column == "product_id"]
 
@@ -181,6 +244,36 @@ class ProvenLinkTest(unittest.TestCase):
                 self.assertFalse([s for s in states if s.proven])
                 answer = engine.answer("how many sales per category", "ann")
                 self.assertIsNotNone(answer.message_id, answer.text)
+
+    def test_running_numbers_under_a_name_that_does_not_name_the_target_need_a_yes(self) -> None:
+        for column in ("item_ref", "product_no", "old_product_id"):
+            with self.subTest(column=column):
+                world = trm._World(self)  # noqa: SLF001
+                world.db = _shop(world.root / "shop3.sqlite")
+                with sqlite3.connect(world.db) as conn:
+                    conn.execute(f"ALTER TABLE sale RENAME COLUMN product_id TO {column}")
+                world.svc = trm._service(world.db)  # noqa: SLF001
+                world.cfg = world.svc.load()
+                world.hidden = ()
+                world.build()
+                self.assertFalse([s for s in world.model().link_states if s.proven])
+
+    def test_a_proven_link_stands_under_its_own_heading_and_a_no_removes_it_at_once(self) -> None:
+        world, engine, states = self._engine()
+        admin = app_main.AdminKnowledge(world.store, trm.SRC, world.svc)
+        data = admin.links()
+        row = next(r for r in data["links"] if r["child_column"] == "product_id")
+        self.assertTrue(row["proven"])
+        self.assertFalse(row["listed"])
+        html = links_view.links_section(data, lambda key, **values: key, "", 9)
+        section = html.split("UI-LINKS-PROVEN", 1)[1].split("<h3>", 1)[0]
+        item = section.split(f'data-reference="{row["reference"]}"', 1)[1].split("</li>", 1)[0]
+        self.assertIn('value="reject"', item)
+        self.assertNotIn('value="accept"', item)
+        self.assertEqual(html.count(f'data-reference="{row["reference"]}"'), 1)
+        self.assertEqual(admin.choose_link(row["reference"], am.REJECT, str(data["generation"])), "saved")
+        self.assertIsNotNone(world.engine(self.auth).answer("how many sales per category", "ann").message_id)
+        self.assertNotIn("UI-LINKS-PROVEN", links_view.links_section(admin.links(), lambda key, **values: key, "", 9))
 
     def test_a_sum_still_waits_and_the_questions_behind_it_are_counted(self) -> None:
         world, engine, _ = self._engine()
