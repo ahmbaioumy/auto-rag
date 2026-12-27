@@ -25,7 +25,7 @@ Open “AI model”.
 
 - Ask your IT person to put a model file into the folder the page names.
 - Under “Local model file”, pick the file.
-- Select “Test and use this AI”. Wait until the page says “Status: Ready”.
+- Select “Test and use this AI”. Wait until the page says “Status: Ready”. The page shows how long the test took and how many words a second the model wrote. If it says this PC is slow for this model, leave AI answering switched off.
 
 AI answering is switched off at first. Answers are then calculated without AI, even with a model chosen. The page tells your IT person how to switch it on. A company AI server is switched off for security.
 
@@ -113,7 +113,7 @@ Name the figure and the period. Example: the total sales in March 2026. Use the 
 - “I did not answer” means the app could not safely give a number. It is not a zero. Read the reason below it.
 - Under an answer, open “Sources” and “How I got this”. Check the source and the period.
 
-What you say Yes to is saved for you only. The next time you are asked again with a button before a number is shown. Open “Your saved words” to see them, and select “Forget” to remove one. A saved word never gives you a right you do not have.
+What you say Yes to is saved for you only. The next time you are asked again with a button before a number is shown. Open “Your saved words” to see them, and select “Forget” to remove one. A saved word never gives you a right you do not have. After your rights change, what you saved is not shown and not used until you ask and confirm again. The page then shows only how many entries you can no longer see, and lets you forget them.
 
 Select “New conversation” to start again. Select “Sign out” when you finish.
 

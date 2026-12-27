@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine import answer_model as am
+from autorag.engine import column_model
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
@@ -390,6 +391,9 @@ class Learner:
         self._failed: set[str] = set()  # marks whose reply was bad; kept with the state, asked again by "Learn now"
         # kept beside the work file: paused, the failed marks, the replies of the unfinished table, seconds and number of calls
         self._memory: dict[str, Any] | None = None
+        # person9: `collect()` = (dialect, tables with the open columns the model may be asked about); None = no source
+        self.collect: Callable[[], Any] | None = None
+        self._collected: tuple[str, Any] | None = None  # (structure, collect()) of the round that is not finished
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -411,9 +415,75 @@ class Learner:
             if self._stopped.is_set():
                 return
             try:
+                self.judge_columns()
                 self.step()
             except Exception:  # noqa: BLE001 - meanings are never needed to answer; the next round tries again
                 _LOG.warning("layer_learn_failed", exc_info=True)
+
+    def ask_columns(self, prompt: str, system: str, schema: Mapping[str, Any], tokens: int) -> Any:
+        """`column_model.judge_table`: one table's columns, asked like every other learning call. None = stop, people wait."""
+        if self._stopped.is_set() or not self._ai.idle() or not self._may():
+            return None
+        began = getattr(self._ai, "gave_way", 0)
+        reply = self._ai.learn_form(prompt, system_prompt=system, schema=schema, think=False,
+                                    seconds=float(self._svc.engine_setting("generated_measures", "person_model_timeout_seconds")),
+                                    max_tokens=tokens)
+        if reply is None and getattr(self._ai, "gave_way", 0) != began:
+            return None
+        return reply if isinstance(reply, Mapping) else {}
+
+    def judge_columns(self) -> None:
+        """Each structure once: table by table the model is asked about the open columns. What it finds is listed for the
+        admin at once, and closed at once when the admin's switch says so."""
+        knowledge = self._knowledge()
+        if knowledge is None:
+            return
+        self._apply_found(knowledge)
+        generation = knowledge.store.active_generation()
+        snapshot = None if generation is None else kb.read_structure(knowledge.store, generation, knowledge.source_id)
+        if self.collect is None or snapshot is None or not column_model.ready(self._svc):
+            return
+        source = knowledge.source_id
+        structure = hashlib.sha256(json.dumps(sorted(
+            [t.schema_name, t.name, c.name, c.type_name] for t in snapshot.tables for c in t.columns)).encode("utf-8")).hexdigest()
+        if column_model.judged(source, structure):
+            return
+        self._state(knowledge)
+        if not (self._ai.idle() and self._may()):
+            return
+        if self._collected is None or self._collected[0] != structure:
+            self._collected = (structure, self.collect())
+        dialect, tables = self._collected[1]
+        for item in tables:
+            answers = column_model.judge_table(item, self._svc, self.ask_columns)
+            if answers is None:
+                return  # people first: the answered tables are kept
+            held = column_model.found(source)
+            table = am.physical_name(dialect, item["schema"], item["table"])
+            for column, answer in answers.items():
+                points = item["persons"] or bool(item["shared"])
+                subject = f"{table}.{column}"
+                if subject not in held and (answer == column_model.ONE_PERSON or answer == column_model.UNSURE and points):
+                    column_model.note(source, subject, table=table, column=column, answer=answer, state=column_model.SUGGESTED)
+            self._apply_found(knowledge)  # in force as soon as the table is judged
+        column_model.set_judged(source, structure)
+        self._collected = None
+
+    def _apply_found(self, knowledge: Any) -> None:
+        """With the admin's switch on, what is listed is closed by the ordinary "Keep hidden" decision."""
+        if admin_choice(self._svc, "closes_columns") is not True:
+            return
+        waiting = [s for s, i in column_model.found(knowledge.source_id).items() if i.get("state") == column_model.SUGGESTED]
+        generation = knowledge.store.active_generation()
+        if not waiting or generation is None:
+            return
+        with knowledge.store.reader_for(generation) as reader:  # what a person has decided stays theirs
+            held = {c.subject for c in kb.confirmations_from_items(reader.read_items())
+                    if c.kind == gm.Q_MEASURE and c.choice not in (gm.WITHDRAWN, gm.TAKEN)}
+        for subject in waiting:
+            if subject not in held and knowledge.choose(
+                    subject, gm.HIDDEN, by=column_model.BY_AI, name="", words=(), time_column="") == "saved":
+                column_model.note(knowledge.source_id, subject, state=column_model.CLOSED)
 
     def learn_now(self, *, again: bool = False) -> None:
         """The page's "Learn now" / "Learn again"."""

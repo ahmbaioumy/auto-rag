@@ -104,6 +104,54 @@ class _Adapter:
 
 
 class AppModelTests(unittest.TestCase):
+    def test_connection_test_records_elapsed_seconds_and_words_per_second(self):
+        service = AppModelService(config_service=_Config({"model.context_tokens": 512}), egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"), local_candidate_factory=lambda **_kw: (None, _Adapter()))
+        self.addCleanup(service.stop)
+        service._start_monitor = lambda: None  # its thread would read the patched clock
+        clock = iter((10.0, 10.5))
+        with mock.patch("autorag.engine.app_model.time.monotonic", side_effect=lambda: next(clock, 10.5)):
+            self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertEqual(service.snapshot()["test_seconds"], 0.5)
+        self.assertEqual(service.snapshot()["test_words_per_second"], 2.0)
+
+    def test_a_failed_test_shows_no_speed(self):
+        service = AppModelService(config_service=_Config({"model.context_tokens": 512}), egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  local_candidate_factory=lambda **_kw: (None, _Adapter(fail=True)))
+        self.addCleanup(service.stop)
+        self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertIsNone(service.snapshot()["test_seconds"])
+        self.assertIsNone(service.snapshot()["test_words_per_second"])
+
+    def test_timeout_missing_file_and_low_memory_keep_distinct_reasons(self):
+        service = AppModelService(config_service=_Config({"model.context_tokens": 512}), egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  local_candidate_factory=lambda **_kw: (_ for _ in ()).throw(TimeoutError()))
+        self.addCleanup(service.stop)
+        self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertEqual(service.snapshot()["reason_id"], "UI-ADMIN-MODEL-TIMEOUT")
+
+        service.local_candidate_factory = lambda **_kw: (_ for _ in ()).throw(FileNotFoundError())
+        self.assertFalse(service.test_choice(source="local", model_file=Path("missing.gguf")))
+        self.assertEqual(service.snapshot()["reason_id"], "UI-ADMIN-MODEL-MISSING-FILE")
+
+        service.local_candidate_factory = lambda **_kw: (_ for _ in ()).throw(MemoryError())
+        self.assertFalse(service.test_choice(source="local", model_file=Path("large.gguf")))
+        self.assertEqual(service.snapshot()["reason_id"], "UI-ADMIN-MODEL-MEMORY-LOW")
+
+    def test_no_answer_has_its_own_reason(self):
+        class EmptyAdapter(_Adapter):
+            def complete_json(self, *_args, **_kwargs):
+                raise ModelEmptyAnswerError("empty")
+
+        service = AppModelService(config_service=_Config({"model.context_tokens": 512}), egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  local_candidate_factory=lambda **_kw: (None, EmptyAdapter()))
+        self.addCleanup(service.stop)
+        self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertEqual(service.snapshot()["reason_id"], "UI-ADMIN-MODEL-EMPTY-CONTENT")
+
     def test_model_fingerprint_store_round_trips_hash_size_and_date(self):
         with tempfile.TemporaryDirectory() as folder:
             service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,

@@ -95,12 +95,14 @@ class ModelPageTests(unittest.TestCase):
 
     def test_ai_profile_values_are_saved_and_read_again_after_a_restart(self):
         form = dict(self._own_settings_file(), profile="strong", turn_seconds="60", model_seconds="40",
-                    out_tokens="300", profile_middle_memory_gb="20")
+                    out_tokens="300", profile_middle_memory_gb="20",
+                    slow_words_per_second="5")
         self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_POST).status_code, 303)
         again = ConfigService()
         again.user_config_path = self.world.app.svc.user_config_path
-        keys = ("profile", "turn_seconds", "model_seconds", "out_tokens", "profile_middle_memory_gb")
-        self.assertEqual([stored_choice(again, key) for key in keys], ["strong", 60, 40, 300, 20])
+        keys = ("profile", "turn_seconds", "model_seconds", "out_tokens", "profile_middle_memory_gb",
+                "slow_words_per_second")
+        self.assertEqual([stored_choice(again, key) for key in keys], ["strong", 60, 40, 300, 20, 5])
         page = self._get()
         self.assertIn('value="strong" selected', page)
         for text in ('value="60"', 'value="40"', 'value="300"', "Show details", "Back to recommended"):
@@ -158,19 +160,37 @@ class ModelPageTests(unittest.TestCase):
         actions = [details for kind, details in self.world.audit() if kind == "admin_action"]
         self.assertTrue(any(item.get("action") == "model_test" for item in actions))
 
+    def test_slow_test_shows_measurements_and_recommendation_without_changing_ai_switch(self):
+        self.sign_in("ada")
+        self.model.slow = True
+        response = self.client.post("/admin/model/test", data={"source": "local", "model_file": "model.gguf",
+                                      "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get("/admin/model", headers=_HOST).text
+        self.assertIn("Test: 12.0 seconds; 0.5 words per second.", page)
+        self.assertIn("This PC is slow for this model. Answers without the AI are recommended here.", page)
+        self.assertIn('<option value="off" selected>', page)
+        self.assertFalse(self.model.ai_answers_changed)
+
 
 class _ModelService:
     def __init__(self):
         self.calls = 0
+        self.slow = False
+        self.ai_answers_changed = False
         self.extra = {}
 
     def snapshot(self):
         return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local", "model_file": "model.gguf"},
                 "files": ({"name": "model.gguf", "size": 1024, "fits": "yes"},),
-                "free_memory": 4096, "model_folder_name": "models", **self.extra}
+                "free_memory": 4096, "model_folder_name": "models", "test_seconds": 12 if self.slow else 2,
+                "test_words_per_second": 0.5 if self.slow else 3.0, **self.extra}
 
     def company_allowed(self):
         return False
+
+    def model_file_path(self, name):
+        return Path("models") / name
 
     def test_choice(self, **_values):
         self.calls += 1

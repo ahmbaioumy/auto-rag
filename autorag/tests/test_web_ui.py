@@ -490,6 +490,8 @@ class WebUiTests(unittest.TestCase):
 
         def meanings_call(name: str, *args: Any) -> Any:
             calls.append((name, *args))
+            if name == "unseen":
+                return 3
             return [{"id": 7, "phrase": "<takings>", "means": "Total", "state": "in_use"}] if name == "saved" else True
 
         self.answers.meanings_call = meanings_call  # type: ignore[attr-defined]
@@ -501,6 +503,10 @@ class WebUiTests(unittest.TestCase):
                                 headers=self.headers())
         self.assertEqual(sent.status_code, 303)
         self.assertEqual(calls[-1], ("forget", "alice", 7))
+        self.assertIn("3 entries you can no longer see: forget them", page)
+        self.client.post("/words/forget", data={"id": "unseen", "csrf_token": self.client.cookies["csrf"]},
+                         headers=self.headers())
+        self.assertEqual(calls[-1], ("forget_unseen", "alice"))
 
     def test_every_authenticated_route_rejects_a_saved_cookie_after_logout_with_real_sessions(self) -> None:
         svc = ConfigService()
@@ -529,7 +535,7 @@ class WebUiTests(unittest.TestCase):
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
                        "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/data/complete", "/admin/update/run",
                        "/admin/update/schedule", "/admin/update/changes", "/admin/model/test", "/admin/model/settings",
-                       "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/pause", "/admin/understood/sums", "/admin/understood/names",
+                       "/admin/understood/ai-columns", "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/pause", "/admin/understood/sums", "/admin/understood/names",
                        "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",
                        "/admin/understood/unpublish")
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",

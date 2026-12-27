@@ -293,6 +293,27 @@ class PdfBuildTests(unittest.TestCase):
                 index.close()
 
 
+class PdfNothingReadTests(unittest.TestCase):
+    """count32: with no document read the search says so, never "no permission": rights are not the reason."""
+
+    def _ask(self, state: dict, principal: str) -> str:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            saved = {"pdf_folder": str(root / "manuals"), "pdf_files": ["guide.pdf"], **state}
+            (root / knowledge_build.BUILD_STATE_FILE).write_text(json.dumps(saved), encoding="utf-8")
+            svc = ConfigService()
+            answers = app_main.Answers(None, "MSG-DB-01", _Gate(), config_service=svc, documents_index_path=root / "no.sqlite",
+                                       pdf_selection=lambda: pdf_library.pdf_selection(root, svc), max_records=10)
+            return answers.ask(principal, "conversation", "amber protocol", search_documents=True).message_id
+
+    def test_no_document_read_and_this_installation_cannot_read_pdf(self) -> None:
+        broken = "... (ModuleNotFoundError: No module named 'pypdfium2'), so nothing was run outside the sandbox."
+        for principal in ("reader", "visitor"):
+            with self.subTest(principal=principal):
+                self.assertEqual(self._ask({}, principal), "UI-PDF-NOTHING-READ")
+                self.assertEqual(self._ask({"pdf_indexed": [], "pdf_warnings": [broken]}, principal), "UI-PDF-CANNOT-READ")
+
+
 class _Switch:
     """A rights gate the test can turn off between two looks."""
 
