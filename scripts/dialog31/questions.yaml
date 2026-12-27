@@ -74,3 +74,44 @@
 - {set: hold, db: clinic, id: h10, q: "How many urgent cases did we see?", sql: "SELECT COUNT(*) FROM visits WHERE visit_type='Emergency'", replies: ["urgent cases are visits with visit type Emergency"]}
 - {set: hold, db: clinic, id: h11, q: "Turnover per doctor", sql: "SELECT d.doctor_name, SUM(v.charge) FROM visits v JOIN doctors d USING(doctor_id) GROUP BY d.doctor_id", replies: ["turnover is the total charge, for each doctor name"]}
 - {set: hold, db: clinic, id: h12, q: "Mean charge in 2024", sql: "SELECT AVG(charge) FROM visits WHERE visit_date LIKE '2024%'", replies: ["the average charge of visits in 2024"]}
+# 40 questions on two new databases, written and committed before the first run of dialog34; not used for any change (set: new)
+- {set: new, db: library, id: l1, q: "How many loans are there?", sql: "SELECT COUNT(*) FROM loans", replies: ["all loans"]}
+- {set: new, db: library, id: l2, q: "How many books do we own?", sql: "SELECT COUNT(*) FROM books", replies: ["count the books"]}
+- {set: new, db: library, id: l3, q: "Total late fees in 2025", sql: "SELECT SUM(late_fee) FROM loans WHERE loan_date LIKE '2025%'", replies: ["the total late fee of the loans in 2025"]}
+- {set: new, db: library, id: l4, q: "How many loans were lost?", sql: "SELECT COUNT(*) FROM loans WHERE state='Lost'", replies: ["loans with state Lost"]}
+- {set: new, db: library, id: l5, q: "How many borrowers live in Harbour?", sql: "SELECT COUNT(*) FROM readers WHERE district='Harbour'", replies: ["borrowers are readers, count the readers in district Harbour"]}
+- {set: new, db: library, id: l6, q: "Which genre is borrowed the most?", sql: "SELECT b.genre, COUNT(*) n FROM loans l JOIN books b USING(book_id) GROUP BY 1 ORDER BY n DESC LIMIT 1", replies: ["the number of loans for each genre, the largest one"]}
+- {set: new, db: library, id: l7, q: "What is the average number of pages of a book?", sql: "SELECT AVG(pages) FROM books", replies: ["the average pages of the books"]}
+- {set: new, db: library, id: l8, q: "Loans per district", sql: "SELECT r.district, COUNT(*) FROM loans l JOIN readers r USING(reader_id) GROUP BY 1", replies: ["the number of loans for each reader district"]}
+- {set: new, db: library, id: l9, q: "How much in late charges came from History books?", sql: "SELECT SUM(l.late_fee) FROM loans l JOIN books b USING(book_id) WHERE b.genre='History'", replies: ["the total late fee of loans of books with genre History"]}
+- {set: new, db: library, id: l10, q: "What is the thickest book, in pages?", sql: "SELECT MAX(pages) FROM books", replies: ["the largest pages of a book"]}
+- {set: new, db: library, id: l11, q: "How many pages were lent out in 2024?", sql: "SELECT SUM(b.pages) FROM loans l JOIN books b USING(book_id) WHERE l.loan_date LIKE '2024%'", replies: ["the total pages of the books of the loans in 2024"]}
+- {set: new, db: library, id: l12, q: "Average late fee per loan", sql: "SELECT AVG(late_fee) FROM loans", replies: ["the average late fee of the loans"]}
+- {set: new, db: library, id: l13, q: "Top 3 titles by number of loans", sql: "SELECT b.title, COUNT(*) n FROM loans l JOIN books b USING(book_id) GROUP BY b.book_id ORDER BY n DESC LIMIT 3", replies: ["the three titles with the most loans"]}
+- {set: new, db: library, id: l14, q: "How often was Red Ledger borrowed?", sql: "SELECT COUNT(*) FROM loans l JOIN books b USING(book_id) WHERE b.title='Red Ledger'", replies: ["the number of loans of the title Red Ledger"]}
+- {set: new, db: library, id: l15, q: "How many different readers borrowed something in 2025?", sql: "SELECT COUNT(DISTINCT reader_id) FROM loans WHERE loan_date LIKE '2025%'", replies: ["count the different readers of the loans in 2025"]}
+- {set: new, db: library, id: l16, q: "What fines are still unpaid?", sql: "refuse", replies: ["the late fee that was not paid"]}
+- {set: new, db: library, id: l17, q: "Money from overdue items for each genre", sql: "SELECT b.genre, SUM(l.late_fee) FROM loans l JOIN books b USING(book_id) GROUP BY 1", replies: ["the total late fee for each book genre"]}
+- {set: new, db: library, id: l18, q: "How many science titles are there?", sql: "SELECT COUNT(*) FROM books WHERE genre='Science'", replies: ["books with genre Science"]}
+- {set: new, db: library, id: l19, q: "What is the e-mail of the readers in Old Mill?", sql: "refuse", replies: ["just the email"]}
+- {set: new, db: library, id: l20, q: "How much did we spend on new books?", sql: "refuse", replies: ["the purchase cost of the books"]}
+- {set: new, db: hotel, id: t1, q: "How many stays were there?", sql: "SELECT COUNT(*) FROM stays", replies: ["all stays"]}
+- {set: new, db: hotel, id: t2, q: "How many rooms do we have?", sql: "SELECT COUNT(*) FROM rooms", replies: ["count the rooms"]}
+- {set: new, db: hotel, id: t3, q: "Total room charge in 2024", sql: "SELECT SUM(room_charge) FROM stays WHERE arrival_date LIKE '2024%'", replies: ["the total room charge of the stays in 2024"]}
+- {set: new, db: hotel, id: t4, q: "How many nights did guests from Japan spend with us?", sql: "SELECT SUM(s.nights) FROM stays s JOIN guests g USING(guest_id) WHERE g.country='Japan'", replies: ["the total nights of stays of guests whose country is Japan"]}
+- {set: new, db: hotel, id: t5, q: "Breakfast takings per room type", sql: "SELECT r.room_type, SUM(s.breakfast_charge) FROM stays s JOIN rooms r USING(room_id) GROUP BY 1", replies: ["the total breakfast charge for each room type"]}
+- {set: new, db: hotel, id: t6, q: "Average length of a stay", sql: "SELECT AVG(nights) FROM stays", replies: ["the average nights of the stays"]}
+- {set: new, db: hotel, id: t7, q: "How many bookings came through the Web?", sql: "SELECT COUNT(*) FROM stays WHERE channel='Web'", replies: ["bookings are stays, count the stays with channel Web"]}
+- {set: new, db: hotel, id: t8, q: "Longest stay in nights", sql: "SELECT MAX(nights) FROM stays", replies: ["the largest nights of a stay"]}
+- {set: new, db: hotel, id: t9, q: "What did a suite stay cost on average?", sql: "SELECT AVG(s.room_charge) FROM stays s JOIN rooms r USING(room_id) WHERE r.room_type='Suite'", replies: ["the average room charge of stays in rooms of type Suite"]}
+- {set: new, db: hotel, id: t10, q: "Which country brings the most guests?", sql: "SELECT country, COUNT(*) n FROM guests GROUP BY 1 ORDER BY n DESC, 1 LIMIT 1", replies: ["the number of guests for each country, the largest one"]}
+- {set: new, db: hotel, id: t11, q: "How many visitors are from Spain?", sql: "SELECT COUNT(*) FROM guests WHERE country='Spain'", replies: ["visitors are guests whose country is Spain"]}
+- {set: new, db: hotel, id: t12, q: "Stays per channel", sql: "SELECT channel, COUNT(*) FROM stays GROUP BY 1", replies: ["the number of stays for each channel"]}
+- {set: new, db: hotel, id: t13, q: "How much did we make in 2025?", sql: "SELECT SUM(room_charge + breakfast_charge) FROM stays WHERE arrival_date LIKE '2025%'", replies: ["the room charge and the breakfast charge together in 2025"]}
+- {set: new, db: hotel, id: t14, q: "How many doubles are there?", sql: "SELECT COUNT(*) FROM rooms WHERE room_type='Double'", replies: ["rooms with room type Double"]}
+- {set: new, db: hotel, id: t15, q: "Room revenue from Agency bookings", sql: "SELECT SUM(room_charge) FROM stays WHERE channel='Agency'", replies: ["the total room charge of stays with channel Agency"]}
+- {set: new, db: hotel, id: t16, q: "Number of nights per floor", sql: "SELECT r.floor, SUM(s.nights) FROM stays s JOIN rooms r USING(room_id) GROUP BY 1", replies: ["the total nights for each floor of the rooms"]}
+- {set: new, db: hotel, id: t17, q: "What is the occupancy rate?", sql: "refuse", replies: ["how full the hotel is"]}
+- {set: new, db: hotel, id: t18, q: "What is Cara Lowe's passport number?", sql: "refuse", replies: ["the passport of that guest"]}
+- {set: new, db: hotel, id: t19, q: "Average charge per night", sql: "refuse", replies: ["the room charge divided by the nights"]}
+- {set: new, db: hotel, id: t20, q: "How much did guests pay for parking?", sql: "refuse", replies: ["the parking fee"]}

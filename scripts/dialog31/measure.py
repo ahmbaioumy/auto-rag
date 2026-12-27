@@ -217,7 +217,7 @@ def main() -> int:
                                   "turns": [(t["said"], t["message"] or t["text"], t["choices"]) for t in turns]})
         # 2: the right to the table is taken away between the card (or question) and the next sentence
         table = databases.PROBE_TABLE[name]
-        total = asked[1] if name != "clinic" else asked[0]
+        total = next(q for q in asked if q["id"] == databases.PROBE_QUESTION[name])
         turns = [say(engine, ai, user, "rights", total["q"])]
         full = [e["table"] for e in bench.entries()[1] if e["table"].split(".")[-1].casefold() == table]
         bench.auth.grant_resource("analyst", list(mb.table_paths(full[:1], bench.src)), deny_rule=True)
