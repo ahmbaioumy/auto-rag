@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
         database: [bikeshop, gym, fleet, clinic, library, hotel]
     steps:
