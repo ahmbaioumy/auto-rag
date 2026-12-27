@@ -54,7 +54,19 @@ class P(unittest.TestCase):
             a = e.answer(q, "ann")
             print(f"- {q} -> {a.message_id or 'OK'} | {(a.text or a.message or '')[:120]!r} choices={[getattr(c,'text',c) for c in (a.choices or ())][:3]}")
 
+# debug: COUNT31_DEBUG=1 prints what the word gate sees
+import os
+if os.environ.get("COUNT31_DEBUG"):
+    from autorag.engine import plan_way as pw
+    old = pw._personal
+    def seen(q, entries, words):
+        out = old(q, entries, words)
+        print("GATE", q, out, sorted({x["table"] for x in entries if x["kind"] == gm.TABLE}))
+        return out
+    pw._personal = seen
+
 if __name__ == "__main__":
     sys.argv_q = sys.argv[1:] or QUESTIONS
     tr.setUpModule()
     unittest.main(argv=["x"])
+

@@ -99,7 +99,7 @@ class CountTest(unittest.TestCase):
             return conn.execute(query).fetchall()
 
     def test_how_many_of_a_table_called_by_a_personal_word(self) -> None:
-        for question in ("how many addresses are in Bavaria", "number of addresses in Saxony"):
+        for question in ("how many addresses are in Bavaria", "number of addresses in Saxony", "count of addresses"):
             with self.subTest(question=question):
                 answer = self.engine.answer(question, "ann")
                 self.assertNotEqual(answer.message_id, "PLAN-SAY-PERSONAL", answer.message)

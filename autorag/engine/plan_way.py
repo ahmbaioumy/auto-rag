@@ -30,6 +30,7 @@ from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
 from autorag.engine import read_words
 from autorag.engine import value_store as vs
+from autorag.engine import wording
 from autorag.engine.config import get_engine_setting, get_message
 
 _LOG = logging.getLogger(__name__)
@@ -319,16 +320,16 @@ def _said(text: str, words: Sequence[str]) -> list[str]:
     return [w for w in words if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text, re.IGNORECASE)]
 
 
-def _personal(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> list[str]:
+def _personal(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any], forms: tuple[Any, Any]) -> list[str]:
     """The words that ask for a personal detail. "How many addresses" of a table that is called so asks for a number of its
     records, not for an address: a count is no personal value. Every other place where such a word stands still counts."""
-    tables = {stem for x in entries if x["kind"] == gm.TABLE
-              for stem in plan_list.stems(gm.words_of(x["table"].split(".")[-1])[-1])}
-    counted = [w for w in words["personal"] if tables & set(plan_list.stems(w))]
+    one = lambda name: wording.one(name, *forms).casefold()  # noqa: E731
+    tables = {one(gm.words_of(x["table"].split(".")[-1])[-1]) for x in entries if x["kind"] == gm.TABLE}
+    counted = [w for w in words["personal"] if one(w) in tables]
     rows = "|".join(re.escape(w) for w in words["operations"]["rows"])
     if counted:
         called = "|".join(re.escape(w) for w in counted)
-        question = re.sub(rf"(?<![\w-])(?:{rows})\s+(?:{called})(?![\w-])", " ", question, flags=re.IGNORECASE)
+        question = re.sub(rf"(?<![\w-])(?:{rows})\s+(?:of\s+)?(?:{called})(?![\w-])", " ", question, flags=re.IGNORECASE)
     return _said(question, words["personal"])
 
 
@@ -1288,7 +1289,7 @@ class PlanWay:
             question = read_words.replaced(question, spelling)
             values = self._values(catalogue, entries, question, principal_id)
         said_values = " ".join(value for _, value in values).casefold()
-        if [w for w in _personal(question, entries, words) if w not in said_values] or _cannot(question, words) \
+        if [w for w in _personal(question, entries, words, wording.words(e._service)) if w not in said_values] or _cannot(question, words) \
                 or plan_rules.undefined(question, entries, [v for _, v in values]):
             return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
         if self._is_fragment(typed, entries, words, values):  # nothing to continue: never read as something else
@@ -1543,7 +1544,7 @@ class PlanWay:
                 or e._may_see_column(principal_id, x.table, x.column, catalogue.source_id)]  # noqa: SLF001
         kind, stopped = word_reason(question, entries, told, [v for _, v in values], words,
                                     bool(self._set("missing_right_reason")))
-        if [w for w in _personal(question, entries, words) if w not in said]:
+        if [w for w in _personal(question, entries, words, wording.words(e._service)) if w not in said]:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
         elif _cannot(question, words):
             message_id, fields = _cannot(question, words), {}
