@@ -906,6 +906,18 @@ answer:
     splits_tried: 5
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    # Topic: answers. Plain name: "Stored pairs that mean yes and no". Each entry is yes: no; the first is shown for a true/false column.
+    yes_pairs: {"yes": "no", "true": "false", "y": "n"}
+    # Topic: answers. Plain name: "Opening words of a yes/no column name that need not be said". Editable words.
+    yesno_prefix: [is, has, was]
+    # Topic: answers. Plain name: "Words that only join a thing to a yes/no column" ("brands that contain honey"). Editable words.
+    yesno_link: [contain, contains, containing, have, has, include, includes, that, which, are, is, with]
+    # Topic: answers. Plain name: "Words that may stand between a column's word and its number" ("rating of 5", "5 in stock").
+    number_joiners: [of, is, in, "with"]
+    # Topic: answers. Plain name: "Words before a number that compare it". A number after one of them is no plain condition.
+    compare_words: [more, less, fewer, over, under, least, most, than, above, below, between, to, and]
+    # Topic: answers. Plain name: "Words that offer one condition or another". With two conditions they stop the reading.
+    either_words: ["or", "either", "neither", "nor"]
     # Topic: answers. Plain name: "Words that only state where data lies". Editable phrases; ignored only when no layer name or condition is attached.
     # Topic: answers. Plain name: "Words that only say the data holds something". Editable phrases; one of them is ignored only
     # when none of its words is a name of the data or a stored value said. Everything beside it still has to be explained.
@@ -935,6 +947,8 @@ answer:
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
     "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]
+  # Topic: answers. Plain name: "Refusals that are replaced when the question names a yes/no or number column". Range: message ids.
+  question_plan_after_column: ["MSG-SEM-01"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]
   # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year

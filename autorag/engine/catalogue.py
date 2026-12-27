@@ -14,7 +14,7 @@ from __future__ import annotations
 import calendar
 import datetime as _dt
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
 from sqlglot import exp
@@ -28,6 +28,7 @@ YEAR, MONTH = "year", "month"
 NONE = "none"
 _TIME_SPLITS = (YEAR, MONTH)
 _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
+_YES_NO, _NUMBER = "yesno", "number"  # the kinds of a condition named by its column
 TEXT_TYPES = _TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nchar", "ntext"})  # types that hold words
 _PLAN_ID = "plan_figure"
 _PLAN_MEASURE = "gm_plan"
@@ -72,6 +73,7 @@ class Plan:
     date_column: str = ""
     top: int = 0
     per: str = ""  # two steps: first the sum for each row of this table, then the operation over those sums
+    typed: tuple[tuple[str, str, str], ...] = ()  # (column, stored value, "yesno" | "number") of a condition named by its column
 
     @property
     def time_split(self) -> str:
@@ -95,11 +97,16 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if (not isinstance(operation, str) or operation not in gm.OPERATIONS or not isinstance(column, str) or column == NONE
             or not isinstance(filters, (list, tuple)) or not isinstance(split, (list, tuple))):
         raise Refused(BAD_FORM)
-    pairs = []
+    pairs, typed = [], []
     for item in filters:
         if not isinstance(item, Mapping) or not isinstance(item.get("column"), str) or not isinstance(item.get("value"), str):
             raise Refused(BAD_FORM)
         pairs.append((item["column"], item["value"]))
+        if "kind" in item:
+            stored, kind = item.get("raw"), item.get("kind")
+            if kind not in (_YES_NO, _NUMBER) or not isinstance(stored, str) or (kind == _NUMBER and not stored.isdigit()):
+                raise Refused(BAD_FORM)
+            typed.append((item["column"], stored, kind))
     if any(not isinstance(s, str) for s in split):
         raise Refused(BAD_FORM)
     per = raw.get("per", "")
@@ -111,7 +118,7 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
         raise Refused(BAD_FORM)
     plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
                 number("top"),
-                "" if per == NONE else per)
+                "" if per == NONE else per, tuple(typed))
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
             or (plan.month and plan.time_split) or plan.year > _dt.date.max.year - 1
             or len({c for c, _ in plan.filters}) != len(plan.filters)):
@@ -181,6 +188,7 @@ class Prepared:
     text: bool = False  # different values of a text: the answer says when only capitals or blanks tell two apart
     edge: str = ""  # smallest | largest of a date column
     overlap: bool = False  # a thing may be in several groups: each counts it once
+    literal: Mapping[str, tuple[str, bool]] = field(default_factory=dict)  # dimension -> (stored value, as a number)
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
 
@@ -412,7 +420,31 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             open_keys.append(len(groups))
         groups = (*groups, keys[-1].id)
         needed.append((table, key.column))
-    filters = tuple((dimension(name), value) for name, value in plan.filters)
+    typed = {name: (raw, kind) for name, raw, kind in plan.typed}
+    literal: dict[str, tuple[str, bool]] = {}
+
+    def condition(name: str) -> str:
+        """The dimension a filter stands on. A column that is no group (true/false, a number) is added for this figure only."""
+        if name not in typed:
+            return dimension(name)
+        other, (raw, kind) = known[name], typed[name]
+        found = dimensions.get((other.table, other.column)) if other.kind == gm.COLUMN else None
+        if other.kind != gm.COLUMN or other.role == gm.R_PERSONAL:
+            raise Refused(GROUP, name=other.name)
+        if found is None:
+            taken = {d.id for d in catalogue.model.dimensions} | {m.id for m in catalogue.model.measures}
+            found = other.column.casefold()
+            if found in taken or any(found == k.id for k in keys):
+                found = f"{other.table}_{other.column}".casefold()
+            keys.append(mg.Dimension(found, other.table, other.column, other.column_type))
+            needed.append((other.table, other.column))
+        text = str(other.column_type).split("(")[0].strip().lower() in _TEXT_TYPES
+        if kind == _NUMBER and text:
+            raise Refused(BAD_FORM)
+        literal[found] = (raw, not text)
+        return found
+
+    filters = tuple((condition(name), value) for name, value in plan.filters)
     fact, over = entry.table, None
     if entry.kind == gm.TABLE and operation == gm.ROWS and plan.groups:
         over = _several_parents(catalogue, entry.table, [known[name].table for name in plan.groups])
@@ -500,7 +532,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                          built_by_app=True)
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
+                    numbered=tuple(numbered), literal=literal, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
                     text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated)

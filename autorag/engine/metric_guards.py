@@ -94,7 +94,7 @@ _BIGINT = "BIGINT"
 # declared source column types (lower case, size suffix removed); any other declared type fails closed
 _INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "bit"})
 _NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
-_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "timestamp", "datetimeoffset", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
+_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "timestamp", "datetimeoffset", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier", "bool", "boolean"})
 _SUMMING = frozenset({"SUM", "AVG"})
 _COMPLETE, _SAMPLE, _UNKNOWN = "complete", "sample", "unknown"
 MSG_INCOMPLETE = "MSG-SEM-03"
@@ -222,6 +222,7 @@ class Filter:
     dimension: str
     value: str
     raw_values: tuple[str, ...] = ()  # exact source spellings for this canonical member, read under the user's current rights
+    number: bool = False  # the column holds numbers (or true/false): compared as a number, never as a text
 
 
 class MemberListLimitExceeded(RuntimeError):
@@ -231,7 +232,8 @@ class MemberListLimitExceeded(RuntimeError):
 def member_filter_predicate(column: exp.Expression, item: Filter) -> exp.Expression:
     """Match one canonical member through the exact raw spellings found in the source; keep the predicate indexable."""
     values = tuple(dict.fromkeys(item.raw_values or (item.value,)))
-    return exp.In(this=column.copy(), expressions=[exp.Literal.string(value) for value in values])
+    literal = exp.Literal.number if item.number else exp.Literal.string
+    return exp.In(this=column.copy(), expressions=[literal(value) for value in values])
 
 
 def group_member_expression(column: exp.Expression, dimension: str,

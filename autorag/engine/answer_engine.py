@@ -960,7 +960,7 @@ class AnswerEngine:
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
             if not_used and not out.choices:  # the calculated path answered: one line why, once ask back has decided
                 out = self._ai_not_used(out, not_used[-1])
-            if self._plan_way.applies(out):  # run-ask-plan: no exact answer - our own reading, for a click
+            if self._plan_way.applies(out) or self._plan_way.applies_by_column(out, question, principal_id):  # run-ask-plan: no exact answer - our own reading, for a click
                 reading = self._plan_way.offer(question, principal_id, conversation_id, out.message_id)
                 if reading is not None and (reading.choices or not out.choices):  # a bare reason never takes buttons away
                     out, extra = reading, {**extra, "plan_shown": bool(reading.choices), "word_reader": out.message_id}
@@ -1862,6 +1862,12 @@ class AnswerEngine:
         """The plan's filters with the exact spellings of the data; a value this person can not see is refused by name."""
         out = []
         for dimension, value in plan.filters:
+            if dimension in plan.literal:  # named by its column: true/false or a number, not looked up as a member
+                raw, number = plan.literal[dimension]
+                spelled = tuple(dict.fromkeys(found for d, found in listed
+                                              if d == dimension and found.strip().casefold() == raw.strip().casefold()))
+                out.append(mg.Filter(dimension, value, spelled or (raw,), number))
+                continue
             raws = tuple(dict.fromkeys(raw for found, raw in listed
                                        if found == dimension and raw.strip().casefold() == value.strip().casefold()))
             if not raws:
@@ -2134,6 +2140,12 @@ class AnswerEngine:
         links, nearest first. One: it is taken and named. Several: the person is asked, never one picked."""
         dims = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
         tables = {i: (dims.get(i) or (i.rpartition(".")[0], ""))[0] for i in found}
+        # a column that points at a key says the same as the key: the value stands in one place, the nearer one
+        columns = {i: dims.get(i) or (i.rpartition(".")[0], i.rpartition(".")[2]) for i in found}
+        repeated = {(k.parent_table, k.parent_column) for k in self._catalogue.model.links
+                    if k.accepted and not k.private and k.child_table != k.parent_table
+                    and (k.child_table, k.child_column) in columns.values()}
+        found = {i for i in found if columns[i] not in repeated}
         own = sorted(i for i in found if tables[i] == counted)
         if own:
             return True, own
@@ -2994,7 +3006,8 @@ class AnswerEngine:
             self._loop_plan_guards(route, question, specs, filters, call)
         elif call.plan is None:  # the words of a question are all accounted for; a plan has none
             self._parsed_plan_guards(route, question, span, filters, applied, call, names, values, specs)
-        if any(str(f.value) not in values for f in filters):
+        typed = call.plan.literal if call.plan is not None else {}  # named by its column: no member of a list
+        if any(str(f.value) not in values for f in filters if f.dimension not in typed):
             # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
             # never answer without it
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))

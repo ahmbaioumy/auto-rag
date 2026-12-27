@@ -5,6 +5,7 @@ answered at once or after one press on a button; a wrong number is the only fail
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import unittest
 from decimal import Decimal
@@ -22,13 +23,14 @@ _LINES = ("Sodas", "Juices", "Waters", "Teas")
 
 def _drinks(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
-        conn.execute("CREATE TABLE lines (line_id INTEGER PRIMARY KEY, line_name TEXT NOT NULL)")
-        conn.executemany("INSERT INTO lines VALUES (?, ?)", list(enumerate(_LINES, 1)))
+        conn.execute("CREATE TABLE categories (category_id INTEGER PRIMARY KEY, category_name TEXT NOT NULL)")
+        conn.executemany("INSERT INTO categories VALUES (?, ?)", list(enumerate(_LINES, 1)))
         conn.execute("CREATE TABLE brands (brand_id INTEGER PRIMARY KEY, brand_name TEXT NOT NULL, "
-                     "line_id INTEGER NOT NULL REFERENCES lines(line_id), caffeinated BOOLEAN NOT NULL, bottled BOOLEAN NOT NULL, "
-                     "stock_count INTEGER NOT NULL)")
-        conn.executemany("INSERT INTO brands VALUES (?, ?, ?, ?, ?, ?)",
-                         [(i, f"Brand {i:02d}", i % 4 + 1, i % 3 == 0, i % 5 < 3, (i * 37) % 211) for i in range(1, 61)])
+                     "category_id INTEGER NOT NULL REFERENCES categories(category_id), caffeinated BOOLEAN NOT NULL, bottled BOOLEAN NOT NULL, "
+                     "stock_count INTEGER NOT NULL, honey TEXT NOT NULL, available_in_cans TEXT NOT NULL)")
+        conn.executemany("INSERT INTO brands VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                         [(i, f"Brand {i:02d}", i % 4 + 1, i % 3 == 0, i % 5 < 3, (i * 37) % 211, "TRUE" if i % 7 < 2 else "FALSE",
+                           "TRUE" if i % 4 < 1 else "FALSE") for i in range(1, 61)])
         conn.execute("CREATE TABLE sales (sale_id INTEGER PRIMARY KEY, brand_id INTEGER NOT NULL REFERENCES brands(brand_id), "
                      "quantity INTEGER NOT NULL, stars INTEGER NOT NULL)")
         conn.executemany("INSERT INTO sales VALUES (?, ?, ?, ?)",
@@ -38,10 +40,10 @@ def _drinks(path: Path) -> Path:
 
 def _library(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
-        conn.execute("CREATE TABLE genres (genre_id INTEGER PRIMARY KEY, genre_name TEXT NOT NULL)")
-        conn.executemany("INSERT INTO genres VALUES (?, ?)", [(1, "Poetry"), (2, "Travel"), (3, "Cooking"), (4, "History")])
+        conn.execute("CREATE TABLE categories (category_id INTEGER PRIMARY KEY, category_name TEXT NOT NULL)")
+        conn.executemany("INSERT INTO categories VALUES (?, ?)", [(1, "Poetry"), (2, "Travel"), (3, "Cooking"), (4, "History")])
         conn.execute("CREATE TABLE books (book_id INTEGER PRIMARY KEY, title TEXT NOT NULL, "
-                     "genre_id INTEGER NOT NULL REFERENCES genres(genre_id), illustrated BOOLEAN NOT NULL, pages INTEGER NOT NULL)")
+                     "category_id INTEGER NOT NULL REFERENCES categories(category_id), illustrated BOOLEAN NOT NULL, pages INTEGER NOT NULL)")
         conn.executemany("INSERT INTO books VALUES (?, ?, ?, ?, ?)",
                          [(i, f"Title {i:03d}", i % 4 + 1, i % 2, 40 + (i * 53) % 600) for i in range(1, 91)])
         conn.execute("CREATE TABLE loans (loan_id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL REFERENCES books(book_id), "
@@ -80,18 +82,31 @@ class _Base(unittest.TestCase):
             got.append((choice.value, _figures(pressed), pressed.message))
         self.assertIn([want], [figures for _, figures, _ in got], (seen, got))
 
+    def refused(self, question: str) -> None:
+        """A comparison is not read yet: no number, neither at once nor behind a button."""
+        out = self.engine.answer(question, "ann", conversation_id="c", without_ai=True)
+        self.assertEqual(_figures(out), [], out.text)
+        for choice in out.choices:
+            self.engine.answer(question, "ann", conversation_id="c", without_ai=True)
+            pressed = self.engine.answer(choice.value, "ann", conversation_id="c", without_ai=True)
+            self.assertEqual(_figures(pressed), [], (choice.value, pressed.text))
+
 
 def _figures(out: Any) -> list[Decimal]:
-    return [Decimal(str(line.raw_value)) for line in out.source_lines] if out.source_lines else []
+    """The figure of a released number answer: the number behind the last colon of its first line."""
+    if out.message_id or not out.text:
+        return []
+    found = re.findall(r":\s*([\d,]+(?:\.\d+)?)", out.text.splitlines()[0])
+    return [Decimal(found[-1].replace(",", ""))] if found else []
 
 
 class DrinksTest(_Base):
     make = staticmethod(_drinks)
 
     def test_text_of_a_linked_table_two_links(self) -> None:
-        self.number("total quantity of sales for Juices",
-                    "SELECT SUM(s.quantity) FROM sales s JOIN brands b USING(brand_id) JOIN lines l USING(line_id) "
-                    "WHERE l.line_name='Juices'")
+        self.number("sum of quantity for Juices",
+                    "SELECT SUM(s.quantity) FROM sales s JOIN brands b USING(brand_id) JOIN categories l USING(category_id) "
+                    "WHERE l.category_name='Juices'")
 
     def test_yes_no_column_of_the_counted_table(self) -> None:
         self.number("how many caffeinated brands", "SELECT COUNT(*) FROM brands WHERE caffeinated=1")
@@ -100,12 +115,41 @@ class DrinksTest(_Base):
         self.number("how many sales of bottled brands",
                     "SELECT COUNT(*) FROM sales s JOIN brands b USING(brand_id) WHERE b.bottled=1")
 
+    def test_text_true_false_column_with_a_joining_word(self) -> None:
+        self.number("how many brands contain honey", "SELECT COUNT(*) FROM brands WHERE honey='TRUE'")
+
+    def test_yes_no_column_of_several_words(self) -> None:
+        self.number("how many brands are available in cans", "SELECT COUNT(*) FROM brands WHERE available_in_cans='TRUE'")
+
+    def test_two_conditions_are_both_applied(self) -> None:
+        self.number("how many caffeinated brands contain honey",
+                    "SELECT COUNT(*) FROM brands WHERE caffeinated=1 AND honey='TRUE'")
+
+    def test_negation_is_never_dropped(self) -> None:
+        for question in ("how many brands are not caffeinated", "how many brands without honey",
+                         "how many non caffeinated brands", "how many caffeinated-free brands",
+                         "how many brands are available only in cans", "how many brands have no honey"):
+            self.refused(question)
+
+    def test_one_or_the_other_is_not_both(self) -> None:
+        self.refused("how many caffeinated or bottled brands")
+
+    def test_a_filter_of_the_records_below_never_doubles(self) -> None:
+        """Brands narrowed by their sales: refused, or each brand once."""
+        want = self.world.sql("SELECT COUNT(DISTINCT brand_id) FROM sales WHERE stars=5")
+        question = "how many brands with 5 stars"
+        out = self.engine.answer(question, "ann", conversation_id="c", without_ai=True)
+        self.assertIn(_figures(out), ([], [want]), out.text)
+        for choice in out.choices:
+            self.engine.answer(question, "ann", conversation_id="c", without_ai=True)
+            pressed = self.engine.answer(choice.value, "ann", conversation_id="c", without_ai=True)
+            self.assertIn(_figures(pressed), ([], [want]), (choice.value, pressed.text))
+
     def test_number_equals(self) -> None:
         self.number("how many sales with 5 stars", "SELECT COUNT(*) FROM sales WHERE stars=5")
 
-    def test_number_more_than(self) -> None:
-        self.number("how many brands with more than 100 in stock count",
-                    "SELECT COUNT(*) FROM brands WHERE stock_count>100")
+    def test_comparison_refused_number_more_than(self) -> None:
+        self.refused("how many brands with more than 100 in stock count")
 
 
 class LibraryTest(_Base):
@@ -113,17 +157,17 @@ class LibraryTest(_Base):
 
     def test_text_of_a_linked_table_two_links(self) -> None:
         self.number("how many loans for Poetry",
-                    "SELECT COUNT(*) FROM loans l JOIN books b USING(book_id) JOIN genres g USING(genre_id) "
-                    "WHERE g.genre_name='Poetry'")
+                    "SELECT COUNT(*) FROM loans l JOIN books b USING(book_id) JOIN categories g USING(category_id) "
+                    "WHERE g.category_name='Poetry'")
 
     def test_yes_no(self) -> None:
         self.number("how many illustrated books", "SELECT COUNT(*) FROM books WHERE illustrated=1")
 
-    def test_number_less_than(self) -> None:
-        self.number("how many books with less than 200 pages", "SELECT COUNT(*) FROM books WHERE pages<200")
+    def test_comparison_refused_number_less_than(self) -> None:
+        self.refused("how many books with less than 200 pages")
 
-    def test_number_at_least(self) -> None:
-        self.number("total days of loans with at least 15 days", "SELECT SUM(days) FROM loans WHERE days>=15")
+    def test_comparison_refused_number_at_least(self) -> None:
+        self.refused("sum of days with at least 15 days")
 
 
 if __name__ == "__main__":

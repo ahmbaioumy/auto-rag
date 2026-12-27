@@ -26,6 +26,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import plan_list
+from autorag.engine import open_filter
 from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
 from autorag.engine import read_words
@@ -533,8 +534,8 @@ def _other_thing(question: str, form: Mapping[str, Any], entries: Sequence[Mappi
 
 
 def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
-               words: Mapping[str, Any], why: list[tuple[str, dict[str, str]]] | None = None, read: Sequence[str] = ()
-               ) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
+               words: Mapping[str, Any], why: list[tuple[str, dict[str, str]]] | None = None, read: Sequence[str] = (),
+               named_by_column: Sequence[Sequence[Mapping[str, Any]]] = ()) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
     """Plans written by code for this question, best first, each with the words understood by the column's meaning. Only
     plans no check speaks against are returned. `values`: (column id, stored value) the person may see and the question says.
     `read`: words bound to an entry by the word step."""
@@ -667,6 +668,10 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             columns = sorted(columns, key=lambda c: (c.rsplit(".", 1)[0] != entry["table"], c))
             filters = [[*found, {"column": c, "value": stored}] for found in filters for c in columns
                        if c not in {f["column"] for f in found}][: len(columns) * 2]
+        for meant in named_by_column:  # a yes/no or number column the question names: one reading per column
+            meant = sorted(meant, key=lambda c: (c["column"].rsplit(".", 1)[0] != entry["table"], c["column"]))
+            filters = [[*found, dict(c)] for found in filters for c in meant
+                       if c["column"] not in {f["column"] for f in found}][: len(meant) * 2]
         for operation in operations:
             splits: list[list[str]] = [[]]
             if splitting:
@@ -811,6 +816,17 @@ class PlanWay:
     def applies(self, out: Any) -> bool:
         return out.message_id is not None and out.message_id in set(self._set("question_plan_after"))
 
+    def applies_by_column(self, out: Any, question: str, principal_id: str) -> bool:
+        """A number of the question that is the value of a column ("5-star") was not confirmed as a figure: read it."""
+        if out.message_id not in set(self._set("question_plan_after_column")):
+            return False
+        catalogue = self.engine.catalogue_now()
+        if not catalogue.entries:
+            return False
+        self.engine._tls.catalogue, self.engine._tls.ask_members = catalogue, None  # noqa: SLF001
+        return bool(self._named_by_column(catalogue, self._listing(catalogue, principal_id), question, principal_id,
+                                          qp.words_of_the_app(self.engine._service)))  # noqa: SLF001
+
     # ---- offer -------------------------------------------------------------------------------------------------------------
 
     def _listing(self, catalogue: Any, principal_id: str) -> list[dict[str, Any]]:
@@ -875,6 +891,17 @@ class PlanWay:
             entry["said_values"] = tuple(v for c, v in kept if c == entry["id"])
         return kept
 
+    def _named_by_column(self, catalogue: Any, entries: Sequence[Mapping[str, Any]], question: str, principal_id: str,
+                         words: Mapping[str, Any]) -> list[list[dict[str, Any]]]:
+        """The yes/no and number columns this person may see that the question names (`open_filter`)."""
+        types = {f"{e.table}.{e.column}": e.column_type for e in catalogue.entries if e.kind == gm.COLUMN}
+        layer = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
+        stored: dict[str, list[str]] = collections.defaultdict(list)
+        for dimension, value in self.engine._ask_back._members(principal_id):  # noqa: SLF001
+            stored[layer.get(dimension, dimension)].append(value)
+        return open_filter.conditions(question, entries, types, stored, words,
+                                      gm.Settings.read(self.engine._service))  # noqa: SLF001
+
     def _placed(self, catalogue: Any, form: Mapping[str, Any], values: Sequence[tuple[str, str]],
                 known: Mapping[str, Mapping[str, Any]], principal_id: str, kept: Sequence[str] = (),
                 question: str = "") -> tuple[list[dict[str, Any]], list[tuple[str, dict[str, str]]]]:
@@ -893,6 +920,8 @@ class PlanWay:
         notes: list[tuple[str, dict[str, str]]] = []
         forms = [form]
         for place, chosen in enumerate(form["filters"]):
+            if chosen.get("kind"):  # its column is named by the question: nothing to place
+                continue
             said = chosen["value"].casefold()
             listed = {c for c, v in values if v.casefold() == said}
             other = {dim for dim, v in unlisted if v.strip().casefold() == said}
@@ -1264,7 +1293,8 @@ class PlanWay:
         why: list[tuple[str, dict[str, str]]] = []
         hidden = e._hidden()  # noqa: SLF001
         core_said: list[tuple[str, dict[str, str]]] = []  # what the core says about the best reading it refuses
-        plans = candidates(question, entries, values, words, why)
+        named_by_column = self._named_by_column(catalogue, entries, question, principal_id, words)
+        plans = candidates(question, entries, values, words, why, named_by_column=named_by_column)
         # the question names a figure this person may not see ("total units"): no other figure is offered in its place
         best = candidates(question, self._everything(catalogue), values, words)
         if best and best[0][0]["column"] not in {x["id"] for x in entries}:
@@ -1273,7 +1303,8 @@ class PlanWay:
         rule = plan_rules.no_substitute(question, everything, entries, words)  # no other figure takes a blocked one's place
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
-        free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held
+        free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held \
+            and not named_by_column  # a condition named by its column is read by code only: a model could drop it
         meant: tuple[list[dict[str, str]], list[str], list[str]] | None = None  # readings, conditions, words for nothing
         if reads and free and not whole_sentence and (rule is None or rule.allowed):
             meant = self._read_words(question, principal_id, catalogue, entries, words, values, planner)
