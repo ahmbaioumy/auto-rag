@@ -6,12 +6,20 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from enum import IntEnum, auto
 from typing import Collection, Sequence
 
 from autorag.engine import plan_list
 from autorag.engine.ask_back import _one_edit
 
 _WORD = re.compile(r"[^\W_]+")
+
+
+class _Near(IntEnum):  # how loosely a piece of the question names a value, nearest first
+    ACCENT = auto()
+    PLURAL = auto()
+    SLIP = auto()
+    PART = auto()
 
 
 def fold(word: str) -> str:
@@ -29,17 +37,17 @@ def _single(words: tuple[str, ...]) -> tuple[str, ...]:
 def _level(span: tuple[str, ...], value: tuple[str, ...], all_unknown: bool, slip_letters: int, part_letters: int) -> int:
     """How loosely the span names the value; 0: not at all. Lower is nearer."""
     if span == value:
-        return 1
+        return _Near.ACCENT
     one, other = _single(span), _single(value)
     if one == other:
-        return 2
+        return _Near.PLURAL
     if len(span) == len(value):
         for a, b in ((("".join(span)), "".join(value)), ("".join(one), "".join(other))):
             if len(a) >= slip_letters and a[:1] == b[:1] and _one_edit(a, b):
-                return 3
+                return _Near.SLIP
     if all_unknown and len(span) < len(value) and len("".join(span)) >= part_letters \
             and any(other[at:at + len(one)] == one for at in range(len(other) - len(one) + 1)):
-        return 4
+        return _Near.PART
     return 0
 
 
