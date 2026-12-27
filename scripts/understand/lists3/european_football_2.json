@@ -1,0 +1,1459 @@
+{
+ "database": "european_football_2",
+ "entries": [
+  {
+   "id": "Country",
+   "kind": "table",
+   "table": "Country",
+   "name": "country",
+   "meaning": "One line per country.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Country.name",
+   "kind": "column",
+   "table": "Country",
+   "name": "name",
+   "meaning": "A number or code that identifies: name of each country.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "League",
+   "kind": "table",
+   "table": "League",
+   "name": "league",
+   "meaning": "One line per league.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "League.name",
+   "kind": "column",
+   "table": "League",
+   "name": "name",
+   "meaning": "A number or code that identifies: name of each league.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player",
+   "kind": "table",
+   "table": "Player",
+   "name": "player",
+   "meaning": "One line per player.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player.player_api_id",
+   "kind": "column",
+   "table": "Player",
+   "name": "player api id",
+   "meaning": "A number or code that identifies: player api id of each player.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player.player_name",
+   "kind": "column",
+   "table": "Player",
+   "name": "player name",
+   "meaning": "The player name of each player, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player.player_fifa_api_id",
+   "kind": "column",
+   "table": "Player",
+   "name": "player fifa api id",
+   "meaning": "A number or code that identifies: player fifa api id of each player.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player.birthday",
+   "kind": "column",
+   "table": "Player",
+   "name": "birthday",
+   "meaning": "The birthday of each player, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player.height",
+   "kind": "column",
+   "table": "Player",
+   "name": "height",
+   "meaning": "The height of each player, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different",
+    "sum",
+    "average",
+    "last",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player.weight",
+   "kind": "column",
+   "table": "Player",
+   "name": "weight",
+   "meaning": "The weight of each player, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different",
+    "sum",
+    "average",
+    "last",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes",
+   "kind": "table",
+   "table": "Player_Attributes",
+   "name": "player attributes",
+   "meaning": "One line per player attribute.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.player_fifa_api_id",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "player fifa api id",
+   "meaning": "A number or code that identifies: player fifa api id of each player attribute.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.player_api_id",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "player api id",
+   "meaning": "A number or code that identifies: player api id of each player attribute.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.overall_rating",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "overall rating",
+   "meaning": "The overall rating of each player attribute, a score: never added up.",
+   "role": "score",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.potential",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "potential",
+   "meaning": "The potential of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.preferred_foot",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "preferred foot",
+   "meaning": "The preferred foot of each player attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.attacking_work_rate",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "attacking work rate",
+   "meaning": "The attacking work rate of each player attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.defensive_work_rate",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "defensive work rate",
+   "meaning": "The defensive work rate of each player attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.crossing",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "crossing",
+   "meaning": "The crossing of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.finishing",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "finishing",
+   "meaning": "The finishing of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.heading_accuracy",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "heading accuracy",
+   "meaning": "The heading accuracy of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.short_passing",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "short passing",
+   "meaning": "The short passing of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.volleys",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "volleys",
+   "meaning": "The volleys of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.dribbling",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "dribbling",
+   "meaning": "The dribbling of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.curve",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "curve",
+   "meaning": "The curve of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.free_kick_accuracy",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "free kick accuracy",
+   "meaning": "The free kick accuracy of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.long_passing",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "long passing",
+   "meaning": "The long passing of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.ball_control",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "ball control",
+   "meaning": "The ball control of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.acceleration",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "acceleration",
+   "meaning": "The acceleration of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.sprint_speed",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "sprint speed",
+   "meaning": "The sprint speed of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.agility",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "agility",
+   "meaning": "The agility of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.reactions",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "reactions",
+   "meaning": "The reactions of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.balance",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "balance",
+   "meaning": "The balance of each player attribute, a balance or stock.",
+   "role": "stock",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.shot_power",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "shot power",
+   "meaning": "The shot power of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.jumping",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "jumping",
+   "meaning": "The jumping of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.stamina",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "stamina",
+   "meaning": "The stamina of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.strength",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "strength",
+   "meaning": "The strength of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.long_shots",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "long shots",
+   "meaning": "The long shots of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.aggression",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "aggression",
+   "meaning": "The aggression of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.interceptions",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "interceptions",
+   "meaning": "The interceptions of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.positioning",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "positioning",
+   "meaning": "The positioning of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.vision",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "vision",
+   "meaning": "The vision of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.penalties",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "penalties",
+   "meaning": "The penalties of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.marking",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "marking",
+   "meaning": "The marking of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.standing_tackle",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "standing tackle",
+   "meaning": "The standing tackle of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.sliding_tackle",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "sliding tackle",
+   "meaning": "The sliding tackle of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.gk_diving",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "gk diving",
+   "meaning": "The gk diving of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.gk_handling",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "gk handling",
+   "meaning": "The gk handling of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.gk_kicking",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "gk kicking",
+   "meaning": "The gk kicking of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.gk_positioning",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "gk positioning",
+   "meaning": "The gk positioning of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Player_Attributes.gk_reflexes",
+   "kind": "column",
+   "table": "Player_Attributes",
+   "name": "gk reflexes",
+   "meaning": "The gk reflexes of each player attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team",
+   "kind": "table",
+   "table": "Team",
+   "name": "team",
+   "meaning": "One line per team.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team.team_api_id",
+   "kind": "column",
+   "table": "Team",
+   "name": "team api id",
+   "meaning": "A number or code that identifies: team api id of each team.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team.team_fifa_api_id",
+   "kind": "column",
+   "table": "Team",
+   "name": "team fifa api id",
+   "meaning": "A number or code that identifies: team fifa api id of each team.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team.team_long_name",
+   "kind": "column",
+   "table": "Team",
+   "name": "team long name",
+   "meaning": "The team long name of each team, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team.team_short_name",
+   "kind": "column",
+   "table": "Team",
+   "name": "team short name",
+   "meaning": "The team short name of each team, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes",
+   "kind": "table",
+   "table": "Team_Attributes",
+   "name": "team attributes",
+   "meaning": "One line per team attribute.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.team_fifa_api_id",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "team fifa api id",
+   "meaning": "A number or code that identifies: team fifa api id of each team attribute.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.team_api_id",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "team api id",
+   "meaning": "A number or code that identifies: team api id of each team attribute.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.buildUpPlaySpeed",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "build up play speed",
+   "meaning": "The build up play speed of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.buildUpPlaySpeedClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "build up play speed class",
+   "meaning": "The build up play speed class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.buildUpPlayDribbling",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "build up play dribbling",
+   "meaning": "The build up play dribbling of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.buildUpPlayDribblingClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "build up play dribbling class",
+   "meaning": "The build up play dribbling class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.buildUpPlayPassing",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "build up play passing",
+   "meaning": "The build up play passing of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.buildUpPlayPassingClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "build up play passing class",
+   "meaning": "The build up play passing class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.buildUpPlayPositioningClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "build up play positioning class",
+   "meaning": "The build up play positioning class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.chanceCreationPassing",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "chance creation passing",
+   "meaning": "The chance creation passing of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.chanceCreationPassingClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "chance creation passing class",
+   "meaning": "The chance creation passing class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.chanceCreationCrossing",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "chance creation crossing",
+   "meaning": "The chance creation crossing of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.chanceCreationCrossingClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "chance creation crossing class",
+   "meaning": "The chance creation crossing class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.chanceCreationShooting",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "chance creation shooting",
+   "meaning": "The chance creation shooting of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.chanceCreationShootingClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "chance creation shooting class",
+   "meaning": "The chance creation shooting class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.chanceCreationPositioningClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "chance creation positioning class",
+   "meaning": "The chance creation positioning class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.defencePressure",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "defence pressure",
+   "meaning": "The defence pressure of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.defencePressureClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "defence pressure class",
+   "meaning": "The defence pressure class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.defenceAggression",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "defence aggression",
+   "meaning": "The defence aggression of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.defenceAggressionClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "defence aggression class",
+   "meaning": "The defence aggression class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.defenceTeamWidth",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "defence team width",
+   "meaning": "The defence team width of each team attribute; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.defenceTeamWidthClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "defence team width class",
+   "meaning": "The defence team width class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Team_Attributes.defenceDefenderLineClass",
+   "kind": "column",
+   "table": "Team_Attributes",
+   "name": "defence defender line class",
+   "meaning": "The defence defender line class of each team attribute, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  }
+ ]
+}
