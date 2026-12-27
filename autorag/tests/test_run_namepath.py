@@ -7,12 +7,15 @@ two customers called Ann are one label), and "This is what I understood" offers 
 from __future__ import annotations
 
 import sqlite3
+import types
 import unittest
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
 from autorag import app_main
+from autorag.engine import generated_measures as gm
+from autorag.engine import plan_way
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
 from autorag.tests import test_run_measures as trm
@@ -75,6 +78,19 @@ class NamesOfTwoColumns(unittest.TestCase):
         self.assertEqual(up.take_back(self.admin, "admin", "measure", _CARD, str(data["generation"])), "saved")
         self.assertEqual(self.calculate().answer.message_id, "CAT-REFUSE-PROTECTED")
         self.assertIn("/admin/understood/names", self.page())
+
+    def test_a_ranking_of_a_table_with_closed_names_is_refused_as_protected_only_to_who_sees_the_table(self) -> None:
+        everything = [types.SimpleNamespace(id=f"Customer.{c}", table="Customer", role=gm.R_PERSONAL)
+                      for c in ("FirstName", "LastName")]
+        seen = [{"id": "Customer", "table": "Customer"}, {"id": "Invoice.Total", "table": "Invoice"}]
+        words = {"rank": ["most", "best", "top"]}
+        for question in ("Which customer has the most orders?", "Who are our 5 best customers by total amount?"):
+            self.assertTrue(plan_way.asks_closed_names(question, seen, everything, words), question)
+            self.assertFalse(plan_way.asks_closed_names(question, seen[1:], everything, words), "no right: unknown word")
+            opened = [*seen, {"id": "Customer.FirstName", "table": "Customer"},
+                      {"id": "Customer.LastName", "table": "Customer"}]
+            self.assertFalse(plan_way.asks_closed_names(question, opened, everything, words))
+        self.assertFalse(plan_way.asks_closed_names("How many customers are there?", seen, everything, words))
 
     def test_only_the_administrator_reads_where_it_is_opened(self) -> None:
         answer = self.calculate().answer
