@@ -1,0 +1,385 @@
+{
+"n01": {
+"want": [
+11
+],
+"alt": null
+},
+"n02": {
+"want": [
+1780
+],
+"alt": null
+},
+"n03": {
+"want": [
+348853.75
+],
+"alt": null
+},
+"n04": {
+"want": [
+248.63
+],
+"alt": null
+},
+"n05": {
+"want": [
+21
+],
+"alt": null
+},
+"n06": {
+"want": [
+8
+],
+"alt": null
+},
+"n07": {
+"want": [
+"Peacock",
+1908
+],
+"alt": null
+},
+"n08": {
+"want": [
+"Speedy Express",
+5335
+],
+"alt": null
+},
+"n09": {
+"want": [
+5056
+],
+"alt": null
+},
+"n10": {
+"want": [
+921,
+239245.0
+],
+"alt": null
+},
+"n11": {
+"want": [
+2
+],
+"alt": null
+},
+"n12": {
+"want": [
+5
+],
+"alt": null
+},
+"n13": {
+"want": [
+1659
+],
+"alt": null
+},
+"n14": {
+"want": [
+1659
+],
+"alt": null
+},
+"n15": {
+"want": [
+1659
+],
+"alt": null
+},
+"n16": {
+"want": [
+547
+],
+"alt": null
+},
+"n17": {
+"want": [
+55
+],
+"alt": [
+54
+]
+},
+"n18": {
+"want": [
+84
+],
+"alt": [
+82
+]
+},
+"n19": {
+"want": [
+37.98
+],
+"alt": null
+},
+"n20": {
+"want": [
+39742066.18
+],
+"alt": [
+39742066.18
+]
+},
+"c01": {
+"want": [
+8
+],
+"alt": null
+},
+"c02": {
+"want": [
+469.58
+],
+"alt": null
+},
+"c03": {
+"want": [
+5.75
+],
+"alt": null
+},
+"c04": {
+"want": [
+"USA",
+523.06
+],
+"alt": null
+},
+"c05": {
+"want": [
+"Opera",
+1
+],
+"alt": null
+},
+"c06": {
+"want": [
+1069
+],
+"alt": null
+},
+"c07": {
+"want": [
+1297
+],
+"alt": null
+},
+"c08": {
+"want": [
+"Hol\u00fd",
+49.62
+],
+"alt": null
+},
+"c09": {
+"want": [
+28,
+156.48
+],
+"alt": null
+},
+"c10": {
+"want": [
+5
+],
+"alt": null
+},
+"c11": {
+"want": [
+523.06
+],
+"alt": null
+},
+"c12": {
+"want": [
+523.06
+],
+"alt": null
+},
+"c13": {
+"want": [
+523.06
+],
+"alt": null
+},
+"c14": {
+"want": [
+83
+],
+"alt": null
+},
+"c15": {
+"want": [
+80
+],
+"alt": null
+},
+"c16": {
+"want": [
+450.58
+],
+"alt": null
+},
+"c17": {
+"want": [
+1.05
+],
+"alt": null
+},
+"c18": {
+"want": [
+442
+],
+"alt": null
+},
+"c19": {
+"want": [
+"Iron Maiden",
+21
+],
+"alt": null
+},
+"c20": {
+"want": [
+3
+],
+"alt": null
+},
+"e01": {
+"want": [
+10
+],
+"alt": null
+},
+"e02": {
+"want": [
+3770.0
+],
+"alt": null
+},
+"e03": {
+"want": [
+1285.0
+],
+"alt": null
+},
+"e04": {
+"want": [
+3770.0
+],
+"alt": null
+},
+"e05": {
+"want": [
+94.25
+],
+"alt": null
+},
+"e06": {
+"want": [
+"West",
+1102.5
+],
+"alt": null
+},
+"e07": {
+"want": [
+"Apple",
+30
+],
+"alt": [
+"Potato",
+330.0
+]
+},
+"e08": {
+"want": [
+30
+],
+"alt": null
+},
+"e09": {
+"want": [
+8
+],
+"alt": null
+},
+"e10": {
+"want": [
+10,
+947.5
+],
+"alt": null
+},
+"e11": {
+"want": [
+38
+],
+"alt": null
+},
+"e12": {
+"want": [
+38
+],
+"alt": null
+},
+"e13": {
+"want": [
+38
+],
+"alt": null
+},
+"e14": {
+"want": [
+1102.5
+],
+"alt": [
+41
+]
+},
+"e15": {
+"want": [
+"Bread",
+4.0
+],
+"alt": null
+},
+"e16": {
+"want": [
+1.125
+],
+"alt": null
+},
+"e17": {
+"want": [
+1680.0
+],
+"alt": null
+},
+"e18": {
+"want": [
+360.0
+],
+"alt": null
+},
+"e19": {
+"want": [
+390.0
+],
+"alt": null
+},
+"e20": {
+"want": [
+187.5
+],
+"alt": null
+}
+}
