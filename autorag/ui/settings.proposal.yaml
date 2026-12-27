@@ -7,13 +7,6 @@ web:
   csv_max_rows: 500
   # Confirm data page: how many questions of one kind stand open before the rest is folded.
   confirm_open_items: 3
-app_model:
-  slow_test_words_per_second:
-    name: "Slow model test speed limit in words per second"
-    default: 1
-    recommended: 1
-    range: [0.1, 100]
-    topic: "model"
 refresh:
   schedule_kind:
     name: "Update schedule"
@@ -941,6 +934,18 @@ ai:
     default: "automatic"
     recommended: "automatic"
     range: ["automatic", "always"]
+    topic: "AI model"
+  learn_quiet_minutes:
+    name: "Learning waits after the app was used (minutes)"
+    default: 10
+    recommended: 10
+    range: [0, 240]
+    topic: "AI model"
+  slow_words_per_second:
+    name: "Slow model: fewer words per second than this"
+    default: 1
+    recommended: 1
+    range: [1, 100]
     topic: "AI model"
   plan_wait_seconds:
     name: "Longest wait for the model (seconds)"

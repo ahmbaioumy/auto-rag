@@ -25,7 +25,7 @@ Open “AI model”.
 
 - Ask your IT person to put a model file into the folder the page names.
 - Under “Local model file”, pick the file.
-- Select “Test and use this AI”. Wait until the page says “Status: Ready”.
+- Select “Test and use this AI”. Wait until the page says “Status: Ready”. The page shows how long the test took and how many words a second the model wrote. If it says this PC is slow for this model, leave AI answering switched off.
 
 AI answering is switched off at first. Answers are then calculated without AI, even with a model chosen. The page tells your IT person how to switch it on. A company AI server is switched off for security.
 
@@ -102,7 +102,7 @@ Open “Chat”. Type one clear question in English. Select “Ask”, or press 
 
 Name the figure and the period. Example: the total sales in March 2026. Use the names your team uses.
 
-- If the app is not sure, it shows “I need one more detail”. It may say “I read your question as” and how it read it. Press that button only if it is right. Otherwise select “None of these”. No number is shown before you press.
+- If the app is not sure, it shows “I need one more detail”. It may ask “Do you mean” with your question in clear words and, below, what it counts (period, filters, how it is calculated). Press that button only if it is right. Otherwise select “None of these”. No number is shown before you press.
 - It may ask “Do you mean” and show your question in its words. Select “Yes”, “No, something else” or “None of these”.
 - If the app corrected a typing mistake, it says so. Select “Change” if it read you wrongly.
 - “I did not answer” means the app could not safely give a number. It is not a zero. Read the reason below it.

@@ -223,16 +223,26 @@ class AppModelService:
         return None, self.adapter_factory(slot, self.egress_guard, audit_store=self.audit_store,
                                           config_service=self.config_service)
 
-    def _test_adapter(self, adapter: Any, process: Any = None) -> int:
+    def _test_adapter(self, adapter: Any, process: Any = None) -> tuple[int, float]:
         owns_listener = getattr(process, "listener_is_ours", None)
         if callable(owns_listener) and not owns_listener():
             raise ValueError(_NOT_ANSWERING)
-        result = adapter.complete_json(self._fixed_test_prompt(), {"status"}, schema_name="connection_test",
-                                       template_args={"enable_thinking": False})
+        # status: nothing but the word asked for (a small model sometimes wrote another one and failed the check).
+        # text: one fixed sentence the reply must copy, so that the speed is measured over real words.
+        sentence = self._message("UI-ADMIN-MODEL-TEST-SENTENCE")
+        started = time.monotonic()
+        result = adapter.complete_json(
+            self._fixed_test_prompt() + "\n" + sentence, {"status"}, schema_name="connection_test", schema={
+                "type": "object", "properties": {"status": {"type": "string", "enum": ["ready"]},
+                                                 "text": {"type": "string", "enum": [sentence]}},
+                "required": ["status", "text"], "additionalProperties": False},
+            template_args={"enable_thinking": False})
+        seconds = time.monotonic() - started
         if result.get("parsed", {}).get("status") != "ready":
             raise ValueError(_TEST_FAILED)
-        return sum(len(str(value).split()) for value in result.get("parsed", {}).values()
-                   if isinstance(value, str))
+        words = sum(len(str(value).split()) for value in result.get("parsed", {}).values()
+                    if isinstance(value, str))
+        return words, seconds
 
     def test_choice(self, *, source: str, model_file: Path | None = None, endpoint: str | None = None,
                     api_key: str | None = None, reset_restart_count: bool = True,
@@ -253,7 +263,6 @@ class AppModelService:
             self._state, self._reason_id = "starting", None
             self._reason_values = {}
             self._test_seconds = self._test_words_per_second = None
-        test_started = time.monotonic()
         old_key = None
         candidate_process = None
         fingerprint = None
@@ -278,9 +287,9 @@ class AppModelService:
                 choice = {"source": source, "endpoint": endpoint}
             else:
                 raise ValueError(_BAD_SOURCE)
-            words = self._test_adapter(candidate_adapter, candidate_process)
-            self._test_seconds = time.monotonic() - test_started
-            self._test_words_per_second = words / self._test_seconds if self._test_seconds > 0 else float(words)
+            words, seconds = self._test_adapter(candidate_adapter, candidate_process)
+            self._test_seconds = seconds
+            self._test_words_per_second = words / seconds if seconds > 0 else float(words)
             if self._monitor_stop.is_set():
                 raise RuntimeError  # the app is closing
             update = {"model": {"source": "company_model_api" if source == "company" else "local"}}
@@ -313,8 +322,7 @@ class AppModelService:
                 _LOG.warning("model_monitor_start_failed error_type=%s", type(monitor_exc).__name__)
             return True
         except Exception as exc:
-            self._test_seconds = time.monotonic() - test_started
-            self._test_words_per_second = 0.0
+            self._test_seconds = self._test_words_per_second = None  # no figure for a test that failed
             if candidate_process is not None:
                 candidate_process.stop()
             if source == "company" and api_key is not None:
@@ -327,7 +335,8 @@ class AppModelService:
                     _LOG.error("model_key_rollback_failed error_type=%s", type(rollback_exc).__name__)
             reason = (_MEMORY_LOW if isinstance(exc, MemoryError) else
                       _TEST_TIMEOUT if isinstance(exc, (TimeoutError, ModelDeadlineError)) else
-                      _MISSING_FILE if isinstance(exc, FileNotFoundError) else
+                      _MISSING_FILE if source == "local" and isinstance(exc, FileNotFoundError)
+                      and not Path(model_file).is_file() else
                       _COMPANY_DISABLED if isinstance(exc, PermissionError) else
                       str(exc) if isinstance(exc, ValueError) and str(exc).startswith("UI-ADMIN-MODEL-") else
                       getattr(exc, "message_id", None) or _START_FAILED)

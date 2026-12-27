@@ -90,6 +90,12 @@ class _Adapter:
 
     def complete_json(self, prompt, required_keys, schema_name, **_kwargs):
         self.calls += 1
+        allowed = (_kwargs.get("schema") or {}).get("properties", {}).get("status", {}).get("enum")
+        if allowed != ["ready"]:
+            raise AssertionError("the connection test lets the model write another word")
+        # a small model that thinks first writes hundreds of tokens; a slow PC then runs out of the time limit
+        if _kwargs.get("template_args") != {"enable_thinking": False}:
+            raise AssertionError("the connection test lets the model think")
         if self.fail:
             raise RuntimeError("connection test failed")
         if not prompt or required_keys != {"status"} or not schema_name:
@@ -102,11 +108,21 @@ class AppModelTests(unittest.TestCase):
         service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
                                   vault=_Vault(), data_dir=Path("/app"), local_candidate_factory=lambda **_kw: (None, _Adapter()))
         self.addCleanup(service.stop)
+        service._start_monitor = lambda: None  # its thread would read the patched clock
         clock = iter((10.0, 10.5))
         with mock.patch("autorag.engine.app_model.time.monotonic", side_effect=lambda: next(clock, 10.5)):
             self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
         self.assertEqual(service.snapshot()["test_seconds"], 0.5)
         self.assertEqual(service.snapshot()["test_words_per_second"], 2.0)
+
+    def test_a_failed_test_shows_no_speed(self):
+        service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  local_candidate_factory=lambda **_kw: (None, _Adapter(fail=True)))
+        self.addCleanup(service.stop)
+        self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertIsNone(service.snapshot()["test_seconds"])
+        self.assertIsNone(service.snapshot()["test_words_per_second"])
 
     def test_timeout_missing_file_and_low_memory_keep_distinct_reasons(self):
         service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,

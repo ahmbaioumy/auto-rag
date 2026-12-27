@@ -26,10 +26,12 @@ _PLAN_KEYS = {"plan_thinking": "question_plan_thinking", "plan_wait_seconds": "q
               "plan_think_wait_seconds": "question_plan_think_seconds"}  # the engine setting used until the admin saves
 _WAITS = ("plan_wait_seconds", "plan_think_wait_seconds")
 _THINKING = ("automatic", "always")
+_SLOW = "slow_words_per_second"
 
 
 def setting_entries() -> dict[str, Any]:
-    return {key: setting_entry(key) for key in ("answers_questions", *_PLAN_KEYS, "users_may_change")}
+    return {key: setting_entry(key) for key in ("answers_questions", *_PLAN_KEYS, "users_may_change",
+                                                "learn_quiet_minutes", _SLOW)}
 
 
 def _now(ctx: AdminContext, key: str) -> Any:
@@ -66,6 +68,15 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str) -> str:
         control = '<input name="{}" type="number" min="{}" max="{}" value="{}" required>'.format(
             key, low, high, int(_now(ctx, key)))
         fields.append(field(label, control, key, "UI-ADMIN-AI-WAIT-HELP", str, low=low, high=high))
+    low, high = entries["learn_quiet_minutes"]["range"]
+    control = '<input name="learn_quiet_minutes" type="number" min="{}" max="{}" value="{}" required>'.format(
+        low, high, int(_now(ctx, "learn_quiet_minutes")))
+    fields.append(field("UI-ADMIN-AI-LEARN-QUIET", control, "learn_quiet_minutes", "UI-ADMIN-AI-LEARN-QUIET-HELP", str,
+                        low=low, high=high))
+    low, high = entries[_SLOW]["range"]
+    control = '<input name="{}" type="number" min="{}" max="{}" value="{}">'.format(
+        _SLOW, low, high, int(_now(ctx, _SLOW)))
+    fields.append(field("UI-ADMIN-AI-SLOW-LIMIT", control, _SLOW, "UI-ADMIN-AI-SLOW-LIMIT-HELP", str, low=low, high=high))
     fields.append(field("UI-ADMIN-AI-USERS", choose("users_may_change", on_off,
                   "on" if _now(ctx, "users_may_change") else "off"), "users_may_change", "UI-ADMIN-AI-USERS-HELP",
                   lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
@@ -94,8 +105,9 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
         measured = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-TEST-MEASURED",
                                           seconds="{:.1f}".format(test_seconds),
                                           words_per_second="{:.1f}".format(words_per_second)))
-        if words_per_second < float(ctx.config.engine_setting("app_model", "slow_test_words_per_second")):
-            measured += "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-SLOW"))
+        if words_per_second < _now(ctx, _SLOW):  # the switch for AI answers stands below; nothing is switched here
+            measured += "<p class=\"error-card\">{} <a href=\"#ai\">{}</a></p>".format(
+                _t(ctx, "UI-ADMIN-MODEL-SLOW"), _t(ctx, "UI-ADMIN-AI-ANSWERS"))
     selected = snapshot.get("selected", {})
     if selected.get("source") == "local":
         selected_text = _t(ctx, "UI-ADMIN-MODEL-SELECTED-LOCAL",
@@ -179,6 +191,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             if text.isascii() and text.isdigit() and len(text) < 7:
                 choices[key] = int(text)
         complete = len(choices) == 2 + len(_WAITS) and users in (None, "on", "off")
+        slow = data.get(_SLOW)
+        if slow is not None:
+            text = str(slow).strip()
+            complete = complete and text.isascii() and text.isdigit() and len(text) < 7
+            if complete:
+                choices[_SLOW] = int(text)
+        quiet = str(data.get("learn_quiet_minutes", "")).strip()
+        if quiet.isascii() and quiet.isdigit() and len(quiet) < 7:
+            choices["learn_quiet_minutes"] = int(quiet)
         if users in ("on", "off"):
             choices["users_may_change"] = users == "on"
         if complete and await run_in_threadpool(save_choices, ctx.config, choices):

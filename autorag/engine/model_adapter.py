@@ -1041,7 +1041,7 @@ class LlamaServerProcess:
                 time.sleep(self.health_poll_sec)
 
         self.stop()
-        raise ModelAdapterError(
+        raise ModelDeadlineError(  # nothing answered in time: the model page says so, not "a broken file"
             self.config_service.get_message("MSG-MOD-10", health_url=self.base_url)
         )
 
