@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         database: [beer_factory, car_retails, chinook, excel, northwind, sakila]
     steps:
