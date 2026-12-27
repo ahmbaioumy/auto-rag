@@ -468,13 +468,17 @@ class TheModelReads(_Offer):
 
         self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form, count_tokens=len)
 
+    def _ai_reading(self, question: str):
+        """The step that asks the AI; `offer` takes it only where the code way offers nothing."""
+        return self.way._offer(question, "ann", "c", "", again=False, without=())
+
     def test_the_first_plan_is_never_thought_about_and_the_model_stands_first(self) -> None:
-        out = self.way.offer("What is the total freight?", "ann", "c")
+        out = self._ai_reading("What is the total freight?")
         self.assertEqual(self.thought, [False])
         self.assertIn("Freight", out.choices[0].value)
 
     def test_disabled_whole_sentence_keeps_the_old_prompt_and_no_examples(self) -> None:
-        self.way.offer("What is the total freight?", "ann", "c")
+        self._ai_reading("What is the total freight?")
         self.assertTrue(self.systems[0].startswith("read\n"))
         self.assertNotIn("Examples from the selected list:", self.systems[0])
 

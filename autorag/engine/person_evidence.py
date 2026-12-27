@@ -53,6 +53,7 @@ class _Rules:
         self.group_share, self.group_length = float(get("group_distinct_share")), int(get("group_max_length"))
         self.facts = frozenset(str(w).casefold() for w in get("person_fact_words"))
         self.roles = frozenset(str(w).casefold() for w in get("person_role_words"))
+        self.posts = frozenset(str(w).casefold() for w in get("person_post_words")) | self.roles
 
 
 def _name_word(word: str) -> bool:
@@ -79,6 +80,22 @@ def _kinds(values: Sequence[Any], rules: _Rules) -> set[str]:
         elif enough(sum(len(w) == 1 and len(w[0]) > 1 for w in named)):
             found.add(NAME_LIKE)
     return found
+
+
+def _says_who(column: str, rules: _Rules, settings: Any) -> bool:
+    """"technician", "courier_name", "checked_by", never "contact_method": the column is called by what a person does.
+    The word that counts is the last one, the words for a name aside."""
+    words = [w for w in (re.sub(r"\d", "", w).casefold() for w in gm.words_of(column)) if w]
+    head = next((w for w in reversed(words) if w not in settings.person_name_words), "")
+    return head in rules.posts | settings.person_tables
+
+
+def _read_like_names(values: Sequence[str], rules: _Rules) -> bool:
+    """One to three words, each begun with a capital. The different values are counted: three persons who each come back twenty
+    times would else look like one word shared by many. Codes written in capitals are no names."""
+    different = [w for w in (v.replace(",", " ").split() for v in set(values)) if w]
+    named = [w for w in different if len(w) <= 3 and all(_name_word(x) for x in w) and not all(x.isupper() for x in w)]
+    return bool(different) and len(named) >= rules.share * len(different)
 
 
 def _number(text: str) -> bool:
@@ -444,6 +461,9 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             more = "" if why or key in keys else _more(c, said, text, rows, person, points, category, settings, rules)
             if more:
                 why, c.cleared, c.crowd = more, False, False
+            # a few names, each in many rows (who did it), are persons all the same: closed until the admin opens them
+            if not why and text and key not in keys and _says_who(c.name, rules, settings) and _read_like_names(said, rules):
+                why, c.cleared, c.crowd = FULL_NAME if any(len(v.split()) > 1 for v in said) else NAME_LIKE, False, False
             c.person = why
     if read is not None:
         _stand_ins(at, [*pointing, *lying], persons, keys, rules, read)

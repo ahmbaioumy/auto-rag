@@ -33,6 +33,7 @@ from autorag.engine.ai_reasons import (  # noqa: F401 - the reason ids, shared w
 from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.model_adapter import CancelToken
+from autorag.tools.config_loader import own_copy, shared_yaml
 
 _SETTINGS_FILE = Path(__file__).resolve().parent.parent / "ui" / "settings.proposal.yaml"
 _SECTION = "ai"
@@ -47,7 +48,7 @@ class AiStopped(Exception):
 
 
 def _proposal() -> dict[str, Any]:
-    loaded = yaml.safe_load(_SETTINGS_FILE.read_text(encoding="utf-8")) or {}
+    loaded = shared_yaml(_SETTINGS_FILE) or {}  # parsed once per content: every page and question asks; read only
     return loaded if isinstance(loaded, dict) else {}
 
 
@@ -57,7 +58,7 @@ def setting(service: Any, key: str) -> Any:
     """`ai.<key>`: the engine settings first, else the default of ui/settings.proposal.yaml (read fresh every time). A value of
     another kind than the declared default (a settings object that does not know the key) gives the default."""
     entry = _proposal()[_SECTION][key]
-    default = entry["default"] if isinstance(entry, dict) else entry
+    default = own_copy(entry["default"] if isinstance(entry, dict) else entry)
     try:
         value = service.engine_setting(_SECTION, key)
     except Exception:  # noqa: BLE001 - not in the engine settings: the declared default
@@ -67,7 +68,7 @@ def setting(service: Any, key: str) -> Any:
 
 def setting_entry(key: str) -> dict[str, Any]:
     """The declared entry of `ai.<key>` (default, recommended, range), for the page that edits it."""
-    return _spec(key)
+    return own_copy(_spec(key))
 
 
 def _spec(key: str) -> dict[str, Any]:
@@ -104,7 +105,7 @@ def _options_path(service: Any) -> Path | None:
 
 def _options(side: Path) -> dict[str, Any]:
     try:
-        stored = yaml.safe_load(side.read_text(encoding="utf-8")) or {}
+        stored = shared_yaml(side) or {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {}
     return stored if isinstance(stored, dict) else {}
@@ -123,7 +124,7 @@ def save_choices(service: Any, choices: dict[str, Any]) -> bool:
     if side is None or not all(_ok(_spec(key), value) for key, value in choices.items()):
         return False
     with SETTINGS_LOCK:  # the lock the answer release step holds
-        stored = _options(side)
+        stored = own_copy(_options(side))
         stored.update({f"{_SECTION}.{key}": value for key, value in choices.items()})
         temporary = side.with_name(side.name + ".new")
         try:
@@ -498,7 +499,7 @@ class AiRunner:
                 if not take or slots <= 0:
                     return {}
                 self._read.discard(mark)
-                self._places[mark] = (len(self._places) if len(self._places) < slots
+                self._places[mark] = (min(set(range(slots)) - set(self._places.values())) if len(self._places) < slots
                                       else self._places.popitem(last=False)[1])
             self._places.move_to_end(mark)
             return {"id_slot": self._places[mark]}
@@ -509,11 +510,23 @@ class AiRunner:
         with self._turn:
             return mark in self._read and mark in self._places
 
+    def reads_ahead(self) -> bool:
+        """The app reads lists in advance on this model server."""
+        adapter = self.ready_adapter()
+        return (self.before_learning is not None and int(self._service.engine_setting("answer", "stable_beginning_slots")) > 0
+                and not getattr(getattr(adapter, "_slot", None), "company_endpoint", False))
+
     def _spare_place(self) -> dict[str, int]:
-        """The last server slot while no list is kept in it."""
+        """A server slot for the learning: a free one, else the one unused longest, which then counts as not read."""
         slots = int(self._service.engine_setting("answer", "stable_beginning_slots"))
         with self._turn:
-            return {"id_slot": slots - 1} if self._places and len(self._places) < slots else {}
+            if not self._places or slots <= 0:
+                return {}
+            if len(self._places) >= slots:
+                mark, place = self._places.popitem(last=False)
+                self._read.discard(mark)
+                return {"id_slot": place}
+            return {"id_slot": max(set(range(slots)) - set(self._places.values()))}
 
     def _stop_warm(self) -> None:
         """Called with the line held: a question never waits for an advance reading or for the background learning."""
