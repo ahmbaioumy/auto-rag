@@ -87,6 +87,15 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
             ctx, snapshot["reason_id"], **{k: _mb(v) if isinstance(v, int) else v for k, v in snapshot.get("reason_values", {}).items()}))
         if snapshot["state"] == "ready":
             reason = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-OLD-KEPT")) + reason
+    measured = ""
+    test_seconds = snapshot.get("test_seconds")
+    words_per_second = snapshot.get("test_words_per_second")
+    if test_seconds is not None and words_per_second is not None:
+        measured = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-TEST-MEASURED",
+                                          seconds="{:.1f}".format(test_seconds),
+                                          words_per_second="{:.1f}".format(words_per_second)))
+        if words_per_second < float(ctx.config.engine_setting("app_model", "slow_test_words_per_second")):
+            measured += "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-SLOW"))
     selected = snapshot.get("selected", {})
     if selected.get("source") == "local":
         selected_text = _t(ctx, "UI-ADMIN-MODEL-SELECTED-LOCAL",
@@ -134,9 +143,9 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
     shown = request.query_params.get("saved") == "1"
     if shown and not notice:
         notice = '<p class="card" role="status">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-SAVED"))
-    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}<h2>{}</h2>{}<h3>{}</h3>'
+    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}{}<h2>{}</h2>{}<h3>{}</h3>'
             '<ul>{}</ul></section>{}').format(
-        _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), state, selected_text, reason,
+        _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), state, selected_text, reason, measured,
         _t(ctx, "UI-ADMIN-MODEL-CHOOSE"), form, _t(ctx, "UI-ADMIN-MODEL-FILES"), "".join(entries),
         _settings_form(ctx, csrf, notice))
 

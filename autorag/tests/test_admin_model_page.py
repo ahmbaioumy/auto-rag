@@ -91,15 +91,30 @@ class ModelPageTests(unittest.TestCase):
         actions = [details for kind, details in self.world.audit() if kind == "admin_action"]
         self.assertTrue(any(item.get("action") == "model_test" for item in actions))
 
+    def test_slow_test_shows_measurements_and_recommendation_without_changing_ai_switch(self):
+        self.sign_in("ada")
+        self.model.slow = True
+        response = self.client.post("/admin/model/test", data={"source": "local", "model_file": "model.gguf",
+                                      "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get("/admin/model", headers=_HOST).text
+        self.assertIn("Test: 12 seconds; 0.5 words per second", page)
+        self.assertIn("This PC is slow for this model. Answers without the AI are recommended here.", page)
+        self.assertIn('<option value="off" selected>', page)
+        self.assertFalse(self.model.ai_answers_changed)
+
 
 class _ModelService:
     def __init__(self):
         self.calls = 0
+        self.slow = False
+        self.ai_answers_changed = False
 
     def snapshot(self):
         return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local", "model_file": "model.gguf"},
                 "files": ({"name": "model.gguf", "size": 1024, "fits": "yes"},),
-                "free_memory": 4096, "model_folder_name": "models"}
+                "free_memory": 4096, "model_folder_name": "models", "test_seconds": 12 if self.slow else 2,
+                "test_words_per_second": 0.5 if self.slow else 3.0}
 
     def company_allowed(self):
         return False

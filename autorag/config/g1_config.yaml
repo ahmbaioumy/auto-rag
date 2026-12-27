@@ -138,6 +138,7 @@ app_model:
     recommended: 3
     range: [1, 300]
     topic: "model"
+  slow_test_words_per_second: 1
   tight_memory_ratio:
     default: 0.85
     recommended: 0.85

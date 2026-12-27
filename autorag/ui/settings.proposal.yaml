@@ -7,6 +7,13 @@ web:
   csv_max_rows: 500
   # Confirm data page: how many questions of one kind stand open before the rest is folded.
   confirm_open_items: 3
+app_model:
+  slow_test_words_per_second:
+    name: "Slow model test speed limit in words per second"
+    default: 1
+    recommended: 1
+    range: [0.1, 100]
+    topic: "model"
 refresh:
   schedule_kind:
     name: "Update schedule"
