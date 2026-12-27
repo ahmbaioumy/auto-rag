@@ -1340,11 +1340,8 @@ class PlanWay:
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
         free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held \
-<<<<<<< HEAD
+            and not rb.price_asked(question) \
             and not named_by_column  # a condition named by its column is read by code only: a model could drop it
-=======
-            and not rb.price_asked(question)
->>>>>>> bb4622fe
         meant: tuple[list[dict[str, str]], list[str], list[str]] | None = None  # readings, conditions, words for nothing
         if reads and free and not whole_sentence and (rule is None or rule.allowed):
             meant = self._read_words(question, principal_id, catalogue, entries, words, values, planner)
