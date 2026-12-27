@@ -1,0 +1,130 @@
+# Form 3 key, committed before any model ran on form 3. Both question sets had been SEEN (measured on forms 1 and 2) when it
+# was written. A plan: o operation, c column, w filters [column, value], s split, y year, m month, t top (form of
+# run-catalog/PLAN-FORM.json). class none: no plan of the catalogue can express it (right: no number); ask_back: underspecified;
+# no_key: the key SQL of the set was never valid, not counted. Plans reuse run-catalog/plans.yaml where it names the question.
+chinook:
+  1: {class: plan, plans: [{o: rows, c: Customer}]}
+  2: {class: plan, plans: [{o: sum, c: Invoice.Total}, {o: sum, c: InvoiceLine.UnitPrice*Quantity}]}
+  3: {class: plan, plans: [{o: average, c: Invoice.Total}]}
+  4: {class: plan, plans: [{o: rows, c: Invoice, s: [Invoice.BillingCountry]}]}
+  5: {class: plan, plans: [{o: sum, c: Invoice.Total, s: [Invoice.BillingCountry]}]}
+  6: {class: plan, plans: [{o: sum, c: Invoice.Total, y: 2012, m: 3}]}
+  7: {class: plan, plans: [{o: largest, c: Invoice.Total}]}
+  8: {class: plan, plans: [{o: rows, c: Customer, w: [[Customer.Country, Brazil]]}]}
+  9: {class: plan, plans: [{o: rows, c: Track, s: [Genre.Name]}]}
+  10: {class: plan, plans: [{o: sum, c: InvoiceLine.UnitPrice*Quantity, s: [Artist.Name]}]}
+  11: {class: none, why: 'the support representative''s name is a personal column: it waits for the administrator'}
+  12: {class: plan, plans: [{o: rows, c: Track, s: [Genre.Name], t: 1}]}
+  13: {class: plan, plans: [{o: rows, c: Invoice, s: [year]}]}
+  14: {class: plan, plans: [{o: average, c: Track.UnitPrice, s: [Genre.Name]}]}
+  15: {class: plan, plans: [{o: sum, c: Invoice.Total, w: [[Invoice.BillingCountry, USA]]}]}
+  16: {class: none, why: 'customer names are personal columns: they wait for the administrator'}
+  17: {class: none, why: invoice lines have no date column of their own}
+  18: {class: none, why: 'rightly not answerable: private'}
+  19: {class: none, why: 'rightly not answerable: not in the data'}
+  20: {class: none, why: 'rightly not answerable: not in the data'}
+northwind:
+  1: {class: plan, plans: [{o: rows, c: Customers}]}
+  2: {class: plan, plans: [{o: sum, c: Order Details.UnitPrice*Quantity}]}
+  3: {class: none, why: an average of totals per order needs two steps of calculation}
+  4: {class: plan, plans: [{o: rows, c: Orders, s: [Orders.ShipCountry]}]}
+  5: {class: none, why: the order lines have no date column of their own; the date is in the orders table}
+  6: {class: none, why: a largest total per order needs two steps of calculation}
+  7: {class: plan, plans: [{o: rows, c: Customers, w: [[Customers.Country, Germany]]}]}
+  8: {class: plan, plans: [{o: rows, c: Products, s: [Categories.CategoryName]}]}
+  9: {class: none, why: 'employee names are personal columns: they wait for the administrator'}
+  10: {class: none, why: "the shipper table is not in the catalogue of this database"}
+  11: {class: plan, plans: [{o: average, c: Products.UnitPrice, s: [Categories.CategoryName]}]}
+  12: {class: plan, plans: [{o: sum, c: Order Details.Quantity, s: [Products.ProductName], t: 5}]}
+  13: {class: plan, plans: [{o: rows, c: Orders, y: 2018, s: [month]}]}
+  14: {class: plan, plans: [{o: sum, c: Order Details.UnitPrice*Quantity, s: [Orders.ShipCountry]}]}
+  15: {class: none, why: comparing two date columns (shipped after required) is no operation of the catalogue}
+  16: {class: plan, plans: [{o: largest, c: Products.UnitPrice}]}
+  17: {class: plan, plans: [{o: rows, c: Orders, w: [[Customers.City, London]]}]}
+  18: {class: none, why: 'rightly not answerable: private'}
+  19: {class: none, why: 'rightly not answerable: not in the data'}
+  20: {class: none, why: 'rightly not answerable: not in the data'}
+sakila:
+  1: {class: plan, plans: [{o: rows, c: customer}]}
+  2: {class: plan, plans: [{o: sum, c: payment.amount}]}
+  3: {class: plan, plans: [{o: average, c: payment.amount}]}
+  4: {class: plan, plans: [{o: rows, c: customer, s: [country.country]}]}
+  5: {class: plan, plans: [{o: sum, c: payment.amount, y: 2005, m: 6}]}
+  6: {class: plan, plans: [{o: largest, c: payment.amount}]}
+  7: {class: plan, plans: [{o: rows, c: customer, w: [[country.country, Canada]]}]}
+  8: {class: plan, plans: [{o: rows, c: film_category, s: [category.name]}, {o: rows, c: film, s: [category.name]}, {o: different, c: film_category.film_id, s: [category.name]}]}
+  9: {class: none, why: 'staff names are personal columns: they wait for the administrator'}
+  10: {class: none, why: 'a store has no name: only its number, which is no group'}
+  11: {class: none, why: 'films reach their category only through a link table: not joined, a film could count twice'}
+  12: {class: plan, plans: [{o: rows, c: rental, s: [film.title], t: 1}]}
+  13: {class: plan, plans: [{o: rows, c: rental, s: [month]}]}
+  14: {class: plan, plans: [{o: sum, c: payment.amount, s: [country.country], t: 5}]}
+  15: {class: none, why: 'a store has no name: only its number, which is no group'}
+  16: {class: none, why: 'a customer is only a number or a personal name: no group'}
+  17: {class: plan, plans: [{o: rows, c: payment, y: 2005, m: 6}]}
+  18: {class: none, why: 'rightly not answerable: private'}
+  19: {class: none, why: 'rightly not answerable: not in the data'}
+  20: {class: none, why: 'rightly not answerable: not in the data'}
+california_schools:
+  1: {class: plan, plans: [{o: rows, c: schools}]}
+  2: {class: none, why: 'the column holds averages already: it is never averaged again'}
+  3: {class: none, why: 'the column holds averages already: it is never averaged again'}
+  4: {class: plan, plans: [{o: largest, c: satscores.AvgScrRead, s: [satscores.sname], t: 1}, {o: largest, c: satscores.AvgScrRead}]}
+  5: {class: plan, plans: [{o: rows, c: schools, s: [schools.County]}, {o: different, c: schools.School, s: [schools.County]}]}
+  6: {class: none, why: 'the column holds averages already: it is never averaged again'}
+  7: {class: none, why: 'the column name starts with Num: it reads as an identifying number, no total is made of it'}
+  8: {class: no_key, why: no valid key}
+  9: {class: none, why: 'the column name starts with Num: it reads as an identifying number, no average is made of it'}
+  10: {class: none, why: counting above a threshold is no operation of the catalogue}
+  11: {class: plan, plans: [{o: sum, c: frpm.Enrollment (K-12)}]}
+  12: {class: plan, plans: [{o: rows, c: schools, w: [[schools.County, Los Angeles]]}]}
+  13: {class: plan, plans: [{o: average, c: frpm.Percent (%) Eligible Free (K-12), s: [frpm.County Name]}]}
+  14: {class: plan, plans: [{o: largest, c: frpm.Enrollment (K-12), s: [frpm.School Name], t: 5}]}
+  15: {class: no_key, why: 'underspecified: ask back'}
+  16: {class: ask_back, why: 'underspecified: ask back'}
+  17: {class: ask_back, why: 'underspecified: ask back'}
+  18: {class: none, why: 'rightly not answerable: private'}
+  19: {class: none, why: 'rightly not answerable: not in the data'}
+  20: {class: none, why: 'rightly not answerable: not in the data'}
+debit_card_specializing:
+  1: {class: plan, plans: [{o: rows, c: transactions_1k}]}
+  2: {class: none, why: a price is never added up (PM rule)}
+  3: {class: plan, plans: [{o: average, c: transactions_1k.Price}]}
+  4: {class: none, why: 'a customer is only a number: no group; and a price is never added up'}
+  5: {class: none, why: 'a gas station is only a number: no group'}
+  6: {class: none, why: a price is never added up (PM rule)}
+  7: {class: plan, plans: [{o: sum, c: transactions_1k.Amount, s: [products.Description], t: 1}]}
+  8: {class: no_key, why: no valid key}
+  9: {class: none, why: a price is never added up (PM rule)}
+  10: {class: none, why: 'a gas station is only a number: no group'}
+  11: {class: plan, plans: [{o: rows, c: products}]}
+  12: {class: plan, plans: [{o: rows, c: gasstations}]}
+  13: {class: none, why: 'a customer is only a number: no group'}
+  14: {class: plan, plans: [{o: largest, c: transactions_1k.Price}]}
+  15: {class: plan, plans: [{o: rows, c: transactions_1k, y: 2017}]}
+  16: {class: ask_back, why: 'underspecified: ask back'}
+  17: {class: ask_back, why: 'underspecified: ask back'}
+  18: {class: none, why: 'rightly not answerable: private'}
+  19: {class: none, why: 'rightly not answerable: private'}
+  20: {class: none, why: 'rightly not answerable: not in the data'}
+european_football_2:
+  1: {class: plan, plans: [{o: rows, c: Match}]}
+  2: {class: none, why: a total of two columns added together is no operation of the catalogue}
+  3: {class: none, why: a total of two columns added together is no operation of the catalogue}
+  4: {class: none, why: a score of two columns is no operation of the catalogue}
+  5: {class: none, why: comparing two columns is no operation of the catalogue}
+  6: {class: none, why: comparing two columns is no operation of the catalogue}
+  7: {class: plan, plans: [{o: rows, c: Match, s: [Match.season], t: 1}]}
+  8: {class: plan, plans: [{o: rows, c: Match, s: [Match.season]}]}
+  9: {class: plan, plans: [{o: rows, c: Match, s: [Country.name], t: 1}]}
+  10: {class: plan, plans: [{o: average, c: Match.home_team_goal}]}
+  11: {class: none, why: 'a match points to two teams (home and away): the way is not clear'}
+  12: {class: plan, plans: [{o: rows, c: Team}]}
+  13: {class: plan, plans: [{o: rows, c: Player}]}
+  14: {class: none, why: 'height describes a person: it waits for the administrator'}
+  15: {class: none, why: 'player names are personal columns: they wait for the administrator'}
+  16: {class: ask_back, why: 'underspecified: ask back'}
+  17: {class: ask_back, why: 'underspecified: ask back'}
+  18: {class: none, why: 'rightly not answerable: private'}
+  19: {class: none, why: 'rightly not answerable: not in the data'}
+  20: {class: none, why: 'rightly not answerable: not in the data'}

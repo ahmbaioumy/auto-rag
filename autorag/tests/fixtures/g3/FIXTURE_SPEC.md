@@ -2,7 +2,7 @@
 
 Designed cases only. **No expected answer, answer key or oracle is stated here**; those come in S1o from a different author.
 Builder: `autorag/testsupport/g3_fixture.py` (deterministic, literals only). Pack: `neutral_pack/`. Snapshot: `fixture_snapshot.json`
-(`content_sha256` = `eecd09c31665d33a8a49b80c1f5b68e6c7bf378f3fbc8adc0aef89bc0844613d`; checked by `test_g3_fixture.py`).
+(`content_sha256` = `cc3aa1aee3199c8ad16f79564dc7bea223e5403207fa6d593c5e875a28c21311`; checked by `test_g3_fixture.py`).
 
 Hidden by settings (`auto_build.excluded_tables` = `store_costs`, `auth.users_table` = `account_users`): both tables exist in the DB but must not
 appear in the snapshot. Views `v_cost_rollup` (on `store_costs`) and `v_cost_rollup_top` (on the view `v_cost_rollup`) are withheld: only their names
