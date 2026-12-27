@@ -29,6 +29,7 @@ from autorag.engine import metric_builder as mb
 from autorag.engine import plan_list
 from autorag.engine import open_filter
 from autorag.engine import plan_rules
+from autorag.engine import policy_gate as pg
 from autorag.engine import question_plan as qp
 from autorag.engine import ranking_bindings as rb
 from autorag.engine import read_words
@@ -1783,24 +1784,49 @@ class PlanWay:
         e._tls.ask_members = None  # noqa: SLF001 - the values are read for this person, now
         return catalogue, self._everything(catalogue)
 
-    def _usable(self, rows: Sequence[Mapping[str, Any]], question: str, principal_id: str, catalogue: Any,
-                entries: Sequence[Mapping[str, Any]], everything: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-        """The meanings that count NOW for this person: unchanged data, the right to every entry and to every value. One
-        that no longer fits is noted, so the reply can say so."""
+    def _visible(self, rows: Sequence[Mapping[str, Any]], principal_id: str, catalogue: Any,
+                 entries: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        """THE rule, for every place a meaning is shown, offered or used: this person may NOW see everything in it - every
+        table and column (the check of the calculation) and the rows its values come from - and their own entry was saved
+        under the rights they have now. Else it is left out whole. `entries`: the list cut by this person's rights."""
+        e = self.engine
+        mark = e._gate.rights_mark(principal_id) if rows else ""  # noqa: SLF001
         out = []
         for row in rows:
-            if not meanings.fits(row, everything):
-                self.engine._tls.stale_meaning = row["phrase"]  # noqa: SLF001 - words this person typed just now
-                continue
-            if not meanings.open_to(row, entries):
+            own = row["status"] == meanings.PERSONAL and row["owner"] == principal_id
+            if not row["rights"] or own and row["rights"] != mark or not meanings.open_to(row, entries):
                 continue
             target = row["target"]
-            said = [(f["column"], f["value"]) for f in target.get("form", {}).get("filters", ())] \
-                or ([(target["entry"], target["value"])] if "value" in target else [])
-            if all((column, value.casefold()) in {(c, v.casefold()) for c, v in
-                                                  self._values(catalogue, entries, value, principal_id)}
-                   for column, value in said):
+            try:
+                if "form" in target:
+                    e._plan_rights(catalogue, cg.read_plan(target["form"]), principal_id)  # noqa: SLF001
+                # another person's word can be a value of a row: not shown to somebody whose rows are limited
+                if row["status"] == meanings.PERSONAL and not own and self._rows_limited(row, principal_id, catalogue):
+                    continue
+                if not all((column, value.casefold()) in {(c, v.casefold()) for c, v in
+                                                          self._values(catalogue, entries, value, principal_id)}
+                           for column, value in meanings.said_values(target)):
+                    continue
+            except Exception:  # noqa: BLE001 - not checkable is not visible
+                _LOG.warning("meaning_not_checkable id=%s", row["id"])
+                continue
+            out.append(row)
+        return out
+
+    def _rows_limited(self, row: Mapping[str, Any], principal_id: str, catalogue: Any) -> bool:
+        tables = {i.rsplit(".", 1)[0] if "." in i else i for i in meanings.refs(row["target"])}
+        return not all(pg.lets_every_row(self.engine._gate.row_filter(principal_id, path))  # noqa: SLF001
+                       for path in mb.table_paths(tuple(tables), catalogue.source_id))
+
+    def _usable(self, rows: Sequence[Mapping[str, Any]], principal_id: str, catalogue: Any,
+                entries: Sequence[Mapping[str, Any]], everything: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        """The visible meanings on unchanged data. One that a Build made unfit is noted, so the reply can say so."""
+        out = []
+        for row in self._visible(rows, principal_id, catalogue, entries):
+            if meanings.fits(row, everything):
                 out.append(row)
+            else:
+                self.engine._tls.stale_meaning = row["phrase"]  # noqa: SLF001 - words this person typed just now
         return out
 
     def _saved_words(self, question: str, principal_id: str, catalogue: Any, entries: Sequence[Mapping[str, Any]]
@@ -1811,7 +1837,7 @@ class PlanWay:
                                          if r["kind"] == meanings.WORD and meanings.says(question, r["phrase"])]
         if not rows:
             return question, [], []
-        rows = self._usable(rows, question, principal_id, catalogue, entries, self._everything(catalogue))
+        rows = self._usable(rows, principal_id, catalogue, entries, self._everything(catalogue))
         required: list[tuple[str, str]] = []
         for row in rows:
             target = row["target"]
@@ -1841,7 +1867,7 @@ class PlanWay:
         asked = dated(question, e._wall().date(), first=True)  # noqa: SLF001
         forms: list[dict[str, Any]] = []
         own = False
-        for row in self._usable(rows, question, principal_id, catalogue, entries, everything):
+        for row in self._usable(rows, principal_id, catalogue, entries, everything):
             form = meanings.form_now(row, asked)
             if form is None:
                 continue
@@ -1899,13 +1925,14 @@ class PlanWay:
         conditions = self._set("condition_words")
         most = int(self._set("meanings_most_per_person"))
         target = meanings.reading_target(question, dated(question, self.engine._wall().date(), first=True), form)  # noqa: SLF001
+        mark = self.engine._gate.rights_mark(principal_id)  # noqa: SLF001
         saved = [store.save(principal_id, question, meanings.READING, target, meanings.version_of(target, everything),
-                            most=most)]
+                            rights=mark, most=most)]
         for word, identifier in words.items():
             if meanings.may_be_saved(word, conditions):
                 entry = {"entry": identifier}
                 saved.append(store.save(principal_id, word, meanings.WORD, entry,
-                                        meanings.version_of(entry, everything), most=most))
+                                        meanings.version_of(entry, everything), rights=mark, most=most))
         self._audit_meaning("meaning_saved", principal_id, [i for i in saved if i is not None])
 
     def _audit_meaning(self, kind: str, principal_id: str, idents: Sequence[int]) -> None:
@@ -1922,23 +1949,39 @@ class PlanWay:
         return f"{name} = {target['value']}" if "value" in target else name
 
     def saved(self, principal_id: str, rows: Sequence[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
-        """A person's saved words (or `rows`) as they stand now: in use, no longer fitting, or closed to them. What a closed
-        one points at is never said."""
+        """A person's saved words (or `rows`) they may see now (`_visible`): in use, or no longer fitting the data."""
         store = self._meaning_store()
         if store is None:
             return []
         rows = store.own(principal_id) if rows is None else rows
         now = self._now() if rows else None
-        entries = [] if now is None else self._listing(now[0], principal_id)
-        out = []
-        for row in rows:
-            state = meanings.UNFIT if now is None or not meanings.fits(row, now[1]) else meanings.IN_USE
-            if not meanings.open_to(row, entries):
-                state = meanings.CLOSED if state == meanings.IN_USE else state
-            means = self._said_as(row, entries) if meanings.open_to(row, entries) else ""
-            out.append({"id": row["id"], "phrase": row["phrase"], "means": means, "state": state, "status": row["status"]})
+        if now is None:
+            return []
+        entries = self._listing(now[0], principal_id)
+        out = [{"id": row["id"], "phrase": row["phrase"], "means": self._said_as(row, entries), "status": row["status"],
+                "state": meanings.IN_USE if meanings.fits(row, now[1]) else meanings.UNFIT}
+               for row in self._visible(rows, principal_id, now[0], entries)]
         self.engine._tls.catalogue = None  # noqa: SLF001
         return out
+
+    def unseen(self, principal_id: str) -> int:
+        """How many of a person's own entries are left out; only the number is ever said."""
+        return len(self._unseen(principal_id))
+
+    def _unseen(self, principal_id: str) -> list[int]:
+        store = self._meaning_store()
+        rows = [] if store is None else store.own(principal_id)
+        if not rows or self._now() is None:  # no database now: nothing is judged, so nothing is offered to be deleted
+            return []
+        seen = {r["id"] for r in self.saved(principal_id, rows)}
+        return [r["id"] for r in rows if r["id"] not in seen]
+
+    def forget_unseen(self, principal_id: str) -> bool:
+        """The person removes all of their own entries they can no longer see."""
+        store = self._meaning_store()
+        gone = [i for i in self._unseen(principal_id) if store is not None and store.forget(principal_id, i)]
+        self._audit_meaning("meaning_forgotten", principal_id, gone)
+        return bool(gone)
 
     def forget(self, principal_id: str, ident: int) -> bool:
         store = self._meaning_store()
@@ -2004,7 +2047,7 @@ class PlanWay:
         status = meanings.PUBLISHED if choice == "yes" else meanings.REFUSED
         target = meanings.reading_target(said, said, draft["form"])
         ident = store.save("", said, meanings.READING, target, meanings.version_of(target, everything), status=status,
-                           by=admin)
+                           by=admin, rights=self.engine._gate.rights_mark(admin))  # noqa: SLF001
         self.engine._tls.catalogue = None  # noqa: SLF001
         self._audit_meaning("meaning_" + status, admin, [ident])
         return "saved"
@@ -2018,12 +2061,13 @@ class PlanWay:
             (ident, meanings.PERSONAL, meanings.WORD))), None)
         if row is None:
             return "MEAN-GONE"
-        ok = meanings.fits(row, now[1]) and meanings.open_to(row, self._listing(now[0], admin))  # type: ignore[index]
+        ok = meanings.fits(row, now[1]) and bool(  # type: ignore[index]
+            self._visible([row], admin, now[0], self._listing(now[0], admin)))  # type: ignore[index]
         self.engine._tls.catalogue = None  # noqa: SLF001
         if not ok:
             return "MEAN-GONE"
         made = store.save("", row["phrase"], meanings.WORD, row["target"], row["version"], status=meanings.PUBLISHED,  # type: ignore[union-attr]
-                          by=admin)
+                          by=admin, rights=self.engine._gate.rights_mark(admin))  # noqa: SLF001
         self._audit_meaning("meaning_published", admin, [made])
         return "saved"
 
@@ -2033,10 +2077,9 @@ class PlanWay:
             return "MEAN-GONE"
         now = self._now()
         row = next((r for r in store.shared() if r["id"] == ident), None)
-        entries = [] if now is None else self._listing(now[0], admin)
+        seen = row is not None and now is not None and self._visible([row], admin, now[0], self._listing(now[0], admin))
         self.engine._tls.catalogue = None  # noqa: SLF001
-        # an admin takes back what they may see; what a Build made unfit may be taken back by any admin
-        if row is None or now is not None and meanings.fits(row, now[1]) and not meanings.open_to(row, entries):
+        if not seen:  # an admin takes back what they may see
             return "MEAN-GONE"
         store.unpublish(ident)
         self._audit_meaning("meaning_unpublished", admin, [ident])

@@ -1,8 +1,10 @@
 """Saved meanings (WP4): what a phrase means for one user, or, after an admin published it, for everyone.
 
 One small table: owner, phrase, target (an entry, a column = value, or a whole reading), layer version, personal or
-published. A meaning is a reading of words, never a number and never a right: at every use the person's own rights are
-checked again, and an entry that a new Build changed makes the meaning unfit. A saved word only ever leads to a card; a
+published. A meaning is a reading of words, never a number and never a right. ONE rule (`PlanWay._visible`): an entry is
+shown, offered or used only when the person looking may NOW see everything in it (tables, columns, the rows its values
+come from), and their own entry only while their rights are those of the Yes; else it is left out whole. An entry that a
+new Build changed is unfit and not used. A saved word only ever leads to a card; a
 published whole question answers without one only when the question is the same one.
 
 Idea known from verified query repositories (Snowflake Cortex Analyst, Databricks Genie); idea only, no code taken.
@@ -26,7 +28,7 @@ from autorag.engine import question_plan as qp
 FILE_NAME = "meanings.sqlite"
 PERSONAL, PUBLISHED, REFUSED = "personal", "published", "refused"
 READING, WORD = "reading", "word"
-IN_USE, UNFIT, CLOSED = "in_use", "unfit", "closed"
+IN_USE, UNFIT = "in_use", "unfit"
 _EVERYONE = ""  # the owner of what is published or refused
 
 
@@ -47,12 +49,16 @@ class Store:
         conn.row_factory = sqlite3.Row
         conn.execute("CREATE TABLE IF NOT EXISTS meanings (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, "
                      "phrase TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, version TEXT NOT NULL, "
-                     "status TEXT NOT NULL, saved_by TEXT NOT NULL, UNIQUE (owner, phrase, status))")
+                     "status TEXT NOT NULL, saved_by TEXT NOT NULL, rights TEXT NOT NULL DEFAULT '', "
+                     "UNIQUE (owner, phrase, status))")
+        if "rights" not in {r["name"] for r in conn.execute("PRAGMA table_info(meanings)")}:  # an older file
+            conn.execute("ALTER TABLE meanings ADD COLUMN rights TEXT NOT NULL DEFAULT ''")
         return conn
 
     def save(self, owner: str, phrase: str, kind: str, target: Mapping[str, Any], version: Mapping[str, str], *,
-             status: str = PERSONAL, by: str = "", most: int = 0) -> int | None:
-        """The same owner and phrase again: the newest Yes stands. None: nothing to save, or the owner's list is full."""
+             rights: str, status: str = PERSONAL, by: str = "", most: int = 0) -> int | None:
+        """The same owner and phrase again: the newest Yes stands. None: nothing to save, or the owner's list is full.
+        `rights`: the mark of the saver's rights at this Yes; an entry without one is never seen."""
         owner = owner if status == PERSONAL else _EVERYONE
         key = normal(phrase)
         if not key or status == PERSONAL and not owner:
@@ -63,10 +69,10 @@ class Store:
                     (owner, status, key)).fetchone()[0] >= most:
                 return None
             conn.execute("DELETE FROM meanings WHERE owner = ? AND phrase = ? AND status = ?", (owner, key, status))
-            return conn.execute("INSERT INTO meanings (owner, phrase, kind, target, version, status, saved_by) "
-                                "VALUES (?, ?, ?, ?, ?, ?, ?)", (owner, key, kind, json.dumps(target, sort_keys=True),
-                                                             json.dumps(dict(version), sort_keys=True), status,
-                                                             by or owner)).lastrowid
+            return conn.execute("INSERT INTO meanings (owner, phrase, kind, target, version, status, saved_by, rights) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (owner, key, kind, json.dumps(target, sort_keys=True),
+                                                                json.dumps(dict(version), sort_keys=True), status,
+                                                                by or owner, rights)).lastrowid
 
     def rows(self, query: str, values: Sequence[Any]) -> list[dict[str, Any]]:
         if not self.path.is_file():
@@ -129,6 +135,13 @@ def fits(row: Mapping[str, Any], everything: Sequence[Mapping[str, Any]]) -> boo
 def open_to(row: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> bool:
     """`entries` are cut by this person's rights: every entry named must be among them."""
     return set(refs(row["target"])) <= {e["id"] for e in entries}
+
+
+def said_values(target: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(column id, value) of every value a meaning holds."""
+    if "value" in target:
+        return [(target["entry"], target["value"])]
+    return [(f["column"], f["value"]) for f in target.get("form", {}).get("filters", ())]
 
 
 # ---- a reading, without its dates -----------------------------------------------------------------------------------
