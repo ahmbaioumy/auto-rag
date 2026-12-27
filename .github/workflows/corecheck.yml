@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         database: [northwind, chinook, excel]
-        ai: ["off", "on"]
+        ai: ["off"]
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"

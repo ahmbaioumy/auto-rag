@@ -1333,18 +1333,16 @@ class PlanWay:
                     break  # a reading the core would refuse is no button
                 explained = tuple(x for x in explained if x not in spelling.values())
                 if explained:
-                    took = get_message("PLAN-SAY-TOOK", words=", ".join(explained),
-                                       column=qp.said_name(form["column"], entries))
-                    sentence, value = f"{sentence}\n{took}", f"{value} ({', '.join(explained)})"
+                    sentence += qp.took(", ".join(explained), qp.said_name(form["column"], entries))
+                    value = f"{value} ({', '.join(explained)})"
                 if first is modelled.form:  # words only the model ties to an entry are said as that
                     for said_as, identifier in only_model:
-                        sentence += "\n" + get_message("PLAN-SAY-TOOK", words=said_as,
-                                                        column=qp.said_name(identifier, entries))
+                        sentence += qp.took(said_as, qp.said_name(identifier, entries))
                 for word, identifier in read_as.get(id(first), {}).items():
-                    sentence += "\n" + get_message("PLAN-SAY-TOOK", words=word, column=qp.said_name(identifier, entries))
+                    sentence += qp.took(word, qp.said_name(identifier, entries))
                     value = f"{value} ({word}: {known[identifier]['name']})"
                 for word, right in spelling.items():
-                    sentence += "\n" + get_message("PLAN-SAY-TOOK", words=word, column=right)
+                    sentence += qp.took(word, right)
                 for message_id, fields in not_looked:
                     sentence += " " + get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
                 if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden) \
