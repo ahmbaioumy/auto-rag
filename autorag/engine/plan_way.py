@@ -1281,6 +1281,11 @@ class PlanWay:
         reads = str(self._set("read_words")) == "on"
         whole_sentence = str(self._set("read_whole_sentence")) == "on"
         spelling = self._spelled(question, entries, words, values) if reads else {}
+        things = [set(plan_list.stems(" ".join((x["name"], *gm.words_of(x["table"]))))) for x in entries if x["kind"] == gm.TABLE]
+        said_things = set(plan_list.stems(question))
+        if any(mine & said_things for mine in things):  # one thing is named: an unknown word is never made a second one
+            spelling = {typed: right for typed, right in spelling.items()
+                        if not any(set(plan_list.stems(right)) & mine for mine in things)}
         if spelling:  # letters repaired for the reading; the person reads each repair before the click
             question = read_words.replaced(question, spelling)
             values = self._values(catalogue, entries, question, principal_id)
@@ -1307,8 +1312,10 @@ class PlanWay:
         rule = plan_rules.no_substitute(question, everything, entries, words)  # no other figure takes a blocked one's place
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
+        # a word nothing here stands for is never guessed at by a model: a guess drops it or swaps it for another thing
+        foreign = read_words.unknown(question, entries, [value for _, value in values], words)
         free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held \
-            and not rb.price_asked(question)
+            and not rb.price_asked(question) and not foreign
         meant: tuple[list[dict[str, str]], list[str], list[str]] | None = None  # readings, conditions, words for nothing
         if reads and free and not whole_sentence and (rule is None or rule.allowed):
             meant = self._read_words(question, principal_id, catalogue, entries, words, values, planner)
@@ -1372,13 +1379,23 @@ class PlanWay:
             modelled = self._model_plan(question, principal_id, entries, words, planner, again, values) if free else ModelRead()
         # two steps code can not write alone go to the model; its reason stands only when nothing is offered
         only_model: tuple[tuple[str, str], ...] = ()
-        if modelled.form is not None:
+        if modelled.form is not None and not modelled.ask:  # a word only the model ties to an entry is a guess
             only_model = modelled.ask
             read = [(modelled.form, modelled.explained), *_as_well(modelled.form, modelled.also, entries)]
             plans = plan_rules.ordered(plans, read)
         selected_plans = plans if differing_readers else plans[: most * most]
+        asked_group = rb.head(question, entries, values, words)
+        calculated: list[tuple[Any, ...]] = []
         which: list[str] = []  # a value of several places: what the question back says besides the buttons
         for place, (first, explained) in enumerate(selected_plans):
+            if asked_group is not None and first["split"] and not set(first["split"]) <= asked_group[1]:
+                why.append(("PLAN-SAY-NO-HEAD", {"word": asked_group[0]}))  # grouped by what is said first, or not at all
+                continue
+            same = (first["operation"], first["column"], tuple(first["split"]), first["year"], first["month"], first["top"],
+                    first.get("per", ""), tuple((f["column"], f["value"]) for f in first["filters"]))
+            if same in calculated:  # two buttons never calculate one thing
+                continue
+            calculated.append(same)
             entry = known.get(first["column"])
             if entry is not None and rb.one_record_for_a_total(question, first, entry, words):
                 continue
@@ -1573,6 +1590,9 @@ class PlanWay:
                 else ("PLAN-SAY-WORD-LEFT", {"words": ", ".join(modelled.left)})
         elif after in set(self._set("question_plan_no_split_after")):
             message_id, fields = "PLAN-SAY-NO-SPLIT", {}
+        elif read_words.unknown(question, entries, [v for _, v in values], words):
+            message_id, fields = "PLAN-SAY-WORD-LEFT", {
+                "words": ", ".join(read_words.unknown(question, entries, [v for _, v in values], words))}
         else:
             return None
         said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
