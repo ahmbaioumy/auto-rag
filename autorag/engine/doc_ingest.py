@@ -1023,6 +1023,9 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[Extr
     sections: list[ExtractedSection] = []
     unread: list[int] = []  # 1-based numbers of pages with objects but no text
     try:
+        page_limit = int(svc.engine_setting("sources_admin", "pdf_page_limit"))
+        if len(pdf) > page_limit:
+            refuse(svc, "MSG-DOC-17", name=path.name)
         for idx, page in enumerate(pdf):
             textpage = None
             try:

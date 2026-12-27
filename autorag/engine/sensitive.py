@@ -171,6 +171,10 @@ class SensitivePolicy:
                 return True
         return False
 
+    def secret_name(self, name: str) -> bool:
+        """A secret by its name (password, token, pin): it reads like a word nothing is called, never as protected."""
+        return self._secret_name_match(name)
+
     def release_class(self, column_name: str, values: Iterable[Any]) -> str:
         """Release class of one result column: secret / contact_data / plain.
 
@@ -675,36 +679,48 @@ def _names_hidden(node: Any, hidden: frozenset[str]) -> bool:
     return False
 
 
-def _has_data_list_of_lists(node: Any, known: frozenset[str], hidden: frozenset[str]) -> bool:
+def _has_data_list_of_lists(
+    node: Any, known: frozenset[str], hidden: frozenset[str], excluded_paths: frozenset[tuple[str, ...]],
+    path: tuple[str, ...] = (),
+) -> bool:
     """A list that holds at least one list (rows), and a row element that is not a known field name (finding 6: a row list
     mixed with other elements counts too)."""
     if isinstance(node, Mapping):
-        return any(_has_data_list_of_lists(v, known, hidden) for v in node.values())
+        return any(_has_data_list_of_lists(v, known, hidden, excluded_paths, (*path, str(k)))
+                   for k, v in node.items())
     if isinstance(node, (list, tuple)):
+        if path in excluded_paths:
+            return False
         rows = [row for row in node if isinstance(row, (list, tuple))]
         if rows and any(not _is_field_element(el, known, hidden) for row in rows for el in row):
             return True
-        return any(_has_data_list_of_lists(v, known, hidden) for v in node)
+        return any(_has_data_list_of_lists(v, known, hidden, excluded_paths, (*path, str(i)))
+                   for i, v in enumerate(node))
     return False
 
 
 def _collect_lists(
-    node: Any, hidden: frozenset[str], names_out: list[tuple[Any, list[str]]], flat_out: list[Any], in_hidden_entry: bool = False
+    node: Any, hidden: frozenset[str], names_out: list[tuple[Any, list[str]]], flat_out: list[Any],
+    in_hidden_entry: bool = False, *, excluded_paths: frozenset[tuple[str, ...]] = (), path: tuple[str, ...] = (),
 ) -> None:
     """Every list of names and every flat list (not made only of lists) anywhere below `node`. A list that stands directly inside
     an entry ABOUT a hidden field is collected with that entry by the walk, so it is not counted as a parallel list."""
     if isinstance(node, Mapping):
         about_hidden = _hidden_name_of(node, hidden) is not None
-        for v in node.values():
-            _collect_lists(v, hidden, names_out, flat_out, about_hidden)
+        for key, value in node.items():
+            _collect_lists(value, hidden, names_out, flat_out, about_hidden, excluded_paths=excluded_paths,
+                           path=(*path, str(key)))
     elif isinstance(node, (list, tuple)):
+        if path in excluded_paths:
+            return
         names = name_list(node)
         if names is not None:
             names_out.append((node, names))
         if node and not in_hidden_entry and not all(isinstance(el, (list, tuple)) for el in node):
             flat_out.append(node)
-        for v in node:
-            _collect_lists(v, hidden, names_out, flat_out)
+        for index, value in enumerate(node):
+            _collect_lists(value, hidden, names_out, flat_out, excluded_paths=excluded_paths,
+                           path=(*path, str(index)))
 
 
 def _scope_names(scope: Mapping[Any, Any], known: frozenset[str], hidden: frozenset[str]) -> list[str]:
@@ -715,15 +731,16 @@ def _scope_names(scope: Mapping[Any, Any], known: frozenset[str], hidden: frozen
 
 
 def _has_flat_parallel_list(
-    content: Mapping[Any, Any], scope: Mapping[Any, Any], hidden: frozenset[str], known: frozenset[str]
+    content: Mapping[Any, Any], scope: Mapping[Any, Any], hidden: frozenset[str], known: frozenset[str],
+    excluded_paths: frozenset[tuple[str, ...]] = (),
 ) -> bool:
     """Rule 3 (fix19b) + K2 + finding 7: a list of names holding a hidden name (strings or entries, in content or scope, or the
     scope's own field names) plus a flat list of the SAME length ANYWHERE in content or scope that holds anything other than
     known field names."""
     names_out: list[tuple[Any, list[str]]] = []
     flat_out: list[Any] = []
-    _collect_lists(content, hidden, names_out, flat_out)  # each on its own: the two top-level objects are not a list themselves
-    _collect_lists(scope, hidden, names_out, flat_out)
+    _collect_lists(content, hidden, names_out, flat_out, excluded_paths=excluded_paths)
+    _collect_lists(scope, hidden, names_out, flat_out, excluded_paths=excluded_paths)
     scope_list = _scope_names(scope, known, hidden)
     if scope_list:
         names_out.append((None, scope_list))
@@ -743,6 +760,7 @@ def has_hidden_table_form(
     scope: Mapping[Any, Any],
     hidden_names: Collection[str],
     known_fields: Collection[str] = (),
+    excluded_paths: Collection[tuple[str, ...]] = (),
 ) -> bool:
     """True when an item has an unsafe table form (Rule 2 + Rule 3, top PM 2026-12-22, Dr.RAG audit 30; K2; findings 6, 7):
     - a hidden field is named anywhere (string, key, list of names or name entry) in `content` or `scope`, AND a list anywhere
@@ -753,11 +771,15 @@ def has_hidden_table_form(
     hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
     if not hidden:
         return False
+    paths = frozenset(excluded_paths)
     known = frozenset(hidden_key(str(n).strip()) for n in known_fields if str(n).strip()) | hidden
     both = (content, scope)
-    if _names_hidden(both, hidden) and _has_data_list_of_lists(both, known, hidden):
+    if _names_hidden(both, hidden) and (
+        _has_data_list_of_lists(content, known, hidden, paths)
+        or _has_data_list_of_lists(scope, known, hidden, frozenset())
+    ):
         return True
-    return _has_flat_parallel_list(content, scope, hidden, known)
+    return _has_flat_parallel_list(content, scope, hidden, known, paths)
 
 
 def about_hidden_field(

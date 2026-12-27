@@ -273,3 +273,12 @@ def test_total_report_is_written_and_green_without_wrong_or_fault() -> None:
         rt._write_database_report(root / "in" / "one", "sample", summary, records, strings)
         assert rt.aggregate(root / "in", root / "out", strings, settings) == 0
         assert "M-1: 1" in (root / "out" / "result.md").read_text(encoding="utf-8")
+
+
+def test_a_correct_rounding_of_an_exact_tie_is_right_and_nothing_wider() -> None:
+    """PM 26 Dec: the exact sum is 2691888.0050; the app rounds half up, as people and invoices do."""
+    question = {"kind": "number", "answerable": "yes", "question": "What were sales in March 2018?"}
+    exact = [(2691888.0049999994,)]
+    for shown, right in (("2,691,888.01", True), ("2,691,888.00", True), ("2,691,888.02", False)):
+        reply = {key: shown for key in ("text", "visible", "saved", "reloaded")} | {"kind": "result"}
+        assert (rt.grade(question, reply, exact)["verdict"] != rt.STRINGS["verdict_wrong"]) is right, shown

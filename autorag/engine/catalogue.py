@@ -28,7 +28,7 @@ YEAR, MONTH = "year", "month"
 NONE = "none"
 _TIME_SPLITS = (YEAR, MONTH)
 _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
-_TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nchar", "ntext"})  # types that hold words
+TEXT_TYPES = _TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nchar", "ntext"})  # types that hold words
 _PLAN_ID = "plan_figure"
 _PLAN_MEASURE = "gm_plan"
 _FORMULA = {gm.ROWS: "COUNT({})", gm.DIFFERENT: "COUNT(DISTINCT {})", gm.OP_SUM: "SUM({})", gm.OP_AVG: "AVG({})",
@@ -44,6 +44,7 @@ BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REF
 PROTECTED = "CAT-REFUSE-PROTECTED"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
+CHANGED = "CAT-REFUSE-CHANGED"  # {date}: the column behind it changed; the admin confirms again
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
 TWO_WAYS = "CAT-REFUSE-TWO-WAYS"  # {table_a} {table_b}: several ways in use; the admin chooses the usual one
 WHICH_DATE = "CAT-REFUSE-WHICH-DATE"  # {name}
@@ -68,6 +69,7 @@ class Plan:
     split: tuple[str, ...] = ()
     year: int = 0
     month: int = 0
+    date_column: str = ""
     top: int = 0
     per: str = ""  # two steps: first the sum for each row of this table, then the operation over those sums
 
@@ -101,9 +103,14 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if any(not isinstance(s, str) for s in split):
         raise Refused(BAD_FORM)
     per = raw.get("per", "")
+    date_column = raw.get("date", "")
+    if not isinstance(date_column, str):
+        raise Refused(BAD_FORM)
+    date_column = "" if date_column == NONE else date_column
     if not isinstance(per, str) or (per not in ("", NONE) and operation not in _SECOND_STEPS):
         raise Refused(BAD_FORM)
-    plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), number("top"),
+    plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
+                number("top"),
                 "" if per == NONE else per)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
             or (plan.month and plan.time_split) or plan.year > _dt.date.max.year - 1
@@ -157,7 +164,8 @@ class Prepared:
 
     @property
     def key(self) -> str:
-        return json.dumps([self.operation, self.plan.column, self.filters, self.groups, self.plan.per, self.plan.operation],
+        return json.dumps([self.operation, self.plan.column, self.filters, self.groups, self.plan.per, self.plan.operation,
+                           self.plan.date_column],
                           ensure_ascii=False)
 
     @property
@@ -263,16 +271,22 @@ def _form(e: gm.Entry) -> dict[str, Any]:
     return {"names": [list(n) for n in e.names if n[2] != _REJECTED], "origin": e.origin, "state": e.state,
             "evidence": e.evidence, "depends_on": list(e.depends_on), "fingerprint": e.fingerprint, "version": e.version,
             "ready": list(e.ready), "click": list(e.click), "needs_yes": list(e.needs_yes), "row": e.row, "shape": e.shape,
-            "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time, "basis": e.basis}
+            "usual_date": e.date, "unit": e.unit, "over_things": e.over_things, "over_time": e.over_time, "basis": e.basis,
+            "source": list(e.source)}
 
 
-def layer(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
+def layer(catalogue: Any, allowed: Any, may_read: Any = None) -> list[dict[str, Any]]:
     """The whole layer as one person may see it: the entries of `listing`, then the links, figures and value names whose every
-    column that person may see. The chat, the AI's list and pages read the layer here or through `listing`, nowhere else."""
+    column that person may see. The chat, the AI's list and pages read the layer here or through `listing`, nowhere else.
+    `may_read(resource)`: that person's right on the PDF files; without it no document is handed out."""
     out = listing(catalogue, allowed)
     seen = {e["id"] for e in out}
     for e in catalogue.layer:
-        if all(need in seen for need in e.depends_on) and (e.kind != gm.FIGURE or allowed(e.table, e.column)):
+        if e.kind == gm.DOCUMENT:
+            if may_read is not None and may_read(e.table):
+                out.append({"id": e.id, "kind": e.kind, "name": e.name, "meaning": e.meaning, "role": e.role, **_form(e),
+                            "pages": e.pages, "unread": list(e.unread), "state_of_reading": e.doc_state})
+        elif all(need in seen for need in e.depends_on) and (e.kind != gm.FIGURE or allowed(e.table, e.column)):
             out.append({"id": e.id, "kind": e.kind, "table": e.table, "name": e.name, "meaning": e.meaning, "role": e.role,
                         **_form(e), "to": e.to, "count": e.count, "usual": e.usual, "formula": e.formula,
                         "per": [p for p in e.per if p in seen]})
@@ -282,7 +296,7 @@ def layer(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
 def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     """(table, column) of every catalogue entry the plan names ("" = the table itself). A name that is not listed is refused."""
     known = entries_by_id(catalogue)
-    names = [plan.column, *(c for c, _ in plan.filters), *plan.groups]
+    names = [plan.column, *(c for c, _ in plan.filters), *plan.groups, *([plan.date_column] if plan.date_column else [])]
     out: list[tuple[str, str]] = []
     for name in names:
         entry = known.get(name)
@@ -307,6 +321,9 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
 
     if plan.operation == gm.OP_LAST and _several_dates(catalogue, entry.table):
         raise Refused(WHICH_DATE, name=entry.name)  # several dates, none chosen: "last" by which one is the admin's choice
+    wanted = gm.OP_SUM if plan.per or plan.operation == gm.SHARE else plan.operation
+    if entry.changed and entry.kind != gm.TABLE and not ready.get(wanted):  # run-layer L6: the true reason
+        raise Refused(OPERATION, operation=said, name=entry.name, reason=CHANGED, date=entry.changed)
 
     if plan.per:  # the first step adds up, so the column must be one that may be added up
         if not ready.get(gm.OP_SUM):
@@ -365,6 +382,22 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     own = tables.get(fact)
     time_column = (own.time_column or "") if own is not None else ""
     dated = None
+    selected = known.get(plan.date_column) if plan.date_column else None
+    if plan.date_column and (selected is None or selected.role != gm.R_DATE or own is None):
+        raise Refused(NO_DATE, name=entry.name)
+    if selected is not None and selected.table == fact:
+        if selected.column != time_column:  # the calculation and the check of the figures read THIS date
+            dated = replace(own, time_column=selected.column, time_unit=own.time_unit or catalogue.model.time_units[0],
+                            date_via=None)
+            time_column = selected.column
+    elif selected is not None:
+        links = [link for link in catalogue.model.links if link.accepted and not link.private
+                 and link.child_table == fact and link.parent_table == selected.table]
+        if len(links) != 1:
+            raise Refused(NO_DATE, name=entry.name)
+        dated = replace(own, time_column=mg.ROW_DATE, time_unit=own.time_unit or catalogue.model.time_units[0],
+                        date_via=(links[0].child_column, selected.table, links[0].parent_column, selected.column))
+        time_column = mg.ROW_DATE
     if not time_column and (plan.year or plan.time_split) and own is not None:
         dated = _parent_date(catalogue, own)
         if dated is not None:

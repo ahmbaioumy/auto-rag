@@ -16,7 +16,9 @@ No operating value stands in this file: settings are in ui/settings.proposal.yam
 from __future__ import annotations
 
 import collections
+import hashlib
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -28,6 +30,7 @@ import yaml
 from autorag.engine import answer_loop as al
 from autorag.engine.ai_reasons import (  # noqa: F401 - the reason ids, shared with answer_engine
     THOUGHTS_LEFT_OUT, THOUGHTS_NOT_CHECKED, WHY_BUSY, WHY_FAILED, WHY_NO_MODEL, WHY_NO_SAFE, WHY_OFF, WHY_WITHOUT)
+from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.model_adapter import CancelToken
 
@@ -62,6 +65,11 @@ def setting(service: Any, key: str) -> Any:
     return value if _ok(_spec(key), value) or (isinstance(default, str) and isinstance(value, str)) else default
 
 
+def setting_entry(key: str) -> dict[str, Any]:
+    """The declared entry of `ai.<key>` (default, recommended, range), for the page that edits it."""
+    return _spec(key)
+
+
 def _spec(key: str) -> dict[str, Any]:
     entry = _proposal()[_SECTION][key]
     return entry if isinstance(entry, dict) else {"default": entry}
@@ -82,18 +90,48 @@ def admin_choice(service: Any, key: str) -> Any:
     """The admin's value of `ai.<key>` from the options file next to the settings file (the file branch app-settings writes:
     `<settings file name><suffix>`, keys written as `ai.<key>`), else the default. A damaged file or a value outside the offered
     ones gives the default (fail safe: users may change nothing). Read at every call, never kept."""
-    default = setting(service, key)
+    value = stored_choice(service, key)
+    return setting(service, key) if value is None else value
+
+
+def _options_path(service: Any) -> Path | None:
     reader = getattr(service, "settings_file", None)  # the service's read-only accessor (only config.py writes it)
     path = reader() if callable(reader) else None
     if path is None:
-        return default
-    side = Path(path).with_name(Path(path).name + str(setting(service, _OPTIONS_SUFFIX_KEY)))
+        return None
+    return Path(path).with_name(Path(path).name + str(setting(service, _OPTIONS_SUFFIX_KEY)))
+
+
+def _options(side: Path) -> dict[str, Any]:
     try:
         stored = yaml.safe_load(side.read_text(encoding="utf-8")) or {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
-        return default
-    value = stored.get(f"{_SECTION}.{key}") if isinstance(stored, dict) else None
-    return value if value is not None and _ok(_spec(key), value) else default
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def stored_choice(service: Any, key: str) -> Any:
+    """What the admin saved for `ai.<key>`, or None when nothing (or nothing offered) is saved."""
+    side = _options_path(service)
+    value = None if side is None else _options(side).get(f"{_SECTION}.{key}")
+    return value if value is not None and _ok(_spec(key), value) else None
+
+
+def save_choices(service: Any, choices: dict[str, Any]) -> bool:
+    """The AI page's Save: all values or none. False when a value is not offered or nothing can be written."""
+    side = _options_path(service)
+    if side is None or not all(_ok(_spec(key), value) for key, value in choices.items()):
+        return False
+    with SETTINGS_LOCK:  # the lock the answer release step holds
+        stored = _options(side)
+        stored.update({f"{_SECTION}.{key}": value for key, value in choices.items()})
+        temporary = side.with_name(side.name + ".new")
+        try:
+            temporary.write_text(yaml.safe_dump(stored), encoding="utf-8")
+            os.replace(temporary, side)
+        except OSError:
+            return False
+    return True
 
 
 def effort(service: Any, level: str) -> str | None:
@@ -150,9 +188,20 @@ class AiRunner:
         self._turn = threading.Condition()
         self._line: collections.deque[object] = collections.deque()  # tickets in arrival order; the first one runs
         self._tokens: dict[str, set[CancelToken]] = {}
+        self._wording: dict[str, set[CancelToken]] = {}  # the tokens of result texts still being written
         self._why_stopped: dict[int, str] = {}
         self._pending: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}  # the loop's own question back, per conversation
         self._pending_lock = threading.Lock()
+        self._places: collections.OrderedDict[str, int] = collections.OrderedDict()  # beginning read ahead -> server slot
+        self._closing = False  # the app is closing: nothing more is read in advance
+        self._warm: CancelToken | None = None  # the advance reading of a list, stopped by the first real question
+        self._warm_ticket: object | None = None
+        self._learning: CancelToken | None = None  # the background learning's running call, stopped by a question too
+        self.gave_way = 0  # how often a question stopped it: the learning asks that table again later
+        self._used_at: float | None = None  # the last time somebody did something in the app
+        self._at_once = False  # "Learn now": looking at pages does not stop the learning
+        self._read: set[str] = set()  # the marks of the texts read to the end
+        self.before_learning: Callable[[], None] | None = None  # set by the app: a list still to be read in advance goes first
 
     # ---- state ----------------------------------------------------------------------------------------------------------
 
@@ -173,6 +222,13 @@ class AiRunner:
 
     def thinking(self) -> ThinkingSettings:
         return ThinkingSettings.read(self._service)
+
+    def preselected_level(self) -> str:
+        """The level the chat shows as chosen: what the admin set for the way that answers."""
+        if str(self._service.engine_setting("answer", "question_plan_ai")) != "plan":
+            return ThinkingSettings.read(self._service).policy.admin_level
+        mode = stored_choice(self._service, "plan_thinking") or self._service.engine_setting("answer", "question_plan_thinking")
+        return "deep" if mode == "always" else "automatic"
 
     def status(self) -> str:
         """The page's word for the AI now: "" when it leads, else the id of the reason it would not be used."""
@@ -201,6 +257,49 @@ class AiRunner:
         for token in tokens:
             token.cancel()
         return len(tokens)
+
+    def end_wording(self, principal_id: str) -> None:
+        """The next question of this user ends a result text that is not finished."""
+        with self._turn:
+            tokens = tuple(self._wording.get(principal_id, ()))
+            self._turn.notify_all()
+        for token in tokens:
+            token.cancel()
+
+    def words_on(self) -> bool:
+        """The switch for result texts, read now."""
+        return admin_choice(self._service, "words_results") is True
+
+    def word(self, principal_id: str, write: Callable[[Any], Any]) -> Any:
+        """Runs `write(adapter)` in this model's line, one at a time; None when there is no model, no turn or it was ended."""
+        adapter = self.ready_adapter()
+        if adapter is None:
+            return None
+        token, ticket = CancelToken(), object()
+        with self._turn:
+            if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
+                return None
+            self._line.append(ticket)
+            self._tokens.setdefault(principal_id, set()).add(token)
+            self._wording.setdefault(principal_id, set()).add(token)
+        try:
+            self._wait_turn(ticket, token)
+            result = write(_CancelProxy(adapter, token))
+            return None if token.is_cancelled() else result
+        except (AiStopped, _TooLong):
+            return None
+        finally:
+            with self._turn:
+                if ticket in self._line:
+                    self._line.remove(ticket)
+                for held in (self._tokens, self._wording):
+                    owned = held.get(principal_id)
+                    if owned is not None:
+                        owned.discard(token)
+                        if not owned:
+                            held.pop(principal_id, None)
+                self._why_stopped.pop(id(token), None)
+                self._turn.notify_all()
 
     # ---- the loop's own question back -------------------------------------------------------------------------------------
 
@@ -235,6 +334,7 @@ class AiRunner:
         with self._turn:
             if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
                 return None, WHY_BUSY
+            self._stop_warm()
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
         try:
@@ -280,37 +380,196 @@ class AiRunner:
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
 
+    def used(self, *, view: bool = False) -> None:
+        """Somebody uses the app (`view`: a page is looked at): the running learning call is stopped and the learning stays
+        quiet until nobody has done anything for `ai.learn_quiet_minutes`. After "Learn now" looking does not stop it."""
+        with self._turn:
+            if view and self._at_once:
+                return
+            self._at_once = False
+            self._used_at = self._clock()
+            self._stop_learning()
+
+    def learn_at_once(self) -> None:
+        with self._turn:
+            self._at_once = True
+
+    def stop_learning(self) -> None:
+        with self._turn:
+            self._stop_learning()
+
+    def learn_wait(self) -> float:
+        """Seconds until the learning may go on; 0 = now."""
+        with self._turn:
+            if self._at_once or self._used_at is None:
+                return 0
+            quiet = 60 * float(admin_choice(self._service, "learn_quiet_minutes"))
+            return max(0, self._used_at + quiet - self._clock())
+
+    def _stop_learning(self) -> None:
+        """Called with the line held."""
+        if self._learning is not None:
+            self._learning.cancel()
+            self._learning = None
+            self.gave_way += 1
+
+    def idle(self) -> bool:
+        """Nobody is waiting for the model."""
+        with self._turn:
+            return all(ticket is self._warm_ticket for ticket in self._line)  # an advance reading is nobody waiting
+
+    def learn_form(self, text: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool, seconds: float,
+                   max_tokens: int) -> dict[str, Any] | None:
+        """run-layer L3: one call of the background learning, in the same line; also while the AI answers no questions.
+        The learning gives way: what the next question starts with is read first."""
+        if self.before_learning is not None:
+            self.before_learning()
+        return self.plan_form(text, "", system_prompt=system_prompt, schema=schema, think=think, seconds=seconds,
+                              max_tokens=max_tokens, schema_name="table_words", answering=False)
+
+    def count_tokens(self, text: str) -> int:
+        """The length of a text for the model, by the model's own tokenizer; a company server has none: a generous estimate."""
+        adapter = self.ready_adapter()
+        counter = getattr(adapter, "count_tokens", None)
+        found = counter(text) if callable(counter) else None
+        return found if found is not None else len(text) // int(self._service.engine_setting("answer", "chars_per_token")) + 1
+
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
-                  seconds: float, max_tokens: int) -> dict[str, Any] | None:
+                  seconds: float, max_tokens: int, schema_name: str = "query_form",
+                  answering: bool = True) -> dict[str, Any] | None:
         """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
         questions and stopped by the same buttons. None: no usable form in time (the plans written by code stand in)."""
-        adapter = self.ready_adapter() if self.enabled() else None
+        adapter = self.ready_adapter() if not answering or self.enabled() else None
         if adapter is None:
             return None
         token, ticket = CancelToken(), object()
         with self._turn:
             if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
                 return None
+            if not answering and self.learn_wait():  # somebody came between the learner's look and this call
+                self.gave_way += 1
+                return None
+            self._stop_warm()
+            if not answering:
+                self._learning = token
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
+        trace: list[dict[str, Any]] = []
+        kinds = schema.get("properties", {})
+        call = ("rewrite" if "question" in kinds else "word" if "number" in kinds
+                else "direct" if "words_not_understood" in schema["required"] else "way1")
+        began = time.monotonic()
         try:
             self._wait_turn(ticket, token)
             reply = adapter.complete_json(question, set(schema["required"]), system_prompt=system_prompt,
-                                         schema_name="query_form", schema=schema, deadline=time.monotonic() + seconds,
-                                         cancel=token, call_timeout_sec=seconds, retry_limit=0, max_tokens=max_tokens,
+                                         schema_name=schema_name, schema=schema, deadline=time.monotonic() + seconds,
+                                         cancel=token, call_timeout_sec=seconds, max_tokens=max_tokens, trace=trace,
+                                         **(self._place(system_prompt) if answering else self._spare_place()),
+                                         retry_limit=int(self._service.engine_setting("answer", "question_plan_retries")),
                                          template_args={"enable_thinking": think})
             return None if token.is_cancelled() else reply["parsed"]
         except EgressBlockedError:
             raise
         except Exception:  # late, busy, a broken form, a model that died: no model reading
-            if token.is_cancelled():
+            if answering and token.is_cancelled():
                 self._stopped_why(token)  # leaving the page or signing out ends the question (AiStopped)
             return None
         finally:
+            for record in trace:  # where the seconds went: figures only, no words
+                times = record.get("timings") or {}
+                raw = str(record.get("raw") or "")
+                _LOG.warning("PLAN-MODEL time call=%s seconds=%.1f reply_chars=%d blank_chars=%d %s", call,
+                             time.monotonic() - began, len(raw), sum(c.isspace() for c in raw), " ".join(f"{k}={v}" for k, v in sorted(times.items()) if isinstance(v, (int, float))))
             with self._turn:
                 self._line.remove(ticket)
+                if self._learning is token:
+                    self._learning = None
                 self._tokens.get(principal_id, set()).discard(token)
                 self._why_stopped.pop(id(token), None)
+                self._turn.notify_all()
+
+    def _place(self, system_prompt: str, *, take: bool = False) -> dict[str, int]:
+        """The server slot of a beginning that was read ahead, so that no other reading writes over it. A text that was not
+        read ahead gets none: the server then picks the slot that holds most of it."""
+        slots = int(self._service.engine_setting("answer", "stable_beginning_slots"))
+        mark = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+        with self._turn:
+            if mark not in self._places:
+                if not take or slots <= 0:
+                    return {}
+                self._read.discard(mark)
+                self._places[mark] = (len(self._places) if len(self._places) < slots
+                                      else self._places.popitem(last=False)[1])
+            self._places.move_to_end(mark)
+            return {"id_slot": self._places[mark]}
+
+    def has_read(self, system_prompt: str) -> bool:
+        """The server holds this text: it was read to the end and no later one took its slot."""
+        mark = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+        with self._turn:
+            return mark in self._read and mark in self._places
+
+    def _spare_place(self) -> dict[str, int]:
+        """The last server slot while no list is kept in it."""
+        slots = int(self._service.engine_setting("answer", "stable_beginning_slots"))
+        with self._turn:
+            return {"id_slot": slots - 1} if self._places and len(self._places) < slots else {}
+
+    def _stop_warm(self) -> None:
+        """Called with the line held: a question never waits for an advance reading or for the background learning."""
+        if self._warm is not None:
+            self._warm.cancel()
+        self._stop_learning()
+
+    def server_starts(self) -> int:
+        """How often the model server was started: a new one has read nothing."""
+        return int(getattr(self._models, "server_starts", 0))
+
+    def forget_read(self) -> None:
+        with self._turn:
+            self._places.clear()
+
+    def close_reading(self) -> None:
+        """The app closes: a running advance reading is stopped and no further one starts."""
+        with self._turn:
+            self._closing = True
+            self._stop_warm()
+
+    def warm(self, system_prompt: str, seconds: float) -> bool:
+        """The model reads the beginning of later questions now, while nobody waits; the server keeps what it has read.
+        False: not done (no local model, somebody waits, stopped by a question or too slow)."""
+        adapter = self.ready_adapter() if self.enabled() else None
+        if adapter is None or getattr(getattr(adapter, "_slot", None), "company_endpoint", False):
+            return False  # nothing is sent to a company server that nobody asked for
+        token, ticket = CancelToken(), object()
+        with self._turn:
+            if self._line or self._closing:
+                return False
+            self._line.append(ticket)
+            self._warm, self._warm_ticket = token, ticket
+        began, trace = time.monotonic(), []
+        try:
+            adapter.complete_json(".", set(), system_prompt=system_prompt, schema_name="warm",
+                                  schema={"type": "object", "properties": {}, "additionalProperties": False},
+                                  deadline=began + seconds, cancel=token, call_timeout_sec=seconds, max_tokens=8,
+                                  trace=trace, retry_limit=0, template_args={"enable_thinking": False},
+                                  abandon_seconds=float(self._service.engine_setting("answer", "stable_beginning_stop_seconds")),
+                                  **self._place(system_prompt, take=True))
+            if not token.is_cancelled():
+                with self._turn:
+                    self._read.add(hashlib.sha256(system_prompt.encode("utf-8")).hexdigest())
+            return not token.is_cancelled()
+        except EgressBlockedError:
+            raise
+        except Exception:
+            return False
+        finally:
+            times = (trace[0].get("timings") or {}) if trace else {}
+            _LOG.warning("PLAN-MODEL time call=warm seconds=%.1f %s", time.monotonic() - began,
+                         " ".join(f"{k}={v}" for k, v in sorted(times.items()) if isinstance(v, (int, float))))
+            with self._turn:
+                self._line.remove(ticket)
+                self._warm = self._warm_ticket = None
                 self._turn.notify_all()
 
     def _stopped_why(self, token: CancelToken) -> str:

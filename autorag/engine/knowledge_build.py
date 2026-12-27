@@ -104,6 +104,7 @@ class KnowledgeSource:
     catalog_tables: tuple[str, ...] = ()
     network: Callable[[], ContextManager[Any]] = contextlib.nullcontext
     denied: Callable[[], Collection[str]] = tuple  # resource ids some role is denied: their values are never stored
+    workbook: Callable[[], Mapping[str, Any]] = dict  # an Excel source: file name, reading time, sheet and title per table
 
 
 @dataclasses.dataclass(frozen=True)
@@ -195,6 +196,8 @@ def _build_knowledge_locked(
 
     if source.source_id not in store.layer_sources:  # the app attached its own (with the answers' hidden names)
         kl.attach(store, source.source_id, config_service, pack)
+    store.layer_sources[source.source_id] = dataclasses.replace(  # the same id may now be another file, or no file
+        store.layer_sources[source.source_id], workbook=source.workbook)
     total = len(STEPS)
     step = STEPS[0]
     try:
@@ -267,7 +270,21 @@ def republish(store: KnowledgeStore, generation: int | None, *, add_items: Seque
         items = reader.read_items()
     new = {i.item_id: i for i in add_items}
     kept = [i for i in items if i.item_id not in new]
-    result = store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=dict(add_files or {}),
+    from autorag.engine import layer_changes as lc  # late import: it imports the answer model
+
+    files = dict(add_files or {})
+    hidden = read_hidden_names(store, generation)
+    merged = [*kept, *new.values()]
+    if any(i.kind == lc.KIND for i in merged):  # a column that is protected now loses its named status entry
+        structures: Mapping[str, Any] = {}
+        if (store.gen_dir(generation) / STRUCTURE_FILE).exists():
+            with store.reader_for(generation) as reader:
+                structures = kref._structure_snapshots(reader.read_file(STRUCTURE_FILE))  # noqa: SLF001
+        listed = files.get(HIDDEN_NAMES_FILE)
+        merged = lc.neutral(merged, list(structures.values()),
+                            {*hidden, *(json.loads(listed.decode("utf-8")) if listed else ())},
+                            confirmations_from_items(merged))
+    result = store.publish_items(merged, hidden_names=hidden, files=files,
                                  expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
     hidden_now = am.kept_hidden_columns(confirmations_from_items([*kept, *new.values()]))
     if hidden_now:  # "Keep hidden": the values leave every value file at once
@@ -375,14 +392,22 @@ def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Conf
         for listed in ("exceptions", "words"):  # stored as JSON lists; the record holds tuples
             if listed in values:
                 values[listed] = tuple(values[listed] or ())
-        restored.append(am.Confirmation(**values))
+        if values.get("choice") != am.gm.TAKEN:  # taken back on the page = no decision at all (run-layer L6c)
+            restored.append(am.Confirmation(**values))
     return tuple(restored)
 
 
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:
     """Publish the active generation again with these admin decisions added (same id = replaced); its files are kept. Refused with
     MSG-SEC-13 if the generation changed between this read and the publish (seam 7): the caller reads again and repeats."""
-    return republish(store, store.active_generation(), add_items=[confirmation_item(c) for c in confirmations])
+    from autorag.engine import layer_changes as lc  # late import: it imports the answer model
+
+    generation = store.active_generation()
+    closed_changes: list[km.KnowledgeItem] = []
+    if generation is not None:  # run-layer L6: a new decision answers what a change left open
+        with store.reader_for(generation) as reader:
+            closed_changes = lc.resolve(reader.read_items(), confirmations)
+    return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes])
 
 
 def read_structure(store: KnowledgeStore, generation: int | None, source_id: str) -> discovery.Snapshot | None:

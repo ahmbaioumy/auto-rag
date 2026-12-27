@@ -285,6 +285,7 @@ class App:
 def add_plain_user(page, url: str, password: str, submit) -> None:
     """The administrator's own pages, as a person does it: role, user with a temporary password, then the table boxes."""
     page.goto(url + "/admin/users")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
     role_form = "form[action='/admin/roles/create']"
     page.fill(role_form + " input[name=role]", ROLE)
     submit(page, role_form + " button[type=submit]")
@@ -293,6 +294,7 @@ def add_plain_user(page, url: str, password: str, submit) -> None:
     page.select_option(user_form + " select[name=role]", ROLE)
     page.fill(user_form + " input[name=temporary_password]", password)
     submit(page, user_form + " button[type=submit]")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
     rights = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{ROLE}']"))
     for table in GRANTED:
         rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}/{table}']").check()
@@ -304,6 +306,8 @@ def add_plain_user(page, url: str, password: str, submit) -> None:
 def set_right(page, url: str, table: str, granted: bool) -> None:
     """The administrator ticks or clears one table box of the role and saves."""
     page.goto(url + "/admin/users")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
     rights = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{ROLE}']"))
     box = rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}/{table}']")
     box.check() if granted else box.uncheck()
@@ -542,7 +546,7 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
                  text("UI-ADMIN-MODEL-OLD-KEPT") in body and "Status: Ready" in body
                  and [s.pid for s in servers()] == before, f"before={before} now={[s.pid for s in servers()]} {body[:400]}")
 
-        for attempt in (1, 2):
+        for attempt in range(1, int(svc.engine_setting("app_model", "restart_limit")) + 1):
             old = servers()[0]
             old.kill()
             old.wait(20)
@@ -763,6 +767,7 @@ def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page,
     run.step("the update page says one new column waits", offered in body, body[:400])
     if offered in body:
         press(page, "#update-panel a[href='/admin/data']")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
         pictures(run, page, "92b-confirm-new-column")
         run.step("Confirm data lists the new column", "pallet_count" in page.inner_text("body"))
         press(page, "form[action='/admin/data/confirm'] button")
@@ -932,6 +937,13 @@ def fill_connection(page, url: str, name: str, database: Path) -> None:
 def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> None:
     page.goto(url + "/admin/sources")
     pictures(run, page, tag + "-1-no-connection")
+    press(page, ".help-link a")  # the "?" of an admin page leads to its own section of the manual
+    pictures(run, page, tag + "-0-help-from-data-sources")
+    wide = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+    run.step(tag + " the help link opens the section of this page",
+             page.url.endswith("/help#connect-data") and page.locator("section#connect-data h2").is_visible(), page.url)
+    run.step(tag + " the manual page does not scroll sideways", wide <= 0, str(wide))
+    page.goto(url + "/admin/sources")
     run.step(tag + " the page starts without a connection", text("UI-SOURCE-TABLES-NEED-CONNECTION") in page.inner_text("body"))
     run.step(tag + " no form before a type is chosen", page.locator("#sql-source-form, #sqlite-source-form").count() == 0)
     press(page, "a[href*='kind=sql_server']")

@@ -81,7 +81,7 @@ def _by_id(entries: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]
 
 
 def _named(form: Mapping[str, Any]) -> list[str]:
-    return [i for i in (form["column"], *(f["column"] for f in form["filters"]), *form["split"])
+    return [i for i in (form["column"], *(f["column"] for f in form["filters"]), *form["split"], form.get("date", ""))
             if i not in (cg.NONE, cg.YEAR, cg.MONTH)]
 
 
@@ -113,12 +113,53 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         names += [str(form["year"]), *words["time"]]
     if form["month"] and form["month"] in _months_named(question):
         names.append(language.load().months[form["month"] - 1])
+    names += _data_words(entries, words)
+    names += _row_words(question, form, entries, words)
+    # "in the rental database" says where the data is, it is no condition: only words naming a table may stand in between
+    tables = {f.casefold() for e in entries for f in _forms(e["table"])}
+    holders = "|".join(re.escape(w) for w in words.get("containers", ()))
+    if holders:
+        for found in re.finditer(rf"\b(?:in|of) (?:the|our|this|my) ((?:\w+ )*?)(?:{holders})\b", question, re.IGNORECASE):
+            if set(found[1].casefold().split()) <= tables:
+                names.append(found[0])
     # THE word rule of the app: names only as they stand letter for letter; what is understood by meaning or harmless never
     # explains a condition word (`answer.condition_words`)
     rest = language.unused_words(question, used=language.phrase_spans(question, names, []),
                                  meant=[*explained, *words.get("harmless", ())])
     two = (TWO_QUESTIONS,) if rest.two else ()
     return tuple(dict.fromkeys((*two, *rest.words, *rest.numbers, *rest.signs)))
+
+
+def _data_words(entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]) -> list[str]:
+    """The phrases that only say that something stands in the data. None whose word is also a name of the layer or a stored
+    value the question says. What stands beside them ("not", a place, "yesterday") still has to be explained on its own."""
+    from autorag.engine import plan_list  # it imports this module
+
+    held = [n for e in entries for n, _ in plan_list.every_name(e)]
+    held += [t for e in entries for t in (*e.get("said_values", ()), " ".join(gm.words_of(e.get("table", ""))))]
+    taken = {s for text in held for s in plan_list.stems(text)}
+    plain = set(language.load().filler_words)
+    return [p for p in words.get("location_words", ())
+            if not set(plan_list.stems(" ".join(w for w in p.split() if w not in plain))) & taken]
+
+
+def _row_words(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+               words: Mapping[str, Any]) -> list[str]:
+    """"order detail lines", "sales rows": a row word after the name of a table of the plan means its records. A table
+    that is itself called so comes first; where a table has records below it, "lines" or "items" may mean those."""
+    from autorag.engine import plan_list  # it imports this module
+
+    tables = {e["table"]: e for e in entries if e.get("kind") == gm.TABLE}
+    called = [plan_list.stems(e["name"]) for e in tables.values()]
+    known = _by_id(entries)
+    out: list[str] = []
+    for table in {known[i]["table"] for i in _named(form) if i in known} & set(tables):
+        below = any(table in e.get("many", {}) for e in tables.values())
+        row_words = (*words.get("row_words", ()), *(() if below else words.get("part_row_words", ())))
+        for name in (tables[table]["name"], " ".join(gm.words_of(table))):
+            said = plan_list.found(question, name)
+            out += [f"{said} {word}" for word in row_words if said and plan_list.stems(f"{said} {word}") not in called]
+    return out
 
 
 def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
@@ -144,10 +185,18 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     months = _months_named(question)
     if (years[0] if years else 0) != form["year"] or (months[0] if months else 0) != form["month"]:
         found.append("period")
-    if any(f["value"].casefold() not in text for f in form["filters"]):
+    if any(not re.search(rf"(?<![\w-]){re.escape(f['value'].casefold())}(?![\w-])", text)
+           for f in form["filters"]):
         found.append("value")
-    if said(words["split"]) and not form["split"]:
-        found.append("split")
+    selected_date = known.get(form.get("date", ""))
+    counted = known.get(form["column"])
+    if form.get("date") and (selected_date is None or counted is None or selected_date["role"] != gm.R_DATE
+                              or selected_date["table"] not in (counted["table"], *counted.get("parents", ()))):
+        found.append("date")
+    groups = set(form["split"]) - {cg.YEAR, cg.MONTH}
+    asks_groups = said((*words["split"], *words["rank"], *words.get("rank_by_group", ()), *words.get("group_cues", ())))
+    if said(words["split"]) and not form["split"] or groups and not form.get("per") and not asks_groups:
+        found.append("split")  # groups nobody asked for: a part of the figure would stand for the figure
     if said(words["rank"]) and not form["top"] and form["operation"] not in (gm.OP_MIN, gm.OP_MAX):
         found.append("top")
     if form["column"] != cg.NONE and form["column"] not in _by_id(entries):
@@ -173,6 +222,8 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
 
     operation = form["operation"].upper()
     parts = [get_message(f"PLAN-SAY-{operation}", name=name(form["column"]))]
+    if form.get("counts"):  # one of the two readings of a count over several rows per thing
+        parts = [get_message(f"PLAN-SAY-{form['counts'].upper()}", thing=name(form["of"]), rows=name(form["column"]))]
     entry = known.get(form["column"], {})
     table = entry.get("table", "")
     if form.get("per"):  # two steps, said as two steps
@@ -189,10 +240,11 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
         parts.append(get_message("PLAN-SAY-IN-YEAR", year=form["year"]))
     else:
         parts.append(get_message("PLAN-SAY-ALL-DATES"))
-    dated = entry.get("date", "")
+    selected_date = known.get(form.get("date", ""), {})
+    dated = selected_date.get("id", "").rsplit(".", 1)[-1] if selected_date else entry.get("date", "")
     if dated:  # the core counts rows up to today only, by this one date column
-        if len([e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]) > 1:
-            parts.append(get_message("PLAN-SAY-DATE-BY", column=known.get(f"{table}.{dated}", {}).get("name", dated)))
+        if form.get("date") or len([e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]) > 1:
+            parts.append(get_message("PLAN-SAY-DATE-BY", column=selected_date.get("name", dated)))
         if not form["year"] or form["year"] >= _dt.date.today().year:
             parts.append(get_message("PLAN-SAY-UP-TO-TODAY"))
     if form["top"]:

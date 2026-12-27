@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping
 
+from autorag.engine import layer_changes as lc
 from autorag.engine import answer_model as am
 from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
@@ -244,6 +245,19 @@ class UpdateSupervisor:
         worker.start()
         return True
 
+    def request_within_limits(self, trigger: str) -> bool:
+        """`request_update` for a run nobody ordered by hand: never past the wait after a failed try or the daily limit of
+        tries. True = a run is going on or was started."""
+        if self._run_lock.locked():
+            return True
+        now = self._clock()
+        self._new_slot(self._slot(now))
+        if self._auto_blocked or self._attempts_today >= self.max_attempts_per_day:
+            return False
+        if self._attempts_today and (self._retry_due is None or now < self._retry_due):
+            return False
+        return self.request_update(trigger) or self._run_lock.locked()
+
     def run_startup(self, now: datetime | None = None) -> bool:
         if now is not None:
             self._clock = lambda: now
@@ -358,6 +372,8 @@ class UpdateSupervisor:
 class AppUpdateService:
     """The app-owned scheduler facade shared by the update page and the background worker."""
 
+    also: Any = None  # the PDF files' updater: "Update now" and a changed schedule reach it too
+
     def __init__(self, *, store: KnowledgeStore, scheduler: RefreshScheduler, source: kb.KnowledgeSource | None,
                  runner: Callable[[str], Any] | None, config_service: ConfigService, audit: AuditStore,
                  pack: Mapping[str, Any] | None) -> None:
@@ -404,6 +420,19 @@ class AppUpdateService:
         except (OSError, ValueError, KeyError) as exc:
             _LOG.error("new_columns_not_counted err=%s", type(exc).__name__)
             return 0
+
+    def summary(self, generation: int | None) -> dict[str, int]:
+        """What the last update found changed: {"tables", "new", "waiting"}; {} = no update yet."""
+        if generation is None:
+            return {}
+        try:
+            if not (self.store.gen_dir(generation) / lc.SUMMARY_FILE).exists():
+                return {}
+            with self.store.reader_for(generation) as reader:
+                return {k: int(v) for k, v in json.loads(reader.read_file(lc.SUMMARY_FILE).decode("utf-8")).items()}
+        except (OSError, ValueError, AttributeError) as exc:
+            _LOG.error("update_summary_not_read err=%s", type(exc).__name__)
+            return {}
 
     def lost(self, generation: int | None) -> tuple[LostDecision, ...]:
         """`lost_decisions` of the version in use, hidden names never named."""
@@ -463,7 +492,17 @@ class AppUpdateService:
             return self.scheduler.record_failure(source.source_id, trigger=trigger, daily_time=daily_time, exc=exc,
                                                  schedule=schedule)
 
+    def recover_store(self) -> None:
+        """What a publish left behind when the app was killed in the middle of it (else the next one can not be made). The
+        version in use is not touched."""
+        try:
+            with self.store.coordination_lock():
+                self.store.recover()
+        except Exception as exc:  # noqa: BLE001 - the app still starts; the failed update says why
+            _LOG.error("store_not_recovered err=%s", type(exc).__name__)
+
     def start(self) -> None:
+        self.recover_store()
         if self.source is not None:
             now = datetime.now().astimezone()
             self._restore_history(self.source.source_id, now)
@@ -487,6 +526,8 @@ class AppUpdateService:
     def request_update(self) -> bool:
         if self.source is None:
             return False
+        if self.also is not None:
+            self.also.request_now()
         return self.supervisor.request_update("by_hand")
 
     def set_schedule(self, values: Mapping[str, Any]) -> bool:
@@ -495,7 +536,10 @@ class AppUpdateService:
             saved = self.config_service.save({"refresh": dict(values)})
         except Exception:
             return False
-        self.supervisor.set_schedule(Schedule.from_config(saved))
+        schedule = Schedule.from_config(saved)
+        self.supervisor.set_schedule(schedule)
+        if self.also is not None:
+            self.also.set_schedule(schedule)
         return True
 
     def set_daily_time(self, daily_time: str) -> bool:
@@ -594,6 +638,7 @@ class AppUpdateService:
                 "runs": runs, "failed": failure, "active_data": active_data,
                 "daily_time_default": default_daily_time(self.config_service),
                 "new_columns": self._new_column_count(generation), "changes": self.changes(),
+                "summary": self.summary(generation),
                 "running_since": running_since.isoformat() if running_since is not None else None}
 
 

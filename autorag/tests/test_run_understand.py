@@ -62,9 +62,11 @@ class ValueIsAFilter(unittest.TestCase):
         world, answer = _ask(self, "What is the number of vendors in Bergen?")
         self.assertEqual(trm._number(self, answer), world.sql("SELECT COUNT(*) FROM vendors WHERE town = 'Bergen'"))  # noqa: SLF001
 
-    def test_a_value_in_two_reachable_columns_is_never_answered_directly(self) -> None:
-        _, answer = _ask(self, "What is the number of members in Bergen?")  # members' own town or the hall's town
-        self.assertIsNotNone(answer.message_id, answer)
+    def test_a_value_the_counted_table_holds_itself_is_read_there_and_named(self) -> None:
+        # members' own town or the hall's town: the counted table's own column (ruling of 26 Dec), said with the number
+        world, answer = _ask(self, "What is the number of members in Bergen?")
+        self.assertEqual(trm._number(self, answer), world.sql("SELECT COUNT(*) FROM members WHERE town = 'Bergen'"))  # noqa: SLF001
+        self.assertIn("members_town = Bergen", answer.scope)
 
 
 class SplitByAName(unittest.TestCase):

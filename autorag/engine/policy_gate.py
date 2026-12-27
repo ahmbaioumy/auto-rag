@@ -201,6 +201,12 @@ class PolicyGate:
         allowed = principal is not None and bool(resource_ids) and all(self._allowed(state, principal, r, surface) for r in resource_ids)
         return rc.AuthorizationSnapshot(principal_id, principal.scope if principal else (), str(state.acl_epoch), allowed)
 
+    def has_any_grant(self, principal_id: str) -> bool:
+        """Whether this person may read anything at all (one allow rule of one of their roles)."""
+        state = self._source.snapshot()
+        principal = self._principal(state, principal_id)
+        return principal is not None and any(r.effect is Effect.ALLOW and r.role in principal.scope for r in state.rules)
+
     def permitted(self, principal_id: str, resource_ids: Sequence[str], *, surface: Surface) -> tuple[str, ...]:
         """The subset a principal may read; used to choose what is indexed at all."""
         return tuple(r for r in resource_ids if self.check(principal_id, (r,), surface=surface).allowed)
