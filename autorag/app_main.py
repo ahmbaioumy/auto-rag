@@ -633,13 +633,18 @@ class Answers:
             decided = kb.confirmations_from_items(reader.read_items())
         kept = gm.kept_hidden(decided) | {tuple(c.subject.rsplit(".", 1)) for c in decided
                                           if c.kind == am.Q_OPENED and c.choice == gm.OPENED_CLOSED}
-        return frozenset((*table.split("."), column) for table, column in kept)
+        closings = []  # every closing ever, each new: an answer from before it stays closed when the column is opened again
+        for c in decided:
+            if c.kind == am.Q_CLOSED:
+                table, column = c.subject.rsplit(".", 1)
+                closings.append((*table.split("."), column, "\0" + c.choice))
+        return frozenset([*((*table.split("."), column) for table, column in kept), *closings])
 
     @classmethod
     def _uses_hidden(cls, record: _Release, entrypoint: Any) -> bool:
         """Whether a stored reply may hold a column the admin hid SINCE it was made. A reply with buttons or notes names members
         or days and carries its tables only: a newly hidden column of such a table drops it too."""
-        hidden = cls._kept(entrypoint) - record.kept
+        hidden = {path[:-1] if path[-1].startswith("\0") else path for path in cls._kept(entrypoint) - record.kept}
         used = [tuple(str(r).split("/")[1:]) for r in record.resources]
         if any(path in hidden for path in used):
             return True
@@ -841,6 +846,8 @@ class AdminKnowledge:
             if found is not None and found.kind == gm.P_FEW_VALUES and choice != gm.HIDDEN:
                 self._accept_column(subject)  # hidden by the privacy rule for few values: the admin's "use" is that review
                 build = self._build()
+            if found is not None and choice == gm.HIDDEN:
+                self._record_closed(found)
             if name.strip() == (found.name if found is not None else ""):
                 name = ""  # the Build's own name: nothing typed
             gm.confirm_one(self.store, build, subject, choice, by=by, name=name, words=words, time_column=time_column,
@@ -864,6 +871,21 @@ class AdminKnowledge:
         opened = am.Confirmation(am.Q_OPENED, subject, str((accepted.get("columns") or {}).get(path, "-")), name=path)
         kb.republish(self.store, generation, add_items=[src_review.review_item(review), kb.confirmation_item(opened)])
 
+    def _record_closed(self, found: Any) -> None:
+        """A column is closed (hidden, or its approval taken back): the physical columns are noted, so that every answer made
+        before is no longer shown, and their stored values go. A table's names card stands for its name columns."""
+        generation = self.store.active_generation()
+        table, _, column = found.subject.rpartition(".")
+        if found.kind == gm.P_NAMES:
+            snapshot = kb.read_structure(self.store, generation, self.source_id)
+            columns = [c for t in snapshot.tables if am.physical_name(snapshot.dialect, t.schema_name, t.name) == table
+                       for c in gm.name_columns(t.name, t, gm.Settings.read(self._svc))]
+        else:
+            columns = column.split("*")
+        kb.republish(self.store, generation, add_items=[kb.confirmation_item(am.Confirmation(
+            am.Q_CLOSED, f"{table}.{c}", secrets.token_hex(8))) for c in columns])
+        value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, c) for c in columns])
+
     def close_column(self, subject: str) -> None:
         """Before the admin's choice for a protected column is taken back: its stored values go now and older replies that read
         it are no longer shown; a column hidden for few values also gets back the review tag it had. Else nothing happens."""
@@ -873,12 +895,8 @@ class AdminKnowledge:
             items = reader.read_items()
         opened = next((c for c in kb.confirmations_from_items(items)
                        if (c.kind, c.subject) == (am.Q_OPENED, subject) and c.choice != gm.OPENED_CLOSED), None)
-        if opened is None and found is not None and found.kind == gm.P_NAMES:  # a table's names: their stored values go too
-            table = subject.rpartition(".")[0]
-            snapshot = kb.read_structure(self.store, generation, self.source_id)
-            columns = [c for t in snapshot.tables if am.physical_name(snapshot.dialect, t.schema_name, t.name) == table
-                       for c in gm.name_columns(t.name, t, gm.Settings.read(self._svc))]
-            value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, c) for c in columns])
+        if opened is None and found is not None and found.kind == gm.P_NAMES:
+            self._record_closed(found)
             return
         if opened is None and (found is None or found.kind not in (gm.P_PERSONAL, gm.P_FEW_VALUES)):
             return
@@ -892,6 +910,8 @@ class AdminKnowledge:
                 columns[opened.name] = opened.choice
             add.append(src_review.review_item({**accepted, "source_id": self.source_id, "columns": columns}))
         kb.republish(self.store, generation, add_items=add)
+        if found is not None:
+            self._record_closed(found)
         table, _, column = subject.rpartition(".")
         value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, column)])
 

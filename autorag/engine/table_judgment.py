@@ -199,6 +199,13 @@ def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str]
         elif gm._has(name, settings.person_group_words):  # noqa: SLF001
             if counted and distinct < rows * (settings.person_distinct_share or 1):
                 opened.add(name)
+        # a figure of a person's record is no personal data by itself (pay, birth and weight are told by their names above);
+        # health, and a number that stands for a person, stay closed
+        elif mg.is_numeric_type(str(item.get("type") or "")) and not said & settings.person_private_words:
+            opened.add(name)
+        # a title is a post or a form of address, held by several; values that read like names are no titles
+        elif said & settings.person_title_words and counted and distinct < rows and not kinds & _NAME_VALUE_KINDS:
+            opened.add(name)
         # a few things or places, many rows each: an address beside them in the sheet says nothing about them
         elif _a_thing(name, settings) and counted and distinct * (settings.person_list_repeat or 1) <= rows:
             opened.add(name)
