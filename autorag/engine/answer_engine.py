@@ -994,6 +994,7 @@ class AnswerEngine:
             return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
         vs.GROUPED.set(())
+        vs.CUT.set(())
         self._tls.typed = question
         not_used: list[str] = []  # onecore O4: why the AI did not lead; the note is added AFTER ask back (a note stops ask back)
 
@@ -1676,6 +1677,7 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         vs.GROUPED.set(self._group_by_in(question)[0])
+        vs.CUT.set(())
         if first.metrics:
             self._measure_rights(first, question, principal_id, filters, call=call)  # n9 point 8: before the member read and any query
             listed = call.members
@@ -3373,6 +3375,11 @@ class AnswerEngine:
                 ))
             if notes != built.decision.notes:  # the numbers of rows without a partner go out with the answer
                 builds[place] = (spec, replace(built, decision=replace(built.decision, notes=notes)))
+            # a column with more values than one query returns has no full list: every unlisted value would be put together
+            # as "not known yet", so no number is shown and the true reason is said
+            if any(dimension in vs.CUT.get() and any(row.get(shown) == "MSG-SEM-24" for row in raw)
+                   for shown, dimension in zip(built.decision.columns, call.group_by)):
+                raise _Stop(Answer(ar.REFUSAL, message_id=cg.TOO_MANY, message=get_message(cg.TOO_MANY)))
             if built.decision.checks:  # the check columns are read here only; they are no part of the answer
                 hidden = {check.column for check in built.decision.checks}
                 raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
