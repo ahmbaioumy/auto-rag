@@ -861,10 +861,9 @@ class PlanWay:
         never = (*self._set("ask_back_never_correct_words"), *self._set("condition_words"))
         if any(read_words.guarded(w, question, never) for w in left):
             return None
-        hidden = e._hidden()  # noqa: SLF001
         if word_reason(question, entries, catalogue.entries, [v for _, v in values], words, False)[0] == "protected":
             return None
-        seen = [x for x in entries if not km.find_restricted(f"{x['id']} {x['name']} {x['meaning']}", hidden)]
+        seen = self._as_read(self._for_model(entries), planner)
         began = time.monotonic()
         answers = read_words.read(question, left, seen, planner, principal_id,
                                   e._service.load_prompt("read_words_prompt"), int(self._set("read_words_asks")),  # noqa: SLF001
@@ -923,22 +922,39 @@ class PlanWay:
             return None
         return (self._system(prompt, *fitted) if whole_sentence else prompt + "\n" + fitted[0]), fitted
 
-    def _as_read(self, seen: list[dict[str, Any]], planner: Any, whole_sentence: bool) -> list[dict[str, Any]]:
+    def _as_read(self, seen: list[dict[str, Any]], planner: Any) -> list[dict[str, Any]]:
         """A list that only got new words or meanings is used when the model has read it; until then the one before it, with
-        its own names and meanings. Anything taken away or protected counts at once, however long the model then reads."""
+        its own names and meanings. Anything taken away or protected counts at once."""
         has_read = getattr(planner, "has_read", None)
-        if has_read is None or not self._stable():
-            return seen
-        new = self._whole_list(seen, planner, whole_sentence)
-        if new is None or has_read(new[0]):
+        if has_read is None or not self._stable() or all(map(has_read, self._texts(seen, planner))):
             return seen
         for old in reversed(self._kept):
             if only_adds(old, seen) and self._for_model(old) == old:  # also checked against today's hidden names
-                before = self._whole_list(old, planner, whole_sentence)
-                if before is not None and has_read(before[0]):
+                texts = self._texts(old, planner)
+                if texts and has_read(texts[0]):
                     words = {x["id"]: {k: x[k] for k in ("meaning", "row", "names") if k in x} for x in old}
                     return [{**x, **words[x["id"]]} for x in seen]  # what this question added to the entries stays
         return seen
+
+    def ready(self, principal_id: str, planner: Any) -> bool:
+        """False: the model has not read this person's list yet (first start, after a Build), so a question would have to
+        wait for that. True also where nothing is read in advance."""
+        reads_ahead = getattr(planner, "reads_ahead", None)
+        if reads_ahead is None or not reads_ahead() or not self._stable():
+            return True
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        try:
+            catalogue = e.catalogue_now()
+            e._tls.catalogue, e._tls.ask_members = catalogue, None  # noqa: SLF001
+            seen = self._for_model(self._listing(catalogue, principal_id))
+        finally:
+            e._tls.catalogue = None  # noqa: SLF001
+        used = self._as_read(seen, planner)
+        texts = self._texts(used, planner)
+        if not texts:  # a list chosen per question is never read ahead
+            return True
+        return all(map(planner.has_read, texts if used is seen else texts[:1]))  # the list before: its planning list
 
     def beginnings(self, principal_id: str, planner: Any) -> list[str]:
         """The system texts this person's next questions will start with, when they do not depend on the question (the whole
@@ -956,20 +972,22 @@ class PlanWay:
             seen = self._for_model(self._listing(catalogue, principal_id))
         finally:
             e._tls.catalogue = None  # noqa: SLF001
+        texts = self._texts(seen, planner)
+        if texts and seen not in self._kept:
+            self._kept = [*self._kept, seen][-2 * int(self._set("stable_beginning_people")):]
+        return texts
+
+    def _texts(self, seen: list[dict[str, Any]], planner: Any) -> list[str]:
         whole = {x["id"] for x in qp.listed(seen)}
         if not whole:
             return []
-        load = e._service.load_prompt  # noqa: SLF001
+        load = self.engine._service.load_prompt  # noqa: SLF001
         whole_sentence = str(self._set("read_whole_sentence")) == "on"
         out: list[str] = []
-        if not whole_sentence and str(self._set("read_words")) == "on":  # the word step reads its list in both orders
-            out += read_words.systems(seen, load("read_words_prompt"), int(self._set("read_words_asks")))
         fitted = self._whole_list(seen, planner, whole_sentence)
         if fitted is not None:  # a list chosen per question is never read ahead
             system, fitted = fitted
-            out.append(system)
-            if seen not in self._kept:
-                self._kept = [*self._kept, seen][-2 * int(self._set("stable_beginning_people")):]
+            out.append(system)  # the large planning list is read first
             if whole_sentence:  # the rewrite starts with the same list and is kept in a slot of its own
                 out.append(self._system(load("read_rewrite_prompt"), *fitted))
         if whole_sentence:  # a question code reads exactly still gets the model's plan of way 1: its list is read too
@@ -977,6 +995,8 @@ class PlanWay:
             fitted = plan_list.fit("", seen, planner.count_tokens, int(self._set("question_plan_list_tokens")))
             if fitted is not None and {x["id"] for x in fitted[1]} == whole:
                 out.append(plain + "\n" + fitted[0])
+        if not whole_sentence and str(self._set("read_words")) == "on":  # the word step reads its list in both orders
+            out += read_words.systems(seen, load("read_words_prompt"), int(self._set("read_words_asks")))
         return out
 
     def _model_plan(self, question: str, principal_id: str, entries: Sequence[Mapping[str, Any]],
@@ -991,7 +1011,7 @@ class PlanWay:
             return ModelRead()
         began = time.monotonic()
         whole_sentence = deadline is not None
-        seen = self._as_read(seen, planner, whole_sentence)
+        seen = self._as_read(seen, planner)
         prompt = (self._direct_prompt() if whole_sentence
                   else e._service.load_prompt("question_plan_prompt"))  # noqa: SLF001
         list_limit = self._set("whole_sentence_list_tokens") if whole_sentence else self._set("question_plan_list_tokens")
