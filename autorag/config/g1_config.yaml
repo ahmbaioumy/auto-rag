@@ -108,6 +108,20 @@ answer_loop:
   remarks_max: 2
   course_min_days: 3
   gap_names_max: 10
+ai:
+  profile: weak
+  profile_recommendation_middle_memory_bytes: 17179869184
+  profile_recommendation_strong_memory_bytes: 34359738368
+  profile_context_tokens: 8192
+  profile_cached_prefix: rights_cut_list
+  profile_new_text_tokens: 120
+  profile_output_tokens: 64
+  profile_calls_per_turn: 1
+  profile_search_mode: code
+  profile_deadline_seconds: 30
+  profile_model_deadline_seconds: 25
+  profile_read_first: code
+  profile_large_list_mode: code_only
 # Topic: Application AI model. The model server is optional; the app remains usable without it.
 app_model:
   model_folder:

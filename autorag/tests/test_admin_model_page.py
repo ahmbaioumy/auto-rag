@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from autorag.engine.ai_path import stored_choice
+from autorag.engine.ai_path import profile_setting, stored_choice
 from autorag.tests.test_app8_admin_users import AdminWorld, _EVIL, _HOST, _PASSWORD, _POST
 from autorag.ui.server import create_app
 
@@ -59,6 +59,28 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn('href="/admin/model"', self.client.get("/admin", headers=_HOST).text)
         self.assertNotIn("C:\\Users", page.text)
 
+    def test_ai_profile_is_visible_savable_and_has_a_recommended_reset(self):
+        self.sign_in("ada")
+        page = self.client.get("/admin/model", headers=_HOST)
+        self.assertIn('name="profile"', page.text)
+        self.assertIn("AI profile", page.text)
+        self.assertIn("Show details", page.text)
+        self.assertIn("Back to recommended", page.text)
+        self.assertIn("32,768", page.text)
+        self.assertIn("8,192 to 65,536", page.text)
+        self.assertIn("top twenty entries", page.text)
+        service = self.world.app.svc
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        service.user_config_path = Path(folder.name) / "settings.yaml"
+        form = {"profile": "strong", "answers_questions": "on", "plan_thinking": "always",
+                "plan_wait_seconds": "90", "plan_think_wait_seconds": "45",
+                "csrf_token": self.client.cookies["csrf"]}
+        self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_POST).status_code, 303)
+        self.assertEqual(stored_choice(service, "profile"), "strong")
+        self.assertEqual(profile_setting(service, "profile_context_tokens"), 32768)
+        self.assertIn('value="strong" selected', self.client.get("/admin/model", headers=_HOST).text)
+
     def test_ai_settings_are_saved_on_the_page_and_read_back(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -66,7 +88,8 @@ class ModelPageTests(unittest.TestCase):
         service.user_config_path = Path(folder.name) / "settings.yaml"
         self.sign_in("ada")
         form = {"answers_questions": "on", "plan_thinking": "always", "plan_wait_seconds": "90",
-                "plan_think_wait_seconds": "45", "csrf_token": self.client.cookies["csrf"]}
+                "plan_think_wait_seconds": "45", "profile": "weak",
+                "csrf_token": self.client.cookies["csrf"]}
         self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_EVIL).status_code, 403)
         self.assertIsNone(stored_choice(service, "plan_thinking"))
         self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_POST).status_code, 303)
