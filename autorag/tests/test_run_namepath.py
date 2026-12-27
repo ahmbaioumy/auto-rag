@@ -37,7 +37,7 @@ def _two_names(path: Path) -> Path:
                          [(i, ("Ann", "Ben", "Cy")[i % 3], f"Stone{chr(65 + i // 3)}") for i in range(30)])
         conn.execute("CREATE TABLE order_lines (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), "
                      "amount INTEGER NOT NULL)")
-        conn.executemany("INSERT INTO order_lines VALUES (?, ?, ?)", [(i, i % 30, (i * 13) % 97 + 1) for i in range(200)])
+        conn.executemany("INSERT INTO order_lines VALUES (?, ?, ?)", [(i, i % 30, (i * i * 13 + i) % 97 + 1) for i in range(200)])
     return path
 
 

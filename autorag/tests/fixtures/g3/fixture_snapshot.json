@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "content_sha256": "83850283f6b886eede83a637d31a7aa5ac6bddea5cb409aa2619aabac789f081",
+  "content_sha256": "491c92f92d291a576b36fcca0d3d3783a327ce481c3bcbfd2b91b6bb2adb899e",
   "hash_source": "scan",
   "dialect": "sqlite",
   "tables": [
@@ -220,6 +220,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -251,6 +252,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -282,6 +284,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -314,6 +317,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -346,6 +350,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -399,28 +404,19 @@
         "grain_columns": [
           "balance_id"
         ],
-        "usual_date": null,
+        "usual_date": "snapshot_date",
         "named_date": {
           "column": "snapshot_date",
           "columns": [
-            "snapshot_date",
-            "period_key"
+            "snapshot_date"
           ],
-          "sure": false
+          "sure": true
         },
         "temporal_kind": "unknown",
         "protect_columns": [],
-        "conflicts": [
-          {
-            "code": "ambiguous_usual_date",
-            "columns": [
-              "snapshot_date",
-              "period_key"
-            ],
-            "message": "Date column meaning is not established as the table's usual date."
-          }
-        ],
-        "fingerprint": "f9eb0bf223dbacaf9d6623104dd08c47430321c15861519b5a8def5171b1ebf0",
+        "protection_reasons": {},
+        "conflicts": [],
+        "fingerprint": "0b2c635a9c4c669b5de77d5b4cbc773c0cbe78c4928ec17e4e7da16bdff7e4ce",
         "version": "table-judgment-2"
       }
     },
@@ -632,6 +628,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -663,6 +660,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -694,6 +692,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -725,6 +724,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -777,8 +777,9 @@
         "named_date": null,
         "temporal_kind": "unknown",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [],
-        "fingerprint": "2a65d8830ed9d9841b4831bfee98c6d331026f57ff15838a57e6cf546565fdc8",
+        "fingerprint": "da300a7cb9f9826254402bd8cf48b76fe1ad94584ffdffc31f2c9ac7460ec21f",
         "version": "table-judgment-2"
       }
     },
@@ -932,6 +933,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -964,6 +966,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -996,6 +999,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1045,28 +1049,19 @@
         "grain_columns": [
           "cal_date"
         ],
-        "usual_date": null,
+        "usual_date": "cal_date",
         "named_date": {
           "column": "cal_date",
           "columns": [
-            "cal_date",
-            "month_key"
+            "cal_date"
           ],
-          "sure": false
+          "sure": true
         },
-        "temporal_kind": "unknown",
+        "temporal_kind": "transaction",
         "protect_columns": [],
-        "conflicts": [
-          {
-            "code": "ambiguous_usual_date",
-            "columns": [
-              "cal_date",
-              "month_key"
-            ],
-            "message": "Date column meaning is not established as the table's usual date."
-          }
-        ],
-        "fingerprint": "fa792b0c0409c6b9d63ce4d3618922ba46e97bef4cc3d887814b472dd0ee7e25",
+        "protection_reasons": {},
+        "conflicts": [],
+        "fingerprint": "9c35cd91668f8cfa27715f554396c3e141aa8de5cddb1feb04f57f5a4a0af97e",
         "version": "table-judgment-2"
       }
     },
@@ -1267,6 +1262,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1298,6 +1294,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1329,6 +1326,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1360,6 +1358,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1391,6 +1390,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1442,6 +1442,7 @@
         "named_date": null,
         "temporal_kind": "unknown",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [
           {
             "code": "table_kind_unknown",
@@ -1449,7 +1450,7 @@
             "message": "Table kind could not be established from structure, measured facts, or names."
           }
         ],
-        "fingerprint": "42c98df57338713fa1d6d87e60400b1de3c6dfc1853e59be1307f816ab0783b2",
+        "fingerprint": "a941361c6fc65009e58b5312edaf9306f3ed0ca5e680b4b19d3d07407c4b1dcd",
         "version": "table-judgment-2"
       }
     },
@@ -1664,6 +1665,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1695,6 +1697,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1726,6 +1729,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1757,6 +1761,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1788,6 +1793,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -1840,6 +1846,7 @@
         "named_date": null,
         "temporal_kind": "unknown",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [
           {
             "code": "table_kind_unknown",
@@ -1847,7 +1854,7 @@
             "message": "Table kind could not be established from structure, measured facts, or names."
           }
         ],
-        "fingerprint": "449abe593a77f0d38c0da9b06ae024a695d0f3cc283e305844cd963c71ecdb04",
+        "fingerprint": "a3d8d099a54137a0f2d29775b774defcf2eb9e0fe6e2f450cfc5e51371adeddd",
         "version": "table-judgment-2"
       }
     },
@@ -1959,7 +1966,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "cumulative": true
         },
         {
           "name": "returns_amount",
@@ -2113,6 +2121,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2144,6 +2153,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2175,6 +2185,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2207,6 +2218,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2238,6 +2250,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2269,6 +2282,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2300,6 +2314,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2360,8 +2375,9 @@
         },
         "temporal_kind": "transaction",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [],
-        "fingerprint": "8c41d2cadf329cba044321a025976a2af4f59e33aa8a023f5b3cb3307e9d9c60",
+        "fingerprint": "ed0bfb94a71081410c946b18a2854bdab7864480972da387618d9ddd5e5ab1fb",
         "version": "table-judgment-2"
       }
     },
@@ -2587,6 +2603,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2618,6 +2635,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2649,6 +2667,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2680,6 +2699,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2711,6 +2731,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -2763,6 +2784,7 @@
         "named_date": null,
         "temporal_kind": "unknown",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [
           {
             "code": "table_kind_unknown",
@@ -2770,7 +2792,7 @@
             "message": "Table kind could not be established from structure, measured facts, or names."
           }
         ],
-        "fingerprint": "76d95e7b76b925b198cd8321b846a5ca8d4d2765dc465a079742df68c86dbcda",
+        "fingerprint": "93ba07d92dfec3525f1488d3bc8a9f92a04eddab2d9b80974b8fcb9564ec5f69",
         "version": "table-judgment-2"
       }
     },
@@ -3062,6 +3084,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3093,6 +3116,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3124,6 +3148,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3155,6 +3180,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3186,6 +3212,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3217,6 +3244,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3248,6 +3276,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3300,8 +3329,9 @@
         "named_date": null,
         "temporal_kind": "unknown",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [],
-        "fingerprint": "c54987e8937a726a0057a69775e032df907dc339515c05543932d4717b1b3063",
+        "fingerprint": "8ff6afbc99b73d6e8157926ff28f01dda9802d53c92a6239c39dabf90e07e1ae",
         "version": "table-judgment-2"
       }
     },
@@ -3501,6 +3531,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3532,6 +3563,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3563,6 +3595,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3594,6 +3627,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3647,8 +3681,9 @@
         "named_date": null,
         "temporal_kind": "unknown",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [],
-        "fingerprint": "2b637b8d34edc66c5df1fcec85c45ae462d52d83e6836963155e670f222b1b48",
+        "fingerprint": "91f929e5ef4592ee0984ecbb74562e97bb1d3a9db961d53d862ebc7c39adaee9",
         "version": "table-judgment-2"
       }
     },
@@ -3743,7 +3778,8 @@
           "type_inferred": false,
           "type_inference_mixed": false,
           "type_inference_shares": {},
-          "cleared": true
+          "cleared": true,
+          "cumulative": true
         }
       ],
       "primary_key": [
@@ -3840,6 +3876,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3871,6 +3908,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3902,6 +3940,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3933,6 +3972,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -3986,8 +4026,9 @@
         "named_date": null,
         "temporal_kind": "unknown",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [],
-        "fingerprint": "98571c16d2481ba23f5fda820dc43c4dde409ce8c40721e6cb561e3d018ca7ec",
+        "fingerprint": "788db777499903ffcfeaf6f7021861d343c44d50ecdaae1a03bce2b6a62056e1",
         "version": "table-judgment-2"
       }
     },
@@ -4095,6 +4136,7 @@
           "checked": true,
           "key_few_values": false,
           "not_comparable": false,
+          "person": "person_table",
           "fill_rate": 0.25,
           "distinct_count": null,
           "min_value": null,
@@ -4103,8 +4145,7 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {},
-          "cleared": true
+          "type_inference_shares": {}
         }
       ],
       "primary_key": [
@@ -4201,6 +4242,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4232,6 +4274,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4263,6 +4306,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4294,6 +4338,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4325,6 +4370,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": true,
+            "sensitive_reason": "too_few_values",
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4377,9 +4423,17 @@
         "usual_date": null,
         "named_date": null,
         "temporal_kind": "unknown",
-        "protect_columns": [],
+        "protect_columns": [
+          "valid_to"
+        ],
+        "protection_reasons": {
+          "valid_to": [
+            "person_table",
+            "sensitive_value"
+          ]
+        },
         "conflicts": [],
-        "fingerprint": "12291d570091a4f627e5572fccdc25f21a4108905102ab90707eeb40c0056e54",
+        "fingerprint": "24371fb18d01945ae5b0406c218b27e0a78d7dabc493612c01a88ef2b870ee19",
         "version": "table-judgment-2"
       }
     },
@@ -4643,6 +4697,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4674,6 +4729,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4705,6 +4761,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4736,6 +4793,7 @@
             "comment": null,
             "person_evidence": null,
             "sensitive": null,
+            "sensitive_reason": null,
             "value_kinds": [],
             "birth_like": false,
             "position_pair": false,
@@ -4789,8 +4847,9 @@
         "named_date": null,
         "temporal_kind": "unknown",
         "protect_columns": [],
+        "protection_reasons": {},
         "conflicts": [],
-        "fingerprint": "365e7ba6104344ea566b6afb2cbf939e90df5829b8cc1eefa12ec847125dd58b",
+        "fingerprint": "413e7518d16e2d53094e05dae35c8f337bed22b603215cc0dcbf0b6362f168b2",
         "version": "table-judgment-2"
       }
     }
@@ -5014,5 +5073,5 @@
       "error_type": null
     }
   ],
-  "queries_used": 130
+  "queries_used": 137
 }
