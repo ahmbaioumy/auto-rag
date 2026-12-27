@@ -64,7 +64,7 @@ jobs:
       matrix:
         database: ${{ fromJSON(needs.setup.outputs.learn) }}
     env:
-      KEPT: layer-verbs31-4b-${{ matrix.database }}
+      KEPT: layer-verbs31b-4b-${{ matrix.database }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
