@@ -145,6 +145,9 @@ class DrinksTest(_Base):
             pressed = self.engine.answer(choice.value, "ann", conversation_id="c", without_ai=True)
             self.assertIn(_figures(pressed), ([], [want]), (choice.value, pressed.text))
 
+    def test_part_of_a_column_name_is_not_enough(self) -> None:
+        self.refused("how many sales with 3 count")
+
     def test_number_equals(self) -> None:
         self.number("how many sales with 5 stars", "SELECT COUNT(*) FROM sales WHERE stars=5")
 

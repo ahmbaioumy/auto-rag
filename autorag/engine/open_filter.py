@@ -99,6 +99,9 @@ def conditions(question: str, entries: Sequence[Mapping[str, Any]], types: Mappi
     pairs = {str(k).casefold(): str(v).casefold() for k, v in words.get("yes_pairs", {}).items()}
     links = words.get("yesno_link", ())
     found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    things = {s for e in entries if e["kind"] == gm.TABLE for n in (e["name"], " ".join(gm.words_of(e["table"])))
+              for s in _stems_of(n)}
+    optional = {s for w in words.get("number_optional", ()) for s in _stems_of(w)}
     for entry in entries:
         if entry["kind"] != gm.COLUMN or entry["role"] == gm.R_PERSONAL:
             continue
@@ -106,6 +109,8 @@ def conditions(question: str, entries: Sequence[Mapping[str, Any]], types: Mappi
         yes = yes_values(entry, column_type, stored.get(entry["id"], ()), settings.yesno_types, pairs)
         if yes is not None:
             for name in _names(entry):
+                if set(_stems_of(name)) <= things:  # a column called like a thing: the word means the thing
+                    continue
                 piece = _said_name(question, tokens, name, words.get("yesno_prefix", ()))
                 if piece:
                     joined = [t[0] for t in tokens if t[0].casefold() in links]
@@ -117,8 +122,13 @@ def conditions(question: str, entries: Sequence[Mapping[str, Any]], types: Mappi
         if _type(column_type) not in settings.integer_discount_types or entry["role"] in (gm.R_ID, gm.R_DATE, gm.R_LINK) \
                 or gm.is_coded(entry["id"].rsplit(".", 1)[-1], settings):
             continue
-        table = {s for n in (" ".join(gm.words_of(entry["table"])),) for s in _stems_of(n)}
-        stems = {s for n in _names(entry) for s in _stems_of(n)} - table - set(words.get("number_joiners", ()))
+        said = {t[1] for t in tokens}
+        table = set(_stems_of(" ".join(gm.words_of(entry["table"]))))
+        stems: set[str] = set()
+        for name in _names(entry):  # every word of one of its names is said; a word of the scale ("rating") need not be
+            own = set(_stems_of(name)) - table - optional - set(words.get("number_joiners", ()))
+            if own and own <= said:
+                stems |= own
         for number, piece in _said_number(lower, tokens, stems, words):
             found.setdefault((NUMBER, number), []).append(
                 {"column": entry["id"], "value": number, "raw": number, "kind": NUMBER, "said": [piece]})
