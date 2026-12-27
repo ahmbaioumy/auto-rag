@@ -77,3 +77,5 @@ shop:
     count_question: "How many orders are there?"
     column_question: "How many orders have the channel online?"
   many_groups: ["Total stock units by stock date", "Total sales amount by sale date"]
+  cut: {rows: 150, limit: 100, question: "Total sales amount by shop name", count_sql: "SELECT COUNT(DISTINCT s.shop_name) FROM order_lines l JOIN orders o ON o.order_id = l.order_id JOIN shops s ON s.shop_id = o.shop_id"}
+  slow: {table: shops, timeout_sec: 5, question: "How many shops?", sql: "SELECT COUNT(*) FROM shops"}

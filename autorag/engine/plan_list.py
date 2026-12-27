@@ -57,7 +57,7 @@ def mentions(question: str, entry: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 def table_of(entries: Sequence[Mapping[str, Any]], identifier: str) -> str:
     """The table of a column; a table's own id is itself, also where it carries a schema ("dbo.orders")."""
-    return identifier if any(e["table"] == identifier for e in entries) else identifier.rsplit(".", 1)[0]
+    return identifier if any(e.get("table") == identifier for e in entries) else identifier.rsplit(".", 1)[0]
 
 
 def every_name(entry: Mapping[str, Any]) -> list[tuple[str, str]]:

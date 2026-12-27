@@ -487,6 +487,29 @@ class SourcesControllerTests(unittest.TestCase):
         service.save.assert_not_called()
         vault.delete_password.assert_not_called()
 
+    def test_a_full_windows_password_store_is_said_in_plain_words(self) -> None:
+        from autorag.engine.config import ConfigService
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
+
+        class Full(OSError):
+            winerror = 8  # what CredWrite answers when the store takes nothing more
+
+        service, vault, probe = Mock(), Mock(), Mock(return_value={"ok": True, "error_code": ""})
+        service.engine_setting.return_value = 1
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: []
+        service.load.return_value = loaded
+        vault.set_password.side_effect = Full("CredWrite")
+        controller = SourcesController(service, vault=vault, probe=probe)
+        values = {"name": "Sales", "dialect": "sql_server", "server": "127.0.0.1", "database": "sales",
+                  "username": "reporter", "password": LONG_WORD}
+        with self.assertRaises(SourceOperationError) as caught:
+            controller.test_and_save(values)
+        self.assertEqual(caught.exception.message_id, "UI-SOURCE-PW-STORE-FAILED")
+        self.assertIn("Windows Credential Manager", ConfigService().get_message(caught.exception.message_id))
+        service.save.assert_not_called()
+        vault.delete_password.assert_not_called()
+
     def test_starting_a_build_keeps_the_connection_checks_and_table_choices(self) -> None:
         from autorag.ui.sources_pages import SourcesController
 

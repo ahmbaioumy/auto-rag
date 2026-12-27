@@ -95,6 +95,68 @@ def run(k: Any) -> Any:
                 kinds = [say(k.reader, question)[0] for question in spec["many_groups"]]
                 step("extra_row_limit", "error" not in kinds, f"limit {limit}: {kinds}")
 
+    def many_shops() -> None:
+        """More groups than the row limit lets through: 150 more shops with one sale each."""
+        nonlocal new_value
+        rule = spec["cut"]
+        statements = []
+        for i in range(1, rule["rows"] + 1):
+            key = 1000000 + i
+            statements += [f"INSERT INTO shops (shop_id, shop_name, town) VALUES ({100 + i}, 'Depot {i:03d}', 'Northby')",
+                           f"INSERT INTO orders (order_id, shop_id, order_date) VALUES ({key}, {100 + i}, '2026-05-01')",
+                           "INSERT INTO order_lines (line_id, order_id, product_id, sale_date, quantity, sales_amount) "
+                           f"VALUES ({key}, {key}, 1, '2026-05-01', 1, {i})"]
+        with contextlib.closing(sqlite3.connect(k.sqlite_path)) as conn, conn:
+            for statement in statements:
+                conn.execute(statement)
+            new_value = conn.execute(k.update_sql).fetchone()[0]
+            groups = conn.execute(rule["count_sql"]).fetchone()[0]
+        if server:
+            for statement in statements:
+                sqlsrv.execute(k.database, statement)
+        done = k.update()
+        svc, before = settings("sources.max_rows_per_query")
+        svc.save({"sources": {"max_rows_per_query": rule["limit"]}})
+        k.restart()
+        kind, _answer, whole = say(k.reader, rule["question"])
+        svc.save({"sources": {"max_rows_per_query": before}})
+        k.restart()
+        told = f"Only {rule['limit']} of {groups} groups are shown." in whole
+        step("extra_more_than_100_groups", done and kind == "result" and told,
+             f"update completed={done} groups={groups} kind={kind} told={told} {whole[:200]!r}")
+
+    def slow_query() -> None:
+        """A table another session holds locked: the statement waits past the time limit; then it is released."""
+        rule = spec["slow"]
+        svc, before = settings("sources.query_timeout_sec")
+        svc.save({"sources": {"query_timeout_sec": rule["timeout_sec"]}})
+        k.restart()
+        with contextlib.closing(sqlite3.connect(k.sqlite_path)) as conn:
+            want = conn.execute(rule["sql"]).fetchone()[0]
+        holder = sqlsrv.connect(k.database)
+        try:
+            holder.autocommit = False
+            with holder.cursor() as cur:
+                cur.execute(f"SELECT TOP 1 * FROM dbo.{rule['table']} WITH (TABLOCKX, HOLDLOCK)")
+                cur.fetchall()
+            kind, _answer, whole = say(k.reader, rule["question"])
+        finally:
+            holder.rollback()
+            holder.close()
+        again_kind, again, _whole = say(k.reader, rule["question"])
+        svc.save({"sources": {"query_timeout_sec": before}})
+        k.restart()
+        told = "took too long to answer" in whole
+        step("extra_slow_query", kind == "refusal" and told and again_kind == "result" and real.shows(again, want),
+             f"locked: {kind} true reason={told} {whole[:200]!r}; released: {again_kind} want={want} got={again[:60]!r}")
+
+    def settings(key: str) -> tuple[Any, Any]:
+        from autorag import app_main
+        from autorag.engine.config import ConfigService
+
+        svc = ConfigService(user_config_path=app_main.settings_path(None, ConfigService()))
+        return svc, svc.load().get(key)
+
     def switch(on: bool) -> None:
         k.page.goto(k.url + "/admin/model")
         k.page.select_option("select[name=sql_server_enabled]", "on" if on else "off")
@@ -154,7 +216,11 @@ def run(k: Any) -> Any:
     guarded("extra_role_without_table", without_table)
     guarded("extra_new_column_and_row", new_column)
     guarded("extra_row_limit", row_limit)
+    if "cut" in spec:
+        guarded("extra_more_than_100_groups", many_shops)
     if server:
+        if "slow" in spec:
+            guarded("extra_slow_query", slow_query)
         guarded("switch_off_and_on", switched_off)
         guarded("no_password_anywhere", no_password)
     return new_value

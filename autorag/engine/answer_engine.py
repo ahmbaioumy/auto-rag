@@ -50,6 +50,7 @@ from autorag.engine import policy_gate as pg
 from autorag.engine import plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
+from autorag.engine.sql_connector import QueryTooSlow
 from autorag.engine import value_store as vs
 from autorag.engine import waiting_count
 from autorag.engine.audit import AuditStore, release_rows
@@ -82,6 +83,7 @@ MSG_COMPARE_PERIODS = "MSG-SEM-27"
 MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
 MSG_NOT_UNDERSTOOD = "MSG-SEM-66"  # {words}: a wording that is not read yet (a part of a month, a left-out member)
 MSG_NO_YEAR = "MSG-SEM-67"  # {words}: a day written without its year
+MSG_QUERY_TOO_SLOW = "MSG-SQL-SLOW"  # the database took longer than the set limit: the true reason, no number
 MSG_DB_UNREACHABLE = "MSG-SEM-64"  # the database can not be reached: the true reason, no number, path or name
 # answer notes (n9); texts the kit does not carry are in the app's own strings file
 MSG_LATEST_AVAILABLE = "MSG-SEM-26"  # {requested_day} {latest_day}
@@ -1018,6 +1020,8 @@ class AnswerEngine:
             except Exception as error:
                 last = getattr(self._tls, "call", None) or _Call()
                 self._record_failure(principal_id, error, last)  # written down, then still raised
+                if isinstance(error, QueryTooSlow):
+                    return self._worded(Answer(ar.REFUSAL, message_id=MSG_QUERY_TOO_SLOW))
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
@@ -1319,6 +1323,8 @@ class AnswerEngine:
                 out, call = self._once("", principal_id, period, (), None, False, prepared)
             except Exception as error:
                 self._record_failure(principal_id, error, getattr(self._tls, "call", None) or _Call())
+                if isinstance(error, QueryTooSlow):
+                    return self._worded(Answer(ar.REFUSAL, message_id=MSG_QUERY_TOO_SLOW)), _Call()
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE)), _Call()

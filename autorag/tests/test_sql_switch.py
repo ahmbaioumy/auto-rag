@@ -296,6 +296,17 @@ class SettingsRouteTests(unittest.TestCase):
         self.assertIn("{}=off".format(_SWITCH), str(self.world.audit()))
 
 
+class CutGroupTests(unittest.TestCase):
+    """A list of groups cut at the row limit is the same on a server as from a file: ordered by its groups."""
+
+    def test_groups_are_ordered_on_a_server_only(self) -> None:
+        import sqlglot
+        from autorag.engine import sql_guard
+        for dialect, ordered in (("tsql", True), ("sqlite", False)):
+            query = sqlglot.parse_one("SELECT a, COUNT(*) FROM t GROUP BY a", dialect=dialect)
+            self.assertEqual("ORDER BY" in sql_guard._apply_row_cap(query, 100, dialect).sql(dialect), ordered)
+
+
 class SchemaNameTests(unittest.TestCase):
     """SQL Server names a table with its schema; the table of a table is still itself."""
 
