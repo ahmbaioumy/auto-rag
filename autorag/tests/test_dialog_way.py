@@ -145,6 +145,23 @@ class DialogWay(unittest.TestCase):
         again = self.say("the total shipping")
         self.assertFalse(again.choices, again.message)
 
+    def test_a_table_named_is_no_answer_to_a_word(self) -> None:
+        amount, city = self.id("order_lines.amount"), self.id("customers.city")
+        sentences = (("Total sales weight per city", "weight", "the sales weight of the order lines"),
+                     ("Total revenue discount per city", "discount", "the revenue discount of all orders for each city"),
+                     ("Total money minutes per city", "minutes", "money minutes of the order lines"),
+                     ("Total payments in parcels per city", "parcels", "payments in parcels of the orders, for each city"))
+        passed = []
+        for question, word, reply in sentences:
+            self.conversation = question
+            self.ai.forms = [plan(operation="sum", column=amount, split=[city])] * 4
+            first = self.say(question)
+            self.assertIn(word, first.message.casefold())
+            second = self.say(reply)
+            if second.choices:
+                passed.append(reply)
+        self.assertEqual([], passed)
+
     def test_z_rights_changed_in_the_dialogue(self) -> None:
         form = plan(column=self.id(".orders"))
         self.ai.forms = [form, form]

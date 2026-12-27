@@ -184,7 +184,7 @@ class DialogWay:
             state.words.append(state.word)
             state.explained += [w for w in state.word if w not in state.explained]
             state.word = ()
-        if state.offered and state.turns and state.turns[-1][1].strip().casefold().rstrip(".!") in \
+        if state.offered and state.turns and state.turns[-1][1].strip().casefold().rstrip(".!").replace(",", "") in \
                 self._set("dialog_yes_words"):
             state.turns[-1] = (state.turns[-1][0], state.offered)
         state.offered = ""
@@ -410,7 +410,10 @@ class DialogWay:
             return _Stop("DIALOG-SAY-UNCLEAR", ask=True)
         if not names:
             return _Stop("DIALOG-SAY-WORD", ask=True, word=(word,), words=word)
-        return _Stop("DIALOG-SAY-OPTIONS", ask=True, word=(word,), words=word, options=", ".join(names))
+        stop = _Stop("DIALOG-SAY-OPTIONS", ask=True, word=(word,), words=word, options=", ".join(names))
+        if len(names) == 1:  # a plain yes says it
+            stop.fields["part"] = names[0]
+        return stop
 
     # ---- the checks and the card ---------------------------------------------------------------------------------------------
 
@@ -508,8 +511,9 @@ class DialogWay:
 
     def _uncovered(self, state: _Open, first: str, replies: Sequence[str], form: Mapping[str, Any],
                    entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any], meant: Mapping[str, str]) -> list[str]:
-        """The words of the question and of the replies that are no part of the card. A word asked about goes only when its
-        reply names a part of the card instead (a condition word never), or the person says it does not matter."""
+        """The words of the question and of the replies that are no part of the card. A word asked about is excused only
+        when its reply names the figure or thing it stands for (naming a table is no answer; a condition word never), or the
+        person says it does not matter."""
         known = {x["id"]: x for x in entries}
         no_matter = self._set("dialog_no_matter_words")
         conditions = set(plan_list.stems(" ".join(self._set("condition_words"))))
@@ -522,15 +526,15 @@ class DialogWay:
             word = state.words[number] if number < len(state.words) else ()
             if plan_way._said(reply, no_matter):
                 waived += word
-            elif any(plan_list.found(replies[number], name) for name in parts):
-                resolved += [w for w in word if not set(plan_list.stems(w)) & conditions]
-        asked = [w for turn in state.words for w in turn]
+                continue
+            resolved += [w for w in word if not set(plan_list.stems(w)) & conditions
+                         and _answers(w, reply, replies[number], first, form, known, entries, words)]
         entry = known[form["column"]]
         out: list[str] = []
         for number, part in enumerate((first, *replies)):
             if number and plan_way._said(state.turns[number - 1][1], no_matter):
                 continue
-            fine = [*waived, *(resolved if not number else asked), *meant, *self._set("dialog_small_words"),
+            fine = [*waived, *resolved, *meant, *self._set("dialog_small_words"),
                     *plan_way._related(part, form),
                     *plan_rules.explained_verbs(part, form, entries),
                     *plan_way._said(part.casefold(), words["roles"].get(entry["role"], ())),
@@ -662,6 +666,38 @@ def _tables_said(text: str, entries: Sequence[Mapping[str, Any]]) -> dict[str, s
     return out
 
 
+def _own_words(identifier: str, operation: str, known: Mapping[str, Mapping[str, Any]],
+               entries: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The words of a column's name that say the column: not the words that only name a table ("room" of a room charge).
+    Counting different ones, the thing referred to may well be a table ("different customers")."""
+    tables = [known[identifier]] if operation == gm.DIFFERENT else [x for x in entries if x["kind"] == gm.TABLE]
+    return set(plan_list.stems(" ".join(gm.words_of(identifier.split(".")[-1])))) \
+        - {s for x in tables for s in plan_list.stems(" ".join(gm.words_of(x["table"])))}
+
+
+def _answers(word: str, reply: str, cleaned: str, first: str, form: Mapping[str, Any],
+             known: Mapping[str, Mapping[str, Any]], entries: Sequence[Mapping[str, Any]],
+             words: Mapping[str, Any]) -> bool:
+    """Whether this reply says what the word asked about stands for: the figure or the counted thing of the card, or a
+    stored value of one of its filters."""
+    again = bool(plan_list.found(reply, word))
+    column = known[form["column"]]
+    named = any(plan_list.found(cleaned, name) for name, state in plan_list.every_name(column) if state == "sure")
+    if column["kind"] == gm.TABLE:  # records are the thing: said as what is counted, or in place of the word
+        if named and (not again or plan_way._said(reply.casefold(), words["operations"][gm.ROWS])
+                      or re.search(rf"{re.escape(word)}\W+(?:is|are|means?)\b", reply, re.IGNORECASE)):
+            return True
+    elif named or _own_words(form["column"], form["operation"], known, entries) & set(plan_list.stems(cleaned)):
+        return True
+    for item in form["filters"]:
+        value = str(item["value"])
+        if set(plan_list.stems(word)) == set(plan_list.stems(value)):
+            return True
+        if not again and plan_list.found(reply, value) and not plan_list.found(first, value):
+            return True
+    return False
+
+
 def _other_level(text: str, form: Mapping[str, Any], known: Mapping[str, Mapping[str, Any]],
                  entries: Sequence[Mapping[str, Any]]) -> list[str]:
     """The thing counted (order, order line) must be the thing named. A table the words name must be in the card; for an
@@ -685,11 +721,11 @@ def _not_asked(text: str, form: Mapping[str, Any], known: Mapping[str, Mapping[s
     """The first part of the card that no word of the person asks for, as it is called; "" when every part is asked."""
     stems = set(plan_list.stems(text))
     tables = _tables_said(text, entries)
+    text_operation = form["operation"]
 
     def said(identifier: str, table_is_enough: bool = False) -> bool:
         x = known[identifier]
-        own = set(plan_list.stems(" ".join(gm.words_of(identifier.split(".")[-1])))) \
-            - set(plan_list.stems(" ".join(gm.words_of(x["table"]))))
+        own = _own_words(identifier, text_operation, known, entries)
         return identifier in meant.values() or bool(own & stems) \
             or any(plan_list.found(text, name) for name, _ in plan_list.every_name(x)) \
             or bool(plan_way._said(text.casefold(), words["roles"].get(x["role"], ()))) \
