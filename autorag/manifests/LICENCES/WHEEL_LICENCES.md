@@ -37,3 +37,12 @@
 - pydantic-2.14.4-py3-none-any.whl: MIT
 - pydantic_core-2.50.5-cp312-cp312-win_amd64.whl: MIT
 - pyopenssl-26.5.1-py3-none-any.whl: Apache-2.0
+- annotated_doc-0.0.4-py3-none-any.whl: MIT
+- click-8.3.1-py3-none-any.whl: BSD-3-Clause
+- fastapi-0.168.0-py3-none-any.whl: MIT
+- jinja2-3.1.6-py3-none-any.whl: BSD-3-Clause
+- markupsafe-3.0.3-cp312-cp312-win_amd64.whl: BSD-3-Clause
+- opentelemetry_api-1.46.2-py3-none-any.whl: Apache-2.0
+- sniffio-1.3.1-py3-none-any.whl: MIT / Apache-2.0
+- starlette-1.6.0-py3-none-any.whl: BSD-3-Clause
+- uvicorn-0.30.3-py3-none-any.whl: BSD-3-Clause
