@@ -75,6 +75,7 @@ def main() -> int:
     total = {"protect": 0, "open": 0, "wait": 0}
     wrong: dict[str, list[str]] = {"protect": [], "open": [], "wait": []}
     server = None
+    worlds = []  # closed at the end: the model writes its log into the first one's folder
     seconds, tables, asked = 0.0, 0, []
     try:
         for path, expect in databases(args.set, work / "db"):
@@ -145,10 +146,12 @@ def main() -> int:
                     if not good:
                         wrong[side].append(f"{place} [{expect[side][place]}]" + (f" <{c.person}>" if c.person else "")
                                            + (" <model>" if place in found_by_model else ""))
-            w.close()
+            worlds.append(w)
     finally:
         if server is not None:
             server.stop()
+        for w in worlds:
+            w.close()
     mode = "model" if args.model else "rules"
     print(f"RESULT set={args.set} mode={mode} tree={root.name} personal_open={len(wrong['protect'])}/{total['protect']} "
           f"harmless_closed={len(wrong['open'])}/{total['open']} sums_ready_wrong={len(wrong['wait'])}/{total['wait']} "

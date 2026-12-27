@@ -240,7 +240,8 @@ class _View:
                     '<input type="hidden" name="state" value="{}"><button type="submit" name="choice" value="{}">{}</button>'
                     '</form>'.format(self.hidden, escape(row["table"]), state, choice,
                                      self.say("UI-UNDERSTOOD-AI-BUTTON-" + choice)) for choice in buttons)
-                out.append('<article class="card u-doubt"><p><strong>{}</strong>: {}</p><div class="u-buttons">{}</div></article>'
+                # not "u-doubt": that is a question with data-doubt, answered one by one
+                out.append('<article class="card u-find"><p><strong>{}</strong>: {}</p><div class="u-buttons">{}</div></article>'
                            .format(escape(self.data["readable"](gm.spoken(row["table"].split(".")[-1]))),
                                    escape(", ".join(row["columns"])), forms))
         return "".join(out)
