@@ -102,6 +102,18 @@ class ShortListTest(unittest.TestCase):
         self.assertFalse(found["Products.category"].person)
 
 
+class SalesWithMailTest(unittest.TestCase):
+    def test_a_product_stays_open_in_a_table_that_also_holds_a_mail(self) -> None:
+        rows = list(range(40))
+        found = _judge(_table("Sales", {
+            "sale_date": ("DATE", [(dt.date(2026, 1, 1) + dt.timedelta(days=i % 27)).isoformat() for i in rows]),
+            "product": ("TEXT", [("Apple", "Pear", "Carrot", "Potato", "Bread")[i % 5] for i in rows]),
+            "quantity": ("INTEGER", [i % 7 + 1 for i in rows]),
+            "customer_email": ("TEXT", [f"c{i % 3}@example.invalid" for i in rows])}))
+        self.assertFalse(found["Sales.product"].person)
+        self.assertTrue(found["Sales.customer_email"].person or found["Sales.customer_email"].sensitive)
+
+
 class ModelTest(unittest.TestCase):
     def setUp(self) -> None:
         self.folder = Path(tempfile.mkdtemp()) / "found.json"
