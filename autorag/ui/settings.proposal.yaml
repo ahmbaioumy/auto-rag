@@ -663,9 +663,99 @@ generated_measures:
     topic: "Measures"
   later_date_words:
     name: "Words of a date that comes after the event"
-    default: [stored, entered, ended, end, paid]
-    recommended: [stored, entered, ended, end, paid]
+    default: [stored, entered, ended, end, paid, changed, changing, updated, modified]
+    recommended: [stored, entered, ended, end, paid, changed, changing, updated, modified]
     range: words
+    topic: "Measures"
+  date_start_words:
+    name: "Words that identify the start date in a range"
+    default: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    recommended: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    range: words
+    topic: "Measures"
+  date_end_words:
+    name: "Words that identify the end date in a range"
+    default: [end, ends, ended, close, closes, closed, to]
+    recommended: [end, ends, ended, close, closes, closed, to]
+    range: words
+    topic: "Measures"
+  non_usual_date_words:
+    name: "Words for dates that are not the table's usual date"
+    default: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    recommended: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    range: words
+    topic: "Measures"
+  date_complete_fill_rate:
+    name: "Fill rate that counts as present in every row"
+    default: 1.0
+    recommended: 1.0
+    range: [0.0, 1.0]
+    topic: "Measures"
+  person_group_words:
+    name: "Repeated group columns that stay open in person tables"
+    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
+    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
+    range: words
+    topic: "Measures"
+  person_open_words:
+    name: "Columns that stay open in a table of persons (places)"
+    default: [town, city, state, country, village, region]
+    recommended: [town, city, state, country, village, region]
+    range: words
+    topic: "Measures"
+  person_life_words:
+    name: "Words of a birth or death date"
+    default: [birth, born, birthdate, birthday, dob, death, died, deceased]
+    recommended: [birth, born, birthdate, birthday, dob, death, died, deceased]
+    range: words
+    topic: "Measures"
+  account_words:
+    name: "Words of an account or web identity column"
+    default: [account, username, login, handle, profile, homepage]
+    recommended: [account, username, login, handle, profile, homepage]
+    range: words
+    topic: "Measures"
+  physical_words:
+    name: "Words of a physical quantity that needs a unit"
+    default: [volume, weight, mass, portion, dose, length, distance, area]
+    recommended: [volume, weight, mass, portion, dose, length, distance, area]
+    range: words
+    topic: "Measures"
+  measure_unit_words:
+    name: "Words in a column name that say the unit"
+    default: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
+    recommended: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
+    range: words
+    topic: "Measures"
+  person_sentence_words:
+    name: "Words per value that make a text a written sentence"
+    default: 4
+    recommended: 4
+    range: [2, 100]
+    topic: "Measures"
+  person_account_distinct_share:
+    name: "Share of different values that makes a text an account or written note"
+    default: 0.7
+    recommended: 0.7
+    range: [0.0, 1.0]
+    topic: "Measures"
+  person_account_pattern:
+    name: "Pattern of an account name (one word)"
+    default: '[A-Za-z0-9_.\-]+'
+    recommended: '[A-Za-z0-9_.\-]+'
+    range: text
+    topic: "Measures"
+  date_year_words:
+    name: "Words of a column that holds years"
+    default: [year, yr, season]
+    recommended: [year, yr, season]
+    range: words
+    topic: "Measures"
+  date_year_digits:
+    name: "Digits in a year-only date number"
+    default: 4
+    recommended: 4
+    range: [1, 8]
     topic: "Measures"
   person_part_words:
     name: "Words of a part of a person name"

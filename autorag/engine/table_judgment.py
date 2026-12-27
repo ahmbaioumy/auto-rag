@@ -157,6 +157,42 @@ def _basis_for_column(name: str, item: Mapping[str, Any], settings: Any, role: s
     return "name" if missing else "both"
 
 
+def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str], foreign_keys: Collection[str],
+                               settings: Any, rows: int | None) -> set[str]:
+    """The measured positive list allowed to remain open in a table of persons."""
+    opened: set[str] = set()
+    for name, item in columns.items():
+        if not isinstance(item, Mapping):
+            continue
+        if ((item.get("sensitive") is True and item.get("sensitive_reason") != gm._FEW_VALUES_REASON)  # noqa: SLF001
+                or item.get("person_evidence")
+                or item.get("birth_like") is True
+                or gm._name_parts(name) & settings.person_life_words  # noqa: SLF001
+                or gm._has(name, settings.personal_words)  # noqa: SLF001
+                or _explicit_person_name(name, settings)
+                or gm._name_parts(name) & settings.identity_words):  # noqa: SLF001
+            continue
+        if name in keys or name in foreign_keys:
+            opened.add(name)
+            continue
+        if (item.get("date_candidate") is True
+                and not gm._name_parts(name) & (settings.personal_words | settings.person_part_words)):  # noqa: SLF001
+            opened.add(name)
+            continue
+        if gm._has(name, settings.address_words | settings.region_words | settings.person_open_words):  # noqa: SLF001
+            opened.add(name)
+            continue
+        if gm._has(name, settings.person_group_words) and rows and _is_int(item.get("distinct_count")):
+            distinct = item["distinct_count"]
+            if 1 < distinct < rows * (settings.person_distinct_share or 1):
+                opened.add(name)
+            continue
+        role = _role_for_column(name, item, settings, protected=False, is_key=False, is_fk=False)
+        if role in (gm.R_AMOUNT, gm.R_QUANTITY) or item.get("counted") is True:
+            opened.add(name)
+    return opened
+
+
 def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, frozenset[str]]:
     """What one row is, from names, value kinds and measured facts: ("thing", a responsible person's columns), ("persons", ()) or
     ("", ()). Needs no description; a description naming persons is one more piece of evidence."""
@@ -203,7 +239,10 @@ def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, f
     named = [k for k in own.values() if k & _NAME_VALUE_KINDS]
     # one column such as a mail beside codes makes no person: a name, a birthday or a second such column is needed
     identity = sum(bool(gm._name_parts(c) & (cfg.identity_words - cfg.address_words)) for c in order)  # noqa: SLF001
-    if (by_name or (identity and (named or born or identity >= 2))
+    life = any(gm._name_parts(c) & cfg.person_life_words for c in order)  # noqa: SLF001
+    accounts = any(gm._name_parts(c) & cfg.account_words for c in order)  # noqa: SLF001
+    both_parts = sum(_explicit_person_name(c, cfg) for c in order) >= 2
+    if (by_name or life or both_parts or (named and accounts) or (identity and (named or born or identity >= 2))
             or (named and any(k & _VALUE_PERSON_KINDS for k in own.values())) or (named and born) or len(single) >= 2):
         return "persons", frozenset()
     return "", frozenset()
@@ -321,7 +360,14 @@ def collect_facts(
         neg_raw = _get(column, "negative")
         negative = neg_raw if isinstance(neg_raw, bool) else None
 
+        low, high = gm._as_number(_get(column, "min_value")), gm._as_number(_get(column, "max_value"))  # noqa: SLF001
+        # a count by its values: whole, from nothing or one upwards, many times the same, and not one after the other
+        counted = bool(base in cfg.integer_discount_types and low in (0, 1) and high is not None and high > 1
+                       and distinct is not None and rows and distinct > 2 and running is not True
+                       and distinct <= rows * (cfg.person_distinct_share or 0))
+
         column_facts[col_name] = {
+            "counted": counted or None,
             "type": type_str,
             "base_type": base,
             "date_candidate": True if (is_date is True or is_month) else is_date,
@@ -329,6 +375,7 @@ def collect_facts(
             "comment": _get(column, "comment") if isinstance(_get(column, "comment"), str) else None,
             "person_evidence": person_ev,
             "sensitive": sensitive,
+            "sensitive_reason": _get(column, "sensitive_reason") or None,
             "value_kinds": safe_kinds,
             "birth_like": True if col_name in birth_set else (False if birth_columns is not None else None),
             "position_pair": True if col_name in pos_set else (False if position_columns is not None else None),
@@ -442,59 +489,67 @@ def _judge_usual_date(
     columns: Mapping[str, Any],
     description: str,
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """Pick a date only when one candidate has unique semantic evidence."""
+    """Pick the usual date by exclusive evidence, leaving a table-card question on ties."""
     if not date_candidates:
         return None, None
+    eligible = [col for col in date_candidates
+                if isinstance(columns.get(col), Mapping)
+                and columns[col].get("birth_like") is not True and columns[col].get("person_evidence") != "rare_date"
+                and columns[col].get("date_form") != "month"  # a month without its year is no date
+                and not (gm._name_parts(col) & settings.person_life_words)  # noqa: SLF001
+                and not (gm._name_parts(col) & settings.non_usual_date_words)]  # noqa: SLF001
     if decision and decision.get("state") == "confirmed":
         picked = decision.get("usual_date")
-        if picked in date_candidates:
-            return picked, {"column": picked, "sure": True}
+        if picked in eligible:
+            return picked, {"column": picked, "columns": [picked], "sure": True}
+    if len(eligible) == 1:
+        picked = eligible[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+    if not eligible:
+        return None, {"column": None, "columns": [], "sure": False}
+
     table_words = {w.casefold() for w in gm.words_of(table_name)}
     table_words |= {form for word in table_words for form in gm._other_number(word, settings.plural_endings)}  # noqa: SLF001
-    evidence: dict[str, set[str]] = {}
-    for col in date_candidates:
+    table_matches: list[str] = []
+    for col in eligible:
         item = columns.get(col, {})
-        if (not isinstance(item, Mapping) or item.get("birth_like") is True
-                or (len(date_candidates) > 1 and item.get("record_change") is True)):
-            continue
         words = {w.casefold() for w in gm.words_of(col)}
-        sources: set[str] = set()
         if table_words & words and not item.get("date_form"):
-            sources.add("table-name")
-        column_comment = item.get("comment")
-        named_in_description = col.casefold().replace("_", " ") in description.casefold()
-        if (isinstance(column_comment, str) and column_comment.strip()) or named_in_description:
-            if not item.get("date_form"):
-                sources.add("description")
-        if not gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words):  # noqa: SLF001
-            evidence[col] = sources
-    # when it happened: never later in the rows than the other dates; of the names, the one that is no storing, end or payment
-    # both must agree: every other date is a storing, end or payment by its name, and no row has it before this one
-    if len(date_candidates) > 1 and len(evidence) == 1 and all(
-            gm._name_parts(col) & (settings.bookkeeping_words | settings.later_date_words)  # noqa: SLF001
-            for col in date_candidates if col not in evidence):
-        evidence = {col: found | ({"rows"} if columns[col].get("first_date") is True else set()) for col, found in evidence.items()}
-    scored = {col: len(sources) for col, sources in evidence.items() if sources}
-    if scored:
-        strongest = max(scored.values())
-        winners = [col for col, score in scored.items() if score == strongest]
-        if len(winners) == 1:
-            picked = winners[0]
-            return picked, {"column": picked, "columns": [picked], "sure": True}
-        return None, {"column": None, "columns": winners, "sure": False}
-    fits = [
-        col for col in date_candidates
-        if isinstance(columns.get(col), Mapping)
-        and columns[col].get("birth_like") is not True
-        and not columns[col].get("date_form")
-        and not gm._name_parts(col) & settings.bookkeeping_words  # noqa: SLF001
-    ]
-    named = [col for col in date_candidates if isinstance(columns.get(col), Mapping)
-             and columns[col].get("birth_like") is not True]
-    if not named:
-        named = list(date_candidates)
-    usable = fits[0] if len(fits) == 1 else named[0] if len(named) == 1 else None
-    return None, {"column": usable, "columns": named, "sure": False}
+            table_matches.append(col)
+    if len(table_matches) == 1:
+        picked = table_matches[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+    if len(table_matches) > 1:
+        eligible = table_matches
+
+    described = [col for col in eligible if
+                 (isinstance(columns[col].get("comment"), str) and columns[col]["comment"].strip())
+                 or col.casefold().replace("_", " ") in description.casefold()]
+    if len(described) == 1:
+        picked = described[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+    if len(described) > 1:
+        eligible = described
+
+    starts = [col for col in eligible if gm._name_parts(col) & settings.date_start_words]  # noqa: SLF001
+    ends = [col for col in eligible if gm._name_parts(col) & settings.date_end_words]  # noqa: SLF001
+    if len(starts) == 1 and len(ends) == 1 and starts[0] != ends[0]:
+        picked = starts[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+
+    happened = [col for col in eligible if columns[col].get("first_date") is True]
+    if len(happened) == 1 and all(
+        gm._name_parts(col) & settings.later_date_words for col in eligible if col != happened[0]
+    ):  # noqa: SLF001
+        picked = happened[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+
+    filled = [col for col in eligible if columns[col].get("fill_rate") == settings.date_complete_fill_rate]
+    if len(filled) == 1:
+        picked = filled[0]
+        return picked, {"column": picked, "columns": [picked], "sure": True}
+
+    return None, {"column": None, "columns": eligible, "sure": False}
 
 
 def judge(
@@ -706,9 +761,38 @@ def judge(
                 "columns": sorted(decision.get("products") or ()),
                 "message": "Incompatible currencies block automatic sum or product calculations.",
             })
+    if shape == "persons":
+        person_open = _person_table_open_columns(columns, {col for key in keys for col in key}, fk_columns, cfg, rows)
+        protected.difference_update(person_open)
+        protected.update(set(columns) - person_open)
     if suggestion and isinstance(suggestion.get("protect"), Iterable):
         # AI may only raise protection, never lower it.
         protected.update(col for col in suggestion.get("protect", ()) if col in columns)
+
+    protection_reasons: dict[str, list[str]] = {}
+    for col_name in sorted(protected):
+        item = columns.get(col_name)
+        if not isinstance(item, Mapping):
+            continue
+        reasons: list[str] = []
+        if item.get("person_evidence"):
+            reasons.append(str(item["person_evidence"]))
+        if item.get("sensitive") is True:
+            reasons.append("sensitive_value")
+        if set(item.get("value_kinds") or ()) & _VALUE_PERSON_KINDS:
+            reasons.append("contact_value_kind")
+        if item.get("birth_like") is True:
+            reasons.append("birth_date_evidence")
+        if col_name in held:
+            reasons.append("table_person_structure")
+        if (_explicit_person_name(col_name, cfg) or gm._has(col_name, cfg.personal_words)  # noqa: SLF001
+                or gm._name_parts(col_name) & cfg.identity_words):  # noqa: SLF001
+            reasons.append("personal_column_name")
+        if decision and col_name in (decision.get("protect_columns") or ()):
+            reasons.append("admin_protection")
+        if suggestion and col_name in (suggestion.get("protect") or ()):
+            reasons.append("suggested_protection")
+        protection_reasons[col_name] = list(dict.fromkeys(reasons or ["uncertain_personal_meaning"]))
 
     evidence_ids: list[str] = []
     if keys:
@@ -745,6 +829,7 @@ def judge(
         "named_date": named_date,
         "temporal_kind": temporal_kind,
         "protect_columns": sorted(protected),
+        "protection_reasons": protection_reasons,
         "conflicts": conflicts,
         "fingerprint": fingerprint,
         "version": VERSION,
