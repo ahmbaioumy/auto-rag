@@ -3,8 +3,10 @@ Invented data: names that look alike ("Customer ID", "Customer age", "Customer n
 
 from __future__ import annotations
 
+import datetime as dt
 import itertools
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 
 from autorag.engine import catalogue as cg
@@ -37,6 +39,7 @@ ENTRIES = (
     _column("customers.city", "city", gm.R_GROUP, ("different",)),
     _column("customers.joined", "joined date", gm.R_DATE, ("smallest", "largest", "last")),
     _column("lines.quantity", "quantity", gm.R_QUANTITY, _ADD),
+    replace(_column("lines.stock", "stock level", gm.R_STOCK, (*_ADD, "last")), holds="daily"),
 )
 MODEL = mg.Model(
     tables=(mg.Table("orders", ("id",), "order_date", "day"), mg.Table("customers", ("id",), "joined", "day"),
@@ -57,13 +60,18 @@ CALCULATIONS = (
     ("rows", "orders"), ("rows", "customers"), ("rows", "lines"), ("different", "orders.customer_id"),
     ("different", "orders.customer_age"), ("sum", "orders.freight"), ("average", "orders.customer_age"),
     ("sum", "lines.quantity"), ("smallest", "orders.ship_date"), ("largest", "orders.order_date"),
-    ("smallest", "customers.joined"), ("largest", "orders.freight"),
+    ("smallest", "customers.joined"), ("largest", "orders.freight"), ("largest", "orders.ship_date"),
+    ("sum", "lines.stock"), ("average", "lines.stock"), ("share", "orders.freight"), ("share", "orders"),
 )
 SHAPES = (
     {}, {"year": 2017}, {"year": 2018, "month": 3}, {"split": ["orders.customer_age"]},
     {"split": ["orders.customer_id"], "top": 3}, {"split": ["orders.customer_city"], "top": 1},
     {"filters": [("orders.customer_city", "Cairo")]}, {"date": "orders.ship_date", "year": 2019},
     {"filters": [("orders.customer_age", "30"), ("customers.city", "Giza")]},
+    {"split": ["orders.customer_age", "orders.customer_city"]},
+    {"split": ["orders.customer_age", "orders.customer_city"], "top": 3},
+    {"split": ["orders.customer_city", "orders.customer_age"], "top": 1, "year": 2017},
+    {"split": ["orders.customer_city"], "top": 3, "year": 2017},
 )
 
 
@@ -93,15 +101,19 @@ class EveryFactOfTheSentenceIsAFactOfThePlan(unittest.TestCase):
 
     def _compare(self, form: dict) -> None:
         line, facts = qp.lines(form, LISTED)
-        self.assertTrue(facts, line)
+        self._calculated(form, qp.two_lines(line, facts))
+        if not facts:  # no true sentence: the bare facts as a list
+            self._listed(form, line)
+            return
         said = qp.two_lines(line, facts)
         operation, column, split, top = form["operation"], form["column"], form["split"], form["top"]
         table = column.split(".")[0]
+        state = column == "lines.stock" and operation == "sum"  # the newest one, never added over days
         # figure and table
         if top:  # "Which ... have the most / the largest total ...?"
-            self.assertIn({"rows": f"most {table}", "different": "most different", "sum": "total"}.get(operation, operation), line)
+            self.assertIn({"rows": f"most {table}", "different": "most different", "sum": "newest" if state else "total"}.get(operation, operation), line)
         else:
-            self.assertIn(FIGURE[operation], line)
+            self.assertIn("newest" if state else FIGURE[operation], line)
             if operation == "rows":
                 self.assertIn(f"How many {table}", line)
         # column: by its full name, except a key that is called by its thing
@@ -115,7 +127,7 @@ class EveryFactOfTheSentenceIsAFactOfThePlan(unittest.TestCase):
         for part in split:
             want = "customer" if part == "orders.customer_id" else NAMES[part].removesuffix("y")
             # another table's column says whose it is ("per order customer age")
-            self.assertRegex(line, rf"(per|Which( \d+)?) (order )?{want}(s|ies|y)?\b")
+            self.assertRegex(line, rf"(per|and|Which( \d+)?) (order )?{want}(s|ies|y)?\b")
         for found in form["filters"]:
             self.assertIn(found["value"], said)
             self.assertIn(NAMES[found["column"]], said)
@@ -132,6 +144,45 @@ class EveryFactOfTheSentenceIsAFactOfThePlan(unittest.TestCase):
         self.assertEqual(any(f == "Tied places are all shown" for f in facts), bool(top), said)
         if top > 1:
             self.assertIn(f"Which {top} ", line)
+
+
+    def _calculated(self, form: dict, said: str) -> None:
+        """Every sentence, a list too, says what `prepare` calculates."""
+        prepared = cg.prepare(CATALOGUE, cg.read_plan(form))
+        if prepared.operation == gm.OP_LAST:  # a state of a day: never "total" or "added up"
+            self.assertIn("newest", said)
+            self.assertNotIn("total", said)
+            self.assertNotIn("the sum of", said)
+        cut = not prepared.edge and bool(cg.date_read(CATALOGUE, prepared)) \
+            and (not form["year"] or form["year"] >= dt.date.today().year)
+        self.assertEqual("up to today" in said, cut, said)
+        self.assertEqual("Tied places are all shown" in said, bool(form["top"]), said)
+
+    def _listed(self, form: dict, line: str) -> None:
+        self.assertIn("I read your question as: ", line)
+        for part in form["split"]:
+            self.assertIn(NAMES[part], line)
+        if form["top"]:
+            self.assertIn(f"only the {form['top']} largest", line)
+
+    def test_each_kind_is_among_them(self) -> None:
+        plans = _plans()
+        for kind in (lambda f: f["column"] == "lines.stock" and f["top"], lambda f: len(f["split"]) == 2 and f["top"],
+                     lambda f: f["operation"] == "share", lambda f: f["operation"] == "largest" and "ship" in f["column"]):
+            self.assertTrue(any(kind(f) for f in plans))
+
+    def test_top_of_a_daily_stock_is_asked_as_the_newest(self) -> None:
+        form = {"operation": "sum", "column": "lines.stock", "split": ["orders.customer_city"], "filters": [],
+                "year": 0, "month": 0, "top": 3}
+        self.assertIn("largest newest stock level", qp.lines(form, LISTED)[0])
+
+    def test_a_button_without_a_sentence_shows_what_is_calculated(self) -> None:
+        form = {"operation": "sum", "column": "lines.stock", "split": ["orders.customer_age", "orders.customer_city"],
+                "filters": [], "year": 0, "month": 0, "top": 3}
+        sent = qp.plan_words(form, LISTED)
+        (label,), _ = qp.buttons({sent: form}, LISTED)
+        self.assertIn("newest", label)
+        self.assertIn("Tied places are all shown", label)
 
 
 class NamesThatLookAlike(unittest.TestCase):
