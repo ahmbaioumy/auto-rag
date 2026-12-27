@@ -306,6 +306,20 @@ def _figure(text: _Text, form: dict[str, Any], entries: Sequence[Mapping[str, An
     form["operation"], form["column"] = operation, column
 
 
+def _of_those(text: _Text, form: dict[str, Any], known: Mapping[str, Mapping[str, Any]], words: Mapping[str, Any],
+              home: str) -> None:
+    """"the total amount of those", after a count of records: their one amount."""
+    if known[form["column"]].get("kind") != gm.TABLE:
+        return
+    total = words["operations"][gm.OP_SUM]
+    probe = language.phrase_spans(text.rest(), total)
+    amounts = [e["id"] for e in known.values() if e["table"] == home and e["role"] == gm.R_AMOUNT
+               and e.get("kind") != gm.TABLE and gm.OP_SUM in e["operations"]]
+    if probe and len(amounts) == 1:
+        text.take([*total, *words["figure_words"]])
+        form["column"], form["operation"] = amounts[0], gm.OP_SUM
+
+
 def _kept(last: Mapping[str, Any], form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
     known = {e["id"]: e for e in entries}
 
@@ -345,6 +359,7 @@ def _apply(sentence: str, last: Mapping[str, Any], entries: Sequence[Mapping[str
             "words_not_understood": [], "sure": "no"}
     home = known[form["column"]]["table"]
     text = _Text(sentence)
+    back = text.take(settings["back_references"])
     _filters(text, form, values, known, home)
     text.take(settings["switch"])
     _period(text, form, settings)
@@ -354,8 +369,12 @@ def _apply(sentence: str, last: Mapping[str, Any], entries: Sequence[Mapping[str
     if held:
         raise _Unclear(*held)
     text.take(settings["markers"])
+    if back:
+        _of_those(text, form, known, words, home)
     _figure(text, form, entries, known, words, settings, home)
-    rest = language.unused_words(text.rest(), also=settings["harmless"])
+    if back and known[form["column"]]["table"] != home:
+        raise _Unclear(*back)  # the kept period and filters belong to the records of the answer before
+    rest = language.unused_words(text.rest(), also=(*settings["harmless"], *(settings["openers"] if back else ())))
     if rest:
         raise _Unclear(*rest.words, *rest.numbers, *rest.signs)
     if form["top"] and not form["split"]:
@@ -392,8 +411,9 @@ def read(last: Confirmed | None, sentence: str, *, principal_id: str, conversati
                       said=get_message("FOLLOW-SAY-UNCLEAR", words=unclear))
     said = [value for _, value in values]
     phrases = _phrases(entries, words)
-    if _is_new(sentence, values, phrases, words, settings) or not _points_back(sentence, values, words, settings) \
-            and not language.phrase_spans(sentence, said):
+    back = language.phrase_spans(sentence, settings["back_references"])
+    if not back and (_is_new(sentence, values, phrases, words, settings)
+                     or not _points_back(sentence, values, words, settings) and not language.phrase_spans(sentence, said)):
         return Follow(NEW)
     try:
         form = _apply(sentence, last.form, entries, values, words, settings)

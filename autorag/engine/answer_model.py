@@ -41,6 +41,7 @@ _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # admin-queue kinds and reasons
 Q_LINK, Q_BINDING, Q_TIME, Q_NAME, Q_TYPE = "link", "binding", "time_column", "name", "column_type"
 Q_OPENED = "opened_column"  # choice = the review tag before the admin opened the column ("-": none)
+Q_CLOSED = "closed_column"  # subject = "table.column" shown once and closed since; choice = new at every closing
 Q_WAY = "usual_way"  # subject = "from table>to table", choice = metric_guards.way_key of the stretch meant
 Q_COMPLETENESS = "completeness"
 Q_ENTITY = "stock_entity"  # n9 point 7: subject = table, choice = the entity columns joined by _FIELD_JOIN

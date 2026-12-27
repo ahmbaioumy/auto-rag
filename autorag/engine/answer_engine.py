@@ -226,6 +226,41 @@ class Calculation:
     answer: Answer
     rows: tuple[tuple[tuple[str, ...], Any], ...] = ()
     read_at: str = ""
+    who: "tuple[_Thing, ...]" = ()  # between calculations only: which thing each row is about; never in a result
+
+
+@dataclass(frozen=True)
+class _Thing:
+    """The thing one row of a plan is about, by its real key values: parts of several calculations are matched by this, never
+    by the shown name. `said`: the shown names; `opens`: per key column of equal names its number when it may be shown."""
+    ident: tuple[str, ...]
+    said: tuple[str, ...]
+    opens: tuple[str | None, ...] = ()
+    time: str | None = None  # the year or month of a split over time, shown at `place`
+    place: int = 0
+
+    @property
+    def match(self) -> tuple[str, ...]:
+        return self.ident if self.time is None else (*self.ident[:self.place], self.time, *self.ident[self.place:])
+
+
+def _labels(who: Sequence[_Thing]) -> list[tuple[str, ...]]:
+    """The labels of the rows of one whole answer: the mark that tells equal names apart is given here, once."""
+    alike: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    for thing in who:
+        things = alike.setdefault(thing.said, [])
+        if thing.ident not in things:
+            things.append(thing.ident)
+    out = []
+    for thing in who:
+        labels = list(thing.said)
+        if thing.time is not None:
+            labels.insert(thing.place, thing.time)
+        things = alike[thing.said]
+        if len(things) > 1:
+            labels += [get_message("CAT-SAME-NAME", number=number or things.index(thing.ident) + 1) for number in thing.opens]
+        out.append(tuple(labels))
+    return out
 
 
 @dataclass(frozen=True)
@@ -485,6 +520,7 @@ class _Call:
     shown_keys: list[Any] = field(default_factory=list)  # n11 K3: their keys as the plan returned them (only a probe filter)
     keys_known: bool = True  # n11 K3: False when a key can not be matched to its shown row
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
+    who: list[_Thing] = field(default_factory=list)  # beside `rows` of a plan: the thing each row is about
     group_by: tuple[str, ...] = ()
     today_requested: bool = False
     latest_day: str | None = None
@@ -1134,7 +1170,7 @@ class AnswerEngine:
             finally:
                 self._tls.states = None
             if self._one_state(states):
-                return result
+                return replace(result, who=())
         self._tls.made = None
         out = Answer(ar.REFUSAL, message_id=MSG_DATA_UPDATED, message=get_message(MSG_DATA_UPDATED))
         self._record(principal_id, out, _Call())
@@ -1231,14 +1267,15 @@ class AnswerEngine:
         if not self._gate.check(principal_id, tuple(paths)).allowed:
             raise cg.Refused(cg.UNKNOWN, name=plan.column)
 
-    def _calculation(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]]) -> Calculation:
+    def _calculation(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]],
+                     who: Sequence[_Thing] = ()) -> Calculation:
         if out.message_id:
             return Calculation(out)
         read_at = out.source_lines[0].read_at if out.source_lines else self._wall().replace(microsecond=0).isoformat()
         asked = getattr(self._tls, "asked_for", None)
         if asked is not None:
             self._tls.made = (asked, tuple(rows), self._tls.cut or out.row_limited)
-        return Calculation(out, tuple(rows), read_at)
+        return Calculation(out, tuple(rows), read_at, tuple(who))
 
     def _calculate_one(self, prepared: cg.Prepared, principal_id: str,
                  period: tuple[_dt.date, _dt.date] | None) -> tuple[Answer, _Call]:
@@ -1272,7 +1309,7 @@ class AnswerEngine:
         if prepared.plan.time_split:
             return self._over_time(prepared, principal_id)
         out, call = self._calculate_one(prepared, principal_id, cg.span(prepared.plan.year, prepared.plan.month))
-        return self._calculation(out, call.rows)
+        return self._calculation(out, call.rows, call.who)
 
     def _over_time(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         """A split by year or month: the first and last day with data, then every period on its own through the guarded path (so
@@ -1284,7 +1321,7 @@ class AnswerEngine:
         pieces = cg.parts(*call.date_range, plan.time_split)
         if len(pieces) > int(self._service.engine_setting("generated_measures", "max_time_parts")):
             raise cg.Refused(cg.TOO_MANY)
-        rows: list[tuple[tuple[str, ...], Any]] = []
+        found: list[tuple[_Thing, Any]] = []
         last: Answer | None = None
         place = plan.split.index(plan.time_split)
         for label, period in pieces:
@@ -1294,16 +1331,19 @@ class AnswerEngine:
             if out.message_id:
                 return Calculation(out)
             last = out
-            for labels, value in call.rows:
+            for thing, (_, value) in zip(call.who, call.rows):
                 if prepared.operation in (gm.ROWS, gm.DIFFERENT) and value == 0:
                     continue
-                rows.append(((*labels[:place], label, *labels[place:]), value))
+                found.append((replace(thing, time=label, place=place), value))
         if last is None:
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
-        rows = cg_top(rows, plan.top, lambda row: row[1])
+        marked = [(labels, value, thing) for labels, (thing, value)
+                  in zip(_labels([thing for thing, _ in found]), found)]
+        marked = cg_top(marked, plan.top, lambda row: row[1])
+        rows = [(labels, value) for labels, value, _ in marked]
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
                          av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
-        return self._calculation(self._combined(last, rows, places), rows)
+        return self._calculation(self._combined(last, rows, places), rows, [thing for *_, thing in marked])
 
     def _share(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         """Each part as a percentage of the total of the same period: with filters, the total without them (per group of the
@@ -1319,8 +1359,9 @@ class AnswerEngine:
         whole = self._each(replace(base, plan=replace(base.plan, filters=(), split=split), filters=(), groups=groups), principal_id)
         if whole.answer.message_id:
             return whole
-        totals = {labels: value for labels, value in whole.rows}
-        pairs = [(labels, value, totals.get(labels if plan.filters else ())) for labels, value in part.rows]
+        totals = {thing.match: value for thing, (_, value) in zip(whole.who, whole.rows)}
+        pairs = [(labels, value, totals.get(thing.match if plan.filters else ()))
+                 for labels, (thing, (_, value)) in zip(_labels(part.who), zip(part.who, part.rows))]
         if not pairs or not all(_is_number(value) and _is_number(total) for _, value, total in pairs):
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         parts = [av.exact_number(value) for _, value, _ in pairs]
@@ -1892,10 +1933,16 @@ class AnswerEngine:
                     if row.get(column) is not None:
                         row[column] = get_message("CAT-NUMBERED", thing=thing.capitalize(), number=row[column])
             pairs = [(before, row) for (before, _), row in zip(pairs, named)]
+        columns = built.decision.columns[:len(call.group_by)]
+        keys = [columns[place] for place in call.plan.keyed]
+        open_keys = {columns[place] for place in call.plan.open_keys}
+        for before, row in pairs:
+            numbers = [str(row.get(column)) for column in keys]
+            call.who.append(_Thing(
+                tuple(str(before.get(column)) for column in columns),
+                tuple(_group_label(str(row.get(c))) for c in columns if c not in keys and row.get(c) != ""),
+                tuple(n if c in open_keys and n.isdigit() else None for c, n in zip(keys, numbers))))
         if call.plan.keyed:  # the key stands behind the name: shown as a mark only where two rows carry the same name
-            columns = built.decision.columns[:len(call.group_by)]
-            keys = [columns[place] for place in call.plan.keyed]
-            open_keys = {columns[place] for place in call.plan.open_keys}
             names = [column for column in columns if column not in keys]
             alike = collections.Counter(tuple(str(after.get(c)) for c in names) for after in rows)
             seen: collections.Counter = collections.Counter()

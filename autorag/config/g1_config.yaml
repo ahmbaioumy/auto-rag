@@ -932,6 +932,21 @@ answer:
     # words that ask for a detail about a person: never shown, and the refusal says so
     personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary",
       "pin"]
+  # Topic: answers. Plain name: "Words of a ranking question". Editable lists.
+  ranking_bindings:
+    # the smallest groups: said as not possible, never answered with the largest
+    smallest_words: ["bottom", "least", "worst", "fewest"]
+    not_smallest_phrases: ["at least"]
+    # the largest single record instead of the total of each group
+    single_record_words: ["single", "one-off"]
+    # only a price answers these
+    price_adjectives: ["expensive", "priciest", "pricey"]
+    # "which X", "top 3 X", "best X": the result is grouped by X or not given at all
+    group_leads: ["which", "top", "best"]
+    group_skip: ["is", "are", "was", "were", "the", "our", "my", "your", "their", "of", "a", "an", "one", "do", "does"]
+    group_ends: ["by", "with", "has", "have", "had", "in", "for", "from", "that", "who", "did", "do", "does", "is", "are", "was",
+      "were", "on", "per", "most", "least"]
+    name_words: ["name", "title", "company", "first", "last", "full", "contact"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
     "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]
@@ -970,6 +985,8 @@ answer:
     top_words: ["top", "biggest", "largest", "highest", "most", "best"]
     # asked with a number they would keep the smallest groups, which a plan can not: refused
     bottom_words: ["bottom", "smallest", "lowest", "least", "worst", "fewest"]
+    # words for the records of the answer before: all its filters and its period stay, or there is no number
+    back_references: ["those", "these", "them", "of that"]
     earlier_year: ["the year before", "year before", "the previous year", "previous year", "the year earlier"]
     later_year: ["the year after", "year after", "next year", "the following year", "following year"]
     earlier_month: ["the month before", "month before", "the previous month", "previous month"]
