@@ -279,7 +279,7 @@ class Listing(list):
 
 def date_read(catalogue: Any, prepared: "Prepared") -> tuple[str, str] | None:
     """(table, column) of the date this calculation reads; None when it reads no date."""
-    if not prepared.time_column:
+    if not getattr(prepared, "time_column", ""):
         return None
     table = prepared.measures[0].table
     used = prepared.dated or next((t for t in catalogue.model.tables if t.name == table), None)
@@ -523,8 +523,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         asked = (*(c for c, _ in plan.filters), *plan.groups)
         others = [e.name for e in catalogue.entries
                   if e.kind == gm.COLUMN and e.id != entry.id and (e.table == entry.table or e.id in asked)]
-        keys = service.engine_setting("generated_measures", "key_words")  # a name is no key: names may repeat
-        pointed = wording.pointed(name, tables, others, keys, *forms)
+        ends = service.engine_setting("generated_measures", "key_words")  # a name is no key: names may repeat
+        pointed = wording.pointed(name, tables, others, ends, *forms)
         name = wording.many(wording.one(pointed, *forms), *forms) if pointed else name
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
