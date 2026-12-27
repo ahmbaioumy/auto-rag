@@ -887,6 +887,8 @@ answer:
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
     # words that name a thing's summed figure ("order value", "invoice total")
     figure_words: ["value", "total", "totals", "amount", "worth"]
+    # words in a money column's name that keep it the general figure ("net amount", "grand total")
+    money_qualifiers: ["net", "gross", "grand", "sub", "subtotal", "line", "sum", "price", "paid"]
     # Topic: answers. Plain name: "Words that say the price of one piece". Editable phrases; with one of them a price column
     # may be offered for a line or order, else the whole line (price times quantity) is meant.
     one_piece_words: ["unit price", "price each", "each piece", "per piece", "per unit", "one piece", "price per",

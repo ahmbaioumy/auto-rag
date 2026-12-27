@@ -552,6 +552,101 @@ def _other_thing(question: str, form: Mapping[str, Any], entries: Sequence[Mappi
     return False
 
 
+def _detail_of(entry: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any]
+               ) -> tuple[Mapping[str, Any] | None, set[str]]:
+    """(the thing whose detail rows `entry`'s table holds, the words only the detail rows are called by), by the links: a
+    table below another one that carries its name ("order details"), or is called rows of it and has no date of its own."""
+    tables = {e["id"]: e for e in entries if e["kind"] == gm.TABLE}
+    mine = tables.get(entry["table"])
+    if mine is None:
+        return None, set()
+
+    def stems(table: Mapping[str, Any]) -> set[str]:
+        return set(plan_list.stems(" ".join(gm.words_of(table["table"]))))
+
+    row_words = set(plan_list.stems(" ".join((*words.get("row_words", ()), *words.get("part_row_words", ())))))
+    dated = any(e["table"] == mine["table"] and e["role"] == gm.R_DATE for e in entries)
+    above = [tables[p] for p in mine.get("parents", ()) if p in tables and p != mine["id"]]
+    for thing in above:
+        if stems(thing) < stems(mine):
+            return thing, stems(mine) - stems(thing)
+    if above and stems(mine) & row_words and not dated:
+        return above[0], stems(mine)
+    return None, set()
+
+
+def other_figure(question: str, entry: Mapping[str, Any], words: Mapping[str, Any]) -> bool:
+    """A money column with a name of its own (a freight, a tax) is not what a general word for money means: it is offered
+    only where its name or a learnt word for it is said."""
+    if entry["kind"] != gm.COLUMN or entry["role"] != "amount" or not _said(question, words["roles"].get("amount", ())):
+        return False
+    own = set(plan_list.stems(" ".join(gm.words_of(entry["id"].split(".")[-1].replace("*", " ")))))
+    general = [*words["figure_words"], *words["roles"]["amount"], *words.get("money_qualifiers", ()),
+               *gm.words_of(entry["table"])]
+    said = set(plan_list.stems(question))
+    return bool(own - set(plan_list.stems(" ".join(general)))) and not own & said \
+        and not plan_list.mentions(question, entry)
+
+
+def fit(question: str, plans: Sequence[tuple[Mapping[str, Any], tuple[str, ...]]], entries: Sequence[Mapping[str, Any]],
+        words: Mapping[str, Any]) -> list[tuple[Any, tuple[str, ...]]]:
+    """The readings that may be buttons, for every way that offers buttons: no other money column in the place of the
+    figure asked, one average where each group is one record, and no detail rows where the thing itself can be read."""
+    known = {e["id"]: e for e in qp.listed(entries)}
+    kept: list[tuple[Any, tuple[str, ...]]] = []
+    for form, explained in plans:
+        entry = known.get(form["column"])
+        if entry is None:
+            kept.append((form, explained))
+            continue
+        if other_figure(question, entry, words):
+            continue
+        split = form["split"]
+        if form["operation"] == gm.OP_AVG and split and not form["top"] and not form.get("per") \
+                and entry["kind"] != gm.TABLE and all(\
+                c.rsplit(".", 1)[0] == entry["table"] and "name" in _words_of_column(c) for c in split):
+            form = {**form, "split": []}  # the average over records grouped by record would only list them
+        kept.append((form, explained))
+    said = set(plan_list.stems(question))
+
+    def own_words(identifier: str) -> set[str]:
+        entry = known[identifier]
+        return set(plan_list.stems(" ".join(gm.words_of(identifier.split(".")[-1])))) \
+            - set(plan_list.stems(" ".join(gm.words_of(entry["table"]))))
+
+    def stands_for(other: Mapping[str, Any], form: Mapping[str, Any]) -> bool:
+        """`other` reads the thing itself where `form` reads detail rows."""
+        mine, theirs = known.get(form["column"]), known.get(other["column"])
+        if mine is None or theirs is None or other["operation"] != form["operation"]:
+            return False
+        thing, only = _detail_of(mine, entries, words)
+        if thing is None or only & said or theirs["table"] not in mine_parents(mine):
+            return False
+        if mine["kind"] == gm.TABLE:
+            return theirs["kind"] == gm.TABLE and theirs["id"] == thing["id"]
+        return theirs["kind"] != gm.TABLE and bool(own_words(form["column"]) & own_words(other["column"]))
+
+    def mine_parents(entry: Mapping[str, Any]) -> set[str]:
+        return {known[p]["table"] for p in next((e.get("parents", ()) for e in entries
+                                                  if e["kind"] == gm.TABLE and e["table"] == entry["table"]), ())
+                if p in known}
+
+    return [(form, explained) for form, explained in kept if not any(stands_for(other, form) for other, _ in kept)]
+
+
+def detail_rows(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                words: Mapping[str, Any]) -> str:
+    """The name of the thing the question says where the reading reads its detail rows instead; else ""."""
+    entry = {e["id"]: e for e in qp.listed(entries)}.get(form["column"])
+    if entry is None:
+        return ""
+    thing, only = _detail_of(entry, entries, words)
+    said = set(plan_list.stems(question))
+    if thing is None or only & said or not set(plan_list.stems(" ".join(gm.words_of(thing["table"])))) <= said:
+        return ""
+    return thing["name"]
+
+
 def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
                words: Mapping[str, Any], why: list[tuple[str, dict[str, str]]] | None = None, read: Sequence[str] = (),
                named_by_column: Sequence[Sequence[Mapping[str, Any]]] = ()) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
@@ -1467,6 +1562,7 @@ class PlanWay:
             only_model = modelled.ask
             read = [(modelled.form, modelled.explained), *_as_well(modelled.form, modelled.also, entries)]
             plans = plan_rules.ordered(plans, read)
+        plans = fit(question, plans, entries, words)
         selected_plans = plans if differing_readers else plans[: most * most]
         asked_group = rb.head(question, entries, values, words)
         calculated: list[tuple[Any, ...]] = []
@@ -1554,6 +1650,9 @@ class PlanWay:
                 e._tls.trial_resources = []  # noqa: SLF001
                 sentence = qp.sentence(form, entries)
                 value = qp.plan_words(form, entries)
+                thing = detail_rows(question, form, entries, words)
+                if thing:  # only detail rows fit: the difference is said first
+                    sentence = get_message("PLAN-SAY-DETAIL-ROWS", thing=thing, sentence=sentence)
                 refusal = self._computes(form, principal_id)
                 if refusal is not None:
                     if place == 0 and refusal.message_id in set(self._set("question_plan_core_reasons")):
@@ -1626,6 +1725,8 @@ class PlanWay:
             self._pending.popitem(last=False)
         none = get_message("PLAN-SAY-NONE")
         labels, common = qp.buttons({v: form for v, (form, _) in shown.items()}, entries)
+        labels = [get_message("PLAN-SAY-DETAIL-ROWS", thing=thing, sentence=label) if thing else label
+                  for label, thing in zip(labels, (detail_rows(question, f, entries, words) for f, _ in shown.values()))]
         buttons = tuple(map(ask_back.Choice, labels, shown)) + (ask_back.Choice(none, none),)
         text = (get_message("PLAN-SAY-READER-CHOICES", first=sentences[0], second=sentences[1])
                 if differing_readers and len(sentences) > 1 else

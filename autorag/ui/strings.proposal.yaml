@@ -945,6 +945,7 @@ PLAN-SAY-NO-EXCLUDE: "I cannot leave something out of a figure yet. Ask for the 
 PLAN-SAY-NO-BOTTOM: "I can show the largest groups, not the smallest."
 PLAN-SAY-NO-PRICE: "I cannot show a price together with the name of the thing you ask about, so I cannot tell which is the most expensive. I give no other figure in its place."
 PLAN-SAY-NO-HEAD: "I cannot group the result by \"{word}\", and I group by nothing else in its place. So I give no number."
+PLAN-SAY-DETAIL-ROWS: "Lines of {thing}, not {thing}: {sentence}"
 FOLLOW-SAY-NOT-THOSE: "I cannot keep what \"{words}\" stands for, so I give no number. Please ask the whole question, with the period and the filters you mean."
 PLAN-SAY-NO-PERIOD: "There is no data for {period}. The newest period with data is {newest}."
 PLAN-SAY-PER-LINE: "taken over single {table} records"
