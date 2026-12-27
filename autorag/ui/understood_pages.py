@@ -34,7 +34,7 @@ PATH = "/admin/understood"
 _CHANGED, _REFUSED = "UI-LINKS-CHANGED", "UI-COLUMNS-REFUSED"
 _NAME_REFUSED = "UI-UNDERSTOOD-NAME-REFUSED"
 _NONE_TICKED = "UI-UNDERSTOOD-NONE-TICKED"
-_CAUSES = ("persons", "sums", "links", "dates", "tables", "kind")  # protection first, then money
+_CAUSES = ("sums", "links", "dates", "tables", "kind")  # money first
 _NAMED = ("both", "declared", "name")  # what `generated_measures.role_basis` calls a reading the column name carries
 
 
@@ -133,16 +133,8 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         "limit": _limit(knowledge._svc), "readable": _readable(knowledge._svc),  # noqa: SLF001
         "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
     data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
-    data["rules_only"] = column_model.by_rules_only(knowledge._svc)  # noqa: SLF001
-    data["why_persons"] = message("UI-UNDERSTOOD-WHY-persons")
-    data["unsure"] = {}  # table entry id -> {"keys", "columns"}: what the model could not tell, not yet answered
-    for t in snapshot.tables:
-        held = [c.name for c in t.columns if c.person == column_model.DOUBTED and not src_review.redacted(c.name, hidden)
-                and not column_model.decided(".".join((t.schema_name, t.name, c.name)))]
-        name = am.physical_name(snapshot.dialect, t.schema_name, t.name)
-        entry = next((e for e in tables if e.table == name), None)
-        if held and entry is not None:
-            data["unsure"][entry.id] = {"columns": held, "keys": [".".join((t.schema_name, t.name, c)) for c in held]}
+    data["rules_only"] = column_model.by_rules_only(knowledge.source_id, knowledge._svc)  # noqa: SLF001
+    data["finds"] = _finds(knowledge, data, hidden, visible)
     data["doubts"] = _doubts(data)
     seen = lambda subject: knowledge._may_see(principal, paths.get(subject, ""))  # noqa: E731, SLF001
     data["taken"] = _taken(data, hidden, seen)
@@ -182,7 +174,7 @@ def _taken(data: dict[str, Any], hidden: Any, seen: Any) -> list[dict[str, Any]]
     links = {s.subject: data["entries"].get(ident) for ident, s in data["states"].items()}
     out = []
     for (kind, subject), c in sorted(data["decisions"].items()):
-        if kind not in _DECIDED or c.choice == gm.WITHDRAWN:  # "taken back" is not read at all
+        if kind not in _DECIDED or c.choice == gm.WITHDRAWN or getattr(c, "by", "") == column_model.BY_AI:  # in "finds"  # "taken back" is not read at all
             continue
         ident = subject.split("|", 1)[0] if kind == am.Q_NAME else subject
         entry = links.get(subject) if kind == am.Q_LINK else data["entries"].get(ident)
@@ -220,6 +212,50 @@ def _new(data: dict[str, Any], found: list[dict[str, Any]], visible: Any) -> lis
             table, column = data["new_columns"][one["id"]]
             out.append({**one, "table": table, "column": column})
     return out
+
+
+def _finds(knowledge: Any, data: Mapping[str, Any], hidden: Any, visible: Any) -> list[dict[str, Any]]:
+    """The model's finds the admin has not looked at, one row per table and state (listed only, or closed by the app)."""
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for subject, item in sorted(column_model.found(knowledge.source_id).items()):
+        state, table, column = item.get("state"), item.get("table"), item.get("column")
+        if state not in (column_model.SUGGESTED, column_model.CLOSED) or table not in visible \
+                or src_review.redacted(column, hidden):
+            continue
+        held = data["decisions"].get((gm.Q_MEASURE, subject))
+        if held is not None and held.choice != gm.WITHDRAWN and (state, held.by) != (column_model.CLOSED, column_model.BY_AI):
+            continue  # the admin has said something else about it since
+        row = rows.setdefault((table, state), {"table": table, "state": state, "columns": [], "subjects": []})
+        row["columns"].append(column)
+        row["subjects"].append(subject)
+    return list(rows.values())
+
+
+def look_at(knowledge: Any, admin: str, table: str, state: str, choice: str) -> str:
+    """The one button of a table's row. Closed by the AI: "open" takes the decision back, "keep" makes it the admin's.
+    Listed only: "close" hides the columns, "keep" drops them from the list."""
+    data = collect(knowledge, admin)
+    row = next((r for r in data["finds"] if (r["table"], r["state"]) == (table, state)), None) if data else None
+    allowed = {column_model.CLOSED: ("open", "keep"), column_model.SUGGESTED: ("close", "keep")}
+    if row is None or choice not in allowed[state]:
+        return _CHANGED
+    for subject in row["subjects"]:
+        if choice == "open":  # closed first, then taken back: never more open in between
+            try:
+                knowledge.close_column(subject)
+                outcome = _save(knowledge, [am.Confirmation(gm.Q_MEASURE, subject, gm.TAKEN, by=admin)])
+            except StoreRefusedError as exc:
+                outcome = exc.message_id
+            after = column_model.OPENED
+        elif choice == "close" or state == column_model.CLOSED:
+            outcome = knowledge.choose(subject, gm.HIDDEN, by=admin, name="", words=(), time_column="")
+            after = column_model.DISMISSED
+        else:
+            outcome, after = "saved", column_model.DISMISSED
+        if outcome != "saved":
+            return outcome
+        column_model.note(knowledge.source_id, subject, state=after)
+    return "saved"
 
 
 def take_back(knowledge: Any, admin: str, kind: str, subject: str, generation: str) -> str:
@@ -272,9 +308,6 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
                 )
         elif e.kind == gm.TABLE and e.state == kl.DOUBTFUL and e.table not in data["unique"]:
             add("tables", e, {"row": e.row} if e.row else None, None)
-    for ident, found in data.get("unsure", {}).items():
-        add("persons", data["entries"][ident], {"one_person": True}, {"one_person": False}, columns=found["columns"],
-            keys=found["keys"])
     return _ordered(data, _per_table(data, out))
 
 
@@ -359,7 +392,7 @@ def _save(knowledge: Any, records: list[Any]) -> str:
     return "saved"
 
 
-def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str, update: Any = None) -> str:
+def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str) -> str:
     """Yes or No on one question of the page: "saved" or why nothing was stored."""
     data = collect(knowledge, admin)
     if data is None or generation != str(data["generation"]):
@@ -369,11 +402,6 @@ def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str, u
     if what is None:
         return _CHANGED
     subject = doubt["subject"]
-    if doubt["cause"] == "persons":  # opened or kept closed by the next update and every one after it
-        column_model.decide(doubt["keys"], what["one_person"])
-        if update is not None:
-            update.request_update()
-        return "saved"
     if doubt["cause"] == "links":
         return _link(knowledge, data["states"][subject], what["choice"])
     if doubt["cause"] == "tables":
@@ -494,8 +522,12 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post(PATH + "/answer")
     async def understood_answer(request: Request) -> Response:
         return await post(request, "understood_answer", lambda admin, data: answer(
-            ctx.knowledge, admin, data.get("key", ""), data.get("choice", ""), data.get("generation", ""), ctx.update),
-            PATH + "?saved=1")
+            ctx.knowledge, admin, data.get("key", ""), data.get("choice", ""), data.get("generation", "")), PATH + "?saved=1")
+
+    @app.post(PATH + "/ai-columns")
+    async def understood_ai_columns(request: Request) -> Response:
+        return await post(request, "understood_ai_columns", lambda admin, data: look_at(
+            ctx.knowledge, admin, data.get("table", ""), data.get("state", ""), data.get("choice", "")), PATH + "?saved=1")
 
     @app.post(PATH + "/sums")
     async def understood_sums(request: Request) -> Response:

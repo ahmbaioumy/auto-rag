@@ -1,5 +1,5 @@
 """person6: the link to a table of persons however its identifiers are stored, a total that starts again each period in a table
-without a date, and the model that may close a column and never opens one. Invented data (a fencing salle)."""
+without a date, and what the model may be asked about. Invented data (a fencing salle)."""
 
 from __future__ import annotations
 
@@ -102,52 +102,45 @@ class ShortListTest(unittest.TestCase):
         self.assertFalse(found["Products.category"].person)
 
 
-class _Model:
-    def __init__(self, answers: dict[str, str]) -> None:
-        self.answers, self.prompts = answers, []
-
-    def complete_json(self, prompt: str, keys: set[str], **more: Any) -> dict[str, Any]:
-        self.prompts.append(prompt)
-        return {"parsed": {k: {"reason": "x", "answer": self.answers.get(k, "shared_group")} for k in keys}}
-
-
 class ModelTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.folder = Path(tempfile.mkdtemp()) / "closed.json"
+        self.folder = Path(tempfile.mkdtemp()) / "found.json"
         self.addCleanup(cm.set_provider, None)
+        cm.set_provider(lambda: object(), self.folder)
+        self.prompts: list[str] = []
 
-    def _salle(self):  # the handle table names its owner by a word the link does not know
+    def _gathered(self) -> list[dict[str, Any]]:
         words = [f"{w} {i}" for i, w in enumerate(["lamp", "rope", "mask", "bell"] * 10)]
-        return (_fencers(), _elsewhere(list(range(100, 100 + _N))),
+        with cm.collecting() as found:
+            self.judged = _judge(
+                _fencers(), _elsewhere(list(range(100, 100 + _N))),
                 _table("kit_shelf", {"shelf_no": ("INTEGER", list(range(_N))), "kit_label": ("TEXT", words),
-                                     "kept_by_shown": ("TEXT", _NICK)}, "shelf_no"))
+                                     "kept_by_shown": ("TEXT", _NICK), "kit_price": ("REAL", [i / 2 for i in range(_N)]),
+                                     "bought_day": ("TEXT", _BORN), "kit_colour": ("TEXT", ["red", "blue"] * 20)}, "shelf_no"))
+        return found
 
-    def test_closes_never_opens_and_keeps_what_it_closed(self) -> None:
-        model = _Model({"kept_by_shown": cm.ONE_PERSON, "kit_label": cm.UNSURE, "contact_email": cm.THING})
-        cm.set_provider(lambda: model, self.folder)
-        found = _judge(*self._salle())
-        self.assertEqual(cm.CLOSED, found["kit_shelf.kept_by_shown"].person)
-        self.assertFalse(found["kit_shelf.kit_label"].person)  # unsure in a table that points at nobody
-        self.assertTrue(found["fencers.contact_email"].person)  # never asked, never opened
-        self.assertNotIn(_NICK[3], "".join(model.prompts))
-        cm.set_provider(lambda: None, self.folder)  # an update while the model does not answer
-        self.assertEqual(cm.CLOSED, _judge(*self._salle())["kit_shelf.kept_by_shown"].person)
+    def ask(self, prompt: str, system: str, schema: Any, tokens: int) -> dict[str, Any]:
+        self.prompts.append(prompt)
+        return {name: {"reason": "x", "answer": cm.ONE_PERSON} for name in schema["required"]}
 
-    def test_the_second_build_asks_nothing_and_says_the_same(self) -> None:
-        model = _Model({"kept_by_shown": cm.ONE_PERSON})
-        cm.set_provider(lambda: model, self.folder)
-        first = {k: c.person for k, c in _judge(*self._salle()).items()}
-        asked = len(model.prompts)
-        model.answers = {"kit_label": cm.ONE_PERSON}  # a model that would say otherwise the second time
-        self.assertEqual(first, {k: c.person for k, c in _judge(*self._salle()).items()})
-        self.assertEqual(asked, len(model.prompts))
+    def test_only_open_columns_that_could_tell_of_a_person_are_asked_and_none_is_changed(self) -> None:
+        found = self._gathered()
+        asked = {f"{t['table']}.{c['name']}" for t in found for c in t["columns"]}
+        self.assertEqual({"kit_shelf.kit_label", "kit_shelf.kept_by_shown"},
+                         {a for a in asked if a.startswith("kit_shelf.")})
+        self.assertFalse([a for a in asked if a.startswith("fencers.")])  # key, mail and birth date stay with the rules
+        self.assertFalse(self.judged["kit_shelf.kept_by_shown"].person)  # the scan itself closes nothing for the model
+        self.assertEqual({_N}, {t["rows"] for t in found})
 
-    def test_unsure_is_closed_where_the_table_points_at_persons(self) -> None:
-        cm.set_provider(lambda: _Model({"note_kind": cm.UNSURE}), self.folder)
-        ids = list(range(100, 100 + _N))
-        found = _judge(_fencers(), _table("fencer_marks", {
-            "fencer_ref": ("INTEGER", ids), "note_kind": ("TEXT", [f"m{i} k" for i in range(_N)])}))
-        self.assertEqual(cm.DOUBTED, found["fencer_marks.note_kind"].person)
+    def test_each_column_is_asked_once_and_the_answer_stays(self) -> None:
+        item = next(t for t in self._gathered() if t["table"] == "kit_shelf")
+        first = cm.judge_table(item, ConfigService(), self.ask)
+        self.assertEqual(cm.ONE_PERSON, first["kept_by_shown"])
+        self.assertNotIn(_NICK[3], "".join(self.prompts))
+        self.assertIn(f"({_N} rows)", self.prompts[0])
+        asked = len(self.prompts)
+        self.assertEqual(first, cm.judge_table(item, ConfigService(), self.ask))
+        self.assertEqual(asked, len(self.prompts))
 
 
 if __name__ == "__main__":

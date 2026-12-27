@@ -971,9 +971,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     if model_service is not None and getattr(answers, "_ai", None) is not None:
         # run-layer L3: meanings and everyday names in the background; the layer page uses app.state.layer_learner
         app.state.layer_learner = layer_learn.Learner(lambda: admin_context.knowledge, answers._ai, config_service)  # noqa: SLF001
-        if update_service is not None:  # person7: columns judged by the rules alone are judged once a model is ready
+        if update_service is not None:  # person9: a ready model looks once at the columns the rules left open
             learner = app.state.layer_learner
-            learner.judge = lambda: app_update.judge_columns(update_service, config_service, learner.ask_columns)
+            learner.collect = lambda: app_update.collect_columns(update_service, config_service)
         app.state.layer_learner.start()
     from autorag.ui import model_pages
     model_pages.register(app, admin_context)

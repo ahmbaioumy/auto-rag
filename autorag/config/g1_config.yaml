@@ -1708,6 +1708,11 @@ generated_measures:
     recommended: 1.0
     range: [0.0, 1.0]
     topic: measures
+  person_label_words:
+    default: [label, caption, displayname]
+    recommended: [label, caption, displayname]
+    range: words
+    topic: measures
   person_group_words:
     default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
     recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]

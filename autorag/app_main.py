@@ -1506,7 +1506,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path
-            # person6: the same model may close columns at every later Build and update
+            # person9: the same model looks at the columns the rules leave open (engine/column_model)
             column_model.set_provider(model_service.answering_adapter,
                                       _under(root, svc.engine_setting("generated_measures", "person_model_memory_file")))
             stack.callback(column_model.set_provider, None)

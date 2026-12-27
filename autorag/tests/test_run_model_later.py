@@ -1,5 +1,5 @@
-"""person7: a model that is ready after the first Build judges the columns once, giving way to people; the admin's answer for a
-table the model could not tell opens or closes its columns and holds through the next Build. Invented data."""
+"""person9: a model that is ready after the first Build looks once at the columns the rules left open, giving way to people.
+Switch off: its finds are only listed. Switch on: closed at once, and one button opens them for good. Invented data."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from unittest import mock
 
 from autorag import app_main
 from autorag.engine import app_update, column_model as cm, layer_learn
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
@@ -49,8 +50,8 @@ class LaterModelTest(unittest.TestCase):
             for i in range(60):
                 born = (dt.date(1950, 1, 1) + dt.timedelta(days=200 * i)).isoformat()
                 conn.execute("INSERT INTO drivers VALUES (?,?,?)", (100 + i, f"d{i}@haul.example", born))
-            for i in range(300):  # several rows a driver, a few words each many times: no rule of this tree closes them
-                conn.execute("INSERT INTO driver_marks VALUES (?,?,?)", (100 + i % 60, f"tw{i % 45}", f"cw{i % 50}"))
+            for i in range(300):  # several rows a driver, many words each a few times: no rule of this tree closes them
+                conn.execute("INSERT INTO driver_marks VALUES (?,?,?)", (100 + i % 60, f"tw{i % 140}", f"cw{i % 130}"))
         self.addCleanup(cm.set_provider, None)
         self.ready: list[Any] = []
         cm.set_provider(lambda: self.ready[0] if self.ready else None, Path(tempfile.mkdtemp()) / "closed.json")
@@ -60,12 +61,11 @@ class LaterModelTest(unittest.TestCase):
                                                         config_service=self.world.svc, audit=self.world.audit)
         self.service.request_update = lambda: bool(self.service._run("by_hand", lambda: False))  # noqa: SLF001 - no thread
 
-    def marks(self) -> dict[str, str]:
-        snapshot = kb.read_structure(self.world.store, self.world.store.active_generation(), trm.SRC)
-        return {c.name: c.person for t in snapshot.tables if t.name == "driver_marks" for c in t.columns}
+    def hidden(self) -> list[str]:
+        return sorted(s for s, i in cm.found(trm.SRC).items() if i["state"] == cm.CLOSED)
 
-    def card(self) -> dict[str, Any] | None:
-        return next((d for d in up.collect(self.admin, "admin")["doubts"] if d["cause"] == "persons"), None)
+    def rows(self) -> list[dict[str, Any]]:
+        return up.collect(self.admin, "admin")["finds"]
 
     def page(self) -> str:
         from autorag.ui.server import _text
@@ -74,12 +74,15 @@ class LaterModelTest(unittest.TestCase):
 
     def judge(self, ai: _Ai) -> None:
         learner = layer_learn.Learner(lambda: self.admin, ai, self.world.svc)
-        learner.judge = lambda: app_update.judge_columns(self.service, self.world.svc, learner.ask_columns)
+        learner.collect = lambda: app_update.collect_columns(self.service, self.world.svc)
         learner.judge_columns()
         learner.judge_columns()  # once
 
-    def test_judged_later_then_the_admin_opens_or_closes_and_it_holds(self) -> None:
-        self.assertEqual("", self.marks()["trail_word"])
+    def press(self, state: str, choice: str) -> None:
+        for row in [r for r in self.rows() if r["state"] == state and r["table"].endswith("driver_marks")]:
+            self.assertEqual("saved", up.look_at(self.admin, "admin", row["table"], state, choice))
+
+    def looked(self) -> _Ai:
         self.assertIn("fixed rules only", self.page())
         ai = _Ai()
         self.ready.append(ai)
@@ -90,23 +93,35 @@ class LaterModelTest(unittest.TestCase):
         self.judge(ai)
         asked = ai.calls
         self.assertGreater(asked, 0)
-        self.assertEqual(cm.DOUBTED, self.marks()["trail_word"])
-        self.assertNotIn("fixed rules only", self.page())
         self.judge(ai)
-        self.assertEqual(asked, ai.calls)  # judged: nothing is asked again
-        card = self.card()
-        self.assertIsNotNone(card)
+        self.assertEqual(asked, ai.calls)  # looked at: nothing is asked again
+        self.assertNotIn("fixed rules only", self.page())
+        return ai
+
+    def test_switch_off_only_lists(self) -> None:
+        self.looked()
+        self.assertEqual([], self.hidden())
+        self.assertIn("please look", self.page())
         self.assertIn("trail_word", self.page())
-        with mock.patch.object(app_main.AdminKnowledge, "_may_see", return_value=True):
-            self.assertEqual("saved", up.answer(self.admin, "admin", card["key"], "no",
-                                                str(self.world.store.active_generation()), self.service))
-        self.assertEqual(("", ""), (self.marks()["trail_word"], self.marks()["cab_word"]))
-        self.world.build()
-        self.assertEqual("", self.marks()["trail_word"])
-        self.assertIsNone(self.card())
-        cm.decide(card["keys"], True)
-        self.world.build()
-        self.assertEqual(cm.CLOSED, self.marks()["trail_word"])
+        self.press(cm.SUGGESTED, "close")
+        self.assertEqual([], [r for r in self.rows() if r["table"].endswith("driver_marks")])
+        self.assertIn(gm.HIDDEN, [c.choice for c in self.decisions() if c.subject.endswith("trail_word")])
+
+    def test_switch_on_closes_at_once_and_the_button_opens_for_good(self) -> None:
+        real = layer_learn.admin_choice
+        with mock.patch.object(layer_learn, "admin_choice", lambda svc, key: True if key == "closes_columns" else real(svc, key)):
+            ai = self.looked()
+            self.assertTrue([s for s in self.hidden() if s.endswith("trail_word")])
+            self.assertIn("Closed by the AI", self.page())
+            self.press(cm.CLOSED, "open")
+            self.world.build()
+            self.judge(ai)
+            self.assertFalse([s for s in self.hidden() if "driver_marks" in s])
+            self.assertFalse([c for c in self.decisions() if c.subject.endswith("trail_word") and c.choice == gm.HIDDEN])
+
+    def decisions(self) -> list[Any]:
+        with self.world.store.reader_for(self.world.store.active_generation()) as reader:
+            return [c for c in kb.confirmations_from_items(reader.read_items()) if c.kind == gm.Q_MEASURE]
 
 
 if __name__ == "__main__":

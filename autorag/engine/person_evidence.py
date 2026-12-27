@@ -449,7 +449,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
         _stand_ins(at, [*pointing, *lying], persons, keys, rules, read)
         _copied(at, persons, things, values, keys, settings, rules, read)
         _measure_rows(at, links, settings, rules, read)
-    column_model.close_more(at, values, persons, pointing, keys, service)
+    column_model.gather(at, values, persons, pointing, keys, service, read)  # only notes what the model may be asked
     for place, t in at.items():  # judged on everything measured; it names exactly what `is_personal` refuses every reader
         t.table_facts = collect(place)
         t.table_judgment = tj.judge(t.table_facts, settings=settings, verdict=verdicts[place])
