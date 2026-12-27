@@ -94,6 +94,14 @@ class RestartTest(unittest.TestCase):
         self.assertFalse(found["bout_tally.hits_scored"].cumulative)
 
 
+class ShortListTest(unittest.TestCase):
+    def test_a_category_of_a_short_list_of_products_stays_open(self) -> None:
+        found = _judge(_table("Products", {"product": ("TEXT", ["Apple", "Pear", "Carrot", "Potato", "Bread"]),
+                                           "category": ("TEXT", ["Fruits", "Fruits", "Vegetables", "Vegetables", "Bakery"]),
+                                           "unit_price": ("REAL", [2.5, 3.0, 1.25, 1.0, 4.0])}))
+        self.assertFalse(found["Products.category"].person)
+
+
 class _Model:
     def __init__(self, answers: dict[str, str]) -> None:
         self.answers, self.prompts = answers, []
@@ -124,6 +132,15 @@ class ModelTest(unittest.TestCase):
         self.assertNotIn(_NICK[3], "".join(model.prompts))
         cm.set_provider(lambda: None, self.folder)  # an update while the model does not answer
         self.assertEqual(cm.CLOSED, _judge(*self._salle())["kit_shelf.kept_by_shown"].person)
+
+    def test_the_second_build_asks_nothing_and_says_the_same(self) -> None:
+        model = _Model({"kept_by_shown": cm.ONE_PERSON})
+        cm.set_provider(lambda: model, self.folder)
+        first = {k: c.person for k, c in _judge(*self._salle()).items()}
+        asked = len(model.prompts)
+        model.answers = {"kit_label": cm.ONE_PERSON}  # a model that would say otherwise the second time
+        self.assertEqual(first, {k: c.person for k, c in _judge(*self._salle()).items()})
+        self.assertEqual(asked, len(model.prompts))
 
     def test_unsure_is_closed_where_the_table_points_at_persons(self) -> None:
         cm.set_provider(lambda: _Model({"note_kind": cm.UNSURE}), self.folder)
