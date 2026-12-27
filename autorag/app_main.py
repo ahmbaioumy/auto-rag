@@ -305,6 +305,11 @@ class Answers:
             self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
         try:
             return getattr(engine._plan_way, name)(*args)  # noqa: SLF001
+        except ConnectorSecurityError:  # these calls try their figures on the data: none while SQL Server is off
+            connector = getattr(engine, "_connector", None)
+            if not (isinstance(connector, ReadOnlySqlConnector) and connector.server_switched_off()):
+                raise
+            return {"pairs": None, "saved": []}.get(name, src.MSG_SERVER_LOCKED)
         finally:
             engine._tls.catalogue = None  # noqa: SLF001
             connector = None

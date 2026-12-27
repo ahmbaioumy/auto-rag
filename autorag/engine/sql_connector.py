@@ -79,6 +79,8 @@ _FAILURE_KINDS = {"AUTHENTICATION_FAILED": "credentials", "CERTIFICATE_VERIFY_FA
 
 def _connection_error_code(exc: Exception, config_service: ConfigService | None = None) -> str:
     """Return a safe category for the admin source test; never return a driver message."""
+    if getattr(exc, "error_code", None):  # a refusal of this app that already says which it is
+        return str(exc.error_code)
     cause = getattr(exc, "orig", None)
     text_value = (str(exc) + " " + str(cause or "")).casefold()
     svc = config_service or ConfigService()
@@ -146,7 +148,9 @@ def check_sqlserver_least_privilege(
                 if config_service is not None
                 else get_message("MSG-SQL-01", perm=perm)
             )
-            raise ConnectorSecurityError(msg)
+            error = ConnectorSecurityError(msg)
+            error.error_code = "WRITE_PERMISSION"  # type: ignore[attr-defined]  # the admin reads "may change data"
+            raise error
         if perm == "SELECT" and has_perm:
             saw_select = True
 

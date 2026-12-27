@@ -49,7 +49,7 @@ chinook:
     count_sql: "SELECT COUNT(*) FROM Invoice"
     count_question: "How many invoices are there?"
     column_question: "How many invoices have the channel online?"
-  many_groups: ["How many tracks per album?", "How many invoices per customer?"]
+  many_groups: ["How many tracks by album title?", "Total quantity of invoice lines by track name"]
 shop:
   lists:
     - "Total sales amount by shop name"
