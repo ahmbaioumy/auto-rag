@@ -14,7 +14,7 @@ def _shop(parent: str, child: str, price: str, count: str, learnt: str, ready: b
     lines = dict(_entry(child, "unknown", ["rows"], kind="table", date=""), name=child, parents=(parent,),
                  names=[[learnt, "ai", "doubtful"]])
     column = dict(_entry(f"{child}.{price}", "price_or_rate", ["average", "smallest", "largest"], date=""),
-                  parents=(parent,), names=[["price", "ai", "doubtful"], [f"{learnt} worth", "ai", "doubtful"]])
+                  parents=(parent,), names=[["price", "ai", "doubtful"], ["unit price", "ai", "doubtful"], [f"{learnt} worth", "ai", "doubtful"]])
     quantity = dict(_entry(f"{child}.{count}", "quantity", ops, date=""), parents=(parent,))
     product = dict(_entry(f"{child}.{price}*{count}", "amount", ops if ready else [], kind="product", date=""),
                    id=f"{child}.{price}*{count}", table=child, name=f"{price} times {count}", parents=(parent,),
@@ -67,10 +67,46 @@ class TheValueOfARow(_Offer):
 
     def test_the_price_itself_may_be_asked(self) -> None:
         for shop in SHOPS:
-            out, buttons = self.read(shop, True, f"What is the average price of {shop[1]}?", False)
+            out, buttons = self.read(shop, True, f"What is the average unit price of {shop[1]}?", False)
             self.assertTrue(buttons and shop[2] in buttons[0] and "times" not in buttons[0], out)
 
 
+class ALearntWordOfAPrice(_Offer):
+    """Never a number at once, always a card; "cost", "price", "worth" and "total" of a row go the same way; a price
+    column is called the price of one piece."""
 
+    def read(self, shop, question: str):
+        self.entries = _shop(*shop, ready=True)
+        out = self.way.offer(question, "ann", "c")
+        return out, [c.value for c in (out.choices if out else ())]
+
+    def test_the_price_is_never_offered_for_the_row(self) -> None:
+        for shop in SHOPS:
+            parent, child, price, count, learnt = shop
+            for word in ("cost", "price", "worth", "total"):
+                for thing in (learnt, child):
+                    question = f"What is the average {word} of {thing}?"
+                    with self.subTest(question=question):
+                        _, buttons = self.read(shop, question)
+                        self.assertEqual([b for b in buttons[:-1] if f"{price} times {count}" not in b], [])
+
+    def test_one_piece_is_said_so_on_a_card(self) -> None:
+        for shop in SHOPS:
+            for question in (f"What is the average unit price of {shop[1]}?", f"What is the average price?"):
+                with self.subTest(question=question):
+                    out, buttons = self.read(shop, question)
+                    self.assertTrue(buttons, out)  # a card: the harness fails if a number is asked for
+                    self.assertIn("price of one piece", buttons[0])
+                    self.assertNotIn(f"average of {shop[2]}", out.message)
+
+    def test_a_follow_up_with_a_learnt_word_is_not_answered_at_once(self) -> None:
+        for parent, child, price, count, learnt in SHOPS:
+            entries = _shop(parent, child, price, count, learnt, True)
+            last = {"column": f"{child}.{count}", "operation": "average", "filters": [], "split": []}
+            form = {**last, "column": f"{child}.{price}"}
+            self.assertFalse(plan_way._letter_for_letter(f"and the {learnt} worth?", last, form, entries))  # noqa: SLF001
+
+
+del _Offer
 if __name__ == "__main__":
     unittest.main()
