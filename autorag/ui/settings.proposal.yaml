@@ -697,6 +697,12 @@ generated_measures:
     recommended: [label, caption, displayname]
     range: words
     topic: "Measures"
+  person_thing_words:
+    name: "Words of a column of things or places, kept open beside addresses"
+    default: [product, item, article, goods, brand, model, service, appliance, company, album, category, type, kind, parcel, place, location, site, district, area, zone, branch, depot, warehouse, store, shop, workshop, city, town, country, region]
+    recommended: [product, item, article, goods, brand, model, service, appliance, company, album, category, type, kind, parcel, place, location, site, district, area, zone, branch, depot, warehouse, store, shop, workshop, city, town, country, region]
+    range: words
+    topic: "Measures"
   person_group_words:
     name: "Repeated group columns that stay open in person tables"
     default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]

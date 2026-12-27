@@ -1713,6 +1713,11 @@ generated_measures:
     recommended: [label, caption, displayname]
     range: words
     topic: measures
+  person_thing_words:
+    default: [product, item, article, goods, brand, model, service, appliance, company, album, category, type, kind, parcel, place, location, site, district, area, zone, branch, depot, warehouse, store, shop, workshop, city, town, country, region]
+    recommended: [product, item, article, goods, brand, model, service, appliance, company, album, category, type, kind, parcel, place, location, site, district, area, zone, branch, depot, warehouse, store, shop, workshop, city, town, country, region]
+    range: words
+    topic: measures
   person_group_words:
     default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
     recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
