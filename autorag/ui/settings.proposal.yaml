@@ -916,104 +916,6 @@ generated_measures:
 # ai-wire (PM order, 25 Dec 2026): the connection of the AI loop. Read fresh at every question (autorag/engine/ai_path.py).
 # The admin's choice of an `ai.*` entry is kept in the options file next to the settings file (same file as branch app-settings).
 ai:
-  profile:
-    name: "AI profile"
-    default: weak
-    recommended: weak
-    range: [weak, middle, strong]
-    topic: "AI profile"
-  profile_recommendation_middle_memory_bytes:
-    name: "Memory for the middle profile recommendation"
-    default: 17179869184
-    recommended: 17179869184
-    range: [1, 1099511627776]
-    topic: "AI profile"
-  profile_recommendation_strong_memory_bytes:
-    name: "Memory for the strong profile recommendation"
-    default: 34359738368
-    recommended: 34359738368
-    range: [1, 1099511627776]
-    topic: "AI profile"
-  profile_context_tokens:
-    name: "Context available to the model"
-    default: 8192
-    recommended: 8192
-    range: [8192, 65536]
-    topic: "AI profile"
-    profiles: {weak: 8192, middle: 16384, strong: 32768}
-    help: UI-ADMIN-PROFILE-CONTEXT-HELP
-  profile_cached_prefix:
-    name: "Cached prefix"
-    default: rights_cut_list
-    recommended: rights_cut_list
-    range: [rights_cut_list]
-    topic: "AI profile"
-    profiles: {weak: rights_cut_list, middle: rights_cut_list, strong: rights_cut_list}
-    help: UI-ADMIN-PROFILE-CACHE-HELP
-  profile_new_text_tokens:
-    name: "New text for each question"
-    default: 120
-    recommended: 120
-    range: [120, 2000]
-    topic: "AI profile"
-    profiles: {weak: 120, middle: 600, strong: 2000}
-    help: UI-ADMIN-PROFILE-NEW-HELP
-  profile_output_tokens:
-    name: "Model reply length"
-    default: 64
-    recommended: 64
-    range: [64, 256]
-    topic: "AI profile"
-    profiles: {weak: 64, middle: 128, strong: 256}
-    help: UI-ADMIN-PROFILE-OUTPUT-HELP
-  profile_calls_per_turn:
-    name: "Model calls per question"
-    default: 1
-    recommended: 1
-    range: [1, 2]
-    topic: "AI profile"
-    profiles: {weak: 1, middle: 2, strong: 2}
-    help: UI-ADMIN-PROFILE-CALLS-HELP
-  profile_search_mode:
-    name: "Search before asking the model"
-    default: code
-    recommended: code
-    range: [code, code_top_20_entries]
-    topic: "AI profile"
-    profiles: {weak: code, middle: code_top_20_entries, strong: code}
-    help: UI-ADMIN-PROFILE-SEARCH-HELP
-  profile_deadline_seconds:
-    name: "Whole question time limit"
-    default: 30
-    recommended: 30
-    range: [1, 300]
-    topic: "AI profile"
-    profiles: {weak: 30, middle: 30, strong: 30}
-    help: UI-ADMIN-PROFILE-DEADLINE-HELP
-  profile_model_deadline_seconds:
-    name: "Model time limit"
-    default: 25
-    recommended: 25
-    range: [1, 300]
-    topic: "AI profile"
-    profiles: {weak: 25, middle: 25, strong: 25}
-    help: UI-ADMIN-PROFILE-MODEL-DEADLINE-HELP
-  profile_read_first:
-    name: "Who reads the question first"
-    default: code
-    recommended: code
-    range: [code, model_after_incomplete, model_with_agreement]
-    topic: "AI profile"
-    profiles: {weak: model_after_incomplete, middle: model_after_incomplete, strong: model_with_agreement}
-    help: UI-ADMIN-PROFILE-READ-HELP
-  profile_large_list_mode:
-    name: "When the list is too large"
-    default: code_only
-    recommended: code_only
-    range: [code_only, selected_with_dependencies]
-    topic: "AI profile"
-    profiles: {weak: code_only, middle: selected_with_dependencies, strong: selected_with_dependencies}
-    help: UI-ADMIN-PROFILE-LARGE-LIST-HELP
   answers_questions:
     name: "AI answers questions"
     default: false
@@ -1039,6 +941,67 @@ ai:
     recommended: 10
     range: [0, 240]
     topic: "AI model"
+  profile:
+    name: "AI profile (how strong the model is)"
+    default: "weak"
+    recommended: "weak"
+    range: ["weak", "middle", "strong"]
+    topic: "AI profile"
+    help: "Weak: a small model on a PC without a graphics card; it is asked only when the app cannot read the question itself. Strong: a large model or a company server; it reads every question."
+  turn_seconds:
+    name: "Longest time for one question back and forth (seconds)"
+    default: 0
+    recommended: 0
+    range: [0, 600]
+    lowest: 5
+    topic: "AI profile"
+    help: "From the moment the question arrives. 0 = as the profile says."
+  model_seconds:
+    name: "Longest time for one call of the model (seconds)"
+    default: 0
+    recommended: 0
+    range: [0, 600]
+    lowest: 5
+    topic: "AI profile"
+    help: "0 = as the profile says."
+  out_tokens:
+    name: "Longest form the model writes (tokens)"
+    default: 0
+    recommended: 0
+    range: [0, 512]
+    lowest: 64
+    topic: "AI profile"
+    help: "0 = as the profile says. Too short: the app asks again instead of using half a form."
+  profile_middle_memory_gb:
+    name: "Memory from which Middle is recommended (GB)"
+    default: 15
+    recommended: 15
+    range: [1, 4096]
+    topic: "AI profile"
+  profile_strong_memory_gb:
+    name: "Memory from which Strong is recommended (GB)"
+    default: 31
+    recommended: 31
+    range: [1, 4096]
+    topic: "AI profile"
+  profile_strong_processors:
+    name: "Processors from which Strong is recommended"
+    default: 12
+    recommended: 12
+    range: [1, 1024]
+    topic: "AI profile"
+  profile_middle_model_mb:
+    name: "Model file size from which Middle is recommended (MB)"
+    default: 3500
+    recommended: 3500
+    range: [1, 999999]
+    topic: "AI profile"
+  profile_strong_model_mb:
+    name: "Model file size from which Strong is recommended (MB)"
+    default: 8000
+    recommended: 8000
+    range: [1, 999999]
+    topic: "AI profile"
   plan_wait_seconds:
     name: "Longest wait for the model (seconds)"
     default: 180

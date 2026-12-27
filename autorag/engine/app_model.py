@@ -40,6 +40,15 @@ _CHANGED_FILE = "UI-ADMIN-MODEL-FILE-CHANGED"
 
 def available_memory_bytes() -> int:
     """Return available physical memory using the host OS API."""
+    return _physical_memory_bytes(total=False)
+
+
+def total_memory_bytes() -> int:
+    """Return all physical memory of this PC using the host OS API."""
+    return _physical_memory_bytes(total=True)
+
+
+def _physical_memory_bytes(total: bool) -> int:
     if os.name == "nt":
         class _MEMORYSTATUSEX(ctypes.Structure):
             _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
@@ -52,8 +61,8 @@ def available_memory_bytes() -> int:
         status.dwLength = ctypes.sizeof(status)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             raise ctypes.WinError()
-        return int(status.ullAvailPhys)
-    pages = int(os.sysconf("SC_AVPHYS_PAGES"))
+        return int(status.ullTotalPhys if total else status.ullAvailPhys)
+    pages = int(os.sysconf("SC_PHYS_PAGES" if total else "SC_AVPHYS_PAGES"))
     page_size = int(os.sysconf("SC_PAGE_SIZE"))
     return pages * page_size
 
@@ -516,4 +525,5 @@ class AppModelService:
                               "broken": size < smallest})
         return {"state": state, "reason_id": reason, "reason_values": dict(self._reason_values),
                 "selected": selected, "files": tuple(files),
-                "free_memory": free, "model_folder_name": str(self._setting("model_folder"))}
+                "free_memory": free, "total_memory": total_memory_bytes(), "processors": os.cpu_count() or 1,
+                "model_folder_name": str(self._setting("model_folder"))}

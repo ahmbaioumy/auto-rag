@@ -29,6 +29,10 @@ Open “AI model”.
 
 AI answering is switched off at first. Answers are then calculated without AI, even with a model chosen. The page tells your IT person how to switch it on. A company AI server is switched off for security.
 
+### AI profile
+
+On the same page, “AI profile” says how much the app asks of the AI model: Weak, Middle or Strong. The page recommends one and says why. “Show details” lists every value, what it means and who uses it. “Back to recommended” fills in the recommended values; press “Save” to keep them.
+
 ## Connect data
 
 Open “Data sources”. Follow the steps on the page.
@@ -113,6 +117,8 @@ Select “New conversation” to start again. Select “Sign out” when you fin
 ## Glossary
 
 - AI model: the part of the app that can help read a question.
+- AI profile: how much the app asks of the AI model, chosen to fit this PC.
+- Token: a piece of a word; the length of what an AI reads or writes is counted in tokens.
 - Build: the app reads the chosen tables and gets ready for questions.
 - Column: one kind of information in a table, such as a date or an amount.
 - Confirm: you check what the app proposes and agree to it.

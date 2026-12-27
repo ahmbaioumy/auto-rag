@@ -95,17 +95,6 @@ def admin_choice(service: Any, key: str) -> Any:
     return setting(service, key) if value is None else value
 
 
-def profile_setting(service: Any, key: str) -> Any:
-    """The selected profile's value for a declared AI profile setting, read fresh for each question."""
-    spec = _spec(key)
-    profiles = spec.get("profiles")
-    if not isinstance(profiles, dict):
-        raise KeyError(key)
-    profile = admin_choice(service, "profile")
-    value = profiles.get(profile, spec["default"])
-    return value if _ok(spec, value) else spec["default"]
-
-
 def _options_path(service: Any) -> Path | None:
     reader = getattr(service, "settings_file", None)  # the service's read-only accessor (only config.py writes it)
     path = reader() if callable(reader) else None
