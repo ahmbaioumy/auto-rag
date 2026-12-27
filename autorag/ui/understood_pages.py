@@ -336,6 +336,14 @@ def _column(knowledge: Any, data: dict[str, Any], subject: str, choice: str, adm
                             time_column=old.time_column if old else "")
 
 
+def open_names(knowledge: Any, admin: str, subject: str) -> str:
+    """The Yes of one table's name card (`gm.P_NAMES`), saved as on the Confirm data page. Nothing else can be sent here."""
+    data = collect(knowledge, admin)
+    found = next((e["proposal"] for entries in (data or {}).get("columns", {}).values() for e in entries
+                  if e["proposal"].subject == subject and e["proposal"].kind == gm.P_NAMES), None)
+    return _CHANGED if found is None else _column(knowledge, data, subject, gm.USE, admin)
+
+
 def _save(knowledge: Any, records: list[Any]) -> str:
     try:
         if records:
@@ -476,6 +484,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     async def understood_answer(request: Request) -> Response:
         return await post(request, "understood_answer", lambda admin, data: answer(
             ctx.knowledge, admin, data.get("key", ""), data.get("choice", ""), data.get("generation", "")), PATH + "?saved=1")
+
+    @app.post(PATH + "/names")
+    async def understood_names(request: Request) -> Response:
+        return await post(request, "understood_names", lambda admin, data: open_names(
+            ctx.knowledge, admin, data.get("subject", "")), PATH + "?saved=1")
 
     @app.post(PATH + "/sums")
     async def understood_sums(request: Request) -> Response:

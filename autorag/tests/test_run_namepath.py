@@ -1,0 +1,87 @@
+"""namepath: "who is our best customer?" after the one Yes of the names card, with first AND last name as two columns.
+
+RED FIRST (on 629c2f06): the calculation with both name columns is refused MSG-SEM-01 (claim labels are the first column only, so
+two customers called Ann are one label), and "This is what I understood" offers no Yes for a table's names at all.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from autorag import app_main
+from autorag.tests import test_app3_rights as tr
+from autorag.tests import test_run_catalog as trc
+from autorag.tests import test_run_measures as trm
+from autorag.ui import server as web
+from autorag.ui import understood_pages as up
+from autorag.ui import understood_view as uv
+
+setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
+tearDownModule = tr.tearDownModule  # noqa: N816
+_CARD = "customers.*names"
+
+
+def _two_names(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL)")
+        conn.executemany("INSERT INTO customers VALUES (?, ?, ?)",
+                         [(i, ("Ann", "Ben", "Cy")[i % 3], f"Stone{chr(65 + i // 3)}") for i in range(30)])
+        conn.execute("CREATE TABLE order_lines (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), "
+                     "amount INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO order_lines VALUES (?, ?, ?)", [(i, i % 30, (i * 13) % 97 + 1) for i in range(200)])
+    return path
+
+
+class NamesOfTwoColumns(unittest.TestCase):
+    def setUp(self) -> None:
+        with mock.patch.object(trm, "_db", _two_names):
+            self.world = trm._World(self)  # noqa: SLF001
+        self.world.hidden = ()
+        self.auth = tr._auth(self)  # noqa: SLF001
+        self.auth.grant_resource("analyst", [trm.SRC])
+        self.world.build()
+        self.admin = app_main.AdminKnowledge(self.world.store, trm.SRC, self.world.svc)
+
+    def calculate(self, user: str = "ann") -> Any:
+        plan = trc._plan("sum", "order_lines.amount", split=["customers.first_name", "customers.last_name"])  # noqa: SLF001
+        return self.world.engine(self.auth).calculate(plan, user)
+
+    def page(self) -> str:
+        data = up.collect(self.admin, "admin")
+        data["types"] = (frozenset({"date"}), frozenset({"text"}))
+        return uv.page(data, lambda key, **values: web._text(self.world.svc, key, **values), "")  # noqa: SLF001
+
+    def test_closed_then_one_yes_on_the_layer_page_then_taken_back(self) -> None:
+        self.assertEqual(self.calculate().answer.message_id, "CAT-REFUSE-PROTECTED")
+        self.assertIn("/admin/understood/names", self.page())
+        self.assertNotEqual(up.open_names(self.admin, "admin", "customers.first_name"), "saved")  # only a name card
+        self.assertEqual(up.open_names(self.admin, "admin", _CARD), "saved")
+        self.assertNotIn("/admin/understood/names", self.page())
+        result = self.calculate()
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        with sqlite3.connect(self.world.db) as conn:
+            want = {f"{f} {l}": int(v) for f, l, v in conn.execute(
+                "SELECT c.first_name, c.last_name, SUM(o.amount) FROM order_lines o JOIN customers c ON c.id=o.customer_id "
+                "GROUP BY 1, 2")}
+        self.assertEqual({" ".join(labels): int(value) for labels, value in result.rows}, want)
+        for name, value in want.items():
+            self.assertIn(f"{name}: {value}", result.answer.text)
+        self.assertNotEqual(self.calculate("bob").answer.message_id, None)  # no right: still refused
+        data = up.collect(self.admin, "admin")
+        self.assertEqual(up.take_back(self.admin, "admin", "measure", _CARD, str(data["generation"])), "saved")
+        self.assertEqual(self.calculate().answer.message_id, "CAT-REFUSE-PROTECTED")
+        self.assertIn("/admin/understood/names", self.page())
+
+    def test_only_the_administrator_reads_where_it_is_opened(self) -> None:
+        answer = self.calculate().answer
+        for is_admin in (True, False):
+            shown = web._answer_html("q", answer, self.world.svc, is_admin=is_admin)  # noqa: SLF001
+            self.assertEqual('href="/admin/understood"' in shown, is_admin)
+
+
+if __name__ == "__main__":
+    unittest.main()

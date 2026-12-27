@@ -3244,7 +3244,10 @@ class AnswerEngine:
                              av.VerifierSettings.from_config(self._config), outer=two_steps.operation if two_steps else "")
             bound = av.as_list([replace(claim, places=places) for claim in bound], av.VerifierSettings.from_config(self._config))
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
-                bound = [replace(claim, label=_group_label(claim.label)) for claim in bound]
+                named = [row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))]  # the rows `bind` read, in their order
+                columns_shown = built.decision.columns[:len(call.group_by)]  # first AND last name: one label of both, or two
+                bound = [replace(claim, label=" ".join(_group_label(str(row.get(c))) for c in columns_shown))  # Franks are one
+                         for claim, row in zip(bound, named)]
             if call.group_by and len(builds) > 1:  # n10 point E: several measures in one breakdown: measure AND group on every number
                 bound = [replace(claim, label=get_message(MSG_MEASURE_GROUP, measure=label, group=claim.label)) for claim in bound]
             claims += bound
