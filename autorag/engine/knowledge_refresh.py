@@ -58,6 +58,10 @@ COLUMN_TAGS = frozenset({TAG_PUBLIC, "restricted", TAG_PERSONAL, TAG_SECRET, TAG
 COLUMN_PATH_SEPARATOR = "/"
 
 
+def _dt_today() -> str:
+    return datetime.now().astimezone().date().isoformat()
+
+
 def sql_source_ids(cfg: EngineConfig) -> frozenset[str]:
     """Ids of the configured SQL sources: `id`, else `name`, of each sources.sql_connections entry."""
     conns = cfg.get("sources.sql_connections") or []
@@ -87,7 +91,7 @@ def _structure_snapshots(raw: bytes | None) -> dict[str, discovery.Snapshot]:
 
 
 def _structure_columns(
-    snap: discovery.Snapshot, hidden_names: Collection[str], svc: ConfigService
+    snap: discovery.Snapshot, hidden_names: Collection[str], svc: ConfigService, declared: Collection[str] = ()
 ) -> tuple[dict[str, dict[str, str]], bool]:
     """Exactly one result per column of the structure (PM ruling 4): {"<schema>.<table>/<column>": {"tag", "why"}}.
 
@@ -97,6 +101,10 @@ def _structure_columns(
     blocking = {str(r) for r in svc.engine_setting("column_tags", "incomplete_blind_spots")}
     incomplete = any(b.reason_id in blocking for b in snap.blind_spots)
     hidden = {km.normalize_hidden_name(str(n)) for n in hidden_names}
+    # Hidden is a pair (table, column): a name the scan hid for a column of THIS structure is judged column by column
+    # (`c.sensitive` below), never by the bare name. A name hidden by declaration stays hidden everywhere.
+    hidden -= {km.normalize_hidden_name(c.name) for t in snap.tables for c in t.columns if c.sensitive} \
+        - {km.normalize_hidden_name(str(n)) for n in declared}
     out: dict[str, dict[str, str]] = {}
     for t in snap.tables:
         for c in t.columns:
@@ -529,14 +537,48 @@ class DefaultFreshnessPolicy:
 _SCOPE_NAME_KEYS = ("field", "column", "measure", "dimension")
 _SCOPE_JOIN_KEY = "source_id"
 _LINK_SOURCES = frozenset({"declared_fk", "inference", "view_sql"})  # join_evidence's own labels
+_LINK_FLAGS = frozenset({
+    "after_confirmation", "canonical_digit_comparison", "competing_path", "dense_key_overlap", "empty_column",
+    "empty_table", "hidden_column", "hidden_link_only", "identical_key", "identical_key_reverse",
+    "incompatible_type", "multiple_plausible_parents", "no_qualifying_parent", "not_asked_no_name_evidence",
+    "not_checked", "open_alternative", "orphans_tolerated", "parent_not_unique", "role_playing",
+    "route_search_stopped", "same_key_home_table", "second_role_column", "self_reference", "undecided_pointer",
+    "unreadable_column", "digit_run", "too_few_values",
+    "chance_overlap", "child_larger_than_parent", "declared_fk", "disabled", "not_trusted", "orphans",
+    "partial_alphabet", "small_key_domain", "type_mismatch", "view_sql",
+})
+
+
+def _offered_links(
+    items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str]
+) -> list[km.KnowledgeItem]:
+    """What is hidden is left out, it never stops the publication: a link whose end is in no table of this reading (a table
+    no longer chosen), or whose column is marked in its own table or hidden by its name alone, is not stored at all."""
+    if structure is None:
+        return list(items)
+    tables = {f"{t.schema_name}.{t.name}": {c.name: c.sensitive for c in t.columns} for t in structure.tables}
+    hidden = {km.normalize_hidden_name(str(n)) for n in hidden_names}
+    marked = {km.normalize_hidden_name(n) for columns in tables.values() for n, flag in columns.items() if flag}
+
+    def offered(item: km.KnowledgeItem) -> bool:
+        for side, key in (("from", "from_cols"), ("to", "to_cols")):
+            columns = tables.get(str(item.content.get(side)))
+            if columns is None:
+                return False
+            names = item.content.get(key)
+            for name in names if isinstance(names, (list, tuple)) else ():
+                low = km.normalize_hidden_name(str(name))
+                if columns.get(name) or (name in columns and low in hidden and low not in marked):
+                    return False
+        return True
+
+    return [item for item in items if item.kind != km.SOURCE_KIND_RELATION or offered(item)]
 
 
 def _relation_column_lists(
     items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str]
 ) -> dict[str, dict[str, list[str]]]:
-    """The column lists of each relationship item whose names are all columns of their own table in `structure`. A name on the
-    hide list is accepted there only when its hiding comes from a sensitive column of ANOTHER table; a column that is
-    sensitive in its own table, or hidden by name alone, is refused (MSG-PRV-01)."""
+    """Exact metadata-list paths proven to be safe row-shape labels; every unproven path stays under the full gate."""
     if structure is None:
         return {}
     tables = {f"{t.schema_name}.{t.name}": {c.name: c.sensitive for c in t.columns} for t in structure.tables}
@@ -546,19 +588,38 @@ def _relation_column_lists(
     for item in items:
         if item.kind != km.SOURCE_KIND_RELATION:
             continue
+        edge = item.content.get("edge")
+        if not isinstance(edge, Mapping):
+            continue
+        checked: dict[str, list[str]] = {}
         for side, key in (("from", "from_cols"), ("to", "to_cols")):
             columns = tables.get(str(item.content.get(side)), {})
             names = item.content.get(key)
             if not isinstance(names, (list, tuple)) or not all(isinstance(n, str) and n in columns for n in names):
-                continue  # not proven column names: the usual rules judge the item
-            for name in names:
+                break
+            for name in names:  # first: a hidden column is refused, whatever the copy inside `edge` says
                 low = km.normalize_hidden_name(name)
                 if columns[name] or (low in hidden and low not in sensitive_names):
                     raise item_gate.GateRefused(item_gate.MSG_REFUSED)
-            out.setdefault(item.item_id, {})[key] = list(names)
-        sources = item.content.get("sources")  # how the link was found: the app's own words, a flat list beside the column lists
-        if item.item_id in out and isinstance(sources, list) and all(s in _LINK_SOURCES for s in sources):
-            out[item.item_id]["sources"] = list(sources)
+            nested_names = edge.get(key)
+            if not isinstance(nested_names, (list, tuple)) or list(nested_names) != list(names):
+                break
+            checked[key] = list(names)
+        else:
+            out[item.item_id] = {**checked, **{f"edge.{key}": value for key, value in checked.items()}}
+        if item.item_id not in out:
+            continue
+        sources = item.content.get("sources")
+        nested_sources = edge.get("sources")
+        if (not isinstance(sources, list) or not all(s in _LINK_SOURCES for s in sources)
+                or not isinstance(nested_sources, list) or nested_sources != sources):
+            continue
+        flags = edge.get("corroboration_flags")
+        if not isinstance(flags, list) or not all(flag in _LINK_FLAGS for flag in flags):
+            continue
+        out[item.item_id]["sources"] = list(sources)
+        out[item.item_id]["edge.sources"] = list(nested_sources)
+        out[item.item_id]["edge.corroboration_flags"] = list(flags)
     return out
 
 
@@ -570,7 +631,7 @@ def source_operation_lock(store: ks.KnowledgeStore):
 
 
 def _split_ready_items(
-    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None
+    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
     """Take the values of hidden fields out of ready-made items, wherever they sit (content, nested, scope).
 
@@ -587,8 +648,12 @@ def _split_ready_items(
     withheld: list[tuple[str, Any]] = []
     out: list[km.KnowledgeItem] = []
     for item in items:
-        proven = frozenset(km.normalize_hidden_name(n) for names in (column_lists or {}).get(item.item_id, {}).values() for n in names)
-        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, known | frozenset(item.grain.keys) | proven):
+        paths = (column_lists or {}).get(item.item_id, {})
+        proven = frozenset(km.normalize_hidden_name(n) for path, names in paths.items()
+                           if path in {"from_cols", "to_cols", "edge.from_cols", "edge.to_cols"} for n in names)
+        excluded = frozenset(tuple(path.split(".")) for path in paths)
+        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names,
+                                           known | frozenset(item.grain.keys) | proven, excluded):
             raise item_gate.GateRefused(item_gate.MSG_REFUSED)
         about = sensitive.about_hidden_field(item.content, item.scope, hidden_names)
         keep_text = sensitive.is_definition_source(item.source)
@@ -1190,7 +1255,9 @@ class RefreshCoordinator:
                 if structure is not None:
                     # Structure items carry names and keys only, never a value (ruling 2): the item side is clean; the
                     # per-column result is what G4 reads (read_column_tags). An incomplete scan publishes nothing as checked.
-                    structure_columns, incomplete = _structure_columns(structure, hidden_names, self._config_service)
+                    structure_columns, incomplete = _structure_columns(
+                        structure, hidden_names, self._config_service,
+                        self._hidden_names_loader(cfg, None) if self._hidden_names_loader is not None else ())
                     sampling = {"method": _BASIS_STRUCTURE}
                     if incomplete:
                         reason = "incomplete"
@@ -1376,6 +1443,9 @@ class RefreshCoordinator:
                 else:
                     new_snaps.pop(cap.source_id, None)
             hide_now = self._hide_list(cfg_now, read_active_file)
+            # the items of a Build are judged by its own scan's hidden names too, so the first Build is judged like every later one
+            judge = hide_now | {km.normalize_hidden_name(str(n)) for n in also_hidden}
+            declared = self._hidden_names_loader(cfg_now, None) if self._hidden_names_loader is not None else ()
             previous_structures = _structure_snapshots(read_active_file(_STRUCTURE_SNAPSHOTS_NAME))
             structures = {k: v.model_dump(mode="json") for k, v in previous_structures.items()}
             for cap in captures:
@@ -1412,14 +1482,18 @@ class RefreshCoordinator:
                 used = frozenset.intersection(*(n[0] for n in notes)) if notes else hide_now
                 selected = frozenset().union(*(n[1] for n in notes))
                 withheld = [pair for n in notes for pair in n[2]]
+                scanned = next((cap.structure for cap in mine), None)
+                own = _offered_links(own, scanned, judge)
                 if len(notes) < len(mine):  # ready-made items are split here, before storage
                     raw_fields, _ = _source_fields(own)
                     hidden_field_names[source_id] = [
                         name for name in raw_fields if km.normalize_hidden_name(name) in hide_now
                     ]
-                    scanned = next((cap.structure for cap in mine), None)
-                    column_lists[source_id] = _relation_column_lists(own, scanned, hide_now)
-                    own, ready_selected, ready_withheld = _split_ready_items(own, hide_now, column_lists[source_id])
+                    column_lists[source_id] = {
+                        ident: lists for item in own
+                        for ident, lists in _relation_column_lists([item], scanned, judge).items()
+                    }
+                    own, ready_selected, ready_withheld = _split_ready_items(own, judge, column_lists[source_id])
                     used, selected, withheld = used & hide_now, selected | ready_selected, withheld + list(ready_withheld)
                 captured[source_id] = (used, selected, withheld)
                 # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
@@ -1429,7 +1503,7 @@ class RefreshCoordinator:
                 )
                 records[source_id] = record
                 judged_items.extend(own)
-                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=hide_now, record=record,
+                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=judge, record=record,
                                                     column_lists=column_lists.get(source_id)))
             other_new = [i for i in new_items if item_owner(i, sql_now) not in updated_ids]
             safe_items.extend(item_gate.gate_in(other_new, source_id="", hidden_names=hide_now, record=None))
@@ -1450,6 +1524,20 @@ class RefreshCoordinator:
             cursors[:] = gated_cursors
             self._check_mark_secret(existing_marks, captures, invalid_marks)
             merged_items = preserved + safe_items
+            # run-layer L6: what changed against the stored structure, in THIS publish
+            from autorag.engine import knowledge_build as kb
+            from autorag.engine import layer_changes as lc
+
+            summary: dict[str, int] | None = None
+            for cap in captures:
+                if cap.structure is not None and cap.source_id in previous_structures:
+                    merged_items, summary = lc.apply(merged_items, previous_structures[cap.source_id], cap.structure,
+                                                     kb.confirmations_from_items(merged_items), befores.get(cap.source_id),
+                                                     _dt_today())
+            # no protected column keeps a named entry, also one that became protected since it was written
+            merged_items = lc.neutral(merged_items,
+                                      [*previous_structures.values(), *(c.structure for c in captures if c.structure is not None)],
+                                      {*hide_now, *also_hidden}, kb.confirmations_from_items(merged_items))
             source_ids = set(new_marks) | updated_ids | ({item_owner(item, sql_now) for item in merged_items} - {""})
             prior_classifications: dict[str, Any] = {}
             raw_classifications = read_active_file(_SOURCE_CLASSIFICATIONS_NAME)
@@ -1477,6 +1565,13 @@ class RefreshCoordinator:
             )
             for source_id in updated_ids:
                 self._record_hidden(classification_rows[source_id], captured[source_id], min_length_now)
+            # a change entry carries a column name: a hidden column's name is written nowhere but in the hidden-names list
+            unwritable = {km.normalize_hidden_name(n) for n in (*hide_now, *also_hidden, *(
+                name for row in classification_rows.values() for name in row.get("excluded_fields") or ()), *(
+                column.name for cap in captures if cap.structure is not None for table in cap.structure.tables
+                for column in table.columns if column.sensitive))}
+            merged_items = [item for item in merged_items if item.kind != lc.KIND
+                            or km.normalize_hidden_name(item.subject.rsplit(".", 1)[-1]) not in unwritable]
             payload: dict[str, list[km.KnowledgeItem] | bytes] = {
                 ks.ITEMS_FILE_NAME: merged_items,
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
@@ -1484,6 +1579,8 @@ class RefreshCoordinator:
             }
             if structures:
                 payload[_STRUCTURE_SNAPSHOTS_NAME] = json.dumps(structures, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            if summary is not None:  # the same bytes for every update without a change: nothing new is written
+                payload[lc.SUMMARY_FILE] = json.dumps(summary, sort_keys=True).encode("utf-8")
             values_file: dict[str, Any] = {}
             raw_values = read_active_file(vs.VALUES_FILE)
             if raw_values is not None:
@@ -1517,11 +1614,15 @@ class RefreshCoordinator:
                 payload[carried] = carried_bytes
             from autorag.engine import source_review as sr  # late import: the review module imports this one
 
-            if isinstance(payload.get(sr.REVIEW_FILE), bytes):  # a column a refresh found waits for the admin (step C1)
-                for cap in captures:
-                    if cap.structure is not None and cap.source_id in previous_structures:
-                        payload[sr.REVIEW_FILE] = sr.mark_new_columns(payload[sr.REVIEW_FILE], cap.source_id,
-                                                                      previous_structures[cap.source_id], cap.structure)
+            for cap in captures:  # a column or table a refresh found waits for the admin, listed in the SAME publish
+                if cap.structure is not None and cap.source_id in previous_structures:
+                    raw_review = payload.get(sr.REVIEW_FILE)
+                    listed = sr.mark_new_columns(raw_review if isinstance(raw_review, bytes) else b"{}", cap.source_id,
+                                                 previous_structures[cap.source_id], cap.structure,
+                                                 rows=(classification_rows.get(cap.source_id) or {}).get("columns") or {},
+                                                 config_service=self._config_service)
+                    if raw_review is not None or listed != b"{}":
+                        payload[sr.REVIEW_FILE] = listed
             if also_hidden:  # listed with the carried names (union): between this publish and the build's end nothing shows
                 carried_names = json.loads(payload[_HIDDEN_NAMES_NAME].decode("utf-8")) if _HIDDEN_NAMES_NAME in payload else []
                 payload[_HIDDEN_NAMES_NAME] = json.dumps(sorted({str(n) for n in (*carried_names, *also_hidden)}),
@@ -1535,6 +1636,7 @@ class RefreshCoordinator:
             return payload, new_marks
 
 
+        befores = {c.source_id: self._model_before(c.source_id) for c in captures if c.structure is not None}
         cursors = [c.cursor for c in captures]
         fresh_proofs = self._fresh_proofs(captures)  # B6: measured on each capture's own scan, before the publish
         try:
@@ -1573,6 +1675,17 @@ class RefreshCoordinator:
         refused, self._not_storable = self._not_storable, []
         vs.purge_quietly(self.store, refused)  # older files lose what may not be stored; unused files go
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
+
+    def _model_before(self, source_id: str) -> Any:
+        """The answer model of the version in use (links, usual dates) for the comparison; unreadable = None, then only the
+        columns themselves are compared."""
+        from autorag.engine import generated_measures as gm
+
+        try:
+            return gm.current_build(self.store, source_id, config_service=self._config_service)
+        except Exception as exc:  # noqa: BLE001
+            _LOG.error("model_before_update_not_read err=%s", type(exc).__name__)
+            return None
 
     def _prepare_values(self, captures: Sequence[rc.SourceCapture], classification_rows: Mapping[str, Any],
                         items: Sequence[km.KnowledgeItem], payload: Mapping[str, Any],
@@ -2041,6 +2154,10 @@ class AnswerOrchestrator:
             )
         if fresh is None:
             return blocked_msg or _MSG_PRIVACY
+        began = handoff.pin.generation
+        if self.store.only_words_since(began, fresh.cache_identity.knowledge_generation):
+            # only learned words are new: no change for this question; every other field stays as read now
+            return dataclasses.replace(fresh.cache_identity, knowledge_generation=began)
         return fresh.cache_identity
 
     def current_hidden_names(self) -> frozenset[str]:

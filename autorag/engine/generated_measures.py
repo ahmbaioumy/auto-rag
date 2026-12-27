@@ -27,11 +27,15 @@ from typing import Any, Collection, Mapping, Sequence
 from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import metric_guards as mg
+from autorag.engine import wording
 from autorag.engine.config import ConfigService
 
 _SECTION = "generated_measures"
 Q_MEASURE = "measure"  # Confirmation.kind of one admin decision about a column's measures
 # choices of the admin (Confirmation.choice); "" or WITHDRAWN = no decision (taken back)
+TAKEN = "taken_back"  # the admin took the decision back on the page: read as "no decision" (automatic again)
+OPENED_CLOSED = "closed"  # an opened column (answer_model.Q_OPENED) that is closed again
+WAITS = "changed"  # never stored: an update changed the column, nothing is used by itself until the admin decides
 SUM, AVG, LAST, USE, HIDDEN, WITHDRAWN = "sum", "avg", "last", "use", "hidden", "withdrawn"
 CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only
 CLEAR, DOUBTFUL = "clear", "doubtful"
@@ -50,6 +54,7 @@ R_DATE, R_GROUP, R_YESNO, R_ID, R_PERSONAL, R_UNKNOWN, R_TABLE = "date", "group"
 R_NAME, R_TEXT = "name", "text"
 R_LINK, R_FIGURE, R_VALUE = "link", "figure", "value"
 LINK, FIGURE, VALUE = "LINK", "FIGURE", "VALUE"  # entry kinds beside the calculable ones (`ModelBuild.layer`)
+DOCUMENT, R_DOCUMENT = "document", "document"  # a PDF file: never a figure, a link or a name out of its text
 ROWS, DIFFERENT, SHARE = "rows", "different", "share"
 OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST = "sum", "average", "smallest", "largest", "last"
 OPERATIONS = (ROWS, DIFFERENT, OP_SUM, OP_AVG, OP_MIN, OP_MAX, OP_LAST, SHARE)
@@ -106,22 +111,13 @@ class Settings:
     count_number_words: frozenset[str] = frozenset()
     count_joiners: frozenset[str] = frozenset()
     singular_endings: tuple[str, ...] = ()
+    irregular_words: tuple[tuple[str, str], ...] = ()
+    no_sum_words: frozenset[str] = frozenset()
     discount_hint_words: frozenset[str] = frozenset()
     per_piece_words: frozenset[str] = frozenset()
     whole_amount_words: frozenset[str] = frozenset()
     person_part_words: frozenset[str] = frozenset()
     later_date_words: frozenset[str] = frozenset()
-    date_start_words: frozenset[str] = frozenset()
-    date_end_words: frozenset[str] = frozenset()
-    non_usual_date_words: frozenset[str] = frozenset()
-    date_complete_fill_rate: float | None = None
-    person_group_words: frozenset[str] = frozenset()
-    person_open_words: frozenset[str] = frozenset()
-    person_life_words: frozenset[str] = frozenset()
-    account_words: frozenset[str] = frozenset()
-    physical_words: frozenset[str] = frozenset()
-    measure_unit_words: frozenset[str] = frozenset()
-    person_distinct_share: float | None = None
     change_date_words: frozenset[str] = frozenset()
     period_words: frozenset[str] = frozenset()
     group_distinct_share: float | None = None
@@ -149,12 +145,9 @@ class Settings:
                    words("yesno_types"), words("integer_types_without_fraction"),
                    words("unit_words"), words("name_words"), words("person_name_words"), words("lookup_words"),
                    words("count_number_words"), words("count_joiners"), tuple(sorted(words("singular_endings"))),
+                   wording.words(service)[1], words("no_sum_words"),
                    words("discount_hint_words"), words("per_piece_words"), words("whole_amount_words"),
-                   words("person_part_words"), words("later_date_words"), words("date_start_words"),
-                   words("date_end_words"), words("non_usual_date_words"),
-                   float(service.engine_setting(_SECTION, "date_complete_fill_rate")), words("person_group_words"),
-                   words("person_open_words"), words("person_life_words"), words("account_words"), words("physical_words"),
-                   words("measure_unit_words"), float(service.engine_setting(_SECTION, "person_distinct_share")),
+                   words("person_part_words"), words("later_date_words"),
                    words("change_date_words"), words("period_words"),
                    float(service.engine_setting(_SECTION, "group_distinct_share")),
                    int(service.engine_setting(_SECTION, "person_list_max_values")),
@@ -231,7 +224,15 @@ class Entry:
     usual: bool = False  # a link: the admin's usual way
     formula: str = ""  # a figure
     per: tuple[str, ...] = ()  # a figure: what it may be split by
+    meaning_from: str = ""  # origin of `meaning`: database | ai | learned | admin | code (made from the name)
+    row_from: str = ""  # a table: origin of `row`
+    unlikely: bool = False  # a link only equal values point to: listed folded, never a question and not on a table's card
     basis: str = ""  # an amount or quantity: declared | both (name and values agree) | name | facts (`role_basis`)
+    changed: str = ""  # the day an update changed it (or what it rests on); it waits for the admin (run-layer L6)
+    source: tuple[str, ...] = ()  # read from a file: (file name, sheet or "", reading time)
+    pages: int = 0  # a document
+    unread: tuple[int, ...] = ()  # a document: the pages whose text could not be read
+    doc_state: str = ""  # a document: used | not_read | unreadable
     table_kind: str = ""  # table judgment kind (persons|organisation|thing|event|place|list|link_table|unknown)
     key_member: bool = False  # column belongs to a declared/measured key (may coexist with date role)
 
@@ -296,17 +297,15 @@ def table_forms(label: str, settings: Settings) -> tuple[str, ...]:
     for base in bases:
         head, _, last = base.rpartition(" ")
         forms.append(base)
-        forms += [f"{head} {w}".strip() for w in _other_number(last, settings.plural_endings)]
+        single = wording.one(last, settings.plural_endings, settings.irregular_words)  # the sentences' own rule
+        forms += [f"{head} {w}".strip() for w in (single, wording.many(single, settings.plural_endings,
+                                                                  settings.irregular_words))]
     return tuple(dict.fromkeys(forms))
 
 
 def _one_of(label: str, settings: Settings) -> str:
     """The spoken table name for one row of it: "orders" -> "order", "invoice" stays."""
-    head, _, last = label.rpartition(" ")
-    if last.casefold().endswith(tuple(settings.singular_endings)):
-        return label  # "status", "analysis", "address": the word is one already
-    one = next((w for w in _other_number(last, settings.plural_endings) if len(w) < len(last)), last)
-    return f"{head} {one}".strip()
+    return wording.one(label, settings.plural_endings, settings.irregular_words)
 
 
 def _has(name: str, vocabulary: Collection[str]) -> bool:
@@ -427,7 +426,10 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                           else _text(config_service, "MEA-DEF-ROWS", table=table)) + date_words
             measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name,
                                        generated=True, aggregate=mg.ROW_COUNT))
-            names_of = [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
+            names_of = [_text(config_service, "MEA-NAME-ROWS",
+                              table=wording.many(forms[0], settings.plural_endings, settings.irregular_words))]  # as it is shown
+            names_of += [_text(config_service, key, table=form) for form in forms for key in ("MEA-NAME-ROWS", "MEA-ALIAS-ROWS")]
+            names_of = list(dict.fromkeys(names_of))
             specs.append(GeneratedSpec(ident, names_of[0], f"COUNT({ident})", tuple(dict.fromkeys(names_of[1:])), definition, READY,
                                        plan, row_column, RANK_COUNT))
         for column in sorted({c for t, c in linked if t == plan and (t, c) in usable and (t, c) not in keyed}):
@@ -465,7 +467,8 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             if number and _per_piece(c.name, info, settings):
                 role = R_PRICE
             single = _state_of(plan, info, usable, settings) == "single"
-            allowed = _allowed(c.name, settings, number, role, single, column_info.cumulative)
+            allowed = _allowed(c.name, settings, number, role, single, column_info.cumulative,
+                               _is_rate(c.name, column_info, settings))
             if confirmed and confirmed not in allowed:
                 confirmed = ""  # a choice the rules forbid (sum of a rate) is never used, whatever is stored
             additivity = _ADDITIVE if confirmed in (SUM, AVG) else _NON_ADDITIVE
@@ -475,10 +478,6 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             own = decision if confirmed else None
             proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
                                  currency, role, single)
-            if ((_mixed(info, settings) or _unit_unsaid(c.name, settings)) and role in (R_AMOUNT, R_PRICE, R_QUANTITY)
-                    and proposal.certainty != DOUBTFUL):  # a reason already given stays
-                proposal = replace(proposal, proposal="", certainty=DOUBTFUL,
-                                   reason=_text(config_service, "MEA-WHY-DOUBT", column=c.name))
             proposals.append(proposal)
             if proposal.kind == P_PERSONAL and not confirmed:
                 continue
@@ -528,11 +527,11 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     entries = _catalogue(config_service, settings, names, usable, listable, keys, keyed, linked, chosen, shared)
     found_alone = {e.id for e in entries if e.automatic}
     for entry in [e for e in entries if e.kind == PRODUCT]:
-        offered = _product_proposal(config_service, settings, entry, chosen.get(entry.id))
+        price_times_count = _product_proposal(config_service, settings, entry, chosen.get(entry.id))
         if _product_agrees(entry, usable, entries, _mixed(next(i for p, i in names.values() if p == entry.table), settings),
                            settings):
-            offered = replace(offered, certainty=CLEAR)
-        proposals.append(offered)
+            price_times_count = replace(price_times_count, certainty=CLEAR)
+        proposals.append(price_times_count)
         found = _product_figures(entry, chosen.get(entry.id))
         measures += found[0]
         specs += found[1]
@@ -630,7 +629,7 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
         "date_candidate": _is_date(info, settings) or info.date_form in MONTH_FORMS or info.looks == DATE_NUMBER,
         "looks": info.looks or None,
     }
-    return tj._role_for_column(  # noqa: SLF001
+    role = tj._role_for_column(  # noqa: SLF001
         column,
         item,
         settings,
@@ -638,6 +637,9 @@ def _role(column: str, info: discovery.ColumnInfo, settings: Settings, personal:
         is_key=bool(keyed and _is_number(info)),
         is_fk=linked,
     )
+    if role in (R_AMOUNT, R_QUANTITY, R_STOCK, R_UNKNOWN) and _is_rate(column, info, settings):
+        return R_PRICE  # a rate, never added up
+    return role
 
 
 def role_basis(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, rows: int | None, few: int) -> str:
@@ -698,7 +700,8 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     date, number = _is_date(info, settings), _is_number(info)
     if role in (R_ID, R_YESNO) or is_coded(column, settings) or not (date or number) or info.looks == DATE_NUMBER:
         return tuple(found), ()
-    allowed = _allowed(column, settings, number and not date, role, state == "single", info.cumulative)
+    allowed = _allowed(column, settings, number and not date, role, state == "single", info.cumulative,
+                       _is_rate(column, info, settings))
     confirmed = confirmed if confirmed in allowed else ""
     for choice, operation in ((SUM, OP_SUM), (AVG, OP_AVG), (LAST, OP_LAST)):
         if choice in allowed:
@@ -707,14 +710,14 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     found += [(OP_MIN, bool(confirmed)), (OP_MAX, bool(confirmed))]
     # plain calculations need no admin: smallest, largest and average of a number; the sum only of what is an amount or a
     # quantity. A withdrawn or hidden column, a personal one and money in several currencies wait as before.
-    if personal or (decision is not None and decision.choice in (WITHDRAWN, HIDDEN)) or (
+    if personal or (decision is not None and decision.choice in (WITHDRAWN, HIDDEN, WAITS)) or (
             mixed and ((role in (R_AMOUNT, R_PRICE) and basis != "facts") or _has(column, settings.money_words))):
         return tuple(found), ()
     plain = {OP_MIN, OP_MAX}
     if AVG in allowed:
         plain.add(OP_AVG)
     if decision is None and SUM in allowed and basis in ("both", "declared") and not _has(column, settings.doubtful_words) \
-            and not (mixed and role == R_QUANTITY) and not _unit_unsaid(column, settings):
+            and not (mixed and role == R_QUANTITY):
         plain.add(OP_SUM)
     # a state (stock, balance) proven by its key: added over things, in a daily table only on one day (the newest)
     if (role == R_STOCK and state and decision is None and not info.negative and not info.cumulative
@@ -732,12 +735,6 @@ def _mixed(info: discovery.TableInfo, settings: Settings) -> bool:
     """A table with a column that names a currency or a unit: its numbers may be in several of them."""
     return any(_has(c.name, settings.currency_words) or (
         _names_a_unit(c.name, settings) and not mg.is_numeric_type(c.type_name)) for c in info.columns)
-
-
-def _unit_unsaid(column: str, settings: Settings) -> bool:
-    """A physical quantity whose name does not say its unit: rows may hold different ones."""
-    parts = _name_parts(column)
-    return bool(parts & settings.physical_words) and not parts & settings.measure_unit_words
 
 
 def _names_a_unit(column: str, settings: Settings) -> bool:
@@ -930,7 +927,7 @@ def expand_names(decisions: Sequence[Any], names: Mapping[str, tuple[str, discov
 def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
     """(plan table, column) of every column the administrator confirmed for use."""
     return frozenset(tuple(d.subject.rsplit(".", 1)) for d in decisions  # type: ignore[misc]
-                     if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN, HIDDEN))
+                     if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN, WAITS, HIDDEN))
 
 
 def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
@@ -944,7 +941,7 @@ def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table
         kind, proposal, certainty, why = P_GROUP, USE, CLEAR, "MEA-WHY-GROUP"
     else:
         kind, proposal, certainty, why = P_OTHER, USE, CLEAR, "MEA-WHY-OTHER"
-    stored = decision.choice if decision is not None else ""
+    stored = decision.choice if decision is not None and decision.choice != WAITS else ""
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, column=column, table=table),
                     (USE, HIDDEN), (decision.name if decision is not None and decision.name else spoken(column)), (), stored,
                     getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
@@ -1011,18 +1008,23 @@ def _date_words(service: ConfigService, plan: str, time: str | None, dated: Sequ
     return ""
 
 
+def _is_rate(column: str, info: discovery.ColumnInfo, settings: Settings) -> bool:
+    """A discount whose every value lies between 0 and 1 is a share of a price, not an amount."""
+    return info.share_of_one and _has(column, settings.discount_words)
+
+
 def _allowed(column: str, settings: Settings, number: bool = True, role: str = "", single: bool = False,
-             cumulative: bool = False) -> tuple[str, ...]:
+             cumulative: bool = False, rate: bool = False) -> tuple[str, ...]:
     """Dates and stored averages: smallest / largest only. Rates, percentages, ratios, scores, prices: never a sum. Balances and
     stock: last value, never a sum over time. The judged role only narrows what the words allow."""
-    if not number or _has(column, settings.average_words):
+    if not number or _has(column, settings.average_words) or _has(column, settings.no_sum_words):
         return (USE, HIDDEN)
     if role in (R_PRICE, R_SCORE):
         return (AVG, USE, HIDDEN)
     stock = (SUM, LAST, AVG, USE, HIDDEN) if single else (LAST, AVG, USE, HIDDEN)
     if role == R_STOCK:
         return stock
-    if _has(column, settings.rate_words) or _has(column, settings.score_words):
+    if rate or _has(column, settings.rate_words) or _has(column, settings.score_words):
         return (AVG, USE, HIDDEN)
     if _has(column, settings.stock_words):
         return stock
@@ -1045,7 +1047,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
         kind, proposal, certainty, why = P_STORED_AVG, "", DOUBTFUL, "MEA-WHY-STORED-AVG"
     elif _has(column, settings.doubtful_words):
         kind, proposal, certainty, why = P_DOUBT, "", DOUBTFUL, "MEA-WHY-DOUBT"
-    elif _has(column, settings.rate_words):
+    elif _has(column, settings.rate_words) or _is_rate(column, info, settings):
         kind, proposal, certainty, why = P_RATE, AVG, DOUBTFUL, "MEA-WHY-RATE"
     elif currency and money:
         kind, proposal, certainty, why = P_CURRENCY, "", DOUBTFUL, "MEA-WHY-CURRENCY"
@@ -1059,10 +1061,11 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     name = spoken(column)
     if shared[name.casefold()] > 1:
         name = _text(service, "MEA-IN-TABLE", name=name, table=spoken(table))
-    stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN) and kind_ok else ""
+    stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN, WAITS) and kind_ok else ""
     words = {"column": column, "currency": currency} if why == "MEA-WHY-CURRENCY" else {"column": column}
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
-                    _allowed(column, settings, number, role, single, info.cumulative),
+                    _allowed(column, settings, number, role, single, info.cumulative,
+                             _is_rate(column, info, settings)),
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
                     stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
                     info.type_name or "")
@@ -1077,11 +1080,7 @@ def _counted_table(plan: str, column: str, links: Sequence[Any], labels: Mapping
     parent = next(iter(parents))
     if len({l.child_column for l in links if l.child_table == plan and l.parent_table == parent}) > 1:
         return ""
-    head, _, last = spoken(labels[parent]).rpartition(" ")
-    forms = _other_number(last, settings.plural_endings)
-    plural = any(len(w) < len(last) for w in forms)  # "customers" stays; "customer" gets its plural
-    many = last if plural else next((w for w in forms if len(w) > len(last)), last)
-    return f"{head} {many}".strip()
+    return wording.many(spoken(labels[parent]), settings.plural_endings, settings.irregular_words)
 
 
 def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import collections
 import contextlib
 import hmac
@@ -26,15 +27,18 @@ import uvicorn
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from autorag.engine import layer_learn
 from autorag.engine.ai_path import AiStopped
 from autorag.engine.ai_path import setting as ai_setting
 from autorag.engine.ai_reasons import THOUGHTS_NOT_CHECKED
 from autorag.engine.answer_loop import LEVELS as THINKING_LEVELS
+from autorag.engine.answer_verifier import grouped_thousands
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.periods import included_days
 from autorag.ui.pages import render_first_admin, render_login, render_password_change, render_status
+from autorag.ui.manual_page import help_section, render_manual
 from autorag.ui.render import render_app_shell
 from autorag.tools.config_loader import own_copy, shared_yaml
 
@@ -44,7 +48,7 @@ _REFERRER_POLICY = "same-origin"
 
 
 class Answers(Protocol):
-    def ask(self, principal_id: str, conversation_id: str, question: str) -> Any: ...
+    def ask(self, principal_id: str, conversation_id: str, question: str, *, search_documents: bool = False) -> Any: ...
 
 
 class StatusProvider(Protocol):
@@ -286,14 +290,6 @@ def _local_time(config: Any, value: str) -> str:
     return _text(config, "UI-DATE-TIME", date=_readable_days(config, local.date().isoformat()), time=local.strftime(_text(config, "UI-TIME")))
 
 
-def _grouped(number: str) -> str:
-    """52786 -> 52,786 (whole part only; the decimals stay as they are)."""
-    whole, dot, rest = number.partition(".")
-    if "," in whole:
-        return number
-    return re.sub(r"(?<=\d)(?=(\d{3})+(?!\d))", ",", whole) + dot + rest
-
-
 def _choice(item: Any) -> dict[str, str]:
     """One button: what it shows and the question it sends (a plain string is both)."""
     value = str(_answer_value(item, "value", item))
@@ -356,6 +352,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "note_texts": [str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)],
         "day_notice": str(_answer_value(answer, "day_notice", "") or ""),
         "read_note": str(_answer_value(answer, "read_note", "") or ""),
+        "exact_values": [str(item) for item in _answer_value(answer, "exact_values", ()) or ()],
         # ai-wire W3: the asking user's own history only (the turn is kept per user); never logged or audited
         "thoughts": str(_answer_value(answer, "thoughts", "") or ""),
         "thoughts_note": str(_answer_value(answer, "thoughts_note", "") or ""),
@@ -432,6 +429,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             "X-Frame-Options": "DENY", "Cache-Control": "no-store",
         })
 
+    help_path: contextvars.ContextVar[str] = contextvars.ContextVar("help_section", default=help_section(""))
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
         expected_host = str(config_service.safety_floor("network.engine_host")).lower()
@@ -441,6 +440,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if host_name.lower() not in {expected_host, "localhost"} or not port_ok:
             response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
         else:
+            help_path.set(help_section(request.url.path))
+            runner = getattr(answers, "_ai", None)
+            polled = request.method == "GET" and request.headers.get("hx-request", "").lower() == "true"
+            if runner is not None and not polled and not request.url.path.startswith("/static"):
+                runner.used(view=request.method == "GET")  # the background learning gives way
             try:
                 response = await call_next(request)
             except Exception as error:
@@ -680,6 +684,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
             def render_turns() -> str:
                 rendered = []
+                said: set[str] = set()
                 for turn in conv.turns:
                     release_check = getattr(answers, "can_release", None)
                     try:
@@ -688,8 +693,13 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         released = False
                     question = shown_question(principal_id, turn.question)
                     if released:
-                        rendered.append(_answer_html(question, turn.answer, config_service, current,
-                                                      request.cookies.get("csrf", ""), is_admin))
+                        shown = turn.answer
+                        since_getter = getattr(answers, "since_notes", None)
+                        since = since_getter(principal_id, shown) if callable(since_getter) else []
+                        if since:  # a quoted file changed since: said under the record, after the release check
+                            shown = {**shown, "note_texts": [*shown.get("note_texts", []), *since]}
+                        rendered.append(_answer_html(question, shown, config_service, current,
+                                                      request.cookies.get("csrf", ""), is_admin, said))
                     else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
                         fixed_getter = getattr(answers, "fixed_text", None)
                         try:
@@ -731,8 +741,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     '<input id="conversation-id" type="hidden" name="conversation_id" value="{}">'.format(_escape(current)) +
                     '<label for="question">{}</label><div class="ask-row">'
                     '<textarea id="question" name="question" rows="2" required aria-describedby="question-hint"></textarea>'
-                    '<button type="submit">{}</button></div><p id="question-hint" class="muted">{}</p></form>'.format(
-                        t("UI-QUESTION"), t("UI-ASK"), t("UI-QUESTION-HINT")))
+                    '<button type="submit">{}</button></div><label class="check"><input type="checkbox" name="search_documents" value="1"><span>{}</span></label>'
+                    '<p id="question-hint" class="muted">{}</p></form>'.format(
+                        t("UI-QUESTION"), t("UI-ASK"), t("UI-PDF-SEARCH-CHOICE"), t("UI-QUESTION-HINT")))
         logout_form = '<form method="post" action="/logout">{}<button type="submit" class="secondary">{}</button></form>'.format(
             csrf, t("UI-LOGOUT"))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
@@ -835,6 +846,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         options: dict[str, Any] = {}
         if data.get("thinking"):  # W3: counted only when the admin allows it (checked again in the engine's policy)
             options["thinking"] = data["thinking"]
+        if data.get("search_documents") == "1":
+            options["search_documents"] = True
         try:
             work = asyncio.ensure_future(run_in_threadpool(answers.ask, principal, ident, question, **options))
             poll = float(ai_setting(config_service, "disconnect_check_seconds"))
@@ -844,17 +857,61 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     stop_ai(principal)
             raw_answer = work.result()
             answer = _released_answer(raw_answer, config_service)
+            answer["worded_text"] = str(_answer_value(raw_answer, "worded_text", "") or "")
+            waits = getattr(answers, "wording_waits", None)
+            answer["wording_pending"] = bool(callable(waits) and waits(str(answer.get("release_id", "")), principal))
         except AiStopped:
             return Response(status_code=204)  # the user left or signed out: nothing of this question is shown or kept
         except EgressBlockedError:
             return _safety_stop_response(config_service, request)
         except Exception as error:
             return _error_response(config_service, request, "UI-ANSWER-FAILED", 500, reference=_log_fault(error))
+        for turn in conv.turns:  # an unfinished text of an earlier question is over
+            if isinstance(turn.answer, dict):
+                turn.answer["wording_pending"] = False
         if not history.append(principal, ident, Turn(question, answer)):
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
         body = await run_in_threadpool(chat_body, request, principal, ident, is_htmx)  # may wait for the settings lock
         result = response_html(body if is_htmx else render_app_shell(shell(current="/chat"), body))
+        set_session_response(result, token)
+        return result
+
+    @app.get("/wording")
+    async def wording(request: Request) -> Response:
+        """The text that follows an answer. Empty for every reason not to show one."""
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return Response(status_code=204, headers={"HX-Redirect": "/login"})
+        conv = history.owned(principal, request.query_params.get("conversation_id", ""))
+        release_id = request.query_params.get("release_id", "")
+        turn = next((t for t in (conv.turns if conv else ()) if isinstance(t.answer, dict)
+                     and t.answer.get("release_id") == release_id and t.answer.get("wording_pending")), None)
+        writer, check = getattr(answers, "word", None), getattr(answers, "can_release", None)
+        text = ""
+        if turn is not None and callable(writer) and callable(check):
+            try:
+                if await run_in_threadpool(check, principal, turn.answer):
+                    work = asyncio.ensure_future(run_in_threadpool(writer, principal, release_id))
+                    poll = float(ai_setting(config_service, "disconnect_check_seconds"))
+                    while not work.done():
+                        await asyncio.wait({work}, timeout=poll)
+                        if not work.done() and await request.is_disconnected():
+                            end = getattr(answers, "end_wording", None)  # the text only, never a running question
+                            if callable(end):
+                                end(principal)
+                    text = work.result()
+                    if text and not await run_in_threadpool(check, principal, turn.answer):
+                        text = ""
+            except EgressBlockedError:
+                return _safety_stop_response(config_service, request)
+            except Exception as error:
+                _log_fault(error)
+                text = ""
+            turn.answer["wording_pending"] = False
+            turn.answer["worded_text"] = text
+        result = response_html(_wording_html(config_service, text) if text else "<div></div>")
         set_session_response(result, token)
         return result
 
@@ -887,15 +944,37 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         set_session_response(result, token)
         return result
 
+    @app.get("/help")
+    async def help_page(request: Request) -> Response:
+        try:
+            _principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        result = response_html(render_app_shell(shell(current="/help"), render_manual()))
+        set_session_response(result, token)
+        return result
+
     from autorag.ui import admin_pages  # late import: admin_pages uses this module's helpers
 
+    def admin_page(body: str, code: int) -> HTMLResponse:
+        question = _escape(_text(config_service, "UI-HELP-QUESTION"))
+        label = _escape(_text(config_service, "UI-HELP"))
+        link = '<p class="help-link"><a href="/help#{}" aria-label="{}">{}</a></p>'.format(help_path.get(), label, question)
+        return response_html(render_app_shell(shell(), link + body), code)
+
     admin_context = admin_pages.AdminContext(
-        config_service, auth_store, sessions, identity, lambda body, code: response_html(render_app_shell(shell(), body), code),
+        config_service, auth_store, sessions, identity, admin_page,
         set_session_response, from_this_computer, admin, sources=sources, update=update_service, model=model_service)
     app.state.admin_context = admin_context
     admin_pages.register(app, admin_context)
+    if model_service is not None and getattr(answers, "_ai", None) is not None:
+        # run-layer L3: meanings and everyday names in the background; the layer page uses app.state.layer_learner
+        app.state.layer_learner = layer_learn.Learner(lambda: admin_context.knowledge, answers._ai, config_service)  # noqa: SLF001
+        app.state.layer_learner.start()
     from autorag.ui import model_pages
     model_pages.register(app, admin_context)
+    from autorag.ui import understood_pages
+    understood_pages.register(app, admin_context)
     return app
 
 
@@ -961,7 +1040,8 @@ def _error_response(config: Any, request: Request | None, message_key: str, stat
 def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
     title = _text(config, "UI-APP-TITLE")
     links = ([{"href": "/chat", "label": _text(config, "UI-CHAT"), "current": current == "/chat"},
-              {"href": "/status", "label": _text(config, "UI-STATUS"), "current": current == "/status"}] if nav else [])
+              {"href": "/status", "label": _text(config, "UI-STATUS"), "current": current == "/status"},
+              {"href": "/help", "label": _text(config, "UI-HELP"), "current": current == "/help"}] if nav else [])
     return {"app_title": title, "navigation": links}
 
 
@@ -978,7 +1058,7 @@ def _text_html(text: str, amounts: Any = (), measure: str = "") -> str:
     breakdown = bool(measure) and len(found) > 1 and all(found) and measure not in {m[1] for m in found}
 
     def shown(match: Any) -> str:  # only an amount, or a figure's breakdown, gets thousands separators
-        return _grouped(match[2]) if breakdown or match[1] in amounts else match[2]
+        return grouped_thousands(match[2]) if breakdown or match[1] in amounts else match[2]
 
     if not all(found):
         return '<p class="answer-text">{}</p>'.format(_escape(text))
@@ -1003,6 +1083,7 @@ def _unique(values: Any) -> str:
 # the replies that only mean "there is no database": the page says it in its own words (the catalogue text of the first one
 # names command-line options)
 _NO_DATA_IDS = frozenset({"MSG-REP-CLI-need-source", "UI-SOURCE-NOT-CONNECTED"})
+_PROTECTED_IDS = frozenset({"PLAN-SAY-PROTECTED", "CAT-REFUSE-PROTECTED"})
 
 
 def _no_data_html(config: Any, is_admin: bool) -> str:
@@ -1012,8 +1093,22 @@ def _no_data_html(config: Any, is_admin: bool) -> str:
     return '<p class="answer-text">{}</p><p>{}</p>'.format(_escape(_text(config, "UI-NO-DATA")), action)
 
 
+def _wording_html(config: Any, text: str) -> str:
+    return '<section class="ai-result-wording"><p class="muted">{}</p><p>{}</p></section>'.format(
+        _escape(_text(config, "UI-WORDED-RESULT-LABEL")), _escape(text))
+
+
+def _wording_waiting_html(answer: Any, conversation_id: str) -> str:
+    """An empty block that fetches the text once it is ready; no text leaves it empty (nothing is missing)."""
+    release_id = str(_answer_value(answer, "release_id", "") or "")
+    if not _answer_value(answer, "wording_pending", False) or not conversation_id or not release_id:
+        return ""
+    return ('<div class="ai-result-wording" hx-get="/wording?conversation_id={}&amp;release_id={}" hx-trigger="load" '
+            'hx-swap="outerHTML"></div>').format(_escape(conversation_id), _escape(release_id))
+
+
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "",
-                 is_admin: bool = False) -> str:
+                 is_admin: bool = False, said: set[str] | None = None) -> str:
     """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
     Empty fields are left out."""
     def t(key: str) -> str:
@@ -1021,12 +1116,21 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
 
     source = _answer_value(answer, "sources", _answer_value(answer, "source_lines", [])) or []
     text = str(_answer_value(answer, "text", _answer_value(answer, "answer", "")))
+    worded_text = str(_answer_value(answer, "worded_text", "") or "")
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
     note_texts = tuple(dict.fromkeys(str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)))
+    # "not confirmed complete" is said once per conversation; the admin gets the place to confirm it
+    incomplete = _text(config, "MSG-SEM-22")
+    if said is not None and incomplete in note_texts:
+        if incomplete in said:
+            note_texts = tuple(item for item in note_texts if item != incomplete)
+        said.add(incomplete)
+    link = ' <a href="/admin/data#complete">{}</a>'.format(t("UI-COMPLETE-LINK")) if is_admin else ""
     notes_html = ('<section class="answer-notes"><h3>{}</h3><ul>{}</ul></section>').format(
                       t("UI-PLEASE-NOTE" if message_id and not source else "UI-ANSWER-NOTES"),
-                      "".join("<li>{}</li>".format(_escape(item)) for item in note_texts)) if note_texts else ""
+                      "".join("<li>{}{}</li>".format(_escape(item), link if item == incomplete else "")
+                              for item in note_texts)) if note_texts else ""
     id_html = ('<details class="for-it"><summary>{}</summary><p class="message-id"><code>{}</code></p></details>'.format(
         t("UI-DETAILS-IT"), _escape(message_id)) if message_id else "")
     buttons = ""
@@ -1044,6 +1148,10 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     elif message_id and not source:
         said = (_no_data_html(config, is_admin) if message_id in _NO_DATA_IDS
                 else '<p class="answer-text">{}</p>'.format(_escape(text)))
+        if is_admin and message_id in _PROTECTED_IDS:  # the admin reads where it is opened; nobody else is told
+            said += '<p><a href="/admin/understood">{}</a></p>'.format(t("UI-ADMIN-NAMES-WHERE"))
+        elif is_admin and message_id == "PLAN-SAY-NOT-CONFIRMED":
+            said += '<p><a href="/admin/understood">{}</a></p>'.format(t("UI-ADMIN-CONFIRM-WHERE"))
         body = '<h2 class="card-title">{}</h2>{}{}{}'.format(t("UI-NOT-ANSWERED"), said, notes_html, id_html)
         kind = "refusal"
     else:
@@ -1051,6 +1159,7 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}{}'.format(
             t("UI-ANSWER"), '<p class="notice read-note">{}</p>'.format(_escape(read_note)) if read_note else "", _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source)), _day_html(answer), notes_html,
             '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config),
+            _wording_html(config, worded_text) if worded_text else _wording_waiting_html(answer, conversation_id),
             _thoughts_html(answer, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
@@ -1112,6 +1221,9 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
     if inner and notes:  # "I read ... as ..." belongs to how the number was got (askback3)
         inner += "<ul>{}</ul>".format(notes)
+    exact = "".join("<li>{}</li>".format(_escape(str(item))) for item in _answer_value(answer, "exact_values", ()) or ())
+    if exact:  # the figures above are rounded; here they are as the database returned them
+        inner += "<p>{}</p><ul>{}</ul>".format(t("UI-EXACT-VALUES"), exact)
     inner = _day_html(answer) + inner if inner else inner
     inner += "<p>{}</p>".format(_escape(_answered_with(answer, config)))  # every answer says which path answered
     if inner:

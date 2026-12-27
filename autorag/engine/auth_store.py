@@ -70,6 +70,7 @@ _RECOVERY_PENDING_KEY = "recovery_pending"
 _RECOVERY_AUDIT_PENDING_KEY = "recovery_audit_pending"
 _LAST_RECOVERY_AT_KEY = "last_recovery_at"
 _DATA_IDENTITY_KEY = "data_identity_id"
+_TABLES_SEEN_KEY = "rights_tables_seen:"
 _RULE_ID = "CORE-AUTH-01"
 _CAUSE_LOCKED = "locked"
 _RESET_ACTION = "password_reset"
@@ -845,6 +846,20 @@ class AuthStore:
     def _epoch(conn: sqlite3.Connection) -> int:
         return int(conn.execute("SELECT value FROM meta WHERE key = ?", (_EPOCH_KEY,)).fetchone()[0])
 
+    def one_user_per_role_set(self) -> list[str]:
+        """One active user for every different set of roles: people with the same roles have the same rights."""
+        with closing(self._connect()) as conn:
+            users = [str(r[0]) for r in conn.execute("SELECT principal_id FROM users WHERE active = 1 ORDER BY principal_id")]
+            held: dict[str, list[str]] = {}
+            for user, role, untrusted in conn.execute(
+                    "SELECT principal_id, role_name, untrusted FROM user_roles ORDER BY role_name"):
+                held.setdefault(str(user), []).append(f"{role}/{untrusted}")
+        first: dict[tuple[str, ...], str] = {}
+        for user in users:
+            if user in held:
+                first.setdefault(tuple(held[user]), user)
+        return list(first.values())
+
     def acl_epoch(self) -> int:
         with closing(self._connect()) as conn:
             return self._epoch(conn)
@@ -885,6 +900,16 @@ class AuthStore:
     def user_count(self) -> int:
         with closing(self._connect()) as conn:
             return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+    def tables_seen(self, source_id: str) -> frozenset[str] | None:
+        """The tables of a source that the rights page offered when rights were last saved; None = never saved."""
+        with closing(self._connect()) as conn:
+            raw = self._get_meta_text(conn, _TABLES_SEEN_KEY + source_id)
+        return None if raw is None else frozenset(json.loads(raw))
+
+    def note_tables_seen(self, source_id: str, paths: Iterable[str]) -> None:
+        with self._tx() as conn:
+            self._set_meta_text(conn, _TABLES_SEEN_KEY + source_id, json.dumps(sorted(paths)))
 
     @staticmethod
     def _get_meta_text(conn: sqlite3.Connection, key: str) -> str | None:

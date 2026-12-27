@@ -62,3 +62,4 @@ details ul { padding-left: 1.25rem; }
 }
 /* a new chat has no list yet: no heading over nothing */
 .chat-layout aside h2:has(+ #history-list:empty) { display: none; }
+.answer-number .number-label::first-letter { text-transform: uppercase; }

@@ -137,6 +137,7 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
                 submit(page, "form[action='/admin/sources/build'] button", "build")
                 page.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=600000)
             go(page, "/admin/data", "open confirm data")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             pictures(page, "1-before")
             if page.locator("form[action='/admin/data/confirm'] button").count():
                 submit(page, "form[action='/admin/data/confirm'] button", "confirm the data")
@@ -154,9 +155,12 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
             pictures(page, "2-confirmed")
 
             go(page, "/admin/users", "open users")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             role = page.locator("tbody tr").filter(has_text=rs.ADMIN_USER).first.locator("td").nth(1).inner_text().split(",")[0].strip()
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
             rights = page.locator(f"form[action='/admin/rights']:has(input[name=role][value='{role}'])")
-            rights.locator(f"input[type=checkbox][name='r:{tag}_src']").check()
+            for box in rights.locator(f"input[type=checkbox][name^='r:{tag}_src/']").all():  # every table of the source
+                box.check()
             clicks.append(("tick the database", 1))
             with page.expect_navigation():
                 rights.locator("button[type=submit]").click()

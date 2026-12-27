@@ -628,8 +628,16 @@ class ForbiddenTablesStayUnnamed(unittest.TestCase):
             shown = shown.replace(question, "")
             seen.append(shown)
             for word in forbidden:
-                self.assertNotIn(word.casefold(), shown.casefold(), (question, shown))
+                if (question, word) != ("What is the number of rows in stock?", "stock"):  # the person's own word: compared below
+                    self.assertNotIn(word.casefold(), shown.casefold(), (question, shown))
         self.assertTrue(any("orders" in s for s in seen), seen)  # the check saw real lists
+        own = engine.answer("What is the number of rows in stock?", "ann", conversation_id="compare-stock")
+        invented = engine.answer("What is the number of rows in zebrafish?", "ann", conversation_id="compare-zebrafish")
+        own_text = " ".join([own.message or "", own.text or "", *own.note_texts])
+        invented_text = " ".join([invented.message or "", invented.text or "", *invented.note_texts])
+        self.assertEqual((own.kind, own.message_id, own_text.replace("stock", "zebrafish")),
+                         (invented.kind, invented.message_id, invented_text))
+        self.assertNotIn("stock_level", own_text.casefold())
 
     def test_no_name_of_a_forbidden_table(self) -> None:
         self._check(("customers", "orders", "payments"), ("stock", "stock_level"), "What is the last stock_level?")

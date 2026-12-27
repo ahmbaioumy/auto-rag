@@ -473,6 +473,16 @@ class _Col:
     name: str
 
 
+def _range(low: Any, high: Any) -> tuple[Any, Any]:
+    """The smallest and largest number of a number column; none when the column also holds what is no number (a loosely
+    typed database keeps '' in an INTEGER column): no range then says anything about it."""
+    try:
+        int(low), int(high)
+    except (TypeError, ValueError, OverflowError):
+        return None, None
+    return low, high
+
+
 @dataclass
 class _Stat:
     rows: int = 0
@@ -722,7 +732,7 @@ class _Joiner:
             for i, (name, with_range, with_digits) in enumerate(spec):
                 st = _Stat(int(row["n"]), int(row[f"c{i}"]), int(row[f"d{i}"]))
                 if with_range:
-                    st.low, st.high = row.get(f"lo{i}"), row.get(f"hi{i}")
+                    st.low, st.high = _range(row.get(f"lo{i}"), row.get(f"hi{i}"))
                 if with_digits:
                     st.canonical_digits = int(row[f"n{i}"] or 0)
                 self.stats[(schema, table, name)] = st
@@ -1797,6 +1807,8 @@ class _Joiner:
                 rel_id=rel_id, from_schema=pair.child_schema, from_table=pair.child_table, from_cols=pair.child_cols,
                 to_schema=pair.parent_schema, to_table=pair.parent_table, to_cols=pair.parent_cols,
                 cardinality="many_to_one", trust_level=INFERRED, accepted=False, parent_key_origin=pair.parent_key_origin,
+                # the column counts were read with the tables: only the match is unmeasured, the key is not called repeating
+                unique_parent_key=pair.parent_key_origin is not None,
                 status_text=self.msg(f"MSG-JOIN-STATUS-{INFERRED}"), sources=["inference"],
                 corroboration_flags=["not_checked"], evidence=[Evidence(kind="not_checked", ok=False)],
             ))

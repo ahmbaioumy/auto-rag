@@ -22,9 +22,38 @@ paths:
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
   # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
+  layer_words_prompt:
+    name: "Instructions for learning meanings and everyday names"
+    default: "autorag/config/prompts/layer_words.md"
+    recommended: "autorag/config/prompts/layer_words.md"
+    range: "a text file; the model gets the structure of one table with it, never a row"
+    topic: "answers"
+  read_words_prompt:
+    default: "autorag/config/prompts/read_words.md"
+  layer_thing_prompt:
+    name: "Second instructions for learning everyday names (asks for the thing)"
+    default: "autorag/config/prompts/layer_thing.md"
+    recommended: "autorag/config/prompts/layer_thing.md"
+    range: "a text file; the model gets the structure of one table with it, never a row"
+    topic: "answers"
+  layer_choose_prompt:
+    name: "Instructions for choosing among learned names"
+    default: "autorag/config/prompts/layer_choose.md"
+    recommended: "autorag/config/prompts/layer_choose.md"
+    range: "a text file; the model gets one entry and its candidate names with it"
+    topic: "answers"
   question_plan_prompt:
     default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
+  read_rewrite_prompt:
+    default: "autorag/config/prompts/read_rewrite.md"
+  # Topic: answers. Plain name: "Instruction for the model that reads the whole question". Default and recommended: this file. Range: text file.
+  read_whole_prompt:
+    default: "autorag/config/prompts/read_whole.md"
+  # Topic: answers. Plain name: "How the model writes its whole-question reading". Added when the list is read once: a shorter
+  # reply is written faster. Default and recommended: this file. Range: text file.
+  read_compact_prompt:
+    default: "autorag/config/prompts/read_compact.md"
   loop_system_prompt:
     default: "autorag/config/prompts/loop_system.md"
     description: "System prompt of the model-led answer loop (tools, periods, reference rules; LOOP-SPEC)."
@@ -115,8 +144,8 @@ app_model:
     range: [0.5, 0.99]
     topic: "model"
   restart_limit:
-    default: 2
-    recommended: 2
+    default: 1
+    recommended: 1
     range: [0, 10]
     topic: "model"
   port_attempts:
@@ -174,6 +203,13 @@ app_model:
     recommended: 120
     range: [1, 3600]
     topic: "model"
+  health_failures_before_dead:
+    name: "Unanswered checks in a row before the model is started again"
+    default: 3
+    recommended: 3
+    range: [1, 20]
+    topic: "model"
+    help: "A running model on a busy PC may miss a check. After this many misses in a row it is stopped and started again."
   fingerprint_file_name:
     default: "model-test-fingerprint.json"
     recommended: "model-test-fingerprint.json"
@@ -208,6 +244,16 @@ app_model:
     default: "localhost"
     recommended: "localhost"
     range: "loopback app origin"
+    topic: "model"
+  tokenize_path:
+    default: "/tokenize"
+    recommended: "/tokenize"
+    range: "the local model server's tokenizer endpoint"
+    topic: "model"
+  tokenize_timeout_sec:
+    default: 10
+    recommended: 10
+    range: [1, 60]
     topic: "model"
   completion_path:
     default: "/v1/chat/completions"
@@ -291,6 +337,14 @@ update:
     topic: daily_update
 
 sources_admin:
+  pdf_layer_headings:
+    type: int
+    default: 5
+    recommended: 5
+    range: [0, 20]
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-HEADINGS
   connection_limit:
     default: 1
     recommended: 1
@@ -300,6 +354,89 @@ sources_admin:
     default: 3
     recommended: 3
     range: [1, 30]
+    topic: source_admin
+  new_connection_table_limit:
+    default: 100
+    recommended: 100
+    range: [0, 2000]
+    topic: source_admin
+  pdf_file_limit:
+    default: 100
+    recommended: 100
+    range: [1, 1000]
+    topic: source_admin
+  pdf_page_limit:
+    default: 1000
+    recommended: 1000
+    range: [1, 10000]
+    topic: source_admin
+  pdf_worker_timeout_sec:
+    default: 300
+    recommended: 300
+    range: [10, 3600]
+    topic: source_admin
+  pdf_index_file_name:
+    default: "pdf-documents.sqlite3"
+    recommended: "pdf-documents.sqlite3"
+    range: "one local filename under the application data folder"
+    topic: source_admin
+  pdf_index_folder_name:
+    default: "pdf-index"
+    recommended: "pdf-index"
+    range: "one local folder name under the application data folder"
+    topic: source_admin
+  pdf_passage_limit:
+    default: 3
+    recommended: 3
+    range: [1, 3]
+    topic: source_admin
+  excel_max_rows:
+    default: 200000
+    recommended: 200000
+    range: [1, 1000000]
+    topic: source_admin
+  excel_preview_rows:
+    default: 3
+    recommended: 3
+    range: [1, 20]
+    topic: source_admin
+  excel_max_columns:
+    default: 512
+    recommended: 512
+    range: [1, 16384]
+    topic: source_admin
+  excel_max_file_bytes:
+    default: 52428800
+    recommended: 52428800
+    range: [1, 524288000]
+    topic: source_admin
+  excel_upload_body_bytes:
+    default: 75000000
+    recommended: 75000000
+    range: [65536, 524353536]
+    topic: source_admin
+  excel_managed_folder:
+    default: excel_sources
+    recommended: excel_sources
+    range: one folder name
+    topic: source_admin
+  # Plain name: "Wait for a workbook read before using the last saved data".
+  excel_question_wait_seconds:
+    default: 3
+    recommended: 3
+    range: [0.1, 30]
+    topic: source_admin
+  # Plain name: "Time allowed to choose a workbook".
+  excel_picker_timeout_seconds:
+    default: 60
+    recommended: 60
+    range: [1, 300]
+    topic: source_admin
+  # Plain name: "Windows file path buffer".
+  excel_picker_buffer_chars:
+    default: 32768
+    recommended: 32768
+    range: [260, 32768]
     topic: source_admin
 
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
@@ -709,7 +846,7 @@ answer:
   # Such a word counts only when it stands in the name of a figure or in a stored value: a reading by meaning never explains
   # it away, and a typing mistake is never guessed from it or into it. Editable list.
   condition_words: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
-    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "only", "my", "mine", "our", "other",
+    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "other",
     "than", "over", "under", "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this",
     "next", "previous", "active", "inactive", "new", "old"]
   # Topic: answers. Plain name: "Words that open a question". Default and recommended: this list. Range: any words. Used with
@@ -739,15 +876,26 @@ answer:
       smallest: ["smallest", "lowest", "minimum", "cheapest", "earliest"]
       largest: ["largest", "highest", "biggest", "greatest", "maximum", "most expensive"]
       last: ["latest", "newest", "current", "last"]
-      share: ["share", "percentage", "percent", "proportion"]
-    split: ["each", "per", "by", "broken down"]
+      share: ["share", "percentage", "percent", "proportion", "fraction", "part of"]
+    split: ["every", "each", "per", "by", "broken down"]
+    # besides split and rank words, what asks for one figure per group; without any of them no reading is split
+    group_cues: ["which", "across", "split", "compare", "for all"]
     rank: ["most", "top", "least", "best", "worst"]
+    # the table named right behind one of these is what is counted ("most orders"), not the thing ranked
+    counted_after: ["most", "least", "fewest"]
     # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
     # words that name a thing's summed figure ("order value", "invoice total")
-    figure_words: ["value", "total", "totals", "amount"]
+    figure_words: ["value", "total", "totals", "amount", "worth"]
+    # Topic: answers. Plain name: "Words that say the price of one piece". Editable phrases; with one of them a price column
+    # may be offered for a line or order, else the whole line (price times quantity) is meant.
+    one_piece_words: ["unit price", "price each", "each piece", "per piece", "per unit", "one piece", "price per",
+      "single piece", "single unit"]
     # words beside "name" in a column that names a row ("CompanyName")
     label_words: ["company", "full"]
+    # a person's name in two columns (both together name the person), or the name of a company's contact
+    name_parts: ["first", "last"]
+    contact_word: "contact"
     # a column ending in one of these also splits "by country" (an order's "ShipCountry")
     place_words: ["country", "city", "region"]
     # columns taken off a figure: offered only when the question says the word
@@ -758,12 +906,27 @@ answer:
     splits_tried: 5
     time: ["year", "years", "month", "months", "monthly", "yearly"]
     numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    # Topic: answers. Plain name: "Words that only state where data lies". Editable phrases; ignored only when no layer name or condition is attached.
+    # Topic: answers. Plain name: "Words that only say the data holds something". Editable phrases; one of them is ignored only
+    # when none of its words is a name of the data or a stored value said. Everything beside it still has to be explained.
+    location_words: ["stored", "recorded", "listed", "registered", "in the system", "in the database", "in the sheet",
+      "in the file", "in our catalogue", "in our catalog", "do we have", "happened", "took place"]
+    # Topic: answers. Plain name: "Words meaning records after a table's name". Editable words.
+    row_words: ["rows", "records", "entries"]
+    # Topic: answers. Plain name: "Words meaning records after the name of a table with nothing below it". Editable words.
+    part_row_words: ["lines", "items"]
+    # Topic: answers. Plain name: "Words that join a thing to its records" ("how many different customers have an invoice").
+    link_words: ["have", "has", "had", "with", "place", "places", "placed", "placing"]
+    # Topic: answers. Plain name: "Words that may open the joining words". Editable words.
+    link_openers: ["who", "that", "which"]
+    # Topic: answers. Plain name: "Words that may stand before the records". Never a number word. Editable words.
+    link_articles: ["a", "an", "any", "the", "at least one"]
     # words that carry no part of a calculation
-    harmless: ["single", "place", "are there", "there are", "in total", "placed", "listed", "registered", "recorded", "made", "issued", "number",
-      "database", "data", "system", "generated", "across", "amount", "value", "them", "their", "each", "per", "by", "single"]
+    harmless: ["our", "something", "anything", "single", "place", "are there", "there are", "in total", "placed", "made", "issued", "number",
+      "database", "data", "system", "generated", "across", "split", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
-      amount: ["sales", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
+      amount: ["sales", "sell", "revenue", "money", "collected", "spent", "spend", "payments", "payment"]
       quantity: ["units", "sold"]
       price_or_rate: ["price", "cost", "expensive", "cheapest", "rate"]
     # words that ask for a detail about a person: never shown, and the refusal says so
@@ -771,7 +934,7 @@ answer:
       "pin"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
-    "MSG-SEM-94", "MSG-SEM-66"]
+    "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]
   # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year
@@ -802,6 +965,8 @@ answer:
       "is", "are", "was", "were", "do", "does", "did", "can"]
     # words with no effect besides the usual filler words
     harmless: ["same", "one", "ones"]
+    # words for the place the data is kept: "in the database", "in our system" is no condition of the question
+    containers: ["database", "system", "data"]
     top_words: ["top", "biggest", "largest", "highest", "most", "best"]
     # asked with a number they would keep the smallest groups, which a plan can not: refused
     bottom_words: ["bottom", "smallest", "lowest", "least", "worst", "fewest"]
@@ -819,6 +984,53 @@ answer:
   # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
   # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
   question_plan_ai: "plan"
+  # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
+  read_whole_sentence: "off"
+  # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
+  # server keeps what it has read; lists are read in advance after the start and after every Build. Default on. Range: on | off.
+  read_stable_beginning: "on"
+  # Topic: answers. Plain name: "Different lists read in advance". People with the same rights share one. Default 3, range 0-8.
+  stable_beginning_people: 3
+  # Topic: answers. Plain name: "Places of the model server that keep a list". Default 4 (what the server has), range 0-4;
+  # 0 = the server chooses, and one reading may then write over another.
+  stable_beginning_slots: 4
+  # Topic: answers. Plain name: "Longest wait for a stopped advance reading (seconds)". Then it is given up and the question
+  # goes on. Default 1, recommended 1, range 0.1-10.
+  stable_beginning_stop_seconds: 1
+  # Topic: answers. Plain name: "How often to look for a new list to read (seconds)". Default 15, range 5-600.
+  stable_beginning_check_seconds: 15
+  # Topic: answers. Plain name: "Longest time to read one list in advance (seconds)". Default 300, range 10-900.
+  stable_beginning_warm_seconds: 300
+  # Topic: answers. Plain name: "Clarify when one of two sentence readings is missing". Default ask, recommended ask, range ask | card.
+  one_reader: "ask"
+  # Topic: answers. Plain name: "When to request the rewrite reading". Default always, recommended always, range always | when_needed.
+  second_reading: "always"
+  # Topic: answers. Plain name: "Maximum time for one whole-sentence reading". Default 25, recommended 25, range 1-30 seconds.
+  whole_sentence_call_seconds: 25
+  # Topic: answers. Plain name: "Maximum total time for both whole-sentence readings". Default 30, recommended 30, range 1-30 seconds.
+  whole_sentence_deadline_seconds: 30
+  # Topic: answers. Plain name: "Maximum output for the rewrite reading". Default 128, recommended 128, range 64-512 tokens.
+  whole_sentence_rewrite_tokens: 128
+  # Topic: answers. Plain name: "Maximum direct reading output (tokens)". Default 256, recommended 256, range 64-512 tokens.
+  whole_sentence_direct_tokens: 256
+  # Topic: answers. Plain name: "Maximum length of a rewritten question". Default 300, recommended 300, range 80-2000 characters.
+  whole_sentence_rewrite_chars: 300
+  # Topic: answers. Plain name: "Read unknown words of a question". When the question has a word that names nothing, spelling
+  # is repaired by the app and the AI is asked which table or figure the word stands for; always confirmed by a click.
+  # Default on. Range: on | off.
+  read_words: "on"
+  # Topic: answers. Plain name: "Times the AI is asked about an unknown word". Each time the list is in another order; two
+  # different answers are two buttons. Default 2, recommended 2, range 1-2.
+  read_words_asks: 2
+  # Topic: answers. Plain name: "Most unknown words read in one question". Default 3, recommended 3, range 1-6.
+  read_words_most: 3
+  # Topic: answers. Plain name: "Longest wait for one word (seconds)". Default 180, recommended 180, range 5-600. The first
+  # word after a start is slow: the model reads the list once.
+  read_words_seconds: 180
+  # Topic: answers. Plain name: "Longest reply of the AI for one word (tokens)". Default 32, recommended 32, range 8-64.
+  read_words_tokens: 32
+  # Topic: answers. Plain name: "Letters of a mistyped word that is repaired while reading". Default 4, recommended 4, range 3-8.
+  read_words_spelling_letters: 4
   # Topic: answers. Plain name: "Thinking while reading a question into a plan". Default automatic (without thinking first;
   # with thinking after "None of these" or when the checks reject the plan). Range: automatic | always | off.
   question_plan_thinking: "automatic"
@@ -827,6 +1039,39 @@ answer:
   question_plan_ai_seconds: 180
   # Topic: answers. Plain name: "Longest reading form of the model (tokens)". Default 400, recommended 400, range 100-2000.
   question_plan_ai_tokens: 400
+  # Topic: answers. Plain name: "Longest list of tables and figures the model reads (tokens)". Default 5000, recommended 5000,
+  # range 500-20000. The part that fits the question comes first; when what the question names does not fit, the app asks.
+  question_plan_list_tokens: 5000
+  # Topic: answers. Plain name: "Longest input for whole sentence reading, including prompt and examples (tokens)". Default 3500, recommended 3500,
+  # range 500-20000. Used only when read_whole_sentence is on.
+  whole_sentence_list_tokens: 3500
+  # Topic: answers. Plain name: "How to show two valid whole sentence readings that differ". Default choices, recommended choices, range choices | ask.
+  readers_differ: "choices"
+  # Plain name: "Letters per token, used to estimate the length when the model server can not count". Default 3, range 1-8.
+  chars_per_token: 3
+  # Plain name: "Repeats of a reading the model wrote wrongly". Default 0, range 0-2.
+  question_plan_retries: 0
+  # Plain name: "Words that state a condition". A question with one of these that no name and no stored value stands for is
+  # answered with the word that has no definition. Editable list.
+  state_words: ["late", "unpaid", "paid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
+    "approved", "failed", "overdue", "active", "inactive"]
+  # Topic: answers. Plain name: "Business events: verbs and their nouns". Default and recommended: these families; range:
+  # editable word lists. A verb of a family must be used by the reading (a table, date or value of the family), else no number.
+  verb_families:
+    pay: {verbs: [pay, pays, paid, paying], nouns: [payment]}
+    buy: {verbs: [buy, buys, bought, buying, purchased, purchasing], nouns: [purchase, order, sale, transaction]}
+    sell: {verbs: [sell, sells, sold, selling], nouns: [sale, order, transaction, invoice]}
+    order: {verbs: [ordered, ordering], nouns: [order]}
+    ship: {verbs: [ship, ships, shipped, shipping, delivered, delivering], nouns: [shipment, delivery]}
+    send: {verbs: [send, sends, sent, sending], nouns: [shipment, message]}
+    return: {verbs: [returned, returning], nouns: [return]}
+    borrow: {verbs: [borrow, borrows, borrowed, borrowing], nouns: [loan]}
+    rent: {verbs: [rent, rents, rented, renting], nouns: [rental]}
+    review: {verbs: [reviewed, reviewing, rated], nouns: [review, rating]}
+  # Topic: answers. Plain name: "Verbs that only say two tables belong together". Default and recommended: have, be, belong,
+  # work, live, contain, come and their forms. Range: editable word list. With two tables named, both must be linked and used.
+  pure_relationship_verbs: [have, has, had, be, belong, belongs, work, works, working, live, lives, living, contain,
+    contains, come, comes]
   # Topic: answers. Plain name: "Extra tokens when the model thinks". Default 256, recommended 256, range 64-4096.
   question_plan_think_tokens: 256
   # Topic: answers. Plain name: "Longest wait for a reading with thinking (seconds)". Default 60, recommended 60, range 5-600.
@@ -834,9 +1079,15 @@ answer:
   # Topic: answers. Plain names: first and last year, most filters, splits and unknown words, longest filter value, largest
   # "top" number of the model's form. Range: year 1900-2100; counts 1-20; value_length 10-200; top_most 1-1000.
   question_plan_limits: {year_first: 1995, year_last: 2040, most_filters: 3, most_splits: 2, most_unknown: 6, value_length: 60,
-    top_most: 100}
+    top_most: 100, most_bindings: 6}
   # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
   question_plan_choices: 3
+  # Topic: answers. Plain name: "Words before a place". A word of the question after one of these is never read away by the
+  # model: it names a place or a set, and either the plan filters by it or the person is asked. Editable list.
+  place_prepositions: ["in", "from", "at", "near", "within", "inside", "outside"]
+  # Plain name: "Latest words that are also verbs". One of these before one of the following words is the verb ("customers
+  # live in Boston"), not a question for the newest data. Editable lists.
+  latest_word_is_a_verb: {words: ["live"], followed_by: ["in", "at", "near", "there", "within", "inside", "outside", "around"]}
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
@@ -860,6 +1111,8 @@ answer_model:
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
   declared_link_min_share: 0.95
   route_step_limit: 20000
+  # Confirm data page: a waiting link with fewer matching rows of 100 than this is noise (folded under "Unlikely", Yes and No stay).
+  decide_min_match_percent: 50
   # Time units of the model, finest first; a table's single date column is stored in the finest one.
   time_units: [day, month]
   # Declared column types (lower case, size removed) that count as a date column.
@@ -1040,6 +1293,7 @@ doc_ingest:
   nested_table_cell_separator: " / "
   nested_table_row_separator: " ; "
   pdf_page_label_prefix: "Page "
+  pdf_extension: ".pdf"
   pdf_unreadable_marker: "[This page has no readable text. It may be an image or a scan and was not read.]"
   markdown_extensions: [".md", ".markdown"]
   markdown_fence_pattern: "^ {0,3}(`{3,}|~{3,})"
@@ -1112,6 +1366,16 @@ doc_retrieval:
   table_regions_definition: "TEXT NOT NULL DEFAULT '[]'"
   embedding_manifest_name: "manifest.json"
   unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
+  pdf_search_min_word_share:
+    default: 0.6
+    recommended: 0.6
+    range: [0.1, 1.0]
+    topic: document_retrieval
+  pdf_search_pool: 200
+  pdf_search_ignore_words: [a, about, all, an, and, any, are, as, at, be, been, by, can, could, do, does, document, documents, file,
+    files, find, for, from, give, has, have, how, i, in, is, it, its, long, many, manual, may, me, much, my, must, of, "on", or,
+    our, pdf, please, say, says, should, show, tell, than, that, the, their, them, there, these, they, this, to, us, was, we,
+    what, when, where, which, who, why, will, with, would, you, your]
 path_allow:
   drive_fixed_type: 3
   reparse_point_attr: 1024
@@ -1407,6 +1671,12 @@ generated_measures:
     recommended: [price]
     range: words
     topic: measures
+  # Plain name: "Words of a state or a yes/no mark". A number column with one of these is a code: no sum is offered.
+  no_sum_words:
+    default: [status, stage, flag]
+    recommended: [status, stage, flag]
+    range: words
+    topic: measures
   discount_words:
     default: [discount]
     recommended: [discount]
@@ -1428,84 +1698,9 @@ generated_measures:
     range: words
     topic: measures
   later_date_words:
-    default: [stored, entered, ended, end, paid, changed, changing, updated, modified]
-    recommended: [stored, entered, ended, end, paid, changed, changing, updated, modified]
+    default: [stored, entered, ended, end, paid]
+    recommended: [stored, entered, ended, end, paid]
     range: words
-    topic: measures
-  date_start_words:
-    default: [start, starts, started, begin, begins, began, open, opens, opened, from]
-    recommended: [start, starts, started, begin, begins, began, open, opens, opened, from]
-    range: words
-    topic: measures
-  date_end_words:
-    default: [end, ends, ended, close, closes, closed, to]
-    recommended: [end, ends, ended, close, closes, closed, to]
-    range: words
-    topic: measures
-  non_usual_date_words:
-    default: [birth, born, valid, validity, until, expiry, expiration, price, list]
-    recommended: [birth, born, valid, validity, until, expiry, expiration, price, list]
-    range: words
-    topic: measures
-  date_complete_fill_rate:
-    default: 1.0
-    recommended: 1.0
-    range: [0.0, 1.0]
-    topic: measures
-  person_group_words:
-    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
-    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
-    range: words
-    topic: measures
-  person_open_words:
-    default: [town, city, state, country, village, region]
-    recommended: [town, city, state, country, village, region]
-    range: words
-    topic: measures
-  person_life_words:
-    default: [birth, born, birthdate, birthday, dob, death, died, deceased]
-    recommended: [birth, born, birthdate, birthday, dob, death, died, deceased]
-    range: words
-    topic: measures
-  account_words:
-    default: [account, username, login, handle, profile, homepage]
-    recommended: [account, username, login, handle, profile, homepage]
-    range: words
-    topic: measures
-  physical_words:
-    default: [volume, weight, mass, portion, dose, length, distance, area]
-    recommended: [volume, weight, mass, portion, dose, length, distance, area]
-    range: words
-    topic: measures
-  measure_unit_words:
-    default: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
-    recommended: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
-    range: words
-    topic: measures
-  person_sentence_words:
-    default: 4
-    recommended: 4
-    range: [2, 100]
-    topic: measures
-  person_account_distinct_share:
-    default: 0.7
-    recommended: 0.7
-    range: [0.0, 1.0]
-    topic: measures
-  person_account_pattern:
-    default: '[A-Za-z0-9_.\-]+'
-    recommended: '[A-Za-z0-9_.\-]+'
-    range: text
-    topic: measures
-  date_year_words:
-    default: [year, yr, season]
-    recommended: [year, yr, season]
-    range: words
-    topic: measures
-  date_year_digits:
-    default: 4
-    recommended: 4
-    range: [1, 8]
     topic: measures
   person_part_words:
     default: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]
@@ -1672,9 +1867,19 @@ generated_measures:
     recommended: [dim, fact, tbl, t, vw, v, stg]
     range: "words"
     topic: measures
+  irregular_words:
+    default: ["people:person", "children:child", "men:man", "women:woman", "movies:movie", "statuses:status", "buses:bus", "campuses:campus", "bonuses:bonus", "staff:staff", "series:series", "data:data", "media:media", "news:news", "goods:goods", "equipment:equipment", "information:information"]
+    recommended: ["people:person", "children:child", "men:man", "women:woman", "movies:movie", "statuses:status", "buses:bus", "campuses:campus", "bonuses:bonus", "staff:staff", "series:series", "data:data", "media:media", "news:news", "goods:goods", "equipment:equipment", "information:information"]
+    range: "words"
+    topic: measures
   plural_endings:
     default: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
     recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
+    range: "words"
+    topic: measures
+  link_code_words:
+    default: [id, key, code, "no", nr, num, number, ref]
+    recommended: [id, key, code, "no", nr, num, number, ref]
     range: "words"
     topic: measures
   address_words:
@@ -1713,6 +1918,15 @@ generated_measures:
     range: "rule id"
     topic: measures
 
+understood:
+  # L4, the page "This is what I understood". Topic: measures. Plain name: "Most question cards open on that page".
+  # Default 5, recommended 5, range 1-100. The rest are folded under "more" with their number.
+  open_cards: 5
+  # Plain name: "Most words in the name of one row". A longer learned text is a description, not a name. 1-10.
+  row_words_max: 3
+  # Plain name: "Short forms written out on that page", "short:full". Whole words only; stored names stay in the folds.
+  readable_words: ["qty:quantity", "amt:amount", "num:number", "sub total:subtotal"]
+
 value_store:
   # run-speed. The values of the text columns are read once at Build and at each update; a question searches that copy.
   # Topic: answers. Plain name: "Most different values of one column kept for word search". Default 50000, recommended 50000,
@@ -1724,6 +1938,12 @@ value_store:
   # Topic: answers. Plain name: "Longest text kept for word search, characters on average". Default 200, recommended 200,
   # range 20-10000. A column of longer texts (documents, notes) is not kept; its words are looked up in the source when asked.
   max_average_value_length: 200
+  # Topic: answers. Plain name: "Longest time for reading values at Build and update, in seconds". Default 600, recommended 600,
+  # range 30-7200. Columns not read by then are looked up in the source when asked.
+  max_prepare_seconds: 600
+  # Topic: answers. Plain name: "SQL Server error numbers that mean stopped for time". Default -2, 1222, 8645, 8649 (query
+  # timeout, lock wait, memory wait, cost limit). A column stopped like this is looked up in the source when asked.
+  time_limit_error_numbers: [-2, 1222, 8645, 8649]
   # Topic: answers. Plain name: "Longest name looked up in the source, in words". Default 6, recommended 6, range 1-12.
   lookup_max_words: 6
   # Topic: answers. Plain name: "Most word groups of one question looked up in the source". Default 40, recommended 40,
@@ -1732,3 +1952,45 @@ value_store:
   # Topic: answers. Plain name: "Most columns searched in the source for a new word". Default 100, recommended 100,
   # range 0-500. 0 = only the kept copy is searched.
   lookup_max_columns: 100
+
+# run-layer L3: meanings and everyday names learned by the model after a Build (autorag/engine/layer_learn.py).
+layer_learn:
+  check_seconds: 30      # how often the app looks for a table that is not learned yet
+  think: false           # the model's thinking while it learns
+  # Plain name: "Tables learned before their words are shown, while people ask". Each showing makes the model read the list
+  # of tables again. Default 8, recommended 8, range 1-200; all the rest is shown when the learning ends.
+  publish_tables: 8
+  seconds: 900           # longest time for one table
+  tokens_base: 600
+  tokens_per_column: 110
+  tokens_max: 6000
+  max_words: 3           # of one name
+  max_length: 40         # characters of one name
+  max_meaning: 240       # characters of one sentence
+  max_table_names: 8
+  max_column_names: 4
+  max_verbs: 4
+  filler_words: ["table", "list", "record", "records", "data", "database", "info", "information", "details", "detail", "log",
+    "directory", "entry", "entries", "tracking", "link", "mapping", "find", "check", "view", "look", "up", "search"]
+  role_choices: ["amount", "quantity", "price_or_rate", "score", "stock", "date", "group", "yes_no", "id"]
+  money_words: ["price", "cost", "fee", "tax", "revenue", "profit", "discount"]  # a learned name of another kind than the entry: dropped
+  thing_tokens_base: 500
+  thing_tokens_per_figure: 180
+  choose_tokens_base: 30
+  choose_tokens_per_word: 5
+  what_thing: "one row of it, and many"
+  what_figure: "a figure"
+  ask_thing: "Which of these words would a colleague use for exactly THIS? Answer with the numbers."
+  ask_figure: 'This entry is a figure. People ask for figures in talk such as "how much did we make / earn / take in / spend". Which of these words would a colleague use when asking for exactly THIS figure? Answer with the numbers.' 
+numbers:
+  # How a figure is written. The exact value stays in the details.
+  significant_digits:
+    default: 2
+    recommended: 2
+    range: "1-6: digits kept of a value below 1 that its column's decimals would cut"
+    topic: Numbers
+  extra_places:
+    default: 4
+    recommended: 4
+    range: "0-10: how many decimals more than the column a list may use so that different values look different"
+    topic: Numbers

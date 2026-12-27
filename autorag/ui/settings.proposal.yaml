@@ -5,6 +5,8 @@ web:
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536
   csv_max_rows: 500
+  # Confirm data page: how many questions of one kind stand open before the rest is folded.
+  confirm_open_items: 3
 refresh:
   schedule_kind:
     name: "Update schedule"
@@ -80,6 +82,11 @@ update:
     range: [1, 120]
     topic: "Daily update"
 sources_admin:
+  pdf_layer_headings:
+    default: 5
+    recommended: 5
+    range: [0, 20]
+    topic: source_admin
   connection_limit:
     type: int
     default: 1
@@ -96,6 +103,145 @@ sources_admin:
     topic: source_admin
     screen: Sources > Build progress
     help: UI-SOURCE-PROGRESS-POLL-HELP
+  pdf_file_limit:
+    name: "PDF files per source folder"
+    default: 100
+    recommended: 100
+    range: [1, 1000]
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-TOO-MANY
+  pdf_page_limit:
+    name: "Pages per PDF file"
+    default: 1000
+    recommended: 1000
+    range: [1, 10000]
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-PAGE-LIMIT
+  pdf_worker_timeout_sec:
+    name: "PDF Build worker time limit"
+    default: 300
+    recommended: 300
+    range: [10, 3600]
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-WORKER-TIMEOUT
+  pdf_index_file_name:
+    name: "PDF search index filename"
+    default: "pdf-documents.sqlite3"
+    recommended: "pdf-documents.sqlite3"
+    range: "one local filename under the application data folder"
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-INDEX-FILE
+  pdf_index_folder_name:
+    name: "PDF search index folder"
+    default: "pdf-index"
+    recommended: "pdf-index"
+    range: "one local folder name under the application data folder"
+    topic: source_admin
+    screen: Sources > PDF files
+    help: UI-SOURCE-PDF-INDEX-FILE
+  pdf_passage_limit:
+    name: "PDF passages per answer"
+    default: 3
+    recommended: 3
+    range: [1, 3]
+    topic: document_retrieval
+    screen: Chat
+    help: UI-PDF-SEARCH-LIMIT-HELP
+  excel_max_rows:
+    name: "Maximum workbook rows to read"
+    type: int
+    default: 200000
+    recommended: 200000
+    range: [1, 1000000]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-LIMIT
+  excel_preview_rows:
+    name: "Rows shown from each end of a table"
+    type: int
+    default: 3
+    recommended: 3
+    range: [1, 20]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-CONFIRM
+  excel_max_columns:
+    name: "Maximum workbook columns to read"
+    type: int
+    default: 512
+    recommended: 512
+    range: [1, 16384]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-LIMIT
+  excel_max_file_bytes:
+    name: "Maximum workbook file size"
+    type: int
+    default: 52428800
+    recommended: 52428800
+    range: [1, 524288000]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-TOO-LARGE
+  excel_upload_body_bytes:
+    name: "Maximum upload request size"
+    type: int
+    default: 75000000
+    recommended: 75000000
+    range: [65536, 524353536]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-TOO-LARGE
+  excel_managed_folder:
+    name: "Managed workbook folder"
+    type: str
+    default: excel_sources
+    recommended: excel_sources
+    range: one folder name
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-MANAGED-FOLDER-HELP
+  excel_question_wait_seconds:
+    name: "Wait for a workbook read before using the last saved data"
+    type: float
+    default: 3
+    recommended: 3
+    range: [0.1, 30]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-QUESTION-WAIT-HELP
+  excel_picker_timeout_seconds:
+    name: "Time allowed to choose a workbook"
+    type: int
+    default: 60
+    recommended: 60
+    range: [1, 300]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-PICKER-TIMEOUT-HELP
+  excel_picker_buffer_chars:
+    name: "Windows file path buffer"
+    type: int
+    default: 32768
+    recommended: 32768
+    range: [260, 32768]
+    topic: source_admin
+    screen: Sources > Excel and CSV
+    help: UI-SOURCE-EXCEL-PICKER-TIMEOUT-HELP
+doc_retrieval:
+  pdf_search_min_word_share:
+    name: "Share of the question's words a PDF passage must hold"
+    default: 0.6
+    recommended: 0.6
+    range: [0.1, 1.0]
+    topic: document_retrieval
+    screen: Chat
+    help: UI-PDF-SEARCH-THRESHOLD-HELP
+
 app_main:
   build_shutdown_wait_seconds:
     type: int
@@ -142,6 +288,173 @@ answer:
     range: [2, 6]
     topic: "Answers"
     advanced: true
+  read_words:
+    name: "Read unknown words of a question"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "Spelling is repaired and the AI says which table or figure an unknown word stands for. Always confirmed by a click."
+  read_whole_sentence:
+    name: "Read the whole question as one calculation request"
+    default: "off"
+    recommended: "off"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "Two model readings are checked against the original question. A matching reading still needs a click."
+  read_stable_beginning:
+    name: "Read the list of tables once, not with every question"
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: "Answers"
+    help: "The list is read in advance after the start and after every Build, so questions are answered faster."
+  stable_beginning_people:
+    name: "Different lists read in advance"
+    default: 3
+    recommended: 3
+    range: [0, 8]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_slots:
+    name: "Places of the model server that keep a list"
+    default: 4
+    recommended: 4
+    range: [0, 4]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_check_seconds:
+    name: "How often to look for a new list to read (seconds)"
+    default: 15
+    recommended: 15
+    range: [5, 600]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_stop_seconds:
+    name: "Longest wait for a stopped advance reading (seconds)"
+    default: 1
+    recommended: 1
+    range: [0.1, 10]
+    topic: "Answers"
+    advanced: true
+  stable_beginning_warm_seconds:
+    name: "Longest time to read one list in advance (seconds)"
+    default: 300
+    recommended: 300
+    range: [10, 900]
+    topic: "Answers"
+    advanced: true
+  one_reader:
+    name: "When one whole sentence reader is unavailable"
+    default: "ask"
+    recommended: "ask"
+    range: ["ask", "card"]
+    topic: "Answers"
+    help: "Ask for clarification, or offer the valid direct reading as a card that still needs a click."
+    advanced: true
+  second_reading:
+    name: "When to request the rewrite reading"
+    default: "always"
+    recommended: "always"
+    range: ["always", "when_needed"]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_call_seconds:
+    name: "Maximum time for one whole question reading (seconds)"
+    default: 25
+    recommended: 25
+    range: [1, 30]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_deadline_seconds:
+    name: "Maximum time for both whole question readings (seconds)"
+    default: 30
+    recommended: 30
+    range: [1, 30]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_rewrite_tokens:
+    name: "Maximum rewrite reading output (tokens)"
+    default: 128
+    recommended: 128
+    range: [64, 512]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_direct_tokens:
+    name: "Maximum direct reading output (tokens)"
+    default: 256
+    recommended: 256
+    range: [64, 512]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_rewrite_chars:
+    name: "Maximum length of a rewritten question"
+    default: 300
+    recommended: 300
+    range: [80, 2000]
+    topic: "Answers"
+    advanced: true
+  question_plan_list_tokens:
+    name: "Maximum list of tables and figures the model reads (tokens)"
+    default: 5000
+    recommended: 5000
+    range: [500, 20000]
+    topic: "Answers"
+    advanced: true
+  whole_sentence_list_tokens:
+    name: "Maximum input for whole sentence reading, prompt and examples (tokens)"
+    default: 3500
+    recommended: 3500
+    range: [500, 20000]
+    topic: "Answers"
+    advanced: true
+  readers_differ:
+    name: "How to show two valid sentence readings that differ"
+    default: "choices"
+    recommended: "choices"
+    range: ["choices", "ask"]
+    topic: "Answers"
+    advanced: true
+  read_words_asks:
+    name: "Times the AI is asked about an unknown word"
+    default: 2
+    recommended: 2
+    range: [1, 2]
+    topic: "Answers"
+    advanced: true
+    help: "Two different answers are shown as two buttons."
+  read_words_most:
+    name: "Most unknown words read in one question"
+    default: 3
+    recommended: 3
+    range: [1, 6]
+    topic: "Answers"
+    advanced: true
+    help: "With more, the words are not read."
+  read_words_seconds:
+    name: "Longest wait for one word (seconds)"
+    default: 180
+    recommended: 180
+    range: [5, 600]
+    topic: "Answers"
+    advanced: true
+    help: "The first word after a start is slow."
+  read_words_tokens:
+    name: "Longest reply of the AI for one word"
+    default: 32
+    recommended: 32
+    range: [8, 64]
+    topic: "Answers"
+    advanced: true
+    help: "The reply is one number."
+  read_words_spelling_letters:
+    name: "Letters of a mistyped word that is repaired"
+    default: 4
+    recommended: 4
+    range: [3, 8]
+    topic: "Answers"
+    advanced: true
+    help: "Shorter words are not repaired this way."
   ask_back_obvious_typo:
     name: "Obvious typing mistakes"
     default: "answer_and_say"
@@ -356,99 +669,9 @@ generated_measures:
     topic: "Measures"
   later_date_words:
     name: "Words of a date that comes after the event"
-    default: [stored, entered, ended, end, paid, changed, changing, updated, modified]
-    recommended: [stored, entered, ended, end, paid, changed, changing, updated, modified]
+    default: [stored, entered, ended, end, paid]
+    recommended: [stored, entered, ended, end, paid]
     range: words
-    topic: "Measures"
-  date_start_words:
-    name: "Words that identify the start date in a range"
-    default: [start, starts, started, begin, begins, began, open, opens, opened, from]
-    recommended: [start, starts, started, begin, begins, began, open, opens, opened, from]
-    range: words
-    topic: "Measures"
-  date_end_words:
-    name: "Words that identify the end date in a range"
-    default: [end, ends, ended, close, closes, closed, to]
-    recommended: [end, ends, ended, close, closes, closed, to]
-    range: words
-    topic: "Measures"
-  non_usual_date_words:
-    name: "Words for dates that are not the table's usual date"
-    default: [birth, born, valid, validity, until, expiry, expiration, price, list]
-    recommended: [birth, born, valid, validity, until, expiry, expiration, price, list]
-    range: words
-    topic: "Measures"
-  date_complete_fill_rate:
-    name: "Fill rate that counts as present in every row"
-    default: 1.0
-    recommended: 1.0
-    range: [0.0, 1.0]
-    topic: "Measures"
-  person_group_words:
-    name: "Repeated group columns that stay open in person tables"
-    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
-    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
-    range: words
-    topic: "Measures"
-  person_open_words:
-    name: "Columns that stay open in a table of persons (places)"
-    default: [town, city, state, country, village, region]
-    recommended: [town, city, state, country, village, region]
-    range: words
-    topic: "Measures"
-  person_life_words:
-    name: "Words of a birth or death date"
-    default: [birth, born, birthdate, birthday, dob, death, died, deceased]
-    recommended: [birth, born, birthdate, birthday, dob, death, died, deceased]
-    range: words
-    topic: "Measures"
-  account_words:
-    name: "Words of an account or web identity column"
-    default: [account, username, login, handle, profile, homepage]
-    recommended: [account, username, login, handle, profile, homepage]
-    range: words
-    topic: "Measures"
-  physical_words:
-    name: "Words of a physical quantity that needs a unit"
-    default: [volume, weight, mass, portion, dose, length, distance, area]
-    recommended: [volume, weight, mass, portion, dose, length, distance, area]
-    range: words
-    topic: "Measures"
-  measure_unit_words:
-    name: "Words in a column name that say the unit"
-    default: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
-    recommended: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
-    range: words
-    topic: "Measures"
-  person_sentence_words:
-    name: "Words per value that make a text a written sentence"
-    default: 4
-    recommended: 4
-    range: [2, 100]
-    topic: "Measures"
-  person_account_distinct_share:
-    name: "Share of different values that makes a text an account or written note"
-    default: 0.7
-    recommended: 0.7
-    range: [0.0, 1.0]
-    topic: "Measures"
-  person_account_pattern:
-    name: "Pattern of an account name (one word)"
-    default: '[A-Za-z0-9_.\-]+'
-    recommended: '[A-Za-z0-9_.\-]+'
-    range: text
-    topic: "Measures"
-  date_year_words:
-    name: "Words of a column that holds years"
-    default: [year, yr, season]
-    recommended: [year, yr, season]
-    range: words
-    topic: "Measures"
-  date_year_digits:
-    name: "Digits in a year-only date number"
-    default: 4
-    recommended: 4
-    range: [1, 8]
     topic: "Measures"
   person_part_words:
     name: "Words of a part of a person name"
@@ -712,6 +935,30 @@ ai:
     recommended: "automatic"
     range: ["automatic", "fast", "deep"]
     topic: "AI model"
+  plan_thinking:
+    name: "Thinking while reading a question"
+    default: "automatic"
+    recommended: "automatic"
+    range: ["automatic", "always"]
+    topic: "AI model"
+  learn_quiet_minutes:
+    name: "Learning waits after the app was used (minutes)"
+    default: 10
+    recommended: 10
+    range: [0, 240]
+    topic: "AI model"
+  plan_wait_seconds:
+    name: "Longest wait for the model (seconds)"
+    default: 180
+    recommended: 180
+    range: [5, 600]
+    topic: "AI model"
+  plan_think_wait_seconds:
+    name: "Longest wait when the model thinks (seconds)"
+    default: 60
+    recommended: 60
+    range: [5, 600]
+    topic: "AI model"
   effort_fast:
     name: "Thinking effort at level Fast"
     default: "low"
@@ -753,6 +1000,64 @@ ai:
     default: true
     recommended: true
     range: [true, false]
+    topic: "AI model"
+  words_results:
+    name: "AI wording for calculated results"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI"
+  words_results_timeout_ms:
+    name: "AI result wording time limit"
+    default: 30000
+    recommended: 30000
+    range: [1000, 120000]
+    topic: "AI"
+  words_results_max_sentences:
+    name: "AI result wording sentence limit"
+    default: 3
+    recommended: 3
+    range: [1, 3]
+    topic: "AI"
+  words_results_retry_limit:
+    name: "AI result wording repair attempts"
+    default: 0
+    recommended: 0
+    range: [0, 1]
+    topic: "AI"
+  words_results_fact_limit:
+    name: "AI result wording facts offered to the AI"
+    default: 5
+    recommended: 5
+    range: [1, 12]
+    topic: "AI"
+  words_results_even_ratio:
+    name: "Result figures count as close up to this highest to lowest ratio"
+    default: 1.25
+    recommended: 1.25
+    range: [1.0, 2.0]
+    topic: "AI"
+  words_results_wide_ratio:
+    name: "Result figures count as widely spread from this highest to lowest ratio"
+    default: 3.0
+    recommended: 3.0
+    range: [2.0, 100.0]
+    topic: "AI"
+  words_results_opening_words:
+    name: "Words the AI text may open with"
+    default: "|To answer your question,|In short,|By {group},|Looking at {measure},"
+    recommended: "|To answer your question,|In short,|By {group},|Looking at {measure},"
+    topic: "AI"
+  words_results_connecting_words:
+    name: "Words the AI text may join facts with"
+    default: "|Also,|In addition,|Beyond that,|Worth knowing:"
+    recommended: "|Also,|In addition,|Beyond that,|Worth knowing:"
+    topic: "AI"
+  complete_row_drop_percent:
+    name: "Ask again about complete data at this many percent fewer rows"
+    default: 20
+    recommended: 20
+    range: [1, 99]
     topic: "AI model"
   waiting_limit:
     name: "Questions that may wait for the AI"

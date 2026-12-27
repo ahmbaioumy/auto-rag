@@ -39,6 +39,7 @@ _WORDS = re.compile(r"\W+")
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # admin-queue kinds and reasons
 Q_LINK, Q_BINDING, Q_TIME, Q_NAME, Q_TYPE = "link", "binding", "time_column", "name", "column_type"
+Q_OPENED = "opened_column"  # choice = the review tag before the admin opened the column ("-": none)
 Q_WAY = "usual_way"  # subject = "from table>to table", choice = metric_guards.way_key of the stretch meant
 Q_COMPLETENESS = "completeness"
 Q_ENTITY = "stock_entity"  # n9 point 7: subject = table, choice = the entity columns joined by _FIELD_JOIN
@@ -98,6 +99,7 @@ class FoundLink:
 # the one state of a link, exactly as this build uses it (the Confirm data page lists these, never a second calculation)
 L_CONFIRMED, L_UNCONFIRMED, L_WAITING, L_REJECTED = "confirmed", "unconfirmed", "waiting", "rejected"
 W_DECLARED, W_FOUND, W_CONFIRMED, W_REJECTED, W_HIDDEN = "declared", "found", "confirmed", "rejected", "hidden"
+W_NOT_CHECKED = "not_checked"  # the match could not be measured (time, right): said so, never called proven or wrong
 W_CHANCE, W_HIDDEN_WEAK = "chance", "hidden_weak"  # nothing but the values points there: listed folded, never recommended
 WEAK = (W_CHANCE, W_HIDDEN_WEAK)
 _STATE_ORDER = (L_CONFIRMED, L_UNCONFIRMED, L_REJECTED, L_WAITING)  # one link listed by two items: the first of these stands
@@ -131,6 +133,7 @@ class ModelBuild:
     waiting_groups: tuple[tuple[str, str], ...] = ()  # (plan table, column) a group or filter column that waits for "use"
     link_states: tuple[LinkState, ...] = ()  # every link this build uses, asks about or was told to leave
     entries: tuple[gm.Entry, ...] = ()  # the catalogue (generated_measures): tables, permitted columns, products
+    marks: tuple[tuple[str, str], ...] = ()  # (table, "fingerprint|rows") now: what a Yes on "all data is there" binds to
     layer: tuple[gm.Entry, ...] = ()  # links, figures and value names (the knowledge layer beside `entries`)
 
 
@@ -322,8 +325,11 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     """`classes`: (schema, table, column) -> tag; a missing column is "unchecked". `proof`: the measured binding proof of the same
     data (binding_proof.prove_bindings, rule 7c); `rule_shares` (rule id -> measured share) is the older, name-exact form of it.
     `evidence`: the join evidence of the same scan, only to show the admin why a link is unproven."""
+    from autorag.engine import layer_changes as lc  # late import: it imports this module
+
     settings = _Settings.read(config_service)
     names, usable = usable_columns(snapshot, classes, hidden_names)
+    confirmations = lc.hold(confirmations, items)  # run-layer L6: what a change made stale is not used until confirmed again
     confirmations = gm.expand_names(confirmations, names, gm.Settings.read(config_service))
     chosen = {(c.kind, c.subject): c for c in confirmations}
     admin_items: list[AdminRecord] = list(proof.doubts) if proof is not None else []  # one question per doubt, with its measured shares
@@ -383,9 +389,10 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
         chosen.setdefault((Q_TIME, table), Confirmation(Q_TIME, table, column=column))
     declared_completeness = pack.get("table_completeness") if isinstance(pack.get("table_completeness"), Mapping) else {}
     source_confirmation = chosen.get((Q_COMPLETENESS, "source"))
+    row_drop = _row_drop(config_service)
     stock_tables = frozenset(m.table for m in measures if (m.additivity or "").startswith(mg._SEMI_PREFIX))  # noqa: SLF001
     tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items, declared_completeness, measure_settings,
-                          source_confirmation,
+                          source_confirmation, row_drop=row_drop,
                           stock_tables=stock_tables)
                    for name, info in names.values())
     unknown_tables = tuple(table.name for table in tables if table.completeness == "unknown")
@@ -407,7 +414,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
 
     result = ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
                       generated, made.proposals, tuple(sorted(found_links, key=lambda e: e.subject)), group_words, tuple(sorted(kept)),
-                      tuple(sorted((d.table, d.column) for d in waiting)), _one_state_each(link_states), entries=made.entries)
+                      tuple(sorted((d.table, d.column) for d in waiting)), _one_state_each(link_states), entries=made.entries,
+                      marks=tuple((name, table_mark(info)) for name, info in names.values()))
     return kl.enrich(result, snapshot, items, confirmations, config_service=config_service, hidden=tuple(hidden_names))
 
 
@@ -558,6 +566,8 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             clear = (liftable and link.evidenced and not link.chance and edge is not None and not edge.orphan_rows
                      and (declared_key or edge.accepted) and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
             why = W_CHANCE if liftable and not link.evidenced else reason  # found by numbers only: folded, not asked
+            if liftable and "not_checked" in edge.corroboration_flags:
+                why, clear = W_NOT_CHECKED, False
             asked.append((link, LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=liftable, clear=clear)))
         elif reason == R_NOT_PROVEN and not item.admin_conflict and _only_values_point_there(edge):
             why = W_CHANCE if DENSE_OVERLAP in edge.corroboration_flags else reason
@@ -603,6 +613,18 @@ def is_asked(state: LinkState) -> bool:
 def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
     """The links one click may confirm: those nothing speaks against, and every declared one whose values all have a parent."""
     return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))
+
+
+def listed_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
+    """"Probably right" on the Confirm data page, accepted by its own button after the admin saw the list: the clear waiting
+    links, and a link the search found by itself only when every row matches AND the column carries the same name on both sides
+    AND that name names the parent table (never "id" to "id")."""
+    def fits(s: LinkState) -> bool:
+        column = s.child_column.casefold()
+        return column == s.parent_column.casefold() and s.parent.split(".")[-1].casefold().rstrip("s") in column
+
+    return tuple(s for s in states if (s.clear and s.state == L_WAITING)
+                 or (s.state == L_UNCONFIRMED and s.can_accept and s.share == 1 and fits(s)))
 
 
 def accept_recommended(store: Any, build: Any, *, by: str) -> int:
@@ -830,10 +852,45 @@ def _dimensions(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Ma
     return tuple(out)
 
 
+def table_mark(info: discovery.TableInfo) -> str:
+    """What the admin's Yes about one table is bound to: its columns (names and types) and its row count."""
+    columns = sorted([c.name, mg._base_type(c.type_name)] for c in info.columns)  # noqa: SLF001
+    rows = "" if info.row_count is None else str(info.row_count)
+    return "{}|{}".format(km.sha256_hex(km.canonical_json(columns))[:16], rows)
+
+
+def bound_tables(confirmation: Confirmation) -> dict[str, str]:
+    """{table: mark} of one "all data is there" (kept in `words`, one "table|fingerprint|rows" each)."""
+    return {name: f"{mark}|{rows}" for name, mark, rows in (word.rsplit("|", 2) for word in confirmation.words
+                                                           if word.count("|") >= 2)}
+
+
+def _row_drop(config_service: Any) -> int:
+    from autorag.engine.ai_path import admin_choice  # late import: the AI path imports the engine
+
+    return int(admin_choice(config_service, "complete_row_drop_percent"))
+
+
+def _covered(confirmation: Confirmation, name: str, info: discovery.TableInfo, row_drop: int) -> bool:
+    """The Yes counts for what was seen: this table, with the same columns, and not clearly fewer rows than then. A Yes
+    without a list (made before the list was kept) counts for every table."""
+    if not confirmation.words:
+        return True
+    seen = bound_tables(confirmation).get(name)
+    if seen is None:
+        return False
+    fingerprint, rows = seen.split("|")
+    now, count = table_mark(info).split("|")
+    if fingerprint != now:
+        return False
+    return not (rows and count) or int(count) >= int(rows) or (int(rows) - int(count)) * 100 < int(rows) * row_drop
+
+
 def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[str, ...]]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], chosen: Mapping[tuple[str, str], Confirmation],
            settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any], measure_settings: gm.Settings,
-           source_confirmation: Confirmation | None = None, *, stock_tables: Collection[str] = ()) -> mg.Table:
+           source_confirmation: Confirmation | None = None, *, row_drop: int = 0,
+           stock_tables: Collection[str] = ()) -> mg.Table:
     """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). The time
     column is the admin's choice, else the date the table judgment names; several without one wait for the admin."""
     dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types  # noqa: SLF001
@@ -853,7 +910,7 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
     confirmation = chosen.get((Q_COMPLETENESS, name))
     if confirmation and confirmation.choice in ("complete", "sample"):
         completeness = confirmation.choice
-    elif source_confirmation and source_confirmation.choice == "complete_all":
+    elif source_confirmation and source_confirmation.choice == "complete_all" and _covered(source_confirmation, name, info, row_drop):
         completeness = "sample" if name in source_confirmation.exceptions else "complete"
     else:
         completeness = declared_completeness.get(name)

@@ -266,7 +266,7 @@ def main(out_dir: str) -> int:
                 with other.expect_navigation(timeout=120000):
                     other.click(".ask-form button")
                 other.screenshot(path=str(out / "13-error-no-javascript-1100.png"), full_page=True)
-                check("without JavaScript the card page has the menu", other.locator("header nav a").count() == 2
+                check("without JavaScript the card page has the menu", [a.get_attribute("href") for a in other.locator("header nav a").all()] == ["/chat", "/status", "/help"]
                       and other.locator(".error-card").is_visible(), other.inner_text("body")[:300])
                 nojs.close()
             finally:

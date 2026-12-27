@@ -46,9 +46,10 @@ _KEPT_OUT = "Zebraword"
 def _db(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT NOT NULL, email TEXT NOT NULL, "
-                     "secret_note TEXT NOT NULL)")
-        conn.executemany("INSERT INTO customers VALUES (?, ?, ?, ?)",
-                         [(i, _REGIONS[i % 4], _EMAIL.replace("pat", f"pat{i}"), f"{_KEPT_OUT}{i % 3}") for i in range(1, 41)])
+                     "secret_note TEXT NOT NULL, city TEXT NOT NULL)")
+        conn.executemany("INSERT INTO customers VALUES (?, ?, ?, ?, ?)",
+                         [(i, _REGIONS[i % 4], _EMAIL.replace("pat", f"pat{i}"), f"{_KEPT_OUT}{i % 3}", "Sacramento")
+                          for i in range(1, 41)])
         conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), "
                      "amount INTEGER NOT NULL, discount_rate REAL NOT NULL, avg_price REAL NOT NULL)")
         conn.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?)",
@@ -112,11 +113,52 @@ def _ready(case: unittest.TestCase) -> tuple[_World, Any]:
 
 
 class PreparedStore(unittest.TestCase):
+    def test_reader_over_limit_looks_up_the_exact_typed_value(self) -> None:
+        world, auth = _ready(self)
+        engine = world.engine(auth)
+        catalogue = engine._catalogue_for(world.store.active_generation())  # noqa: SLF001
+        found = af.list_members(engine._connector, catalogue.model, gate=engine._gate, principal_id="ann", source_id=SRC,
+                                max_members=1, question="Sacramento", service=world.svc)  # noqa: SLF001
+        self.assertIn(("city", "Sacramento"), found)
+
     def test_values_are_prepared_and_no_column_is_read_at_a_question(self) -> None:
         world, auth = _ready(self)
         engine = world.engine(auth)
         self.assertLessEqual(set(_REGIONS), world.members(engine, "ann"))
         self.assertEqual(world.full_reads(), [])
+
+    def test_value_lookup_includes_stored_columns_outside_the_answer_layer(self) -> None:
+        world, auth = _ready(self)
+        engine = world.engine(auth)
+        catalogue = engine._catalogue_for(world.store.active_generation())  # noqa: SLF001
+        stored = {vs.column_key("customers", "city"): {"values": ["Sacramento"]}}
+        model = dataclasses.replace(catalogue.model, dimensions=tuple(d for d in catalogue.model.dimensions if d.column != "city"))
+        found = af.list_members(engine._connector, model, gate=engine._gate, principal_id="ann", source_id=SRC,
+                                stored=stored, value_columns=(("customers", "city"),), question="Sacramento",
+                                service=world.svc)  # noqa: SLF001
+        self.assertIn(("customers.city", "Sacramento"), found)
+
+    def test_value_lookup_checks_unlisted_columns_live_when_the_store_is_unavailable(self) -> None:
+        world, auth = _ready(self)
+        engine = world.engine(auth)
+        catalogue = engine._catalogue_for(world.store.active_generation())  # noqa: SLF001
+        model = dataclasses.replace(catalogue.model, dimensions=tuple(d for d in catalogue.model.dimensions if d.column != "city"))
+        found = af.list_members(engine._connector, model, gate=engine._gate, principal_id="ann", source_id=SRC,
+                                stored=None, value_columns=(("customers", "city"),), question="Sacramento",
+                                service=world.svc)  # noqa: SLF001
+        self.assertIn(("customers.city", "Sacramento"), found)
+
+    def test_value_lookup_outside_the_layer_still_checks_column_rights(self) -> None:
+        world, auth = _ready(self)
+        auth.grant_resource("analyst", [f"{SRC}/customers/city"], deny_rule=True)
+        engine = world.engine(auth)
+        catalogue = engine._catalogue_for(world.store.active_generation())  # noqa: SLF001
+        stored = {vs.column_key("customers", "city"): {"values": ["Sacramento"]}}
+        model = dataclasses.replace(catalogue.model, dimensions=tuple(d for d in catalogue.model.dimensions if d.column != "city"))
+        found = af.list_members(engine._connector, model, gate=engine._gate, principal_id="ann", source_id=SRC,
+                                stored=stored, value_columns=(("customers", "city"),), question="Sacramento",
+                                service=world.svc)  # noqa: SLF001
+        self.assertNotIn(("customers.city", "Sacramento"), found)
 
     def test_hidden_and_personal_columns_are_never_stored(self) -> None:
         world, _auth = _ready(self)
@@ -377,9 +419,15 @@ class AColumnThatMayNotBeStoredLeavesEveryFile(unittest.TestCase):
 
     def test_a_new_deny(self) -> None:
         world, auth = self._world()
+        auth.grant_resource("viewer", [SRC])
+        question = "What is the number of orders for region West?"
+        self.assertIsNone(world.engine(auth).answer(question, "bob").message_id)  # before the denial: a number
         auth.grant_resource("viewer", [f"{SRC}/customers/region"], deny_rule=True)
         self._gone(world)
-        self.assertIn("West", world.members(world.engine(auth), "ann"))  # still allowed: read live
+        # a purged list has no stored values (the files above); whoever is still allowed gets the value read at the question
+        self.assertIsNone(world.engine(auth).answer(question, "ann").message_id)
+        self.assertIsNotNone(world.engine(auth).answer(question, "bob").message_id)  # denied: no number at once, by question
+        self.assertNotIn("West", world.members(world.engine(auth), "bob"))  # nor by list, though the question named it
         world.store.rollback()
         self._gone(world)
 

@@ -30,11 +30,15 @@ from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
 
 FILE = "layer.json"
+DOCUMENTS_FILE = "layer_documents.json"  # what the PDF reading found about each selected file
+FROM_FILE = "file"  # origin of a sentence written in the file itself (sheet title, PDF title and headings)
+USED, NOT_READ, UNREADABLE = "used", "not_read", "unreadable"
 SUGGESTION_KIND = "layer_suggestion"
 AI, LEARNED = "ai", "learned"
 DATABASE, CODE, ADMIN = "database", "code", "admin"  # origin, weakest last but one: database > code > ai > admin (admin wins)
 SURE, DOUBTFUL, CONFIRMED, REJECTED = "sure", "doubtful", "confirmed", "rejected"
 NAME_USE, NAME_REJECT = "use", "reject"
+Q_MEANING, Q_ROW = "meaning", "one_row"  # Confirmation.kind: the admin's sentence (`name`); empty = taken back
 _LOG = logging.getLogger(__name__)
 _TYPES = {c.__name__: c for c in (am.ModelBuild, am.AdminRecord, am.FoundLink, am.LinkState, mg.Model, mg.Table, mg.Measure,
                                   mg.Dimension, mg.Link, gm.GeneratedSpec, gm.Proposal, gm.Entry)}
@@ -118,8 +122,33 @@ def confirm_groups_setting(service: ConfigService) -> bool:
     return bool(service.engine_setting("generated_measures", "confirm_groups"))
 
 
+def document_entries(folder: Path, config_service: ConfigService, hidden: Collection[str] = ()) -> tuple[Any, ...]:
+    """The PDF files of a generation as entries of the layer: name, pages, reading time, right, state and content hash, and a
+    meaning only from the file's own title and headings. Never a figure, sum, link or name out of its text."""
+    path = folder / DOCUMENTS_FILE
+    if not path.exists():
+        return ()
+    facts = json.loads(path.read_text(encoding="utf-8"))
+    say = lambda key, **values: str(config_service.get_message(key, **values))  # noqa: E731
+    clean = lambda text: km.redact_hidden(text, tuple(hidden)) if hidden and text else text  # noqa: E731
+    out = []
+    for doc in facts.get("files") or ():
+        name, pages = clean(str(doc["name"])), int(doc.get("pages") or 0)
+        written = [clean(str(t).strip()) for t in (doc.get("title"), *(doc.get("headings") or ())) if str(t or "").strip()]
+        meaning = " | ".join(dict.fromkeys(written)) or (
+            say("LAYER-DOC-NOT-READ") if not pages else say("LAYER-DOC-PAGES-ONE" if pages == 1 else "LAYER-DOC-PAGES", pages=pages))
+        out.append(gm.Entry(f"document:{name}", gm.DOCUMENT, str(facts.get("resource") or ""), "", name, meaning, gm.R_DOCUMENT, (),
+                            names=((name, FROM_FILE, SURE),), origin=CODE, state=SURE, evidence=clean(str(facts.get("label") or "")),
+                            meaning_from=FROM_FILE if written else CODE, version=program_version(),
+                            fingerprint=str(doc.get("sha256") or ""), source=(name, "", str(doc.get("read_at") or "")),
+                            pages=pages, unread=tuple(int(p) for p in doc.get("unread") or ()),
+                            doc_state=str(doc.get("state") or NOT_READ)))
+    return tuple(out)
+
+
 def compute(store: Any, generation: int, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any],
-            hidden: Sequence[str], confirm_groups: bool, confirmations: Sequence[Any] = ()) -> Any:
+            hidden: Sequence[str], confirm_groups: bool, confirmations: Sequence[Any] = (),
+            workbook: Mapping[str, Any] | None = None) -> Any:
     """THE one derivation of the answer model of a generation (`am.ModelBuild`); None = no readable structure."""
     from autorag.engine import knowledge_build as kb
     from autorag.engine import knowledge_refresh as kref
@@ -138,9 +167,42 @@ def compute(store: Any, generation: int, source_id: str, *, config_service: Conf
     else:
         classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
     stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
-    return am.build_answer_model(items, snapshot, classes, _effective_pack(pack, snapshot, config_service),
-                                 (*confirmations, *stored), config_service=config_service, hidden_names=tuple(hidden),
-                                 proof=kb.read_proof(store, generation), confirm_groups=confirm_groups)
+    build = am.build_answer_model(items, snapshot, classes, _effective_pack(pack, snapshot, config_service),
+                                  (*confirmations, *stored), config_service=config_service, hidden_names=tuple(hidden),
+                                  proof=kb.read_proof(store, generation), confirm_groups=confirm_groups)
+    if workbook:
+        build = from_workbook(build, snapshot, workbook, config_service=config_service, hidden=hidden)
+    documents = document_entries(store.gen_dir(generation), config_service, hidden)
+    return dataclasses.replace(build, layer=(*build.layer, *documents)) if documents else build
+
+
+def from_workbook(build: Any, snapshot: Any, workbook: Mapping[str, Any], *, config_service: ConfigService,
+                  hidden: Collection[str] = ()) -> Any:
+    """A sheet is a table like any other; its entries also say the file, the sheet and the reading time, and a title written
+    above the header is the table's meaning unless the admin or the database says something."""
+    from autorag.engine.sensitive import build_policy
+
+    file_name, read_at = str(workbook.get("file_name") or ""), str(workbook.get("read_at") or "")
+    if not file_name:
+        return build
+    sheets = {str(k).casefold(): v for k, v in (workbook.get("tables") or {}).items()}
+    policy = build_policy(config_service.load(), config_service)
+    found = {am.physical_name(snapshot.dialect, t.schema_name, t.name): sheets.get(t.name.casefold()) or {"sheet": t.name}
+             for t in snapshot.tables}
+
+    def stamp(entry: Any) -> Any:
+        sheet = found.get(entry.table)
+        if sheet is None:
+            return entry
+        entry = dataclasses.replace(entry, source=(file_name, str(sheet.get("sheet") or ""), read_at))
+        title = policy.mask_text(str(sheet.get("title") or "")).strip()
+        if hidden and title:
+            title = km.redact_hidden(title, tuple(hidden))
+        if entry.kind == gm.TABLE and title and entry.meaning_from not in (ADMIN, DATABASE):
+            entry = dataclasses.replace(entry, meaning=title, meaning_from=FROM_FILE)
+        return entry
+
+    return dataclasses.replace(build, entries=tuple(stamp(e) for e in build.entries), layer=tuple(stamp(e) for e in build.layer))
 
 
 def read(store: Any, generation: int, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any],
@@ -188,16 +250,19 @@ class _Source:
     pack: Mapping[str, Any]
     hidden: Callable[[], Collection[str]]
     confirm_groups: bool
+    workbook: Callable[[], Mapping[str, Any]] = dict  # an Excel source: what was read from which file and when
 
 
 def attach(store: Any, source_id: str, config_service: ConfigService, pack: Mapping[str, Any] | None, *,
-           hidden: Callable[[], Collection[str]] = lambda: (), confirm_groups: bool | None = None) -> None:
+           hidden: Callable[[], Collection[str]] = lambda: (), confirm_groups: bool | None = None,
+           workbook: Callable[[], Mapping[str, Any]] = dict) -> None:
     """From now on every publish of `store` writes the layer of this source into the new generation."""
     sources = getattr(store, "layer_sources", None)
     if not isinstance(sources, dict):  # no real store (a stand-in in a test): nothing is ever published
         return
     sources[source_id] = _Source(config_service, pack or {}, hidden,
-                                 confirm_groups_setting(config_service) if confirm_groups is None else confirm_groups)
+                                 confirm_groups_setting(config_service) if confirm_groups is None else confirm_groups,
+                                 workbook)
     store.derive = functools.partial(_derive, sources)
 
 
@@ -208,7 +273,7 @@ def _derive(sources: Mapping[str, _Source], folder: Path, generation: int, files
     for source_id, how in sources.items():
         hidden = tuple(sorted({*how.hidden(), *kb.read_hidden_names(staged, generation)}))
         build = compute(staged, generation, source_id, config_service=how.service, pack=how.pack, hidden=hidden,
-                        confirm_groups=how.confirm_groups)
+                        confirm_groups=how.confirm_groups, workbook=how.workbook())
         if build is not None:
             snapshot = kb.read_structure(staged, generation, source_id)
             key = _key(files, source_id, _effective_pack(how.pack, snapshot, how.service), hidden, how.service, how.confirm_groups)
@@ -240,8 +305,14 @@ def refresh(store: Any) -> bool:
 
 # ------------------------------------------------------------------------------------------------ suggestions and names
 
+def askable(share: float | None, *, evidenced: bool, keyed: bool, chance: bool, enough: float) -> bool:
+    """Whether a doubtful link the database does not declare is worth a question: nearly every row has its partner AND a
+    name or a key on the column's side says it, and the values are not just small numbers that always fit."""
+    return share is not None and share >= enough and (evidenced or keyed) and not chance
+
+
 def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI,
-                    personal: bool = False) -> Any:
+                    personal: bool = False, role: str = "", learned_from: str = "") -> Any:
     """An AI suggestion or learned name about one entry (`subject` = its id; "table.column=value" for a value). It is stored as
     an item of the generation and is never more than doubtful."""
     if origin not in (AI, LEARNED):
@@ -250,6 +321,7 @@ def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "
                "origin": origin}
     if personal:  # an AI may only raise protection, never lower it
         content["personal"] = True
+    content.update({k: v for k, v in (("role", role), ("learned_from", learned_from)) if v})  # role: only ever shown
     key = km.sha256_hex(km.canonical_json([subject, origin]))[:16]
     return km.build_item(item_id=f"layer-{key}", kind=SUGGESTION_KIND, subject=subject, scope={SUGGESTION_KIND: origin},
                          effective_from=None, effective_to=None, grain=km.Grain(), additivity=None, authority="model_draft",
@@ -298,14 +370,17 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
     settings = gm.Settings.read(config_service)
     tables = {am.physical_name(snapshot.dialect, t.schema_name, t.name): t for t in snapshot.tables}
     columns = {(plan, c.name): c for plan, t in tables.items() for c in t.columns}
-    measure = {d.subject: d for d in decisions if getattr(d, "kind", "") == gm.Q_MEASURE and d.choice not in ("", gm.WITHDRAWN)}
+    measure = {d.subject: d for d in decisions if getattr(d, "kind", "") == gm.Q_MEASURE and d.choice not in ("", gm.WITHDRAWN, gm.WAITS)}
     named = {d.subject: d for d in decisions if getattr(d, "kind", "") == am.Q_NAME and "|" in d.subject}
+    said_text = {(d.kind, d.subject): str(d.name).strip() for d in decisions
+                 if getattr(d, "kind", "") in (Q_MEANING, Q_ROW) and str(d.name).strip()}
     suggested: dict[str, list[Any]] = {}
     for item in sorted((i for i in items if i.kind == SUGGESTION_KIND and i.owner == "system"), key=lambda i: i.item_id):
         suggested.setdefault(item.subject, []).append(item.content)
     dated = {t.name: (t.date_via[0] if t.date_via else t.time_column or "") for t in build.model.tables}
     links = {(k.child_table, k.child_column): k for k in build.model.links if k.accepted and not k.private}
     keys = {(plan, c) for plan, t in tables.items() for c in (*t.primary_key, *(x for u in t.unique_keys for x in u))}
+    alone = {(plan, k[0]) for plan, t in tables.items() for k in (t.primary_key, *t.unique_keys) if len(k) == 1}
 
     def clean(text: str) -> str:
         return km.redact_hidden(text, hidden) if hidden and text else text
@@ -327,7 +402,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         return tuple(words.found.values())
 
     def meaning_of(subject: str, comment: str | None, fallback: str, personal: bool = False) -> tuple[str, str]:
-        """(sentence, its origin): the database's own description, else the AI's, else the sentence made from the name."""
+        """(sentence, its origin): the admin's, else the database's own description, else the AI's, else from the name."""
+        if (Q_MEANING, subject) in said_text:
+            return clean(said_text[(Q_MEANING, subject)]), ADMIN
         if comment and not personal:
             return clean(comment.strip()), DATABASE
         for content in () if personal else suggested.get(subject, ()):
@@ -335,7 +412,20 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                 return clean(content["meaning"]), content.get("origin", AI)
         return fallback, CODE
 
+    from autorag.engine import layer_changes as lc  # late import: it imports the answer model
+
+    changes = lc.of(items)
+    stale = {s[1]: c["on"] for c in changes.values() for s in c.get("stale") or () if s[0] == gm.Q_MEASURE}
+    standing = {d.subject for d in decisions if getattr(d, "kind", "") == gm.Q_MEASURE
+                and d.choice not in ("", gm.WITHDRAWN, gm.WAITS)}
+    waits = {place: c for place, c in changes.items() if c.get("open") and place not in standing}
+
     def finish(entry: Any, **fields: Any) -> Any:
+        places = [f"{entry.table}.{entry.column}"] if entry.kind == gm.COLUMN else [f"{entry.table}.{c}" for c, _ in entry.parts]
+        on = next((waits[p]["on"] for p in places if p in waits), stale.get(entry.id, ""))
+        if on and entry.kind in (gm.COLUMN, gm.PRODUCT) and entry.role != gm.R_PERSONAL:
+            why = next((waits[p]["why"] for p in places if p in waits), lc.DATE)
+            fields.update(changed=on, state=DOUBTFUL, evidence=say("LAYER-EV-CHANGED-" + why.upper(), date=on))
         return dataclasses.replace(entry, version=version, **fields)
 
     def column(entry: Any) -> Any:
@@ -370,19 +460,23 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
             origin, state, why = DATABASE, SURE, say("LAYER-EV-TYPE", type=declared)
         else:  # the role rests on the name, on the values alone or on nothing: never sure
             origin, state = CODE, DOUBTFUL
-            why = say({"both": "LAYER-EV-BOTH", "facts": "LAYER-EV-DECIMALS"}.get(
+            why = say({"both": "LAYER-EV-BOTH-AMOUNT" if entry.role == gm.R_AMOUNT else "LAYER-EV-BOTH",
+                       "facts": "LAYER-EV-DECIMALS"}.get(
                 entry.basis, "LAYER-EV-UNKNOWN" if entry.role == gm.R_UNKNOWN else "LAYER-EV-NAME"), column=entry.column)
             if entry.basis == "name":  # which facts the data does not confirm
                 missing = gm.missing_facts(info, settings, tables[entry.table].row_count,
                                            int(config_service.load().get("auto_build.min_value_check_rows")), entry.role)
                 why = "; ".join([why, *(say(key) for key in missing)])
-        meaning, _ = meaning_of(entry.id, info.comment, entry.meaning, personal)
+        meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning, personal)
+        guessed = next((c["role"] for c in suggested.get(entry.id, ()) if c.get("role")), "")
+        if guessed and entry.role == gm.R_UNKNOWN and state != CONFIRMED:  # it opens no calculation
+            why = f"{why}. {say('LAYER-EV-AI-ROLE', role=guessed)}"
         ops = dict(entry.operations)
         money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
         currency = next((c.name for c in tables[entry.table].columns if money and gm._has(c.name, settings.currency_words)  # noqa: SLF001
                          and (entry.table, c.name) in columns), "")
         base = [(gm.spoken(entry.column), DATABASE, SURE), (entry.name, CODE, SURE)]
-        return finish(entry, meaning=meaning, origin=origin, state=state, evidence=f"{why} {counted}".strip(),
+        return finish(entry, meaning=meaning, meaning_from=meaning_from, origin=origin, state=state, evidence=f"{why} {counted}".strip(),
                       names=names_of(entry.id, base, personal), depends_on=(entry.table,),
                       fingerprint=_digest(info.type_name, declared, info.comment, place in keys,
                                           link.parent_table if link is not None else ""),
@@ -393,33 +487,17 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
 
     def table(entry: Any) -> Any:
         info = tables[entry.table]
-        meaning, _ = meaning_of(entry.id, info.comment, entry.meaning, personal)
-        ops = dict(entry.operations)
-        money = entry.role in (gm.R_AMOUNT, gm.R_PRICE)
-        currency = next((c.name for c in tables[entry.table].columns if money and gm._has(c.name, settings.currency_words)  # noqa: SLF001
-                         and (entry.table, c.name) in columns), "")
-        base = [(gm.spoken(entry.column), DATABASE, SURE), (entry.name, CODE, SURE)]
-        return finish(entry, meaning=meaning, origin=origin, state=state, evidence=f"{why} {counted}".strip(),
-                      names=names_of(entry.id, base, personal), depends_on=(entry.table,),
-                      fingerprint=_digest(info.type_name, declared, info.comment, place in keys,
-                                          link.parent_table if link is not None else ""),
-                      unit=clean(say("LAYER-UNIT-PER-ROW", column=currency)) if currency else "",
-                      over_things=gm.OP_SUM in ops or gm.OP_LAST in ops, over_time=gm.OP_SUM in ops and entry.role != gm.R_STOCK,
-                      date=f"{entry.table}.{dated[entry.table]}" if dated.get(entry.table) in
-                      {c.name for c in tables[entry.table].columns} else "")
-
-    def table(entry: Any) -> Any:
-        info = tables[entry.table]
-        from autorag.engine import table_judgment as tj
-
-        facts = getattr(info, "table_facts", None) or {}
-        judgment = getattr(info, "table_judgment", None) or {}
-        projection = tj.derive_columns(judgment, facts, settings=settings) if facts and judgment else {}
-        usual = judgment.get("usual_date") if projection else None
-        named_dates = [column for column, detail in projection.items() if detail.get("named_date")]
-        date = usual or (named_dates[0] if len(named_dates) == 1 else "")
-        meaning, _ = meaning_of(entry.id, info.comment, entry.meaning)
-        row = next((c["one"] for c in suggested.get(entry.id, ()) if c.get("one")), "") or entry.one
+        meaning, meaning_from = meaning_of(entry.id, info.comment, entry.meaning)
+        short = int(config_service.engine_setting("understood", "row_words_max"))
+        row, row_from = next(((c["one"], c.get("origin", AI)) for c in suggested.get(entry.id, ())
+                              if c.get("one") and len(c["one"].split()) <= short and not set(".,;:") & set(c["one"])),
+                             (entry.one, CODE))
+        if row_from in (AI, LEARNED):  # "a product": the sentences bring their own article
+            head, _, rest = row.partition(" ")
+            row = rest if rest and head.casefold() in ("a", "an", "the", "one") else row
+        own_row = said_text.get((Q_ROW, entry.id))
+        if own_row:
+            row, row_from = own_row, ADMIN
         date = dated.get(entry.table, "")
         outgoing = any(k[0] == entry.table for k in links)
         small = info.row_count is not None and info.row_count < int(config_service.load().get("auto_build.min_value_check_rows"))
@@ -427,8 +505,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         key = ", ".join(info.primary_key)
         base = [(gm.spoken(info.name), DATABASE, SURE),
                 *((form, CODE, SURE) for form in gm.table_forms(info.name, settings))]
-        return finish(entry, meaning=meaning, row=clean(row), shape=shape, origin=DATABASE if key else CODE,
-                      state=SURE if key else DOUBTFUL, names=names_of(entry.id, base),
+        return finish(entry, meaning=meaning, meaning_from=meaning_from, row=clean(row), row_from=row_from, shape=shape,
+                      origin=ADMIN if own_row else DATABASE if key else CODE,
+                      state=CONFIRMED if own_row else SURE if key else DOUBTFUL, names=names_of(entry.id, base),
                       evidence=say("LAYER-EV-TABLE-KEY", column=clean(key)) if key else say("LAYER-EV-NO-KEY"),
                       fingerprint=_digest([(c.name, c.type_name) for c in info.columns], info.primary_key, info.comment),
                       date=f"{entry.table}.{date}" if date in {c.name for c in info.columns} else "")
@@ -450,6 +529,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
 
     more: list[Any] = []
     usual = {(start, goal) for start, goal, _ in build.model.usual_ways}
+    said_so = {(k.child_table, k.child_column, k.parent_table): k for k in build.model.links}
+    enough = float(config_service.engine_setting("answer_model", "declared_link_min_share"))
+    roles = {e.id: e.role for e in entries}
     for s in build.link_states:
         if not s.child_column or not s.parent_column or s.why in am.WEAK:
             continue
@@ -459,18 +541,26 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         origin = DATABASE if s.why == am.W_DECLARED else CODE
         if s.state == am.L_CONFIRMED:
             state = CONFIRMED if s.why == am.W_CONFIRMED else SURE
+        elif s.state == am.L_UNCONFIRMED and s.why == am.W_DECLARED and s.share == 1:  # declared, every row has its partner
+            state = SURE
         else:
             state = REJECTED if s.state == am.L_REJECTED else DOUBTFUL
         if s.state == am.L_REJECTED or s.why == am.W_CONFIRMED:
             origin = ADMIN
-        count = "one-to-one" if (s.child, s.child_column) in keys else "many-to-one"
+        if origin == CODE and state != CONFIRMED and gm.R_PERSONAL in (roles[child], roles[parent]):
+            continue  # nothing personal is ever offered as a link
+        found = said_so.get((s.child, s.child_column, s.parent))
+        unlikely = origin == CODE and state == DOUBTFUL and not askable(
+            s.share, evidenced=found is not None and found.evidenced, keyed=(s.child, s.child_column) in keys,
+            chance=s.why == am.W_CHANCE or (found is not None and found.chance), enough=enough)
+        count = "one-to-one" if (s.child, s.child_column) in alone else "many-to-one"
         why = say("LAYER-EV-SHARE", percent=int(s.share * 100)) if s.share is not None else say("LAYER-EV-LINK", parent=s.parent)
         name = f"{s.child} > {s.parent}"
         more.append(gm.Entry(f"link:{child}>{parent}", gm.LINK, s.child, s.child_column, name,
                              say("LAYER-LINK", child=s.child, parent=s.parent), gm.R_LINK, (), origin=origin, state=state,
                              evidence=why, depends_on=(child, parent), to=parent,
                              names=names_of(f"link:{child}>{parent}", [(name, CODE, state if state == REJECTED else SURE)]), count=count, usual=(s.child, s.parent) in usual,
-                             fingerprint=_digest(s.state, s.why, count), version=version))
+                             fingerprint=_digest(s.state, s.why, count), version=version, unlikely=unlikely))
 
     groups = tuple(f"{d.table}.{d.column}" for d in build.model.dimensions)
     for spec in build.generated:

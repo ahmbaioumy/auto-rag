@@ -162,7 +162,7 @@ def _freight_office(path: Path) -> Path:
         conn.execute("CREATE TABLE visits (id INTEGER PRIMARY KEY, seen TEXT NOT NULL, amount REAL NOT NULL)")
         conn.executemany("INSERT INTO visits VALUES (?, ?, ?)",
                          [(i, f"{(i % 28) + 1:02d}/{(i % 11) + 1:02d}/2024", (i * 3) % 29 + 0.5) for i in range(1, 61)])
-        conn.execute("CREATE TABLE bins (id INTEGER PRIMARY KEY, checked_on DATE NOT NULL, verified_on DATE NOT NULL, "
+        conn.execute("CREATE TABLE bins (id INTEGER PRIMARY KEY, opened_on DATE NOT NULL, closed_on DATE NOT NULL, "
                      "stock_level INTEGER NOT NULL)")
         conn.executemany("INSERT INTO bins VALUES (?, ?, ?, ?)",
                          [(i, f"2024-{(i % 12) + 1:02d}-03", f"2025-{(i % 12) + 1:02d}-04", (i * 7) % 41) for i in range(1, 61)])

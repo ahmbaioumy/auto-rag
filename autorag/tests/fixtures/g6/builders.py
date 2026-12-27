@@ -36,16 +36,16 @@ def make_xlsx(path: Path, *, sheets: dict[str, list[list[object]]]) -> Path:
     return path
 
 
-def make_text_pdf(path: Path, *, pages: list[str]) -> Path:
+def make_text_pdf(path: Path, *, pages: list[str], title: str = "", headings: tuple[str, ...] = ()) -> Path:
     """Build a minimal valid PDF with Helvetica text streams (extractable by pypdfium2)."""
     streams = []
     for page_text in pages:
         safe = page_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
         streams.append(f"BT /F1 12 Tf 72 720 Td ({safe}) Tj ET")
-    return make_pdf_streams(path, streams=streams)
+    return make_pdf_streams(path, streams=streams, title=title, headings=headings)
 
 
-def make_pdf_streams(path: Path, *, streams: list[str]) -> Path:
+def make_pdf_streams(path: Path, *, streams: list[str], title: str = "", headings: tuple[str, ...] = ()) -> Path:
     """Build a minimal valid PDF, one page per raw content stream (text, drawing or empty)."""
     objects: list[bytes] = []
 
@@ -71,7 +71,18 @@ def make_pdf_streams(path: Path, *, streams: list[str]) -> Path:
 
     kids = " ".join(f"{pid} 0 R" for pid in page_ids)
     objects[pages_id - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode("ascii")
-    catalog_id = _add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode("ascii"))
+    outlines = ""
+    if headings:  # bookmarks, one level, each pointing at the first page
+        root_id = len(objects) + 1
+        first = root_id + 1
+        _add(f"<< /Type /Outlines /First {first} 0 R /Last {first + len(headings) - 1} 0 R /Count {len(headings)} >>".encode("ascii"))
+        for number, heading in enumerate(headings):
+            links = f" /Prev {first + number - 1} 0 R" if number else ""
+            links += f" /Next {first + number + 1} 0 R" if number + 1 < len(headings) else ""
+            _add(f"<< /Title ({heading}) /Parent {root_id} 0 R /Dest [{page_ids[0]} 0 R /Fit]{links} >>".encode("latin-1"))
+        outlines = f" /Outlines {root_id} 0 R"
+    catalog_id = _add(f"<< /Type /Catalog /Pages {pages_id} 0 R{outlines} >>".encode("ascii"))
+    info = f" /Info {_add(f'<< /Title ({title}) >>'.encode('latin-1'))} 0 R" if title else ""
 
     buf = io.BytesIO()
     buf.write(b"%PDF-1.4\n")
@@ -86,7 +97,7 @@ def make_pdf_streams(path: Path, *, streams: list[str]) -> Path:
     for off in offsets:
         buf.write(f"{off:010d} 00000 n \n".encode("ascii"))
     buf.write(
-        f"trailer\n<< /Size {len(objects) + 1} /Root {catalog_id} 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+        f"trailer\n<< /Size {len(objects) + 1} /Root {catalog_id} 0 R{info} >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(buf.getvalue())
