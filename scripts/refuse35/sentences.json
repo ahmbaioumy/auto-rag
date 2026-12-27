@@ -1,0 +1,156 @@
+{
+ "library": [
+  [
+   "D1",
+   "D",
+   "top 4 genres by fee",
+   "SELECT b.genre, SUM(l.fee) FROM loans l JOIN books b USING(book_id) GROUP BY 1 ORDER BY 2 DESC LIMIT 4"
+  ],
+  [
+   "D2",
+   "D",
+   "which are the 2 best genres by number of loans",
+   "SELECT b.genre, COUNT(*) FROM loans l JOIN books b USING(book_id) GROUP BY 1 ORDER BY 2 DESC LIMIT 2"
+  ],
+  [
+   "D3",
+   "D",
+   "the 3 most expensive books",
+   "SELECT title, price FROM books ORDER BY price DESC LIMIT 5"
+  ],
+  [
+   "D4",
+   "D",
+   "top two billing countries by fee",
+   "SELECT m.billing_country, SUM(l.fee) FROM loans l JOIN members m USING(member_id) GROUP BY 1 ORDER BY 2 DESC LIMIT 2"
+  ],
+  [
+   "D0a",
+   "D",
+   "total fee of loans in the last 30 days",
+   ""
+  ],
+  [
+   "D0b",
+   "D",
+   "how many members with over 3 loans",
+   ""
+  ],
+  [
+   "G1",
+   "G",
+   "total fee by billing country",
+   "SELECT m.billing_country, SUM(l.fee) FROM loans l JOIN members m USING(member_id) GROUP BY 1"
+  ],
+  [
+   "G2",
+   "G",
+   "which country do members bring the most fee from",
+   "SELECT m.billing_country, SUM(l.fee) FROM loans l JOIN members m USING(member_id) GROUP BY 1 ORDER BY 2 DESC LIMIT 1"
+  ],
+  [
+   "G3",
+   "G",
+   "number of loans for each country of the members",
+   "SELECT m.billing_country, COUNT(*) FROM loans l JOIN members m USING(member_id) GROUP BY 1"
+  ],
+  [
+   "G4",
+   "G",
+   "which country has the most members",
+   "SELECT billing_country, COUNT(*) FROM members GROUP BY 1 ORDER BY 2 DESC LIMIT 1"
+  ],
+  [
+   "G5",
+   "G",
+   "how many members are there in each country",
+   "SELECT billing_country, COUNT(*) FROM members GROUP BY 1 ORDER BY 2 DESC"
+  ],
+  [
+   "G6",
+   "G",
+   "number of members by billing country",
+   "SELECT billing_country, COUNT(*) FROM members GROUP BY 1 ORDER BY 2 DESC"
+  ],
+  [
+   "G7",
+   "G",
+   "which country has the most loans",
+   "SELECT m.billing_country, COUNT(*) FROM loans l JOIN members m USING(member_id) GROUP BY 1 ORDER BY 2 DESC"
+  ],
+  [
+   "G8",
+   "G",
+   "count of loans per country",
+   "SELECT m.billing_country, COUNT(*) FROM loans l JOIN members m USING(member_id) GROUP BY 1 ORDER BY 2 DESC"
+  ],
+  [
+   "G9",
+   "G",
+   "for each country, how many members",
+   "SELECT billing_country, COUNT(*) FROM members GROUP BY 1 ORDER BY 2 DESC"
+  ]
+ ],
+ "bakery": [
+  [
+   "D5",
+   "D",
+   "top 3 categories by freight",
+   ""
+  ],
+  [
+   "D6",
+   "D",
+   "best 5 products by quantity",
+   "SELECT p.product_name, SUM(o.quantity) FROM order_lines o JOIN products p USING(product_id) GROUP BY 1 ORDER BY 2 DESC LIMIT 5"
+  ],
+  [
+   "D7",
+   "D",
+   "the 4 most ordered products by quantity",
+   "SELECT p.product_name, SUM(o.quantity) FROM order_lines o JOIN products p USING(product_id) GROUP BY 1 ORDER BY 2 DESC LIMIT 4"
+  ],
+  [
+   "D8",
+   "D",
+   "top 2 ship countries by total freight in 2024",
+   "SELECT ship_country, SUM(freight) FROM orders WHERE order_date LIKE '2024%' GROUP BY 1 ORDER BY 2 DESC LIMIT 2"
+  ],
+  [
+   "D9",
+   "D",
+   "top 6 customers by number of orders",
+   "SELECT c.company_name, COUNT(*) FROM orders o JOIN customers c USING(customer_id) GROUP BY 1 ORDER BY 2 DESC LIMIT 8"
+  ],
+  [
+   "D0c",
+   "D",
+   "top 3 products in the last 30 days",
+   ""
+  ],
+  [
+   "G5",
+   "G",
+   "how many customers are there per title",
+   "SELECT contact_title, COUNT(*) FROM customers GROUP BY 1"
+  ],
+  [
+   "G6",
+   "G",
+   "which title do most customers have",
+   "SELECT contact_title, COUNT(*) FROM customers GROUP BY 1 ORDER BY 2 DESC"
+  ],
+  [
+   "G7",
+   "G",
+   "total freight for every country of customers",
+   "SELECT c.country, SUM(o.freight) FROM orders o JOIN customers c USING(customer_id) GROUP BY 1"
+  ],
+  [
+   "G8",
+   "G",
+   "number of orders by customers country",
+   "SELECT c.country, COUNT(*) FROM orders o JOIN customers c USING(customer_id) GROUP BY 1"
+  ]
+ ]
+}
