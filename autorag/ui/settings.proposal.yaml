@@ -883,6 +883,12 @@ generated_measures:
     recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
     range: words
     topic: "Privacy"
+  person_post_words:
+    name: "What a person does: a column called so that holds names is closed"
+    default: [technician, courier, rep, representative, salesperson, seller, cashier, clerk, operator, handler, assignee, inspector, engineer, mechanic, instructor, coach, trainer, doctor, nurse, tutor, supervisor, worker, rider]
+    recommended: [technician, courier, rep, representative, salesperson, seller, cashier, clerk, operator, handler, assignee, inspector, engineer, mechanic, instructor, coach, trainer, doctor, nurse, tutor, supervisor, worker, rider]
+    range: words
+    topic: "Measures"
   person_role_words:
     name: "Words of a column that names a person in a role"
     default: [by, author, contact, owner, manager, writer]

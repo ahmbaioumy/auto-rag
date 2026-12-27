@@ -46,5 +46,37 @@ class AddressInTheSameSheetTest(unittest.TestCase):
                     "district": _of(["Ashby", "Corran", "Dunmore", "Elwick"])})
 
 
+class PersonNamesThatRepeatTest(unittest.TestCase):
+    """person13: a few names of persons, each in many rows (who did it), are personal: closed, the admin opens them. A
+    column is one by what it is called (who does something) and by values that read like names; no list of names."""
+
+    def check(self, sheet: str, persons: dict[str, list[str]], others: dict[str, list[str]], mail: bool) -> None:
+        columns = {"booked_on": ("DATE", _DAYS), "amount": ("INTEGER", [i % 7 + 1 for i in range(_N)]),
+                   **{n: _of(v) for n, v in {**persons, **others}.items()}}
+        if mail:
+            columns["customer_email"] = ("TEXT", [f"c{i % 9}@example.invalid" for i in range(_N)])
+        found = _judge(_table(sheet, columns))
+        settings = gm.Settings.read(ConfigService())
+        hidden = {n: c.sensitive or gm.is_personal(c.name, settings, sheet, c.about_a_person, c.cleared)
+                  for n in (*persons, *others) for c in (found[f"{sheet}.{n}"],)}
+        self.assertEqual([], [n for n in persons if not hidden[n]])
+        self.assertEqual([], [n for n in others if hidden[n]])
+
+    def test_repair_jobs(self) -> None:
+        self.check("Repairs", {"technician": ["Ana Petrov", "Luis Ortega", "Ben Okafor"], "checked_by": ["Ida", "Tom", "Mara"]},
+                   {"product": ["Toaster Oven", "Stand Mixer", "Kettle"], "category": ["Small Kitchen", "Laundry Care"],
+                    "workshop_site": ["Old Mill", "North Harbour"], "machine_name": ["Big Press", "Fine Lathe", "Hot Table"]}, True)
+
+    def test_parcel_round_without_a_mail(self) -> None:
+        self.check("Parcels", {"courier_name": ["Sam Hale", "Priya Nair", "Jon Marsh"], "driver": ["Kofi", "Lena", "Omar"]},
+                   {"parcel_type": ["Small Box", "Long Tube"], "district": ["Ashby", "Corran", "Dunmore"],
+                    "customer_segment": ["Small Business", "Private Home"], "courier_van": ["Blue Van", "Red Van"]}, False)
+
+    def test_kiosk_sales(self) -> None:
+        self.check("Sales", {"sales_rep": ["Nora Quist", "Emil Sand"], "account_manager": ["Rui Costa", "Aiko Mori"]},
+                   {"item_name": ["Brown Bread", "Green Tea"], "region": ["North West", "South East"],
+                    "contact_method": ["Phone", "Email", "Visit"], "agent_code": ["AX", "BQ"]}, True)
+
+
 if __name__ == "__main__":
     unittest.main()
