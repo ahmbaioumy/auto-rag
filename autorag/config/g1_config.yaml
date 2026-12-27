@@ -1001,20 +1001,21 @@ answer:
   # Topic: answers. Plain name: "The AI leads the chat and asks back". The model fills one checked form, a card comes before
   # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
   dialog_way: "off"
-  # Plain name: "Longest list the leading AI reads in one call (tokens)". Default 1200, recommended 1200, range 600-4000.
-  dialog_list_tokens: 1200
-  # Plain name: "Longest form the leading AI writes (tokens)". Default 160, recommended 160, range 60-500.
-  dialog_tokens: 160
-  # Plain name: "Longest wait for one call of the leading AI (seconds)". Default 60, recommended 30, range 5-180.
-  dialog_call_seconds: 60
-  # Plain name: "Calls of the model for one sentence". Default 2, recommended 2, range 1-2.
-  dialog_calls: 2
+  # Plain name: "Longest list the leading AI reads (tokens)". Default 5000, recommended 5000, range 600-20000. Over it: the
+  # entries the question names with what they depend on; never a cut text.
+  dialog_list_tokens: 5000
   # Plain name: "Questions back before the app gives up". Default 3, recommended 3, range 1-5.
   dialog_rounds: 3
-  # Plain name: "Longest question the model may ask (letters)". Default 160, recommended 160, range 40-300.
-  dialog_question_letters: 160
-  # Plain name: "Most stored values shown to the model". Default 30, recommended 30, range 5-100.
-  dialog_values: 30
+  # Plain name: "The presets of the AI profiles". The admin picks one on the AI page and may change its times and length
+  # there. reads_first: code = the model only without a complete code reading; model = it reads every question. calls: 2 =
+  # one repair round after a failed check. Range: seconds 5-600, out_tokens 64-512, calls 1-2.
+  dialog_profiles:
+    weak: {turn_seconds: 30, model_seconds: 25, out_tokens: 128, calls: 1, reads_first: code}
+    middle: {turn_seconds: 30, model_seconds: 25, out_tokens: 160, calls: 2, reads_first: code}
+    strong: {turn_seconds: 30, model_seconds: 25, out_tokens: 256, calls: 2, reads_first: model}
+  # Plain name: "Replies of today's own way that the leading AI never takes over". Range: message ids.
+  dialog_code_final: ["CAT-REFUSE-PROTECTED", "PLAN-SAY-PROTECTED", "PLAN-SAY-PERSONAL", "PLAN-SAY-NO-BOTTOM",
+    "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE", "PLAN-SAY-NO-PERIOD", "PLAN-SAY-CHANGED", "MSG-SEM-05", "MSG-SEM-115"]
   # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
   read_whole_sentence: "off"
   # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model

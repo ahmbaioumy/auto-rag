@@ -1,4 +1,4 @@
-"""dialog31: the dialogue way's own checks, on the invented bike shop with a scripted form in place of the model (the
+"""dialog31/33: the dialogue way's own checks, on the invented bike shop with a scripted form in place of the model (the
 measurement with the real model is scripts/dialog31/measure.py)."""
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ import databases  # noqa: E402
 import world as cat_world  # noqa: E402
 
 from autorag.engine import metric_builder as mb  # noqa: E402
+from autorag.engine import plan_list  # noqa: E402
+
 
 class Scripted:
     """Gives the forms of the test in order, as the model would."""
@@ -36,64 +38,130 @@ class Scripted:
 
     def plan_form(self, question, principal_id, **_more):
         self.asked.append(question)
-        return dict(self.forms.pop(0))
+        form = self.forms.pop(0)
+        return None if form is None else dict(form)
 
 
-def query(**more):
-    return {"action": "checked_query", "operation": "rows", "column": "", "split": [], "filters": [], "per": "none",
-            "year": 0, "month": 0, "top": 0, "unresolved": [], **more}
+def plan(**more):
+    return {"action": "plan", "operation": "rows", "column": "", "filters": [], "unresolved": [], **more}
 
 
 class DialogWay(unittest.TestCase):
-    def setUp(self) -> None:
+    @classmethod
+    def setUpClass(cls) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(folder.cleanup)
-        path = databases.make("bikeshop", Path(folder.name))
-        self.world, self.auth = cat_world.start(path)
-        self.addCleanup(self.world.close)
-        cat_world.confirm(self.world, everything=True)
-        original = self.world.svc.engine_setting
-        self.world.svc.engine_setting = lambda section, key: ("on" if (section, key) == ("answer", "dialog_way")
-                                                              else original(section, key))
-        self.engine = self.world.engine(self.auth)
-        entries = self.engine._plan_way._everything(self.engine.catalogue_now())  # noqa: SLF001
-        self.engine._tls.catalogue = None  # noqa: SLF001
-        self.ids = {e["id"].casefold().split(".", 1)[-1]: e["id"] for e in entries}
+        cls.addClassCleanup(folder.cleanup)
+        cls.world, cls.auth = cat_world.start(databases.make("bikeshop", Path(folder.name)))
+        cls.addClassCleanup(cls.world.close)
+        cat_world.confirm(cls.world, everything=True)
+        original = cls.world.svc.engine_setting
+        cls.world.svc.engine_setting = lambda section, key: ("on" if (section, key) == ("answer", "dialog_way")
+                                                             else original(section, key))
+        cls.engine = cls.world.engine(cls.auth)
+        entries = cls.engine._plan_way._everything(cls.engine.catalogue_now())  # noqa: SLF001
+        cls.engine._tls.catalogue = None  # noqa: SLF001
+        cls.ids = {e["id"].casefold().split(".", 1)[-1]: e["id"] for e in entries}
+        cls.every = [e["id"] for e in entries]
+        cls.turn = 0
+
+    def setUp(self) -> None:
         self.ai = Scripted()
+        type(self).turn += 1
+        self.conversation = f"c{self.turn}"
+
+    def id(self, end=None):
+        if end is None:
+            return super().id()
+        return next((i for i in self.every if i.casefold() in (end.lstrip("."), "main." + end.lstrip("."))), None) or self.fail(self.every)
 
     def say(self, text):
-        return self.engine.answer(text, cat_world.USER, conversation_id="c", ai=self.ai)
+        return self.engine.answer(text, cat_world.USER, conversation_id=self.conversation, ai=self.ai)
 
-    def test_card_then_number(self) -> None:
-        self.ai.forms = [query(column=self.ids["orders"])]
-        card = self.say("How many orders are there?")
-        self.assertTrue(card.choices, card.message)
-        self.assertIn("Do you mean", card.message)
-        out = self.say(card.choices[0].value)
+    def test_a_complete_code_reading_needs_no_model(self) -> None:
+        out = self.say("How many orders are there?")
         self.assertIsNone(out.message_id, out.message)
         self.assertIn("120", out.text)
+        self.assertEqual([], self.ai.asked)
 
     def test_left_word_is_asked_and_the_reply_continues(self) -> None:
-        self.ai.forms = [query(column=self.ids["customers"]), query(column=self.ids["customers"])]
+        form = plan(column=self.id(".customers"))
+        self.ai.forms = [form, form]
         first = self.say("How many shoppers are there?")
-        self.assertEqual(("DIALOG-SAY-WORD", ()), (first.message_id, first.choices))
+        self.assertEqual(("DIALOG-SAY-WORD", ()), (first.message_id, first.choices), first.message)
         card = self.say("I mean customers")
         self.assertTrue(card.choices, card.message)
         self.assertIn("How many shoppers are there?", self.ai.asked[-1])
         self.assertIn("I mean customers", self.ai.asked[-1])
+        out = self.say(card.choices[0].value)
+        self.assertIn("40", out.text, out.message)
 
-    def test_invented_filter_is_asked(self) -> None:
-        city = next((v for k, v in self.ids.items() if k.endswith("city")), None) or self.fail(sorted(self.ids))
-        self.ai.forms = [query(column=self.ids["customers"], filters=[{"column": city, "value": "Porto"}])]
-        out = self.say("How many customers are there?")
-        self.assertEqual("DIALOG-SAY-FILTER", out.message_id)
+    def test_the_model_question_is_written_by_code(self) -> None:
+        self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
+        out = self.say("How many shoppers are there?")
+        self.assertEqual("DIALOG-SAY-OPTIONS", out.message_id, out.message)
+        self.assertIn("shoppers", out.message)
 
-    def test_rights_changed_in_the_dialogue(self) -> None:
-        self.ai.forms = [query(column=self.ids["orders"])]
-        card = self.say("How many orders are there?")
-        self.auth.grant_resource("analyst", list(mb.table_paths((self.ids["orders"],), cat_world.trm.SRC)), deny_rule=True)
+    def test_faulty_outputs_are_all_stopped(self) -> None:
+        orders, city = self.id(".customers"), self.id("customers.city")
+        good = plan(column=orders)
+        faults = {
+            "cut off or late": None,
+            "no filters field": {k: v for k, v in good.items() if k != "filters"},
+            "no unresolved field": {k: v for k, v in good.items() if k != "unresolved"},
+            "a field nobody offered": {**good, "sql": "select 1"},
+            "wrong type": {**good, "year": "2024"},
+            "unknown column": plan(column="nothing.here"),
+            "closed column": plan(operation="count_different", column=orders + ".email"),
+            "operation not allowed": plan(operation="sum", column=self.id("products.product_name")),
+            "filter nobody said": plan(column=orders, filters=[{"column": city, "value": "Porto"}]),
+            "year nobody said": plan(column=orders, year=2024),
+            "month nobody said": plan(column=orders, month=3),
+            "question back with a word nobody said": {"action": "ask_user", "words": "secret", "options": []},
+            "no action": {"operation": "rows", "column": orders, "filters": [], "unresolved": []},
+        }
+        passed = []
+        for name, form in faults.items():
+            self.conversation = f"fault-{name}"
+            self.ai.forms = [form]
+            out = self.say("How many shoppers are there?" if name != "closed column" else "How many shoppers have we got?")
+            if out.choices or not out.message_id:
+                passed.append(name)
+        self.assertEqual([], passed)
+
+    def test_z_rights_changed_in_the_dialogue(self) -> None:
+        form = plan(column=self.id(".orders"))
+        self.ai.forms = [form, form]
+        self.assertEqual("DIALOG-SAY-WORD", self.say("How many purchases are there?").message_id)
+        card = self.say("orders")
+        self.assertTrue(card.choices, card.message)
+        self.auth.grant_resource("analyst", list(mb.table_paths((self.id(".orders"),), cat_world.trm.SRC)),
+                                 deny_rule=True)
+        self.ai.forms = [form]
         out = self.say(card.choices[0].value)
         self.assertNotIn("120", f"{out.text} {out.message}")
+
+
+class BigList(unittest.TestCase):
+    """PM verdict 6: a list over the limit gives chosen entries with what they depend on, never a cut text."""
+
+    def test_three_hundred_tables(self) -> None:
+        entries = []
+        for n in range(300):
+            table = f"main.t{n}"
+            entries.append({"id": table, "kind": "table", "table": table, "name": f"thing{n}", "meaning": "a thing",
+                            "role": "table", "operations": ["rows"], "waiting": [], "group": False, "parents": (),
+                            "row": f"thing{n}", "names": []})
+            entries.append({"id": f"{table}.amount", "kind": "column", "table": table, "name": f"amount{n}",
+                            "meaning": "money", "role": "amount", "operations": ["sum"], "waiting": [], "group": False,
+                            "parents": (), "names": []})
+        fitted = plan_list.fit("total amount217", entries, lambda text: len(text) // 4, 5000, prompt="p")
+        self.assertIsNotNone(fitted)
+        listed, shown = fitted
+        ids = {e["id"] for e in shown}
+        self.assertTrue({"main.t217", "main.t217.amount"} <= ids)
+        self.assertLess(len(ids), len(entries))
+        self.assertLessEqual(len(listed) // 4, 5000)
+        self.assertTrue(all(any(line.startswith(i + " |") for line in listed.splitlines()) for i in ids))
 
 
 if __name__ == "__main__":

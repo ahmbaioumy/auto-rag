@@ -953,11 +953,12 @@ class AnswerEngine:
             return out
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
-        if planner is not None and self._dialog_way.on():  # dialog31: the AI leads; this way is its own
-            return self._dialog_answer(question, principal_id, conversation_id, ai, thinking)
         getting_ready = planner is not None and not self._plan_way.ready(principal_id, planner)
         if getting_ready:  # a question never waits for the model to read: this one goes the way with the AI off
             planner = ai = None
+        if planner is not None and self._dialog_way.on():  # dialog31: the AI leads; this way is its own
+            self._tls.planner, self._tls.thinking = ai, thinking
+            return self._dialog_answer(question, principal_id, conversation_id, ai, thinking)
         self._tls.planner = planner
         self._tls.thinking = thinking
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
@@ -1024,22 +1025,23 @@ class AnswerEngine:
 
     def _dialog_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                        thinking: str | None) -> Answer:
-        """dialog31: a pressed button is calculated by the same path as ever; every typed sentence is one turn of the
-        dialogue."""
-        self._tls.planner, self._tls.thinking = ai, thinking
+        """dialog31: the dialogue way. Today's own reply stands where it needs no model (it records itself); a pressed button
+        is calculated by the same path as ever."""
+        def code() -> Answer:
+            return self.answer(question, principal_id, conversation_id=conversation_id, without_ai=True)
+
         try:
-            confirmed = self._dialog_way.take(question, principal_id, conversation_id)
-            if confirmed is not None:
-                return self._word_calculated(confirmed, ai, self._tls.asked or question)
             try:
-                with fa.one_context():
-                    out = self._dialog_way.turn(question, principal_id, conversation_id, ai)
+                out, made = self._dialog_way.answer(question, principal_id, conversation_id, ai, code)
             except Exception as error:
                 self._record_failure(principal_id, error, _Call())
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
-            self._record(principal_id, out, _Call(), {"dialog": True, "plan_shown": bool(out.choices)})
+            if made == "click":
+                return self._word_calculated(out, ai, self._tls.asked or question)
+            if made == "ai":
+                self._record(principal_id, out, _Call(), {"dialog": True, "plan_shown": bool(out.choices)})
             return out
         finally:
             self._tls.catalogue = None

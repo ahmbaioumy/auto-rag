@@ -9,7 +9,10 @@ from pathlib import Path
 
 PEOPLE = ["Ada Quill", "Boris Fenn", "Cara Lowe", "Dev Marsh", "Elin Sato", "Farid Noor", "Gina Pratt", "Hugo Vale",
           "Ines Roy", "Jonas Birk", "Kira Holt", "Liam Osei", "Mona Reyes", "Nils Ahl", "Orla Byrne", "Pavel Zima",
-          "Quinn Adler", "Rosa Lind", "Sven Moe", "Tara Iqbal"]
+          "Quinn Adler", "Rosa Lind", "Sven Moe", "Tara Iqbal",
+          "Ulf Sand", "Vera Penn", "Wim Daal", "Xenia Ford", "Yara Holm", "Zeno Katz", "Alma Reed", "Bruno Sey",
+          "Clara Voss", "Dario Nunn", "Edda Frey", "Finn Orme", "Greta Sole", "Henk Ruiz", "Ida Brandt", "Jari Lund",
+          "Katja Imm", "Lars Poole", "Mira Sahin", "Noel Arda"]
 
 
 def _day(rng: random.Random) -> str:
@@ -34,7 +37,7 @@ def bikeshop(c: sqlite3.Connection, rng: random.Random) -> None:
         c.execute("INSERT INTO products VALUES (?,?,?,?)", (i, name, category, price))
     line = 0
     for i in range(1, 121):
-        c.execute("INSERT INTO orders VALUES (?,?,?,?)", (i, rng.randrange(1, 21), _day(rng),
+        c.execute("INSERT INTO orders VALUES (?,?,?,?)", (i, rng.randrange(1, 41), _day(rng),
                                                           rng.choice(["Shipped"] * 6 + ["Open", "Cancelled"])))
         for _ in range(rng.randrange(1, 4)):
             line += 1
@@ -57,7 +60,7 @@ def gym(c: sqlite3.Connection, rng: random.Random) -> None:
         c.execute("INSERT INTO classes VALUES (?,?,?)", (i, name, room))
     for i in range(1, 301):
         c.execute("INSERT INTO bookings VALUES (?,?,?,?,?,?)",
-                  (i, rng.randrange(1, 21), rng.randrange(1, 6), _day(rng), rng.choice(["yes", "yes", "yes", "no"]),
+                  (i, rng.randrange(1, 41), rng.randrange(1, 6), _day(rng), rng.choice(["yes", "yes", "yes", "no"]),
                    rng.choice([5.0, 8.0, 12.0])))
 
 
@@ -95,7 +98,7 @@ def clinic(c: sqlite3.Connection, rng: random.Random) -> None:
                                                             rng.choice(["Riverton", "Lakeside", "Hillford"])))
     for i in range(1, 221):
         c.execute("INSERT INTO visits VALUES (?,?,?,?,?,?)",
-                  (i, rng.randrange(1, 21), rng.randrange(1, 6), _day(rng), rng.choice(["Checkup", "Emergency", "Follow-up"]),
+                  (i, rng.randrange(1, 41), rng.randrange(1, 6), _day(rng), rng.choice(["Checkup", "Emergency", "Follow-up"]),
                    float(rng.choice([40, 75, 120, 300]))))
 
 

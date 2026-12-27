@@ -941,6 +941,34 @@ ai:
     recommended: 10
     range: [0, 240]
     topic: "AI model"
+  profile:
+    name: "AI profile (how strong the model is)"
+    default: "weak"
+    recommended: "weak"
+    range: ["weak", "middle", "strong"]
+    topic: "AI profile"
+    help: "Weak: a small model on a PC without a graphics card; it is asked only when the app cannot read the question itself. Strong: a large model or a company server; it reads every question."
+  turn_seconds:
+    name: "Longest time for one question back and forth (seconds)"
+    default: 0
+    recommended: 0
+    range: [0, 600]
+    topic: "AI profile"
+    help: "From the moment the question arrives. 0 = as the profile says."
+  model_seconds:
+    name: "Longest time for one call of the model (seconds)"
+    default: 0
+    recommended: 0
+    range: [0, 600]
+    topic: "AI profile"
+    help: "0 = as the profile says."
+  out_tokens:
+    name: "Longest form the model writes (tokens)"
+    default: 0
+    recommended: 0
+    range: [0, 512]
+    topic: "AI profile"
+    help: "0 = as the profile says. Too short: the app asks again instead of using half a form."
   plan_wait_seconds:
     name: "Longest wait for the model (seconds)"
     default: 180
