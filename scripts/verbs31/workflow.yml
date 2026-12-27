@@ -8,7 +8,7 @@ permissions:
 env:
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUTF8: '1'
-  BEFORE: c956a13e
+  BEFORE: a0af8591
 jobs:
   ask:
     runs-on: windows-latest
