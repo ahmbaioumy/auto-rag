@@ -932,6 +932,19 @@ answer:
     # words that ask for a detail about a person: never shown, and the refusal says so
     personal: ["email", "e-mail", "address", "addresses", "phone", "telephone", "birthday", "birth date", "salary",
       "pin"]
+  # Topic: answers. Plain name: "Words of a ranking question". Editable lists.
+  ranking_bindings:
+    # with no figure named, one of these asks back which figure is meant
+    open_words: ["best", "top"]
+    # "money" may be any figure of money; the verbs are explained by the figure the button names
+    money_words: ["money"]
+    money_verbs: ["brings", "bring", "brought", "earns", "earned", "makes", "made", "us"]
+    # the smallest groups: said as not possible, never answered with the largest
+    smallest_words: ["bottom", "least", "worst", "fewest"]
+    not_smallest_phrases: ["at least"]
+    # a winner inside every group: said as not possible
+    each_group_phrases: ["in each", "in every", "for each", "for every", "within each", "per each"]
+    per_words: ["per"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
     "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]

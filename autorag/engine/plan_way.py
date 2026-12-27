@@ -28,6 +28,7 @@ from autorag.engine import metric_builder as mb
 from autorag.engine import plan_list
 from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
+from autorag.engine import ranking_bindings as rb
 from autorag.engine import read_words
 from autorag.engine import value_store as vs
 from autorag.engine.config import get_engine_setting, get_message
@@ -554,7 +555,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     splitting = ranking or bool(_said(text, words["split"]))
     top = 0
     if ranking:
-        top = next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
+        top = next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), rb.counted_top(text))
     # group columns the question names: the column's own words, or its table for the column that labels the table
     # the names of the layer somebody taught (AI, use, admin): they work without a running model
     taught = {e["id"]: tuple(said for said, _ in plan_list.mentions(question, e)) for e in usable}
@@ -769,6 +770,28 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
 
     if any(in_named(form) for _, form, _ in out):
         out = [item for item in out if in_named(item[1]) or not item[2]]
+    ranked_tables = {i.rsplit(".", 1)[0] for _, i in named}
+    if ranking and not per and len(ranked_tables) == 1:  # "best", "most money": which figure is asked, never one taken
+        table, group = next(iter(ranked_tables)), named[0][1]
+        kind = rb.open_question(question, entries, words, table)
+        if kind:
+            mine = _name_columns(table, entries, words)
+            by_name = group in mine or cg._names_a_row(table, [group.rsplit(".", 1)[-1]])  # noqa: SLF001 - "title" too
+            found, waiting = rb.figures(kind, table, by_name, entries)
+            forms = [{"operation": operation, "column": e["id"], "filters": [], "split": mine if group in mine else [group],
+                      "year": years[0] if years else 0, "month": months[0] if months and years else 0, "top": top or 1,
+                      "words_not_understood": [], "sure": "no"} for e, operation in found]
+            said = (*rb.explained(question, words), *words["figure_words"])
+            forms = [f for f in forms if not qp.unused(question, f, entries, words, said)]
+            if waiting:  # price times quantity wants its Yes: said, never another amount for it
+                reason = ("PLAN-SAY-NOT-CONFIRMED", {"word": waiting.capitalize()})
+            elif len(forms) > rb.most_buttons() or values and forms:
+                reason = rb.which_figure(question, found, entries)
+            else:
+                return [(form, ()) for form in forms]
+            if why is not None:
+                why[:] = [reason]
+            return []
     return [(form, explained) for _, form, explained in out]
 
 
@@ -1252,6 +1275,7 @@ class PlanWay:
             values = self._values(catalogue, entries, question, principal_id)
         said_values = " ".join(value for _, value in values).casefold()
         if [w for w in _said(question, words["personal"]) if w not in said_values] or _cannot(question, words) \
+                or rb.cannot(question, words, entries) \
                 or plan_rules.undefined(question, entries, [v for _, v in values]):
             return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
         if self._is_fragment(typed, entries, words, values):  # nothing to continue: never read as something else
@@ -1273,7 +1297,8 @@ class PlanWay:
         rule = plan_rules.no_substitute(question, everything, entries, words)  # no other figure takes a blocked one's place
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
-        free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held
+        opened = any(rb.open_question(question, entries, words, x["id"]) for x in entries if x["kind"] == gm.TABLE)
+        free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held and not opened
         meant: tuple[list[dict[str, str]], list[str], list[str]] | None = None  # readings, conditions, words for nothing
         if reads and free and not whole_sentence and (rule is None or rule.allowed):
             meant = self._read_words(question, principal_id, catalogue, entries, words, values, planner)
@@ -1508,6 +1533,8 @@ class PlanWay:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
         elif _cannot(question, words):
             message_id, fields = _cannot(question, words), {}
+        elif rb.cannot(question, words, entries):
+            message_id, fields = rb.cannot(question, words, entries), {}
         elif asks_closed_names(question, entries, catalogue.entries, words):
             message_id, fields = "PLAN-SAY-PROTECTED", {}
         elif plan_rules.undefined(question, entries, [v for _, v in values]):
