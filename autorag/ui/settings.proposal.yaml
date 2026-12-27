@@ -679,6 +679,18 @@ generated_measures:
     recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
     range: words
     topic: "Privacy"
+  person_group_words:
+    name: "Last words of a column that holds a group of many persons (counted, never listed)"
+    default: [country, state, province, region, county, segment, status]
+    recommended: [country, state, province, region, county, segment, status]
+    range: words
+    topic: "Privacy"
+  person_group_never_words:
+    name: "Words that keep such a column closed (birth, health)"
+    default: [birth, born, death, died, health, medical]
+    recommended: [birth, born, death, died, health, medical]
+    range: words
+    topic: "Privacy"
   person_role_words:
     name: "Words of a column that names a person in a role"
     default: [by, author, contact, owner, manager, writer]

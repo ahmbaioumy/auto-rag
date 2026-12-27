@@ -115,6 +115,9 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         names += [str(form["year"]), *words["time"]]
     if form["month"] and form["month"] in _months_named(question):
         names.append(language.load().months[form["month"] - 1])
+    from autorag.engine import plan_rules  # it imports this module
+
+    names += plan_rules.learnt_verbs(question, form, entries)
     names += _data_words(entries, words)
     names += _row_words(question, form, entries, words)
     # "in the rental database" says where the data is, it is no condition: only words naming a table may stand in between

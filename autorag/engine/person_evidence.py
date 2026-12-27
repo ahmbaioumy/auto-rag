@@ -42,6 +42,8 @@ class _Rules:
         self.group_share, self.group_length = float(get("group_distinct_share")), int(get("group_max_length"))
         self.facts = frozenset(str(w).casefold() for w in get("person_fact_words"))
         self.roles = frozenset(str(w).casefold() for w in get("person_role_words"))
+        self.groups = frozenset(str(w).casefold() for w in get("person_group_words"))
+        self.never = frozenset(str(w).casefold() for w in get("person_group_never_words"))
 
 
 def _name_word(word: str) -> bool:
@@ -68,6 +70,14 @@ def _kinds(values: Sequence[Any], rules: _Rules) -> set[str]:
         elif enough(sum(len(w) == 1 and len(w[0]) > 1 for w in named)):
             found.add(NAME_LIKE)
     return found
+
+
+def _group_column(name: str, settings: Any, rules: _Rules) -> bool:
+    """A column whose LAST word says it holds a group ("address_country", "account_status") and no word of it pay, birth or
+    health: counting persons by it tells nothing about one person (small groups are not shown)."""
+    words = _words(name)
+    parts = gm._name_parts(name)  # noqa: SLF001
+    return bool(words) and words[-1] in rules.groups and not parts & (rules.never | settings.personal_words)
 
 
 def _number(text: str) -> bool:
@@ -345,6 +355,11 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                     why = NAME_LIKE
             if not why and c.bad_values and c.bad_values > (1 - rules.share) * (c.bad_values + len(values.get(key, ()))):
                 why, c.cleared, c.crowd = UNREADABLE, False, False
+            # count31: a group of many persons behind a contact word ("address state"): groups and filters of totals only
+            if (why in ("", PERSON_TABLE) and text and shared and key not in keys and not found & {MAIL, PHONE, FREE_TEXT}
+                    and _group_column(c.name, settings, rules)
+                    and gm.is_personal(c.name, settings, t.name, bool(why), c.cleared)):
+                why, c.cleared, c.crowd = "", True, True
             c.person = why
     if read is not None:
         _copied(at, persons, things, values, keys, settings, rules, read)

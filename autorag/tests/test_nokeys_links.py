@@ -111,10 +111,10 @@ def _repeated_parent(path: Path) -> Path:
 
 
 class FoundLinkGetsItsYes(unittest.TestCase):
-    """A link the search found by itself is "used without confirmation", yet the app's own figures never go over it: the admin
-    must have a Yes button for it, or the refusal asks for something nobody can do."""
+    """A link the search found by itself: one the data proves (every row has its partner, a key that never repeats, the same
+    names, one target) needs no Yes (count31); the admin can still say No, and then no figure goes over it."""
 
-    def test_refused_until_the_yes_on_the_page_then_right(self) -> None:
+    def test_a_proven_link_answers_at_once_and_a_no_takes_it_back(self) -> None:
         with mock.patch.object(trm, "_db", _same_names):
             world = trm._World(self)  # noqa: SLF001
         world.hidden = ()
@@ -126,13 +126,6 @@ class FoundLinkGetsItsYes(unittest.TestCase):
         data = admin.links()
         row = next(r for r in data["links"] if r["child_column"] == "GenreId" and r["parent_column"] == "GenreId")
         self.assertEqual((row["state"], row["why"]), ("unconfirmed", "found"), row)
-        before = world.engine(auth).answer(question, "ann")
-        self.assertEqual(before.message_id, "MSG-GRD-05", f"{before.kind} {before.message_id} {before.message} {before.text}")
-        html = links_view.links_section(data, lambda key, **values: key, "", 9)
-        item = html.split(f'data-reference="{row["reference"]}"', 1)[1].split("</li>", 1)[0]
-        self.assertIn('value="accept"', item)
-        self.assertIn(row["reference"], {r["reference"] for r in admin.recommendation()["links"]})  # named at the top
-        self.assertEqual(admin.choose_link(row["reference"], am.ACCEPT, str(data["generation"])), "saved")
         answer = world.engine(auth).answer(question, "ann")
         self.assertNotEqual(answer.kind, "refusal", f"{answer.message_id} {answer.message}")
         with sqlite3.connect(world.db) as conn:
@@ -141,6 +134,12 @@ class FoundLinkGetsItsYes(unittest.TestCase):
         for name, value in own:
             line = next(line for line in lines if name in line)
             self.assertEqual(Decimal(line.split()[-1].replace(",", "")), Decimal(value), f"{name}: {answer.text}")
+        html = links_view.links_section(data, lambda key, **values: key, "", 9)
+        item = html.split(f'data-reference="{row["reference"]}"', 1)[1].split("</li>", 1)[0]
+        self.assertIn('value="reject"', item)
+        self.assertEqual(admin.choose_link(row["reference"], am.REJECT, str(data["generation"])), "saved")
+        after = world.engine(auth).answer(question, "ann")
+        self.assertIsNotNone(after.message_id, after.text)
 
     def test_repeated_parent_link_never_appears_in_probably_right(self) -> None:
         with mock.patch.object(trm, "_db", _repeated_parent):
