@@ -102,6 +102,8 @@ class LaterModelTest(unittest.TestCase):
         self.looked()
         self.assertEqual([], self.hidden())
         self.assertIn("please look", self.page())
+        self.assertEqual([], [a for a in self.page().split("<article ")[1:]
+                              if "u-doubt" in a.split(">")[0] and "data-doubt" not in a.split(">")[0]])
         self.assertIn("trail_word", self.page())
         self.press(cm.SUGGESTED, "close")
         self.assertEqual([], [r for r in self.rows() if r["table"].endswith("driver_marks")])
