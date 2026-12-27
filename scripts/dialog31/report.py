@@ -7,7 +7,7 @@ from pathlib import Path
 
 ORDER = ("right", "asked+right", "asked in vain", "wrong", "refused")
 files = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(sys.argv[1]).rglob("*.json"))]
-for part in ("first", "fresh", "hold"):
+for part in ("first", "fresh", "hold", "new"):
     for way in ("way1", "dialog"):
         records = [r for f in files for r in f["ways"].get(way, ()) if r.get("set") == part and not r["refuse"]]
         count = collections.Counter(r["outcome"] for r in records)

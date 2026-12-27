@@ -47,12 +47,14 @@ class _Open:
     turns: list[tuple[str, str]] = field(default_factory=list)  # (what was asked, what the person replied)
     asked: str = ""
     word: tuple[str, ...] = ()  # the words asked about
+    words: list[tuple[str, ...]] = field(default_factory=list)  # per turn: the words that reply was asked about
     explained: list[str] = field(default_factory=list)  # asked about and replied to
     form: dict[str, Any] | None = None  # the half-read plan
     rejected: list[str] = field(default_factory=list)  # readings the person said no to
     code: list[dict[str, Any]] = field(default_factory=list)  # strong profile: the code's own reading of the question
     numbers: tuple[Any, ...] = ()  # strong profile: the figures the code would have shown at once
     began: float = 0.0  # when the sentence of this turn arrived
+    offered: str = ""  # the part of a card asked about ("Do you mean ...?"): a plain yes says it
 
 
 class _Stop(Exception):
@@ -139,8 +141,12 @@ class DialogWay:
         e._tls.catalogue = None  # noqa: SLF001
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
         asked = plan_way.dated(question, e._wall().date(), first=True)  # noqa: SLF001
+        known = {x["id"]: x for x in entries}
         return all(not qp.unused(asked, plan_list.filled(form), entries, words)
-                   and not plan_rules.unexplained_verbs(asked, form, entries) for form, _ in pending.shown.values())
+                   and not plan_rules.unexplained_verbs(asked, form, entries)
+                   and not _other_level(asked, plan_list.filled(form), known, entries)
+                   and not _not_asked(asked, plan_list.filled(form), known, entries, words, {})
+                   for form, _ in pending.shown.values())
 
     def _turn_of(self, state: _Open | None, question: str, principal_id: str, conversation_id: str, planner: Any,
                  profile: Mapping[str, Any], today: Any, began: float) -> Any:
@@ -175,8 +181,13 @@ class DialogWay:
                 self._keep(key, state)
                 return self._said(state.asked, "DIALOG-SAY-OTHER")
             state.turns.append((state.asked, question))
+            state.words.append(state.word)
             state.explained += [w for w in state.word if w not in state.explained]
             state.word = ()
+        if state.offered and state.turns and state.turns[-1][1].strip().casefold().rstrip(".!") in \
+                self._set("dialog_yes_words"):
+            state.turns[-1] = (state.turns[-1][0], state.offered)
+        state.offered = ""
         state.began = began
         try:
             return self._turn(state, key, principal_id, catalogue, planner, profile)
@@ -193,6 +204,7 @@ class DialogWay:
                                                **{k: e._clean(v) for k, v in stop.fields.items()})  # noqa: SLF001
             if stop.ask:
                 state.asked, state.word = message, stop.word
+                state.offered = stop.fields.get("part", "")
                 self._keep(key, state)
                 way._direct.pop(key, None)  # noqa: SLF001 - an answer that was not shown is continued by nobody
                 way._confirmed.pop(key, None)  # noqa: SLF001
@@ -225,7 +237,9 @@ class DialogWay:
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
         today = e._wall().date()  # noqa: SLF001
         first = plan_way.dated(state.question, today, first=True)
-        replies = [plan_way.dated(reply, today, first=False) for _, reply in state.turns]
+        chatter = "|".join(re.escape(w) for w in self._set("dialog_reply_words"))
+        replies = [re.sub(rf"(?<![\w-])(?:{chatter})(?![\w-])", " ", plan_way.dated(reply, today, first=False),
+                          flags=re.IGNORECASE).strip() for _, reply in state.turns]
         meant: dict[str, str] = {}  # saved words of this person (meanings31): word -> entry
         saved = getattr(way, "_saved_words", None)
         if saved is not None:
@@ -253,8 +267,8 @@ class DialogWay:
         for attempt in range(calls):  # a failed check: one repair round where the profile has it, else a question back
             try:
                 form = self._read(state, principal_id, planner, profile, seen, values, first, replies, meant, note)
-                return self._card(state, key, principal_id, catalogue, entries, everything, words, values, first, text,
-                                  form, meant)
+                return self._card(state, key, principal_id, catalogue, entries, everything, words, values, first,
+                                  replies, form, meant)
             except _Stop as stop:
                 if not stop.ask or stop.message_id in (_LATE, "DIALOG-SAY-OPTIONS", "DIALOG-SAY-TWO") \
                         or attempt + 1 >= calls:
@@ -333,8 +347,9 @@ class DialogWay:
             said.append("WORDS THIS PERSON USES: " + "; ".join(f"'{w}' = {i}" for w, i in meant.items()))
         if state.form:
             said.append("PLAN SO FAR: " + json.dumps(state.form, ensure_ascii=False, separators=(",", ":")))
-        for (asked, _), reply in zip(state.turns, replies):
-            said += [f"YOU ASKED: {asked}", f"PERSON ANSWERED: {reply}"]
+        today = e._wall().date()  # noqa: SLF001
+        for asked, reply in state.turns:  # as the person wrote it: the chatter words are left out of the checks only
+            said += [f"YOU ASKED: {asked}", f"PERSON ANSWERED: {plan_way.dated(reply, today, first=False)}"]
         said += [f"THE PERSON SAID NO TO: {x}" for x in state.rejected]
         if note:
             said.append(f"YOUR LAST FORM WAS NOT ACCEPTED: {note}")
@@ -396,9 +411,10 @@ class DialogWay:
 
     def _card(self, state: _Open, key: tuple[str, str], principal_id: str, catalogue: Any,
               entries: Sequence[Mapping[str, Any]], everything: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
-              values: Sequence[tuple[str, str]], first: str, text: str, form: dict[str, Any],
+              values: Sequence[tuple[str, str]], first: str, replies: Sequence[str], form: dict[str, Any],
               meant: Mapping[str, str]) -> Any:
         e, way = self.engine, self.way
+        text = " . ".join((first, *replies))
         known = {x["id"]: x for x in entries}
         used = {form.get("column"), *form.get("split", ()), *(f["column"] for f in form["filters"])}
         explained = [*state.explained, *(w for w, i in meant.items() if i in used)]
@@ -446,28 +462,25 @@ class DialogWay:
         if not form["split"]:
             form["top"] = 0
 
-        # what no part of the plan accounts for: a question, never a figure
-        left = [w for w in qp.unused(first, form, entries, words,
-                                     (*explained, *plan_way._related(first, form),
-                                      *plan_rules.explained_verbs(first, form, entries),
-                                      *plan_way._said(first.casefold(), words["roles"].get(entry["role"], ()))))
-                if w != qp.TWO_QUESTIONS]
-        left += [w for w in plan_rules.unexplained_verbs(first, form, entries) if w not in explained]
+        # FULL COVER: every word of the question and of every reply is a part of the card, and every part was asked for
+        left = self._uncovered(state, first, replies, form, entries, words, meant)
         left += [w for w in unresolved if w not in left and w.casefold() not in
                  {x["value"].casefold() for x in form["filters"]}
                  and not any(plan_list.found(known[i]["name"], w) for i in (form["column"], *form["split"]) if i in known)]
-        later = " ".join(text.split(" . ")[1:]).casefold()  # a value or number of a reply that the plan drops
+        later = " ".join(replies).casefold()  # a value or number of a reply that the plan drops
         taken = {x["value"].casefold() for x in form["filters"]}
         said = [v for _, v in values if v.casefold() in later and v.casefold() not in taken]
         said += [n for n in _NUMBER.findall(later) if n not in (str(form["year"]), str(form["top"]), str(form["month"]))
                  and not any(n in v for v in taken)]
-        taken_tables = {known[i]["table"] for i in (form["column"], *form["split"], form.get("per"),
-                                                    *(f["column"] for f in form["filters"])) if i in known}
-        said += [words_said for table, words_said in _tables_said(later, entries).items() if table not in taken_tables]
         left += [w for w in said if w not in left]
+        left += [w for w in _other_level(text, form, known, entries) if w not in left]
         left = list(dict.fromkeys(left))
         if left:
-            raise _Stop("DIALOG-SAY-WORD", ask=True, word=left, words=", ".join(left))
+            named = ", ".join(left)
+            raise _Stop("DIALOG-SAY-WORD", ask=True, word=left, words=named)
+        extra = _not_asked(text, form, known, entries, words, meant)
+        if extra:
+            raise _Stop("DIALOG-SAY-EXTRA", ask=True, part=extra)
         if plan_rules.misplaced(first, form, entries, values) or plan_rules.date_problem(first, form, entries):
             raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
 
@@ -483,6 +496,38 @@ class DialogWay:
             readings = spread
         self._agrees(state, principal_id, catalogue, entries, readings)
         return self._buttons(state, key, principal_id, catalogue, entries, readings, meant)
+
+    def _uncovered(self, state: _Open, first: str, replies: Sequence[str], form: Mapping[str, Any],
+                   entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any], meant: Mapping[str, str]) -> list[str]:
+        """The words of the question and of the replies that are no part of the card. A word asked about goes only when its
+        reply names a part of the card instead (a condition word never), or the person says it does not matter."""
+        known = {x["id"]: x for x in entries}
+        no_matter = self._set("dialog_no_matter_words")
+        conditions = set(plan_list.stems(" ".join(self._set("condition_words"))))
+        parts = [name for i in (form["column"], *form["split"], *(f["column"] for f in form["filters"])) if i in known
+                 for x in (known[i], *(t for t in entries if t["kind"] == gm.TABLE and t["table"] == known[i]["table"]))
+                 for name, state_ in plan_list.every_name(x) if state_ == "sure"]
+        parts += [f["value"] for f in form["filters"]]
+        waived, resolved = [], []
+        for number, (_, reply) in enumerate(state.turns):
+            word = state.words[number] if number < len(state.words) else ()
+            if plan_way._said(reply, no_matter):
+                waived += word
+            elif any(plan_list.found(replies[number], name) for name in parts):
+                resolved += [w for w in word if not set(plan_list.stems(w)) & conditions]
+        asked = [w for turn in state.words for w in turn]
+        entry = known[form["column"]]
+        out: list[str] = []
+        for number, part in enumerate((first, *replies)):
+            if number and plan_way._said(state.turns[number - 1][1], no_matter):
+                continue
+            fine = [*waived, *(resolved if not number else asked), *meant, *plan_way._related(part, form),
+                    *plan_rules.explained_verbs(part, form, entries),
+                    *plan_way._said(part.casefold(), words["roles"].get(entry["role"], ())),
+                    *(found for name in parts if (found := plan_list.found(part, name)))]
+            out += [w for w in qp.unused(part, form, entries, words, fine) if w != qp.TWO_QUESTIONS]
+            out += [w for w in plan_rules.unexplained_verbs(part, form, entries) if w not in fine]
+        return list(dict.fromkeys(out))
 
     def _agrees(self, state: _Open, principal_id: str, catalogue: Any, entries: Sequence[Mapping[str, Any]],
                 readings: Sequence[Mapping[str, Any]]) -> None:
@@ -596,6 +641,58 @@ def _tables_said(text: str, entries: Sequence[Mapping[str, Any]]) -> dict[str, s
             out.setdefault(table, said)
             text = text.replace(said, " | ")
     return out
+
+
+def _other_level(text: str, form: Mapping[str, Any], known: Mapping[str, Mapping[str, Any]],
+                 entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The thing counted (order, order line) must be the thing named. A table the words name must be in the card; for an
+    average, smallest, largest or a count it must also be the level counted, or narrow or split it."""
+    counted = known[form["column"]]["table"]
+    per = form.get("per", cg.NONE)
+    level = known[per]["table"] if per in known else counted
+    beside = {known[i]["table"] for i in (*form["split"], *(f["column"] for f in form["filters"])) if i in known}
+    parents = {known[p]["table"] for x in entries if x["kind"] == gm.TABLE and x["table"] == counted
+               for p in x.get("parents", ()) if p in known}
+    added = form["operation"] in (gm.OP_SUM, gm.SHARE)  # the same sum at every level above the records
+    return [said for table, said in _tables_said(text, entries).items()
+            if table != level and table not in beside and not (added and (table in parents or table == counted))]
+
+
+def _not_asked(text: str, form: Mapping[str, Any], known: Mapping[str, Mapping[str, Any]],
+               entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any], meant: Mapping[str, str]) -> str:
+    """The first part of the card that no word of the person asks for, as it is called; "" when every part is asked."""
+    stems = set(plan_list.stems(text))
+    tables = _tables_said(text, entries)
+
+    def said(identifier: str, table_is_enough: bool = False) -> bool:
+        x = known[identifier]
+        own = set(plan_list.stems(" ".join(gm.words_of(identifier.split(".")[-1])))) \
+            - set(plan_list.stems(" ".join(gm.words_of(x["table"]))))
+        return identifier in meant.values() or bool(own & stems) \
+            or any(plan_list.found(text, name) for name, _ in plan_list.every_name(x)) \
+            or bool(plan_way._said(text.casefold(), words["roles"].get(x["role"], ()))) \
+            or bool(plan_way._related(text, {"column": identifier, "split": [], "filters": []})) \
+            or table_is_enough and x["table"] in tables
+
+    column = known[form["column"]]
+    if column["kind"] == gm.TABLE:
+        if column["table"] not in tables and form["column"] not in meant.values():
+            return column["name"]
+    elif not said(form["column"]):
+        return column["name"]
+    for i in form["split"]:
+        if i in (cg.YEAR, cg.MONTH):
+            if not plan_way._said(text.casefold(), words["time"]):
+                return i
+        elif i in known and not said(i, "name" in {w.casefold() for w in gm.words_of(i.split(".")[-1])}):
+            return known[i]["name"]
+    if form["top"] and not (_NUMBER.search(text) or plan_way._said(
+            text.casefold(), (*words["rank"], *words["rank_by_group"]))):
+        return "the first " + str(form["top"])
+    operation = form["operation"]
+    if operation not in (gm.OP_SUM, gm.ROWS) and not plan_way._said(text.casefold(), words["operations"][operation]):
+        return words["operations"][operation][0]
+    return ""
 
 
 def fits_form(reply: Any, schema: Mapping[str, Any]) -> bool:

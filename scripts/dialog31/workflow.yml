@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        database: [bikeshop, gym, fleet, clinic]
+        database: [bikeshop, gym, fleet, clinic, library, hotel]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
