@@ -1,7 +1,7 @@
 settings:
   databases:
     name: Benchmark databases
-    default: [car_retails, beer_factory]
+    default: [car_retails]
     recommended: [car_retails, beer_factory]
     range: Names present in scripts/bench/source.py DATABASES
     topic: benchmark_databases
@@ -53,6 +53,18 @@ settings:
     recommended: {"1": {}, "2": {read_whole_sentence: "on"}}
     range: Way number to a map of answer settings; way 1 is the product as it is
     topic: benchmark_build
+  learnt_runs:
+    name: Runs of the learnt-words comparison (push.py --learnt)
+    default:
+      - {name: words-off_ai-off, words: false, ai: false}
+      - {name: words-on_ai-off, words: true, ai: false}
+      - {name: words-off_ai-on, words: false, ai: true}
+      - {name: words-on_ai-on, words: true, ai: true}
+      - {name: admin-yes_ai-off, words: true, confirm: true, ai: false}
+      - {name: admin-yes_ai-on, words: true, confirm: true, ai: true}
+    recommended: the six runs of the default
+    range: List of runs; words = the learnt layer is loaded, confirm = the admin confirms every doubtful name, ai = AI answers on
+    topic: benchmark_runtime
   coverage_line:
     name: Coverage summary line template
     default: "COVERAGE {covered} of {total}"
