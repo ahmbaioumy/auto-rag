@@ -25,6 +25,7 @@ def main() -> int:
     parser.add_argument("--database", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model-cache", type=Path, required=True)
+    parser.add_argument("--apply", type=Path, help="no learning: these learnt names (without verbs), for the BEFORE tree")
     args = parser.parse_args()
     asked = [q for q in yaml.safe_load((HERE / "questions.yaml").read_text(encoding="utf-8"))
              if q["database"] == args.database]
@@ -37,9 +38,14 @@ def main() -> int:
     records = []
     try:
         server, _adapter, ai = runner._serve(bench, "4b", args.model_cache.resolve())  # noqa: SLF001
-        learn.learn(bench, ai, args.database, out)
+        if args.apply:
+            items = json.loads((args.apply / f"LAYER-{args.database}.json").read_text(encoding="utf-8"))["items"]
+            learn.apply(bench, [{k: v for k, v in i.items() if k not in ("origin", "verbs")} for i in items])
+            bench.reload()
+        else:
+            learn.learn(bench, ai, args.database, out)
         _catalogue, entries = bench.entries()
-        print("VERBS " + json.dumps({e["id"]: e["verbs"] for e in entries if e.get("verbs")}), flush=True)
+        print("VERBS " + json.dumps({e["id"]: e.get("verbs") for e in entries if e.get("verbs")}), flush=True)
         for mode, planner in (("off", None), ("on", ai)):
             for number, question in enumerate(asked):
                 rows = keys.execute(question["sql"]).fetchall()

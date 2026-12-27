@@ -110,8 +110,8 @@ class PlansByWords(unittest.TestCase):
             [("people.town", "Boston"), ("breweries.town", "Boston")], WORDS)]
 
         named = {qp.sentence(form, entries) for form in readings if form["column"] == "visits"}
-        self.assertTrue(any("people" in sentence.casefold() for sentence in named), named)
-        self.assertTrue(any("breweries" in sentence.casefold() for sentence in named), named)
+        self.assertTrue(any("person town" in sentence.casefold() for sentence in named), named)
+        self.assertTrue(any("brewery town" in sentence.casefold() for sentence in named), named)
 
     def test_every_filter_is_named_in_the_reading_sentence(self) -> None:
         form = {"operation": "rows", "column": "visits", "filters": [
@@ -203,7 +203,7 @@ class TheReviewRulings(unittest.TestCase):
 
     def test_a_the_sentence_names_the_date_and_today(self) -> None:
         form = {"operation": "rows", "column": "orders", "filters": [], "split": [], "year": 2017, "month": 0, "top": 0}
-        self.assertIn("OrderDate", qp.sentence(form, SHOP))
+        self.assertIn("by orderdate", qp.sentence(form, SHOP))
         self.assertIn("up to today", qp.sentence({**form, "year": 0}, SHOP))
 
     def test_a_date_verb_selects_that_column_in_the_plan(self) -> None:
@@ -211,12 +211,12 @@ class TheReviewRulings(unittest.TestCase):
         found = plan_way.candidates("How many orders were shipped in 2017?", SHOP, [], WORDS, why)
         self.assertTrue(found)
         self.assertEqual(found[0][0]["date"], "orders.ShippedDate")
-        self.assertIn("ShippedDate", qp.sentence(found[0][0], SHOP))
+        self.assertIn("by shippeddate", qp.sentence(found[0][0], SHOP))
 
     def test_b_a_line_amount_says_so_and_is_never_offered_as_the_order(self) -> None:
         form = {"operation": "average", "column": "lines.Price", "filters": [], "split": [], "year": 0, "month": 0,
                 "top": 0}
-        self.assertIn("single", qp.sentence(form, SHOP))
+        self.assertIn("price of a line", qp.sentence(form, SHOP))
         first = _plans("What is the average order value?", SHOP)[0]  # never the line figure: the two steps
         self.assertEqual((first["column"], first["per"]), ("lines.Price", "orders"))
 
