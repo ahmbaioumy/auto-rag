@@ -9,12 +9,15 @@ What passed is published once, as suggestion items of the knowledge layer (origi
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,8 +29,10 @@ from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import value_store as vs
+from autorag.engine.ai_path import admin_choice
 
 PENDING_FILE = "layer_pending.json"  # the work file of an unfinished run; empty after the publish
+STATE_FILE = "layer_learn_state.json"
 _SECTION = "layer_learn"
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _FIGURE_ROLES = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK)
@@ -328,7 +333,10 @@ class Learner:
         self._one = threading.Lock()
         self._again: set[str] = set()  # "Learn again": tables to ask although nothing changed
         self._again_all = False
-        self._failed: set[str] = set()  # marks whose reply was bad in this run of the app; asked again at the next start
+        self._failed: set[str] = set()  # marks whose reply was bad; kept with the state, asked again by "Learn now"
+        # kept beside the work file: paused, the failed marks, the replies of the unfinished table, seconds and number of calls
+        self._memory: dict[str, Any] | None = None
+        self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
     # ---- running ----------------------------------------------------------------------------------------------------
@@ -355,9 +363,53 @@ class Learner:
 
     def learn_now(self, *, again: bool = False) -> None:
         """The page's "Learn now" / "Learn again"."""
-        self._failed.clear()
+        knowledge = self._knowledge()
+        if knowledge is not None:
+            self._state(knowledge)
+            self._failed.clear()
+            self._memory["paused"] = False
+            self._save(knowledge)
         self._again_all = self._again_all or again
+        getattr(self._ai, "learn_at_once", lambda: None)()
         self._wake.set()
+
+    def pause(self) -> None:
+        """The page's "Pause": kept over a restart until "Learn now"."""
+        knowledge = self._knowledge()
+        if knowledge is not None:
+            self._state(knowledge)["paused"] = True
+            self._save(knowledge)
+        getattr(self._ai, "stop_learning", lambda: None)()
+
+    # ---- the kept state ---------------------------------------------------------------------------------------------
+
+    def _state(self, knowledge: Any) -> dict[str, Any]:
+        with self._lock:
+            if self._memory is None or self._memory.get("source") != knowledge.source_id:
+                try:
+                    held = json.loads((Path(knowledge.store.root) / STATE_FILE).read_text(encoding="utf-8"))
+                    assert held["source"] == knowledge.source_id
+                except (OSError, ValueError, KeyError, TypeError, AssertionError):
+                    held = {}
+                self._memory = {"source": knowledge.source_id, "paused": bool(held.get("paused")),
+                                "calls": dict(held.get("calls") or {}), "seconds": float(held.get("seconds") or 0),
+                                "count": int(held.get("count") or 0)}
+                self._failed = set(held.get("failed") or ())
+            return self._memory
+
+    def _save(self, knowledge: Any) -> None:
+        with self._lock:
+            path = Path(knowledge.store.root) / STATE_FILE
+            part = path.with_suffix(".part")
+            part.write_text(json.dumps({**(self._memory or {}), "failed": sorted(self._failed)}, ensure_ascii=False),
+                            encoding="utf-8")
+            os.replace(part, path)
+
+    def _wait(self) -> float:
+        return float(getattr(self._ai, "learn_wait", lambda: 0)())
+
+    def _may(self) -> bool:
+        return not (self._memory or {}).get("paused") and not self._wait()
 
     # ---- reading ----------------------------------------------------------------------------------------------------
 
@@ -387,7 +439,7 @@ class Learner:
     def status(self) -> dict[str, Any]:
         """For the layer page: {"done", "total", "text"}."""
         found = self._source()
-        done = total = 0
+        done = total = left = 0
         if found is not None:
             knowledge, generation, snapshot, build, hidden = found
             items = table_inputs(build, snapshot, hidden)
@@ -398,8 +450,27 @@ class Learner:
                 held = pending.get(i["table"], {})
                 held = held if held.get("mark") == i["mark"] else {}
                 done += (learned.get(i["id"]) == i["mark"] or bool(held)) and not held.get("figures")
+                # calls still to come: two prompts and a choice per table, then one choice per figure
+                if held.get("figures"):
+                    left += len(held["figures"])
+                elif not held and learned.get(i["id"]) != i["mark"]:
+                    self._state(knowledge)
+                    if i["mark"] not in self._failed:
+                        left += 3 + len(thing_input(i)[1])
         key = "LAYER-MEANINGS-PROGRESS" if done else "LAYER-MEANINGS-NONE"
-        return {"done": done, "total": total, "text": str(self._svc.get_message(key, done=done, total=total))}
+        out = {"done": done, "total": total, "text": str(self._svc.get_message(key, done=done, total=total))}
+        state = "done"
+        if left:
+            memory = self._state(found[0])
+            state = ("paused" if memory["paused"] else "no_model" if self._ready() is None
+                     else "waiting" if self._wait() else "running")
+        out["state"] = state
+        if state in ("paused", "waiting", "running"):
+            minutes = max(1, math.ceil(memory["seconds"] / memory["count"] * left / 60)) if memory["count"] else 0
+            key = "LAYER-LEARN-" + state.upper() + ("-TIME" if minutes and state != "paused" else "")
+            quiet = admin_choice(self._svc, "learn_quiet_minutes")
+            out["text"] = str(self._svc.get_message(key, done=done, total=total, minutes=minutes, quiet=quiet))
+        return out
 
     # ---- the work file ----------------------------------------------------------------------------------------------
 
@@ -440,6 +511,7 @@ class Learner:
             if found is None:
                 return 0
             knowledge, generation, snapshot, build, hidden = found
+            self._state(knowledge)
             items = sorted(table_inputs(build, snapshot, hidden), key=lambda i: -i["links"])  # most linked first
             learned = self._learned(knowledge.store, generation)
             pending, shared = self._held(knowledge)
@@ -448,18 +520,20 @@ class Learner:
                 self._again = {i["table"] for i in items}
                 pending, shared = {}, []
                 self._keep(knowledge, {}, [])
+                self._memory["calls"] = {}
             pending = {t: v for t, v in pending.items()
                        if any(i["table"] == t and i["mark"] == v.get("mark") for i in items)}
             todo = [i for i in items if i["mark"] not in self._failed and i["table"] not in pending
                     and (learned.get(i["id"]) != i["mark"] or i["table"] in self._again)]
             checks = Checks(build, config_service=self._svc, hidden=hidden,
                             stored=stored_values(knowledge.store, generation, knowledge.source_id))
-            if (todo or any(v.get("figures") for v in pending.values())) and self._ready() is not None:
+            if (todo or any(v.get("figures") for v in pending.values())) and self._may() and self._ready() is not None:
                 going = all(self._table(knowledge, checks, item, pending, shared) for item in todo)
                 for item in items if going else ():
                     if not self._figures(knowledge, checks, item, pending, shared):
                         break
-            if not self._ai.idle() and self._ready() is not None and self._unfinished(items, learned, pending) \
+            if (not self._ai.idle() or not self._may()) and self._ready() is not None \
+                    and self._unfinished(items, learned, pending) \
                     and sum(bool(v.get("items")) for v in pending.values()) < int(self._setting("publish_tables")):
                 return 0  # a question came: a few words would change the list every time; kept for a whole batch
             return self._publish(knowledge, checks, pending, shared)
@@ -472,9 +546,13 @@ class Learner:
 
     def _call(self, text: str, system: str, schema: Mapping[str, Any], tokens: int) -> tuple[bool, Any]:
         """One call. (False, None): stop this round (no model, closing, or people are waiting for it)."""
+        mark = hashlib.sha256(json.dumps([system, text, schema], sort_keys=True).encode("utf-8")).hexdigest()
+        if mark in self._memory["calls"]:  # answered before the learning was stopped: not asked again
+            return True, self._memory["calls"][mark]
         adapter = self._ready()
-        if adapter is None or self._stopped.is_set() or not self._ai.idle():
+        if adapter is None or self._stopped.is_set() or not self._ai.idle() or not self._may():
             return False, None
+        began = time.monotonic()
         gave_way = getattr(self._ai, "gave_way", 0)
         reply = self._ai.learn_form(text, system_prompt=system, schema=schema, think=bool(self._setting("think")),
                                     seconds=float(self._setting("seconds")), max_tokens=tokens)
@@ -482,6 +560,11 @@ class Learner:
             return False, None  # a question stopped the call: no bad reply, asked again later
         if self._ready() is not adapter:
             return False, None  # the model stopped or was replaced: asked again later
+        if isinstance(reply, Mapping):
+            self._memory["calls"][mark] = reply
+            self._memory["seconds"] += time.monotonic() - began
+            self._memory["count"] += 1
+            self._save(self._knowledge())
         return True, reply
 
     def _choose(self, checks: Checks, subject: str, what: str, meaning: str, columns: Sequence[str],
@@ -515,6 +598,8 @@ class Learner:
         if suggestions is None:
             _LOG.warning("layer_learn_bad_reply")
             self._failed.add(item["mark"])
+            self._memory["calls"] = {}  # a bad reply is not used again
+            self._save(knowledge)
             return True
         given, figures = thing_input(item)
         tokens = min(int(self._setting("thing_tokens_base")) + int(self._setting("thing_tokens_per_figure")) * len(figures),
@@ -541,6 +626,8 @@ class Learner:
         pending[item["table"]] = {"mark": item["mark"], "items": ready, "figures": later}
         self._again.discard(item["table"])
         self._keep(knowledge, pending, shared)
+        self._memory["calls"] = {}  # the table is kept in the work file now
+        self._save(knowledge)
         return True
 
     def _figures(self, knowledge: Any, checks: Checks, item: Mapping[str, Any], pending: dict[str, Any],

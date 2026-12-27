@@ -502,3 +502,14 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return "saved"
 
         return await post(request, "understood_learn", start, PATH + ("?saved=1" if found is not None else "?learn=1"))
+
+    @app.post(PATH + "/pause")
+    async def understood_pause(request: Request) -> Response:
+        found = learner()
+
+        def stop(_admin: str, _data: Any) -> str:
+            if found is not None:
+                found.pause()
+            return "saved"
+
+        return await post(request, "understood_pause", stop, PATH + "?saved=1")

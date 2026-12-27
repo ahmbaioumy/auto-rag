@@ -283,8 +283,14 @@ def wait_learned(page, url: str, limit: float) -> tuple[bool, str]:
     """The AI learns meanings after a Build; a person reads "Meanings: d of t tables" on the understood page.
     (all learned, what the page said). The count stays unshown for minutes while it works, so only the limit ends the wait."""
     began = time.monotonic()
+    page.goto(url + "/admin/understood")
+    button = page.locator("form[action='/admin/understood/learn'] button")  # the learning waits while the app is used
+    if button.count():
+        with page.expect_navigation():
+            button.first.click()
     while True:
-        found = re.search(r"Meanings: (\d+) of (\d+) tables", page_words(page, url, "/admin/understood"))
+        said = page_words(page, url, "/admin/understood")
+        found = re.search(r"(?:Meanings|learning words): (\d+) of (\d+) tables", said)
         now = found.group(0) if found else "not learned yet"
         if found and found.group(1) == found.group(2):
             time.sleep(20)  # the publish follows the last table

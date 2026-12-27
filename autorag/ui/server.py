@@ -441,6 +441,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
         else:
             help_path.set(help_section(request.url.path))
+            runner = getattr(answers, "_ai", None)
+            polled = request.method == "GET" and request.headers.get("hx-request", "").lower() == "true"
+            if runner is not None and not polled and not request.url.path.startswith("/static"):
+                runner.used(view=request.method == "GET")  # the background learning gives way
             try:
                 response = await call_next(request)
             except Exception as error:
