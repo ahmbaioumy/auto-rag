@@ -6,7 +6,7 @@ Source: [KIT_USAGE_POLICY.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 
 1. Current session / work order / tool permissions and owner authorization.
 2. `00_OPUS_HANDOFF.md` and active v6.4 clauses in outer/inner `CLAUDE.md`, `AGENTS.md`, `CONTEXT.md`.
-3. `docs/OWNER_DECISIONS.md` (`P1–P4` 2026-12-14 and `Q01–Q28`/`Q26a/b`; supersede conflicting older wording).
+3. `docs/OWNER_DECISIONS.md` (`P1–P4` 2026-12-14 and `Q01–Q28`/`Q26a/b`; supersede conflicting older wording; the Q26a default engine is partly superseded by `OWN-24`, from the S1-N build on).
 4. `docs/V6_3_START_HERE.md` (active v6.4 G0–G10 despite inherited filename), v6.4 research delta, current ADRs/specs/contracts, and `config.schema.yaml`.
 5. Readiness reports, test assets, and research (evidence with limits; generated indexes/manifests are inventory, not requirements).
 6. Superseded/history files, old v5–v6.3 instructions, and frozen provenance ZIPs (historical only — never build from them).

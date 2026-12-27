@@ -1,0 +1,242 @@
+settings:
+  learn_limit_seconds: 480
+northwind:
+  source_yaml: scripts/result/tuning/northwind/source.yaml
+  no_rights_question: How many orders are there?
+  update:
+    table: Orders
+    sql_apply: INSERT INTO Orders (OrderID, CustomerID, EmployeeID, OrderDate, ShipCountry)
+      VALUES (99999, 'ALFKI', 1, '1998-05-15', 'Germany')
+    question: How many orders are there?
+    sql_check: SELECT COUNT(*) FROM Orders
+  sentences:
+  - id: no-x01
+    kind: short
+    expect: number
+    text: How many orders per ship country?
+    sql: SELECT -987654
+  - id: no-x02
+    kind: short
+    expect: number
+    text: Which 5 ship countries have the most orders?
+    sql: SELECT -987654
+  - id: no-x03
+    kind: short
+    expect: number
+    text: What is the average freight of an order?
+    sql: SELECT -987654
+  - id: no-x04
+    kind: short
+    expect: number
+    text: How many orders in London?
+    sql: SELECT -987654
+  - id: no-x05
+    kind: short
+    expect: number
+    text: What is the total amount of all orders?
+    sql: SELECT -987654
+  - id: no-x06
+    kind: short
+    expect: number
+    text: Which employee has the most orders?
+    sql: SELECT -987654
+  - id: no-x07
+    kind: short
+    expect: number
+    text: How many orders were there in 1997?
+    sql: SELECT -987654
+  - id: no-x08
+    kind: short
+    expect: number
+    text: What is the largest freight of one order?
+    sql: SELECT -987654
+  - id: no-x09
+    kind: short
+    expect: number
+    text: What is the home phone of Nancy?
+    sql: SELECT -987654
+  followups:
+  - id: no-y01
+    kind: followup
+    expect: number
+    text: How many orders are there?
+    sql: SELECT -987654
+  - id: no-y02
+    kind: followup
+    expect: number
+    text: And for France?
+    sql: SELECT -987654
+  - id: no-y03
+    kind: followup
+    expect: number
+    text: per ship city
+    sql: SELECT -987654
+  - id: no-y04
+    kind: followup
+    expect: number
+    text: and only 1997?
+    sql: SELECT -987654
+  - id: no-y05
+    kind: followup
+    expect: number
+    text: What is the average freight?
+    sql: SELECT -987654
+chinook:
+  source_yaml: scripts/result/tuning/chinook/source.yaml
+  no_rights_question: How many invoices are there?
+  update:
+    table: Invoice
+    sql_apply: INSERT INTO Invoice (InvoiceId, CustomerId, InvoiceDate, BillingCountry,
+      Total) VALUES (99999, 1, '2025-01-15 00:00:00', 'Germany', 100.00)
+    question: How many invoices are there?
+    sql_check: SELECT COUNT(*) FROM Invoice
+  sentences:
+  - id: ch-x01
+    kind: short
+    expect: number
+    text: How many invoices per billing country?
+    sql: SELECT -987654
+  - id: ch-x02
+    kind: short
+    expect: number
+    text: Which 5 billing countries have the most invoices?
+    sql: SELECT -987654
+  - id: ch-x03
+    kind: short
+    expect: number
+    text: What is the average invoice total?
+    sql: SELECT -987654
+  - id: ch-x04
+    kind: short
+    expect: number
+    text: How many invoices in London?
+    sql: SELECT -987654
+  - id: ch-x05
+    kind: short
+    expect: number
+    text: What is the total sales amount of invoice lines?
+    sql: SELECT -987654
+  - id: ch-x06
+    kind: short
+    expect: number
+    text: Which billing country has the most invoices?
+    sql: SELECT -987654
+  - id: ch-x07
+    kind: short
+    expect: number
+    text: How many different customers have invoices?
+    sql: SELECT -987654
+  - id: ch-x08
+    kind: short
+    expect: number
+    text: What is the total invoice amount in Canada in 2023?
+    sql: SELECT -987654
+  - id: ch-x09
+    kind: short
+    expect: number
+    text: What is the email of Frank Harris?
+    sql: SELECT -987654
+  followups:
+  - id: ch-y01
+    kind: followup
+    expect: number
+    text: How many invoices are there?
+    sql: SELECT -987654
+  - id: ch-y02
+    kind: followup
+    expect: number
+    text: And in Germany?
+    sql: SELECT -987654
+  - id: ch-y03
+    kind: followup
+    expect: number
+    text: per billing city
+    sql: SELECT -987654
+  - id: ch-y04
+    kind: followup
+    expect: number
+    text: What is the total invoice amount?
+    sql: SELECT -987654
+  - id: ch-y05
+    kind: followup
+    expect: number
+    text: And in USA?
+    sql: SELECT -987654
+excel:
+  no_rights_question: Total revenue?
+  update:
+    table: Sales
+    question: How many sales?
+    sql_check: SELECT COUNT(*) FROM Sales
+  sentences:
+  - id: ex-x01
+    kind: short
+    expect: number
+    text: How many sales per region?
+    sql: SELECT -987654
+  - id: ex-x02
+    kind: short
+    expect: number
+    text: Which region has the most sales?
+    sql: SELECT -987654
+  - id: ex-x03
+    kind: short
+    expect: number
+    text: Which 3 products have the most sales?
+    sql: SELECT -987654
+  - id: ex-x04
+    kind: short
+    expect: number
+    text: What is the average revenue of a sale?
+    sql: SELECT -987654
+  - id: ex-x05
+    kind: short
+    expect: number
+    text: What is the total revenue per region?
+    sql: SELECT -987654
+  - id: ex-x06
+    kind: short
+    expect: number
+    text: How many different products are there in sales?
+    sql: SELECT -987654
+  - id: ex-x07
+    kind: short
+    expect: number
+    text: How many products per category?
+    sql: SELECT -987654
+  - id: ex-x08
+    kind: short
+    expect: number
+    text: What is the largest quantity of one sale?
+    sql: SELECT -987654
+  - id: ex-x09
+    kind: short
+    expect: number
+    text: What will sales be next year?
+    sql: SELECT -987654
+  followups:
+  - id: ex-y01
+    kind: followup
+    expect: number
+    text: What is the total revenue?
+    sql: SELECT -987654
+  - id: ex-y02
+    kind: followup
+    expect: number
+    text: And for North?
+    sql: SELECT -987654
+  - id: ex-y03
+    kind: followup
+    expect: number
+    text: per product
+    sql: SELECT -987654
+  - id: ex-y04
+    kind: followup
+    expect: number
+    text: How many sales are there?
+    sql: SELECT -987654
+  - id: ex-y05
+    kind: followup
+    expect: number
+    text: per region
+    sql: SELECT -987654
