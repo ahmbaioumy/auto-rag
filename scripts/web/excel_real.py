@@ -306,6 +306,7 @@ def run(case: str, out: Path) -> None:
                 submit(admin, "form[action='/admin/data/confirm'] button")
             if admin.locator("form[action='/admin/data/recommended'] button").count():
                 submit(admin, "form[action='/admin/data/recommended'] button")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # folded parts
             if case == "twosheets":  # the figure of the second sheet waits for the administrator's own word, as any figure
                 card = admin.locator("article.card").filter(has=admin.locator("input[name=subject][value='Returns.returned']"))
                 if card.count():
@@ -322,6 +323,7 @@ def run(case: str, out: Path) -> None:
             admin.select_option(form + "select[name=role]", ROLE)
             admin.fill(form + "input[name=temporary_password]", passwords["first"])
             submit(admin, form + "button[type=submit]")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # folded parts
             rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ROLE}'])")
             boxes = rights.locator("input[type=checkbox][name^='r:']")
             for index in range(boxes.count()):
