@@ -69,6 +69,15 @@ def _repeating_sibling(path: Path) -> Path:
     return path
 
 
+def _row_numbers(path: Path) -> Path:
+    """Eight tables that each number their rows in a column of the same name; one of them really refers to another."""
+    with sqlite3.connect(path) as conn:
+        for n in range(8):
+            conn.execute(f"CREATE TABLE book{n} (row_key INTEGER PRIMARY KEY, kind TEXT NOT NULL)")
+            conn.executemany(f"INSERT INTO book{n} VALUES (?,?)", [(i, _WORDS[i % 4]) for i in range(1, 30 + n)])
+    return path
+
+
 class _Base(unittest.TestCase):
     database = staticmethod(_plural)
 
@@ -131,6 +140,14 @@ class RepeatingColumnDoesNotBlockTheProvenLink(_Base):
         self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, dict(own))
         for link in self.world.model().model.links:
             self.assertFalse(link.accepted and link.parent_column == "supp_id", link)
+
+
+class RowNumbersAreNoConnection(_Base):
+    database = staticmethod(_row_numbers)
+
+    def test_equal_running_numbers_make_no_link_and_no_question(self) -> None:
+        self.assertEqual(self.world.model().model.links, ())
+        self.assertEqual(self.world.model().link_states, ())
 
 
 class DeclaredKeyOfASmallCodeTable(_Base):
