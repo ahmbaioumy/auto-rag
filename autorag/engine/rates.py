@@ -26,11 +26,13 @@ Q_RATE = "rate"  # Confirmation.kind
 SET, WITHDRAWN = "set", "withdrawn"
 PREFIX = "rate:"  # Confirmation.subject and entry id
 ROWS = ""  # a part that counts rows
-COMPARISONS = ("=", "!=", "<", "<=", ">", ">=")
+EMPTY, FILLED = "empty", "filled"  # conditions without a value: a row that has none / has one in this column
+COMPARISONS = ("=", "!=", "<", "<=", ">", ">=", EMPTY, FILLED)
 _ORDERED = ("<", "<=", ">", ">=")
 _NUMBER = re.compile(r"-?\d+(\.\d+)?")
 _TRUTHS = {"true": "1", "yes": "1", "1": "1", "false": "0", "no": "0", "0": "0"}
 _BOOL = ("bool", "boolean", "bit")
+POINTS = "points"  # unit of one share minus another; the word said is the text RATE-UNIT-POINTS
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,16 @@ class Definition:
 
     @property
     def subject(self) -> str:
-        return PREFIX + hashlib.sha256(" ".join(self.name.casefold().split()).encode()).hexdigest()[:12]
+        return PREFIX + hashlib.sha256(" ".join(self.name.casefold().split()).encode()).hexdigest()
+
+    @property
+    def unit(self) -> str:
+        """A share minus a share (every number on top counts rows with a condition, one is taken away) is no percentage of
+        anything: it is said in points."""
+        if not self.percent:
+            return ""
+        difference = any(p.sign < 0 for p in self.top) and all(p.where and not p.column for p in self.top)
+        return POINTS if difference else "percent"
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -96,6 +107,8 @@ def check(definition: Definition, types: Mapping[str, str]) -> str:
         for column, op, value in part.where:
             if column not in types or op not in COMPARISONS:
                 return "RATE-BAD-CONDITION"
+            if op in (EMPTY, FILLED):
+                continue
             base = _base(types[column])
             if base in _BOOL:
                 if value.strip().casefold() not in _TRUTHS or op not in ("=", "!="):
@@ -109,7 +122,7 @@ def check(definition: Definition, types: Mapping[str, str]) -> str:
 
 
 def measure_id(table: str, column: str, rows: bool = False) -> str:
-    return "rq" + hashlib.sha256(f"{table}\x00{column}\x00{rows}".encode()).hexdigest()[:12]
+    return "rq" + hashlib.sha256(f"{table}\x00{column}\x00{rows}".encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -119,6 +132,7 @@ class Compiled:
     bottom: str
     empty: tuple[tuple[str, str, str], ...]  # (column added up, formula: rows of its part without a value, formula: all rows)
     measures: tuple[mg.Measure, ...]
+    every: str  # all rows in scope: none at all is "no data", some but an empty BOTTOM is "nothing to divide by"
 
 
 def compile_rate(definition: Definition, rows: str, types: Mapping[str, str]) -> Compiled:
@@ -140,16 +154,29 @@ def compile_rate(definition: Definition, rows: str, types: Mapping[str, str]) ->
             return value
         return "'" + value.replace("'", "''") + "'"
 
+    def condition(column: str, op: str, value: str) -> str:
+        name = ref(column)
+        if op not in (EMPTY, FILLED):
+            return f"{name} {'<>' if op == '!=' else op} {literal(column, value)}"
+        text = not _numeric(types[column]) and _base(types[column]) not in _BOOL
+        if op == EMPTY:  # a text column: nothing written is empty too
+            return f"({name} IS NULL OR {name} = '')" if text else f"{name} IS NULL"
+        return f"(NOT {name} IS NULL AND {name} <> '')" if text else f"NOT {name} IS NULL"
+
     def picked(where: Sequence[tuple[str, str, str]], value: str) -> str:
         if not where:
             return value
-        conditions = " AND ".join(f"{ref(c)} {'<>' if o == '!=' else o} {literal(c, v)}" for c, o, v in where)
+        conditions = " AND ".join(condition(*w) for w in where)
         return f"CASE WHEN {conditions} THEN {value} END"
 
     def part(p: Part) -> str:
         if not p.column:
             return f"COUNT({picked(p.where, ref(rows, True))})"
-        return f"SUM({picked(p.where, ref(p.column))})"  # no COALESCE: nothing to add is "no data", never a filled-in 0
+        # ELSE 0: rows in scope of which none fulfils the condition add up to 0; no row in scope at all stays "no data"
+        value = ref(p.column)
+        if p.where:
+            value = f"{picked(p.where, value)[:-len(' END')]} ELSE 0 END"
+        return f"SUM({value})"
 
     def side(parts: Sequence[Part]) -> str:
         text = ""
@@ -164,7 +191,11 @@ def compile_rate(definition: Definition, rows: str, types: Mapping[str, str]) ->
         if p.column:
             every = f"COUNT({picked(p.where, ref(rows, True))})"
             empty.append((p.column, f"{every} - COUNT({picked(p.where, ref(p.column))})", every))
-    return Compiled(f"({top}) / ({bottom})", top, bottom, tuple(empty), tuple(measures.values()))
+    formula = f"({top}) / ({bottom})"
+    if definition.unit == POINTS:
+        formula = f"100 * ({formula})"
+    every = f"COUNT({ref(rows, True)})"
+    return Compiled(formula, top, bottom, tuple(empty), tuple(measures.values()), every)
 
 
 def entry(definition: Definition, entries: Sequence[Any]) -> tuple[Any, str, dict[str, str]]:
@@ -192,7 +223,7 @@ def entry(definition: Definition, entries: Sequence[Any]) -> tuple[Any, str, dic
 
 def parts_of(compiled: Compiled) -> tuple[tuple[str, str], ...]:
     """(what, formula) of every number a rate answer reads beside the rate itself."""
-    return (("top", compiled.top), ("bottom", compiled.bottom),
+    return (("top", compiled.top), ("bottom", compiled.bottom), ("all", compiled.every),
             *(entry for place, (column, missing, every) in enumerate(compiled.empty)
               for entry in ((f"missing:{place}:{column}", missing), (f"rows:{place}:{column}", every))))
 
@@ -200,7 +231,8 @@ def parts_of(compiled: Compiled) -> tuple[tuple[str, str], ...]:
 def sentence(definition: Definition, text: Any, names: Mapping[str, str], table: str) -> str:
     """The definition as one sentence. `text(key, **values)`: the strings; `names`: column -> readable name."""
     def condition(column: str, op: str, value: str) -> str:
-        return text("RATE-SAY-" + {"=": "IS", "!=": "NOT", "<": "UNDER", "<=": "MOST", ">": "OVER", ">=": "LEAST"}[op],
+        return text("RATE-SAY-" + {"=": "IS", "!=": "NOT", "<": "UNDER", "<=": "MOST", ">": "OVER", ">=": "LEAST",
+                                    EMPTY: "EMPTY", FILLED: "FILLED"}[op],
                     column=names.get(column, column), value=value.strip())
 
     def part(p: Part) -> str:

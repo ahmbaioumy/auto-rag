@@ -207,6 +207,8 @@ def normalized_formula_text(tree: dict[str, Any] | None) -> str:
         return op.join(normalized_formula_text(v) for v in args)
     if tag in {"and", "or"}:
         return "(" + {"and": " AND ", "or": " OR "}[tag].join(normalized_formula_text(v) for v in args) + ")"
+    if tag == "isnull":
+        return normalized_formula_text(args[0] if args else None) + " IS NULL"
     if tag == "not":
         child = args[0] if args else None
         inner = normalized_formula_text(child)
@@ -383,6 +385,8 @@ class _Walker:
             kw = {"in_agg": in_agg, "in_pred": True, "str_ok": True}
             items = [self.expr(v, **kw) for v in node.expressions]
             return {"t": "in", "a": [self.expr(node.this, **kw)], "v": items}
+        if isinstance(node, exp.Is) and isinstance(node.expression, exp.Null):  # "has no value"
+            return {"t": "isnull", "a": [self.expr(node.this, in_agg=in_agg, in_pred=True, str_ok=True)]}
         if isinstance(node, _QUERY_NODES):
             raise _Refuse(REASON_RAW_SQL)
         raise _Refuse(REASON_NOT_A_PREDICATE)

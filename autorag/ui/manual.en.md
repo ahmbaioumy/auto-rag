@@ -108,7 +108,8 @@ A rate is one figure divided by another, for example the share of orders that ca
 - Choose the table, then what is above the line: the number of rows or the sum of a column, each with conditions if you like. A second line can be added or taken away.
 - Choose what it is divided by.
 - Give it the name people use, try it on the data, read the sentence and the numbers, and say Yes.
-- The app calculates a rate again from its two numbers for every group and period. When there is nothing to divide by it says that there is no data.
+- The app calculates a rate again from its two numbers for every group and period. When there is nothing to divide by, it says so.
+- One share taken away from another (both counted as rows with a condition) is said in points, from -100 to +100, not in percent. Untick "percent" if you only want the number.
 - Without a definition the app does not guess a rate.
 
 ## Asking

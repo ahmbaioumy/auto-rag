@@ -537,9 +537,9 @@ class WebUiTests(unittest.TestCase):
                        "/admin/update/schedule", "/admin/update/changes", "/admin/model/test", "/admin/model/settings",
                        "/admin/understood/ai-columns", "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/pause", "/admin/understood/sums", "/admin/understood/names",
                        "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",
-                       "/admin/understood/unpublish")
+                       "/admin/understood/unpublish", "/admin/rates/try", "/admin/rates/save", "/admin/rates/remove")
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
-                      "/admin/understood")
+                      "/admin/understood", "/admin/rates")
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
                          for method in route.methods - {"HEAD", "OPTIONS"}}
