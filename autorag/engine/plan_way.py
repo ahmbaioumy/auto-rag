@@ -19,6 +19,7 @@ from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
 from autorag.engine import ask_back
+from autorag.engine import loose_values
 from autorag.engine import catalogue as cg
 from autorag.engine import followup
 from autorag.engine import generated_measures as gm
@@ -1032,6 +1033,37 @@ class PlanWay:
         return get_message("PLAN-SAY-OF", column=known.get(column, {}).get("name", name),
                            table=known.get(table, {}).get("name", table))
 
+    def _loose(self, question: str, principal_id: str, catalogue: Any, entries: Sequence[Mapping[str, Any]],
+               words: Mapping[str, Any], values: list[tuple[str, str]], spelling: dict[str, str], taken: str
+               ) -> tuple[str, list[tuple[str, str]] | None]:
+        """`loose_values`: the question with each loosely said value written as it is stored (noted in `spelling`). Values are
+        those this person may see. Where several fit, `_offer_values` is told and `taken` says which one this pass reads.
+        (question, None): more fit than buttons stand."""
+        stored = [value for _, value in self.engine._ask_back._members(principal_id)]  # noqa: SLF001
+        never = (*self._set("ask_back_never_correct_words"), *self._set("condition_words"))
+        done: list[str] = []
+        for _ in range(len(question.split())):
+            left = read_words.unknown(question, entries, [v for _, v in values] + done, words)
+            found = loose_values.find(question, left, stored, never,
+                                      int(self._set("ask_back_typo_min_letters_single_word")),
+                                      int(self._set("read_words_spelling_letters")))
+            if found is None:
+                break
+            start, end, fits = found
+            if len(fits) > 1:
+                if len(fits) > int(self._set("question_plan_choices")) or getattr(self.engine._tls, "fits", []) not in ([], fits):  # noqa: SLF001
+                    return question, None
+                self.engine._tls.fits = fits  # noqa: SLF001
+            value = taken if taken in fits else fits[0]
+            typed = question[start:end]
+            if typed == value:  # it stands as stored already and nothing reads it
+                break
+            spelling[typed] = value
+            done.append(value)
+            question = question[:start] + value + question[end:]
+            values = self._values(catalogue, entries, question, principal_id)
+        return question, values
+
     def _spelled(self, question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
                  values: Sequence[tuple[str, str]]) -> dict[str, str]:
         left = read_words.unknown(question, entries, [v for _, v in values], words)
@@ -1314,7 +1346,7 @@ class PlanWay:
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         e._tls.planner = None  # noqa: SLF001
         try:
-            code = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
+            code = self._offer_values(question, principal_id, conversation_id, after, again=again, without=without)
         finally:
             e._tls.planner = planner  # noqa: SLF001
         if planner is None or code is not None and code.choices:
@@ -1331,8 +1363,39 @@ class PlanWay:
             self._refused[key] = kept
         return code
 
+    def _offer_values(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
+                      without: Sequence[str]) -> Any:
+        """`_offer`; where two stored values fit what was said, the readings of both stand on one card."""
+        key = (principal_id, conversation_id)
+        self.engine._tls.fits = []  # noqa: SLF001
+        first = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
+        fits = self.engine._tls.fits  # noqa: SLF001
+        if len(fits) < 2:
+            return first
+        cards = []
+        for value in fits:
+            if cards:
+                self._offer(question, principal_id, conversation_id, after, again=again, without=without, taken=value)
+            pending = self._pending.pop(key, None)
+            if pending is not None and pending.shown:
+                cards.append((pending, self.engine._tls.card))  # noqa: SLF001
+        if len(cards) < 2:  # only one of the two reads: it is not the only one that was said, so neither is offered
+            return None
+        most = int(self._set("question_plan_choices"))
+        shown: dict[str, tuple[dict[str, Any], str]] = {}
+        for place in range(most):  # in turn, so that each value has its button
+            for pending, _ in cards:
+                items = list(pending.shown.items())
+                if place < len(items) and len(shown) < max(most, len(cards)):
+                    shown[items[place][0]] = items[place][1]
+        merged = replace(cards[0][0], shown=shown,
+                         learnt={k: v for pending, _ in cards for k, v in pending.learnt.items()})
+        resources = [r for _, card in cards for r in card.resources]
+        entries = self._listing(self.engine.catalogue_now(), principal_id)
+        return self._card(key, merged, entries, [s for _, s in shown.values()], resources)
+
     def _offer(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
-               without: Sequence[str]) -> Any:
+               without: Sequence[str], taken: str = "") -> Any:
         """The reply that offers readings of the question; else the true reason why there is none; None: nothing better than
         `after` (the message the word reader gave) can be said."""
         from autorag.engine.answer_engine import Answer
@@ -1365,6 +1428,10 @@ class PlanWay:
         if spelling:  # letters repaired for the reading; the person reads each repair before the click
             question = read_words.replaced(question, spelling)
             values = self._values(catalogue, entries, question, principal_id)
+        if reads:  # a stored value said loosely: read as the stored one, shown in full on the button
+            question, values = self._loose(question, principal_id, catalogue, entries, words, values, spelling, taken)
+            if values is None:
+                return None
         said_values = " ".join(value for _, value in values).casefold()
         if [w for w in _personal(question, entries, words, wording.words(e._service)) if w not in said_values] or _cannot(question, words) \
                 or rb.cannot(question) or plan_rules.undefined(question, entries, [v for _, v in values]):
@@ -1638,8 +1705,9 @@ class PlanWay:
                 qp.two_lines(get_message(ASK), [common] if common else []))
         if which:
             text = qp.two_lines(" ".join(dict.fromkeys(which)), [common] if common else [])
-        return e._hidden_now_pass(Answer(  # noqa: SLF001
-            ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
+        e._tls.card = Answer(  # noqa: SLF001
+            ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources)))
+        return e._hidden_now_pass(e._tls.card)  # noqa: SLF001
 
     def _used(self, catalogue: Any, columns: Sequence[tuple[str, str]], entry: Mapping[str, Any]) -> list[str]:
         """The resources a reading rests on: its columns, what its trial touched, and its date."""

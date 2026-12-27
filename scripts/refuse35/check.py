@@ -54,17 +54,17 @@ def bakery(c: sqlite3.Connection) -> None:
     CREATE TABLE order_lines (line_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(order_id),
         product_id INTEGER NOT NULL REFERENCES products(product_id), unit_price REAL NOT NULL, quantity INTEGER NOT NULL);
     """)
-    cats = ["Vegetables", "Breads & Rolls", "Cakes & Pastries", "Dairy Goods", "Spices"]
+    cats = ["Vegetables", "Breads & Rolls", "Cakes & Pastries", "Dairy Goods", "Spices", "Rice Cakes"]
     lands = ["Austria", "Australia", "Brazil", "Canada", "Denmark"]
     towns = ["Vienna", "Sydney", "São Paulo", "Montréal", "Aarhus"]
     titles = ["Owner", "Sales Manager", "Buyer", "Accountant"]
     r = random.Random(2)
     c.executemany("INSERT INTO categories VALUES (?,?)", list(enumerate(cats, 1)))
-    c.executemany("INSERT INTO products VALUES (?,?,?,?,?)", [(i, f"Item {i}", 1 + i % 5, 2 + i * 7 % 30, i * 11 % 90)
+    c.executemany("INSERT INTO products VALUES (?,?,?,?,?)", [(i, f"Item {i}", 6 if i > 37 else 1 + i % 5, 2 + i * 7 % 30, i * 11 % 90)
                                                                for i in range(1, 41)])
     c.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", [
-        (i, f"Shop {i} Ltd", f"{FIRST[i % 20]} {LAST[(i * 7 + i // 20) % 20]}", titles[i % 4], lands[i * i % 5],
-         towns[i * i % 5]) for i in range(1, 101)])
+        (i, f"Shop {i} Ltd", f"{FIRST[i % 20]} {LAST[(i * 7 + i // 20) % 20]}", titles[i % 4], lands[(i + i // 7) % 5],
+         towns[(i + i // 7) % 5]) for i in range(1, 101)])
     c.executemany("INSERT INTO orders VALUES (?,?,?,?,?)", [
         (i, 1 + r.randrange(100), f"{2023 + r.randrange(3)}-{1 + r.randrange(12):02d}-{1 + r.randrange(27):02d}",
          lands[r.randrange(5)], r.randrange(5, 200)) for i in range(1, 501)])

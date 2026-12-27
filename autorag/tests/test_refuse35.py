@@ -7,6 +7,7 @@ import unittest
 from types import SimpleNamespace
 
 from autorag.engine import generated_measures as gm
+from autorag.engine import loose_values
 from autorag.engine import plan_rules
 from autorag.engine import plan_way
 from autorag.engine import question_plan as qp
@@ -73,6 +74,36 @@ class OwnButtonTest(unittest.TestCase):
         for text, who, chat in (("the number of customer", "ann", "c"), ("the number of customers", "bob", "c"),
                                 ("the number of customers", "ann", "d")):
             self.assertFalse(is_button(text, who, chat))
+
+
+class LooseValueTest(unittest.TestCase):
+    VALUES = ("Zürich", "Gardeners", "Power Tools", "Hand Tools", "Lawn & Garden Care", "Australia", "Iraq", "Plumbing")
+
+    def _find(self, question: str, *unknown: str):
+        found = loose_values.find(question, unknown, self.VALUES, ("only", "new"), 5, 4)
+        return found and (question[found[0]:found[1]], found[2])
+
+    def test_a_value_said_the_way_people_say_it(self) -> None:
+        for question, unknown, said, value in (
+                ("orders from zurich", ("zurich",), "zurich", "Zürich"),
+                ("how many gardener accounts", ("gardener",), "gardener", "Gardeners"),
+                ("sales of plumbnig", ("plumbnig",), "plumbnig", "Plumbing"),
+                ("sales of lawn garden", ("lawn", "garden"), "lawn garden", "Lawn & Garden Care"),
+                ("stock of power tool", ("power", "tool"), "power tool", "Power Tools")):
+            with self.subTest(question=question):
+                self.assertEqual(self._find(question, *unknown), (said, [value]))
+
+    def test_two_that_fit_are_both_given(self) -> None:
+        self.assertEqual(self._find("stock of tools", "tools"), ("tools", ["Power Tools", "Hand Tools"]))
+
+    def test_another_name_is_never_taken(self) -> None:
+        for question, unknown in (("orders from Austria", "Austria"), ("orders from Iran", "Iran"),
+                                  ("orders from Narnia", "Narnia"), ("only orders", "only"), ("orders of 2024", "2024")):
+            with self.subTest(question=question):
+                self.assertIsNone(self._find(question, unknown))
+
+    def test_a_word_the_app_knows_is_left_alone(self) -> None:
+        self.assertIsNone(self._find("orders from zurich"))
 
 
 if __name__ == "__main__":

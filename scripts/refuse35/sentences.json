@@ -89,6 +89,42 @@
    "G",
    "for each country, how many members",
    "SELECT billing_country, COUNT(*) FROM members GROUP BY 1 ORDER BY 2 DESC"
+  ],
+  [
+   "B1",
+   "B",
+   "how many loans of sci fi books",
+   "SELECT COUNT(*) FROM loans l JOIN books b USING(book_id) WHERE b.genre IN ('Sci Fi & Fantasy')"
+  ],
+  [
+   "B2",
+   "B",
+   "total fee of loans of thriller books",
+   "SELECT b.genre, SUM(l.fee) FROM loans l JOIN books b USING(book_id) WHERE b.genre IN ('Crime & Thriller') GROUP BY 1"
+  ],
+  [
+   "B3",
+   "B",
+   "number of loans for travel guide books",
+   "SELECT COUNT(*) FROM loans l JOIN books b USING(book_id) WHERE b.genre IN ('Travel Guides')"
+  ],
+  [
+   "B4",
+   "B",
+   "how many loans of poetrry books",
+   "SELECT COUNT(*) FROM loans l JOIN books b USING(book_id) WHERE b.genre IN ('Poetry')"
+  ],
+  [
+   "B5",
+   "B",
+   "number of books with genre histories",
+   "SELECT COUNT(*) FROM books WHERE genre='History'"
+  ],
+  [
+   "B0a",
+   "B",
+   "how many loans of science books",
+   ""
   ]
  ],
  "bakery": [
@@ -151,6 +187,60 @@
    "G",
    "number of orders by customers country",
    "SELECT c.country, COUNT(*) FROM orders o JOIN customers c USING(customer_id) GROUP BY 1"
+  ],
+  [
+   "B6",
+   "B",
+   "how many customers are in sao paulo",
+   "SELECT COUNT(*) FROM customers WHERE city='São Paulo'"
+  ],
+  [
+   "B7",
+   "B",
+   "number of customers in montreal",
+   "SELECT COUNT(*) FROM customers WHERE city='Montréal'"
+  ],
+  [
+   "B8",
+   "B",
+   "how many customers are owners",
+   "SELECT COUNT(*) FROM customers WHERE contact_title='Owner'"
+  ],
+  [
+   "B9",
+   "B",
+   "number of products in vegtable",
+   "SELECT COUNT(*) FROM products p JOIN categories c USING(category_id) WHERE category_name='Vegetables'"
+  ],
+  [
+   "B10",
+   "B",
+   "how many products are in pastries",
+   "SELECT COUNT(*) FROM products p JOIN categories c USING(category_id) WHERE category_name='Cakes & Pastries'"
+  ],
+  [
+   "B11",
+   "B",
+   "total quantity of dairy",
+   "SELECT SUM(o.quantity) FROM order_lines o JOIN products p USING(product_id) JOIN categories c USING(category_id) WHERE category_name='Dairy Goods'"
+  ],
+  [
+   "B12",
+   "B",
+   "number of customers in manager",
+   "SELECT COUNT(*) FROM customers WHERE contact_title='Sales Manager'"
+  ],
+  [
+   "B0b",
+   "B",
+   "how many customers are in Iceland",
+   ""
+  ],
+  [
+   "B13",
+   "B",
+   "how many products are in cakes",
+   "SELECT category_name, COUNT(*) FROM products p JOIN categories c USING(category_id) WHERE category_name LIKE '%Cakes%' GROUP BY 1"
   ]
  ]
 }
