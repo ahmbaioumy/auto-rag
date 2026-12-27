@@ -8,5 +8,11 @@
   "car_retails",
   "beer_factory"
  ],
- "shards": 4
+ "shards": 4,
+ "only": [
+  "s03",
+  "s09",
+  "s10",
+  "s37"
+ ]
 }

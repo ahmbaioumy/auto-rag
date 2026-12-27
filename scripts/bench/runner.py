@@ -194,6 +194,16 @@ class Bench:
                 gate=af.make_gate(w.svc, AuthPolicySource(self.auth)), auth=self.auth)
 
         self.accepted = components()[2].recommended(by="admin")  # "Use the recommended choices"
+        from autorag.ui import understood_pages as up
+        k = components()[2]
+        data = up.collect(k, "admin")
+        for d in data["doubts"]:
+            print("DOUBT", d["key"], [(i["subject"], i["yes"]["choice"], i["name_only"]) for i in d.get("items", [])], flush=True)
+        for d in data["doubts"]:
+            if "items" in d and d["key"].split(".")[-1].split("|")[-1].casefold() in ("orderdetails", "payments"):
+                for i in d["items"]:
+                    print("YES", d["key"], i["subject"], i["yes"]["choice"],
+                          up._column(k, data, i["subject"], i["yes"]["choice"], "admin"), flush=True)
         self._components = components
         self.reload()
 
