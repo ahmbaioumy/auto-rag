@@ -2071,7 +2071,7 @@ class PlanWay:
     def _whole(self) -> bool:
         return str(self._set("read_whole_sentence")) == "on"
 
-    def forget(self, principal_id: str, conversation_id: str) -> None:
+    def forget_conversation(self, principal_id: str, conversation_id: str) -> None:
         for kept in (self._pending, self._confirmed, self._direct, self._refused):
             kept.pop((principal_id, conversation_id), None)
 
