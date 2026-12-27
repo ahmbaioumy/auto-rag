@@ -26,6 +26,7 @@ _PLAN_KEYS = {"plan_thinking": "question_plan_thinking", "plan_wait_seconds": "q
               "plan_think_wait_seconds": "question_plan_think_seconds"}  # the engine setting used until the admin saves
 _WAITS = ("plan_wait_seconds", "plan_think_wait_seconds")
 _THINKING = ("automatic", "always")
+_SLOW = "slow_words_per_second"
 # The group "AI profile": key -> (name, explanation). The admin's own values the chat reads instead of the profile's preset.
 _PROFILE_NUMBERS = {"turn_seconds": ("TURN", "TURN-HELP"), "model_seconds": ("MODEL", "MODEL-HELP"),
                     "out_tokens": ("OUT", "OUT-HELP")}
@@ -35,7 +36,8 @@ _PROFILE_SHARED = {"dialog_list_tokens": ("LIST", "LIST-HELP"), "dialog_rounds":
 # What this page reads for its recommendation.
 _PROFILE_LIMITS = {"profile_middle_memory_gb": "MIDDLE-MEMORY", "profile_strong_memory_gb": "STRONG-MEMORY",
                    "profile_strong_processors": "STRONG-PROCESSORS", "profile_middle_model_mb": "MIDDLE-SIZE",
-                   "profile_strong_model_mb": "STRONG-SIZE"}
+                   "profile_strong_model_mb": "STRONG-SIZE",
+                   "slow_words_per_second": "SLOW-SPEED"}
 
 
 def setting_entries() -> dict[str, Any]:
@@ -139,7 +141,7 @@ def _profile_group(ctx: AdminContext, snapshot: dict[str, Any]) -> str:
         value = shown(ctx.config.engine_setting("answer", key))
         values.append(row(label, [value, value, value, say("SHARED"), explain(explanation, who)]))
     limits = [row(label, [number(key, entries[key]), explain(
-        "THRESHOLD-HELP", say("USED-PAGE"), entries[key]["default"], entries[key]["recommended"],
+        "THRESHOLD-HELP", say("USED-SLOW" if key == _SLOW else "USED-PAGE"), entries[key]["default"], entries[key]["recommended"],
         _allowed(ctx, entries[key]))]) for key, label in _PROFILE_LIMITS.items()]
     now = str(admin_choice(ctx.config, "profile"))
     select = '<select name="profile" data-recommended="{}">{}</select>'.format(recommended, "".join(
@@ -235,6 +237,16 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
             ctx, snapshot["reason_id"], **{k: _mb(v) if isinstance(v, int) else v for k, v in snapshot.get("reason_values", {}).items()}))
         if snapshot["state"] == "ready":
             reason = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-OLD-KEPT")) + reason
+    measured = ""
+    test_seconds = snapshot.get("test_seconds")
+    words_per_second = snapshot.get("test_words_per_second")
+    if test_seconds is not None and words_per_second is not None:
+        measured = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-TEST-MEASURED",
+                                          seconds="{:.1f}".format(test_seconds),
+                                          words_per_second="{:.1f}".format(words_per_second)))
+        if words_per_second < _now(ctx, _SLOW):  # the switch for AI answers stands below; nothing is switched here
+            measured += "<p class=\"error-card\">{} <a href=\"#ai\">{}</a></p>".format(
+                _t(ctx, "UI-ADMIN-MODEL-SLOW"), _t(ctx, "UI-ADMIN-AI-ANSWERS"))
     selected = snapshot.get("selected", {})
     if selected.get("source") == "local":
         selected_text = _t(ctx, "UI-ADMIN-MODEL-SELECTED-LOCAL",
@@ -282,9 +294,9 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
     shown = request.query_params.get("saved") == "1"
     if shown and not notice:
         notice = '<p class="card" role="status">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-SAVED"))
-    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}<h2>{}</h2>{}<h3>{}</h3>'
+    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}{}<h2>{}</h2>{}<h3>{}</h3>'
             '<ul>{}</ul></section>{}').format(
-        _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), state, selected_text, reason,
+        _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), state, selected_text, reason, measured,
         _t(ctx, "UI-ADMIN-MODEL-CHOOSE"), form, _t(ctx, "UI-ADMIN-MODEL-FILES"), "".join(entries),
         _settings_form(ctx, csrf, notice, snapshot))
 

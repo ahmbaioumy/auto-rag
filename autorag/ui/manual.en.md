@@ -25,7 +25,7 @@ Open “AI model”.
 
 - Ask your IT person to put a model file into the folder the page names.
 - Under “Local model file”, pick the file.
-- Select “Test and use this AI”. Wait until the page says “Status: Ready”.
+- Select “Test and use this AI”. Wait until the page says “Status: Ready”. The page shows how long the test took and how many words a second the model wrote. If it says this PC is slow for this model, leave AI answering switched off.
 
 AI answering is switched off at first. Answers are then calculated without AI, even with a model chosen. The page tells your IT person how to switch it on. A company AI server is switched off for security.
 

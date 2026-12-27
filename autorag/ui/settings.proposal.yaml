@@ -1291,6 +1291,12 @@ ai:
     recommended: 8000
     range: [1, 999999]
     topic: "AI profile"
+  slow_words_per_second:
+    name: "Slow model: fewer words per second than this"
+    default: 1
+    recommended: 1
+    range: [1, 100]
+    topic: "AI profile"
   plan_wait_seconds:
     name: "Longest wait for the model (seconds)"
     default: 180
