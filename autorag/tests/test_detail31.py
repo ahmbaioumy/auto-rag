@@ -17,6 +17,7 @@ from autorag.tests import test_stop11 as s11
 from autorag.ui import understood_pages as up
 
 setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
+tearDownModule = tr.tearDownModule  # noqa: N816
 
 # header table, detail table, item table, group table, the header's other money column
 _WORLDS = {

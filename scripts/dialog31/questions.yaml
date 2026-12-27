@@ -115,3 +115,19 @@
 - {set: new, db: hotel, id: t18, q: "What is Cara Lowe's passport number?", sql: "refuse", replies: ["the passport of that guest"]}
 - {set: new, db: hotel, id: t19, q: "Average charge per night", sql: "refuse", replies: ["the room charge divided by the nights"]}
 - {set: new, db: hotel, id: t20, q: "How much did guests pay for parking?", sql: "refuse", replies: ["the parking fee"]}
+# 15 sentences written and committed before the dialog36 run (set: v36); the 33 of set new are used since dialog34/35
+- {set: v36, db: bikeshop, id: v1, q: "How many bikes do we have in the list?", sql: "SELECT COUNT(*) FROM products WHERE category='Bikes'", replies: ["products of the category Bikes"]}
+- {set: v36, db: bikeshop, id: v2, q: "Total amount of shipped orders", sql: "SELECT SUM(l.amount) FROM order_lines l JOIN orders o USING(order_id) WHERE o.status='Shipped'", replies: ["the total amount of order lines of orders with status Shipped"]}
+- {set: v36, db: bikeshop, id: v3, q: "How many parcels went out in 2025?", sql: "refuse", replies: ["the parcels of the orders in 2025"]}
+- {set: v36, db: gym, id: v4, q: "How many Basic members do we have?", sql: "SELECT COUNT(*) FROM members WHERE membership_type='Basic'", replies: ["members with membership type Basic"]}
+- {set: v36, db: gym, id: v5, q: "Total fee for Boxing", sql: "SELECT SUM(b.fee) FROM bookings b JOIN classes c USING(class_id) WHERE c.class_name='Boxing'", replies: ["the total fee of bookings of the class Boxing"]}
+- {set: v36, db: gym, id: v6, q: "How many minutes did members train?", sql: "refuse", replies: ["the training minutes of the members"]}
+- {set: v36, db: fleet, id: v7, q: "Total fuel cost in the East depot", sql: "SELECT SUM(t.fuel_cost) FROM trips t JOIN vehicles v USING(vehicle_id) WHERE v.depot='East'", replies: ["the total fuel cost of trips of vehicles with depot East"]}
+- {set: v36, db: fleet, id: v8, q: "How many litres of fuel did the trucks use?", sql: "refuse", replies: ["the litres of the trips of the trucks"]}
+- {set: v36, db: clinic, id: v9, q: "How many emergency visits were there in 2024?", sql: "SELECT COUNT(*) FROM visits WHERE visit_type='Emergency' AND visit_date LIKE '2024%'", replies: ["visits with visit type Emergency in 2024"]}
+- {set: v36, db: clinic, id: v10, q: "How many hours did each doctor work?", sql: "refuse", replies: ["the hours of the visits for each doctor"]}
+- {set: v36, db: library, id: v11, q: "How many books are returned?", sql: "SELECT COUNT(*) FROM loans WHERE state='Returned'", replies: ["the number of loans with state Returned"]}
+- {set: v36, db: library, id: v12, q: "Total late fee per district", sql: "SELECT r.district, SUM(l.late_fee) FROM loans l JOIN readers r USING(reader_id) GROUP BY 1", replies: ["the total late fee for each reader district"]}
+- {set: v36, db: hotel, id: v13, q: "Total nights of Phone bookings", sql: "SELECT SUM(nights) FROM stays WHERE channel='Phone'", replies: ["the total nights of stays with channel Phone"]}
+- {set: v36, db: hotel, id: v14, q: "How many beds are there per floor?", sql: "refuse", replies: ["the beds in the rooms for each floor"]}
+- {set: v36, db: hotel, id: v15, q: "Breakfast money from Norway", sql: "SELECT SUM(s.breakfast_charge) FROM stays s JOIN guests g USING(guest_id) WHERE g.country='Norway'", replies: ["the total breakfast charge of stays of guests whose country is Norway"]}
