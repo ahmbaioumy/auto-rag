@@ -17,11 +17,11 @@ def _check(question: str, **kw: object) -> language.Leftovers:
 
 
 class ReadingByMeaningTests(unittest.TestCase):
-    def test_my_mine_and_our_are_not_harmless(self) -> None:
-        for question, word in (("What is our total sales?", "our"), ("Show my total sales", "my"),
-                               ("Which total sales are mine?", "mine")):
+    def test_my_and_mine_are_not_harmless_and_our_may_be_read(self) -> None:  # "our customers" narrows nothing (PM 27 Dec)
+        for question, word in (("Show my total sales", "my"), ("Which total sales are mine?", "mine")):
             self.assertEqual(language.unused_words(question, names=_NAMES).words, (word,), question)
             self.assertEqual(_check(question, meant=(word,)).words, (word,), question)
+        self.assertFalse(_check("What is our total sales?", meant=("our",)).words)
 
     def test_a_condition_word_is_never_explained_by_meaning(self) -> None:
         for word in ("late", "paid", "open", "excluding", "only", "not", "without", "approved", "between", "this"):
@@ -49,8 +49,8 @@ class ReadingByMeaningTests(unittest.TestCase):
         self.assertEqual(get_message("MSG-SEM-115"), "Please ask one question at a time.")
 
     def test_a_corrected_question_passes_the_same_guards(self) -> None:
-        out = _check("What is total sales?", as_typed="What is our open totl sales?")
-        self.assertEqual(out.words, ("our", "open"))
+        out = _check("What is total sales?", as_typed="What is my open totl sales?")
+        self.assertEqual(out.words, ("my", "open"))
         out = _check("What is total sales?", as_typed="What is totl sales and what is number of orders?")
         self.assertTrue(out.two)
         self.assertFalse(_check("What is total sales?", as_typed="What is totl sales?"))
