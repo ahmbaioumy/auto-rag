@@ -213,7 +213,7 @@ def _measure_rows(at: Mapping[tuple[str, str], Any], links: Sequence[tuple[Any, 
                 when = lambda r, key=running: gm._as_number(r.get(key))  # noqa: E731, SLF001
             else:
                 when = lambda r, day=dates[0]: None if r.get(day) is None else stamp(r[day])  # noqa: E731
-            groups = [*([tuple(things)] if things and things != [running] else []), *((m,) for m in members), ()]
+            groups = [*([tuple(things)] if things and things != [running] else []), *((m,) for m in members)]
             for number in plain:
                 for group in groups:
                     if number in group:
@@ -228,8 +228,9 @@ def _measure_rows(at: Mapping[tuple[str, str], Any], links: Sequence[tuple[Any, 
                     rises = sum(b > a for a, b in steps)
                     falls = [(a, b) for a, b in steps if b < a]
                     # never falls, or it falls seldom and then back to the start: a total that starts again
-                    if (rises >= rules.few and len(falls) <= (1 - rules.rise) * (rises + len(falls))
-                            and all(2 * b <= a for a, b in falls)):
+                    once = all(len({w for w, _ in found}) == len(found) for found in series.values())  # one row a period
+                    if (rises >= rules.few and (not falls or once and len(falls) <= (1 - rules.rise) * (rises + len(falls))
+                                                and all(2 * b <= a for a, b in falls))):
                         next(c for c in t.columns if c.name == number).cumulative = True
                         break
     except discovery._BudgetExhausted:  # noqa: SLF001

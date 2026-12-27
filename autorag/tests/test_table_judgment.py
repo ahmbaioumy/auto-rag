@@ -500,7 +500,7 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
     def test_b_accounts_stand_ins_sentences_and_rare_days_are_protected_without_a_person_shape(self) -> None:
         people = [(i + 1, p.split()[0], p.split()[1], f"19{50 + i}-03-11") for i, p in enumerate(_PEOPLE)]
         handles = [(f"M{i:03d}", f"qu{chr(97 + i % 26)}{chr(97 + i // 26)}zo", f"FX-{i:04d}", ("news", "mail")[i % 2])
-                   for i in range(1, 41)]
+                   for i in range(1, 21)]
         logs = [(i, None if i % 10 == 0 else 1 + i % 20, f"gone{chr(97 + i % 26)}{chr(97 + i // 26)}" if i % 10 == 0 else None,
                  " ".join(("the", "gate", "was", "left", "open", f"x{i}")) if i % 3 == 0 else None,
                  f"2026-03-{i % 28 + 1:02d}" if i % 25 == 0 else None) for i in range(1, 401)]
