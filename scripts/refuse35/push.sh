@@ -7,7 +7,7 @@ case "$2" in
   hunt)  from=ci/hunt-detail31;  branch=ci/hunt-refuse35;  files=".github/workflows/hunt.yml scripts/hunt";;
   hunt2) from=ci/hunt2-detail31; branch=ci/hunt2-refuse35; files=".github/workflows/hunt.yml scripts/hunt";;
   named) from=ci/join3-named-detail31; branch=ci/join3-named-refuse35; files=".github/workflows/named.yml";;
-  bench) from=ci/bench-4b-w1-detail31; branch=ci/bench-4b-w1-refuse35; files=".github/workflows/bench.yml scripts/bench/run_config.json";;
+  bench) from=ci/bench-4b-w1-join9clearnt; branch=ci/bench-4b-w1-refuse35; files=".github/workflows/bench.yml scripts/bench";;
 esac
 git fetch -q origin "$from"
 parent=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
