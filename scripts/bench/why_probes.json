@@ -1,0 +1,758 @@
+{
+ "baseline": [
+  "s01",
+  "s02",
+  "s03",
+  "s04",
+  "s06",
+  "s08",
+  "s09",
+  "s10",
+  "s12",
+  "s13",
+  "s14",
+  "s15",
+  "s16",
+  "s17",
+  "s18",
+  "s23",
+  "s24",
+  "s25",
+  "s26",
+  "s27",
+  "s28",
+  "s31",
+  "s32",
+  "s34",
+  "s35",
+  "s36",
+  "s37",
+  "s38",
+  "s40",
+  "s50",
+  "s51",
+  "s52",
+  "s53",
+  "s54",
+  "s55",
+  "s56",
+  "s57",
+  "s58",
+  "s59",
+  "s60",
+  "s61",
+  "s62",
+  "s63",
+  "s68",
+  "s69",
+  "s70",
+  "s71",
+  "s72",
+  "s73",
+  "s74",
+  "s75",
+  "s76",
+  "s77",
+  "s78"
+ ],
+ "probes": [
+  {
+   "id": "s01",
+   "class": "verb",
+   "teach": {
+    "contained": "orderdetails"
+   }
+  },
+  {
+   "id": "s01",
+   "class": "value",
+   "say": "How many orders contained Planes in 2004?"
+  },
+  {
+   "id": "s01",
+   "class": "verb+value",
+   "teach": {
+    "contained": "orderdetails"
+   },
+   "say": "How many orders contained Planes in 2004?"
+  },
+  {
+   "id": "s02",
+   "class": "reword",
+   "say": "How many order details were for Planes in 2004?"
+  },
+  {
+   "id": "s06",
+   "class": "verb",
+   "teach": {
+    "bought": "transaction"
+   }
+  },
+  {
+   "id": "s06",
+   "class": "filler",
+   "say": "How many customers bought in July 2014?"
+  },
+  {
+   "id": "s06",
+   "class": "verb+filler",
+   "teach": {
+    "bought": "transaction"
+   },
+   "say": "How many customers bought in July 2014?"
+  },
+  {
+   "id": "s08",
+   "class": "reword",
+   "say": "How many orders were shipped in the year 2005?"
+  },
+  {
+   "id": "s12",
+   "class": "verb",
+   "teach": {
+    "sold": "transaction"
+   }
+  },
+  {
+   "id": "s12",
+   "class": "symbol",
+   "say": "How many A and W root beers were sold to customers in 2014?"
+  },
+  {
+   "id": "s13",
+   "class": "verb",
+   "teach": {
+    "contain": "rootbeerbrand"
+   }
+  },
+  {
+   "id": "s13",
+   "class": "reword",
+   "say": "How many root beer brands with corn syrup are available in cans?"
+  },
+  {
+   "id": "s14",
+   "class": "verb",
+   "teach": {
+    "contain": "rootbeerbrand",
+    "have": "rootbeerbrand"
+   }
+  },
+  {
+   "id": "s15",
+   "class": "filler",
+   "say": "How many orders were shipped before the required date?"
+  },
+  {
+   "id": "s17",
+   "class": "thing",
+   "teach": {
+    "bottles": "rootbeerbrand.AvailableInBottles"
+   }
+  },
+  {
+   "id": "s17",
+   "class": "reword",
+   "say": "How many root beer brands have bottled availability?"
+  },
+  {
+   "id": "s18",
+   "class": "reword",
+   "say": "How many root beer brands are available in bottles and not in cans and not in kegs?"
+  },
+  {
+   "id": "s23",
+   "class": "reword",
+   "say": "How many customers ordered products of the product line Classic Cars?"
+  },
+  {
+   "id": "s24",
+   "class": "reword",
+   "say": "How many orders were there with Classic Cars?"
+  },
+  {
+   "id": "s25",
+   "class": "filler",
+   "say": "What is the retail price of A&W root beer?"
+  },
+  {
+   "id": "s26",
+   "class": "verb",
+   "teach": {
+    "paid": "transaction.PurchasePrice"
+   }
+  },
+  {
+   "id": "s27",
+   "class": "verb",
+   "teach": {
+    "gave": "rootbeerreview"
+   }
+  },
+  {
+   "id": "s27",
+   "class": "value",
+   "say": "How many customers gave a review with 5 stars?"
+  },
+  {
+   "id": "s27",
+   "class": "verb+value",
+   "teach": {
+    "gave": "rootbeerreview"
+   },
+   "say": "How many customers gave a review with star rating 5?"
+  },
+  {
+   "id": "s28",
+   "class": "value",
+   "say": "How many reviews with star rating 5 were given?"
+  },
+  {
+   "id": "s28",
+   "class": "value",
+   "say": "How many reviews with 5 stars were given?"
+  },
+  {
+   "id": "s31",
+   "class": "verb",
+   "teach": {
+    "pay": "payments"
+   }
+  },
+  {
+   "id": "s31",
+   "class": "verb",
+   "teach": {
+    "pay": "payments.amount"
+   }
+  },
+  {
+   "id": "s32",
+   "class": "verb",
+   "teach": {
+    "pay": "payments.amount"
+   }
+  },
+  {
+   "id": "s35",
+   "class": "thing",
+   "teach": {
+    "revenue": "@product:orderdetails"
+   }
+  },
+  {
+   "id": "s36",
+   "class": "reword",
+   "say": "How many customers made more than 3 payments in 2003?"
+  },
+  {
+   "id": "s38",
+   "class": "reword",
+   "say": "Which five products of the product line Motorcycles have the most stock?"
+  },
+  {
+   "id": "s40",
+   "class": "filler",
+   "say": "How many orders are In Process?"
+  },
+  {
+   "id": "s50",
+   "class": "reword",
+   "say": "How many brands are caffeinated?"
+  },
+  {
+   "id": "s51",
+   "class": "value",
+   "say": "How many transactions with credit card type Visa?"
+  },
+  {
+   "id": "s51",
+   "class": "reword",
+   "say": "How many Visa transactions?"
+  },
+  {
+   "id": "s52",
+   "class": "value",
+   "say": "How many customers with gender M?"
+  },
+  {
+   "id": "s74",
+   "class": "value",
+   "say": "How many customers with gender F?"
+  },
+  {
+   "id": "s53",
+   "class": "verb",
+   "teach": {
+    "take": "@product:orderdetails"
+   }
+  },
+  {
+   "id": "s53",
+   "class": "reword",
+   "say": "What was the total value of Planes orders in 2004?"
+  },
+  {
+   "id": "s54",
+   "class": "thing",
+   "teach": {
+    "money": "payments.amount"
+   }
+  },
+  {
+   "id": "s54",
+   "class": "reword",
+   "say": "Which customer has the largest total payment amount?"
+  },
+  {
+   "id": "s55",
+   "class": "thing",
+   "teach": {
+    "buyers": "customers"
+   }
+  },
+  {
+   "id": "s55",
+   "class": "verb",
+   "teach": {
+    "got": "orders"
+   }
+  },
+  {
+   "id": "s55",
+   "class": "value",
+   "say": "How many different buyers got Classic Cars in 2004?"
+  },
+  {
+   "id": "s55",
+   "class": "thing+verb+value",
+   "teach": {
+    "buyers": "customers",
+    "got": "orders"
+   },
+   "say": "How many different buyers got Classic Cars in 2004?"
+  },
+  {
+   "id": "s56",
+   "class": "typing",
+   "say": "How many units did we ship out in 2004?"
+  },
+  {
+   "id": "s56",
+   "class": "thing",
+   "teach": {
+    "units": "orderdetails.quantityOrdered"
+   }
+  },
+  {
+   "id": "s56",
+   "class": "typing+thing",
+   "teach": {
+    "units": "orderdetails.quantityOrdered"
+   },
+   "say": "How many units did we ship out in 2004?"
+  },
+  {
+   "id": "s56",
+   "class": "reword",
+   "say": "What was the total quantity ordered in orders shipped in 2004?"
+  },
+  {
+   "id": "s57",
+   "class": "typing",
+   "say": "How many people work for us in Paris?"
+  },
+  {
+   "id": "s57",
+   "class": "thing",
+   "teach": {
+    "peopel": "employees"
+   }
+  },
+  {
+   "id": "s57",
+   "class": "reword",
+   "say": "How many employees work in Paris?"
+  },
+  {
+   "id": "s58",
+   "class": "thing",
+   "teach": {
+    "town": "customers.city",
+    "buyers": "customers"
+   }
+  },
+  {
+   "id": "s58",
+   "class": "reword",
+   "say": "Which city has the most customers?"
+  },
+  {
+   "id": "s59",
+   "class": "thing",
+   "teach": {
+    "units": "products.quantityInStock",
+    "warehouse": "products.quantityInStock"
+   }
+  },
+  {
+   "id": "s59",
+   "class": "filler",
+   "say": "How many units do we have in stock?"
+  },
+  {
+   "id": "s59",
+   "class": "thing+filler",
+   "teach": {
+    "units": "products.quantityInStock",
+    "warehouse": "products.quantityInStock"
+   },
+   "say": "How many units do we have in the warehouse?"
+  },
+  {
+   "id": "s60",
+   "class": "thing",
+   "teach": {
+    "buyers": "customers"
+   }
+  },
+  {
+   "id": "s61",
+   "class": "typing",
+   "say": "How many units of Classic Cars are still in stock?"
+  },
+  {
+   "id": "s61",
+   "class": "filler",
+   "say": "How many units of Clasic Cars are in stock?"
+  },
+  {
+   "id": "s61",
+   "class": "typing+filler",
+   "say": "How many units of Classic Cars are in stock?"
+  },
+  {
+   "id": "s61",
+   "class": "typing+filler+thing",
+   "teach": {
+    "units": "products.quantityInStock"
+   },
+   "say": "How many units of Classic Cars are in stock?"
+  },
+  {
+   "id": "s62",
+   "class": "thing",
+   "teach": {
+    "money": "payments.amount",
+    "buyers": "customers"
+   }
+  },
+  {
+   "id": "s62",
+   "class": "verb",
+   "teach": {
+    "send": "payments.amount"
+   }
+  },
+  {
+   "id": "s62",
+   "class": "thing+verb",
+   "teach": {
+    "money": "payments.amount",
+    "buyers": "customers",
+    "send": "payments.amount"
+   }
+  },
+  {
+   "id": "s63",
+   "class": "thing",
+   "teach": {
+    "buyers": "customers",
+    "penny": "payments.amount"
+   }
+  },
+  {
+   "id": "s63",
+   "class": "reword",
+   "say": "How many customers have no payments?"
+  },
+  {
+   "id": "s68",
+   "class": "thing",
+   "teach": {
+    "patrons": "customers"
+   }
+  },
+  {
+   "id": "s69",
+   "class": "verb",
+   "teach": {
+    "sell": "transaction"
+   }
+  },
+  {
+   "id": "s69",
+   "class": "thing",
+   "teach": {
+    "bottles": "rootbeer.ContainerType"
+   }
+  },
+  {
+   "id": "s69",
+   "class": "verb+thing",
+   "teach": {
+    "sell": "transaction",
+    "bottles": "rootbeer.ContainerType"
+   }
+  },
+  {
+   "id": "s70",
+   "class": "thing",
+   "teach": {
+    "label": "rootbeerbrand",
+    "money": "transaction.PurchasePrice"
+   }
+  },
+  {
+   "id": "s70",
+   "class": "verb",
+   "teach": {
+    "brings": "transaction.PurchasePrice"
+   }
+  },
+  {
+   "id": "s70",
+   "class": "thing+verb",
+   "teach": {
+    "label": "rootbeerbrand",
+    "money": "transaction.PurchasePrice",
+    "brings": "transaction.PurchasePrice"
+   }
+  },
+  {
+   "id": "s71",
+   "class": "thing",
+   "teach": {
+    "patrons": "customers"
+   }
+  },
+  {
+   "id": "s71",
+   "class": "typing",
+   "say": "How many patrons are on our mailing list?"
+  },
+  {
+   "id": "s71",
+   "class": "thing+typing",
+   "teach": {
+    "patrons": "customers"
+   },
+   "say": "How many patrons are on our mailing list?"
+  },
+  {
+   "id": "s72",
+   "class": "thing",
+   "teach": {
+    "folks": "customers"
+   }
+  },
+  {
+   "id": "s72",
+   "class": "verb",
+   "teach": {
+    "buy": "transaction"
+   }
+  },
+  {
+   "id": "s72",
+   "class": "thing+verb",
+   "teach": {
+    "folks": "customers",
+    "buy": "transaction"
+   }
+  },
+  {
+   "id": "s72",
+   "class": "reword",
+   "say": "What is the average purchase price of root beers in bottles?"
+  },
+  {
+   "id": "s73",
+   "class": "value",
+   "say": "How many reviews with star rating 5 did we get in 2014?"
+  },
+  {
+   "id": "s73",
+   "class": "verb",
+   "teach": {
+    "get": "rootbeerreview"
+   }
+  },
+  {
+   "id": "s73",
+   "class": "reword",
+   "say": "How many reviews with 5 stars in 2014?"
+  },
+  {
+   "id": "s75",
+   "class": "thing",
+   "teach": {
+    "town": "customers.City"
+   }
+  },
+  {
+   "id": "s75",
+   "class": "typing",
+   "say": "Which town has the most patrons?"
+  },
+  {
+   "id": "s75",
+   "class": "thing+typing",
+   "teach": {
+    "town": "customers.City",
+    "patrons": "customers"
+   },
+   "say": "Which town has the most patrons?"
+  },
+  {
+   "id": "s76",
+   "class": "verb",
+   "teach": {
+    "sell": "transaction"
+   }
+  },
+  {
+   "id": "s76",
+   "class": "value",
+   "say": "How many root beers did we sell in Can containers in 2014?"
+  },
+  {
+   "id": "s76",
+   "class": "verb+value",
+   "teach": {
+    "sell": "transaction"
+   },
+   "say": "How many root beers with container type Can did we sell in 2014?"
+  },
+  {
+   "id": "s77",
+   "class": "thing",
+   "teach": {
+    "labels": "rootbeerbrand"
+   }
+  },
+  {
+   "id": "s77",
+   "class": "value",
+   "say": "How many of our root beer labels are not alcoholic?"
+  },
+  {
+   "id": "s77",
+   "class": "thing+value",
+   "teach": {
+    "labels": "rootbeerbrand"
+   },
+   "say": "How many of our root beer labels are not alcoholic?"
+  },
+  {
+   "id": "s78",
+   "class": "reword",
+   "say": "How many customers subscribed to the email list live in Sacramento?"
+  },
+  {
+   "id": "s34",
+   "class": "thing",
+   "teach": {
+    "units": "orderdetails.quantityOrdered"
+   },
+   "state": "names"
+  },
+  {
+   "id": "s34",
+   "class": "verb",
+   "teach": {
+    "sold": "orderdetails.quantityOrdered"
+   },
+   "state": "names"
+  },
+  {
+   "id": "s31",
+   "class": "verb",
+   "teach": {
+    "pay": "payments"
+   },
+   "state": "cards"
+  },
+  {
+   "id": "s31",
+   "class": "verb",
+   "teach": {
+    "pay": "payments.amount"
+   },
+   "state": "cards"
+  },
+  {
+   "id": "s35",
+   "class": "thing",
+   "teach": {
+    "revenue": "@product:orderdetails"
+   },
+   "state": "cards"
+  },
+  {
+   "id": "s53",
+   "class": "verb",
+   "teach": {
+    "take": "@product:orderdetails"
+   },
+   "state": "cards"
+  },
+  {
+   "id": "s53",
+   "class": "reword",
+   "say": "What was the total value of Planes orders in 2004?",
+   "state": "cards"
+  },
+  {
+   "id": "s54",
+   "class": "thing",
+   "teach": {
+    "money": "payments.amount"
+   },
+   "state": "cards"
+  },
+  {
+   "id": "s54",
+   "class": "reword",
+   "say": "Which customer has the largest total payment amount?",
+   "state": "cards"
+  },
+  {
+   "id": "s62",
+   "class": "thing",
+   "teach": {
+    "money": "payments.amount",
+    "buyers": "customers"
+   },
+   "state": "cards"
+  },
+  {
+   "id": "s62",
+   "class": "verb",
+   "teach": {
+    "send": "payments.amount"
+   },
+   "state": "cards"
+  },
+  {
+   "id": "s62",
+   "class": "thing+verb",
+   "teach": {
+    "money": "payments.amount",
+    "buyers": "customers",
+    "send": "payments.amount"
+   },
+   "state": "cards"
+  }
+ ]
+}

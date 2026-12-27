@@ -507,12 +507,14 @@ def cmd_matrix(_args: argparse.Namespace) -> int:
         matrix = {"include": [{"database": d, "shard": 0, "variant": ""} for d in databases]}
     if cfg.get("runs"):  # one job per run and database: every run gets the whole database and the same learnt layer
         matrix = {"include": [{"database": d, "shard": 0, "variant": r["name"]} for r in cfg["runs"] for d in databases]}
+    if cfg.get("why"):  # no model: one job per database
+        matrix = {"include": [{"database": d, "shard": 0, "variant": "why"} for d in databases]}
     if cfg.get("variants"):  # read only: one job per variant and database, the model's beginning stays cached in it
         matrix = {"include": [{"database": d, "shard": 0, "variant": v} for v in cfg["variants"] for d in databases]}
     print(f"matrix={json.dumps(matrix)}")
     print(f"databases={' '.join(databases)}")
     print(f"model={cfg.get('model') or _setting('model')}")
-    print(f"learn={json.dumps(databases if cfg.get('runs') else [])}")
+    print(f"learn={json.dumps(databases if cfg.get('runs') or cfg.get('why') else [])}")
     print(f"product={str(cfg.get('product_commit', ''))[:8]}")
     return 0
 
@@ -561,8 +563,19 @@ def cmd_learn(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_why(args: argparse.Namespace) -> int:
+    import why
+
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    why.one_database(sys.modules[__name__], args.database, args.sqlite.resolve(), args.layer.resolve(), out)
+    return 0
+
+
 def cmd_ask(args: argparse.Namespace) -> int:
     cfg = _config()
+    if cfg.get("why"):
+        return cmd_why(args)
     database = args.database
     model = cfg.get("model") or str(_setting("model"))
     shards = int(cfg.get("shards") or _setting("shards_per_database"))
@@ -647,7 +660,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
             if run["words"]:
                 layer = json.loads((args.layer / f"LAYER-{database}.json").read_text(encoding="utf-8"))
                 learn.apply(bench, layer["items"])
-                if run.get("yes"):
+                if run.get("confirm"):
                     payload["admin"] = learn.admin_yes(bench, runner)
                 bench.reload()
             payload["layer"] = learn.words(bench)
@@ -655,7 +668,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
             have = payload["layer"]["ai_doubtful"] + payload["layer"]["admin_confirmed"]
             print(f"LAYER {database} {variant} ai_words={payload['layer']['ai_doubtful']} "
                   f"admin_words={payload['layer']['admin_confirmed']}", flush=True)
-            if bool(have) != bool(run["words"]) or (run.get("yes") and not payload["layer"]["admin_confirmed"]):
+            if bool(have) != bool(run["words"]) or (run.get("confirm") and not payload["layer"]["admin_confirmed"]):
                 raise RuntimeError(f"the layer of run {variant} holds {have} learnt words")
         if bench.engine._plan_way.model_leads(runner) != ai_on:  # noqa: SLF001
             raise RuntimeError("the switch 'AI answers questions' is not as this run says")
@@ -780,6 +793,11 @@ def cmd_report(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _config()
     shards = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(args.in_dir.resolve().rglob("SHARD-*.json"))]
+    if cfg.get("why"):
+        (out_dir / "REPORT.json").write_text(json.dumps({"config": cfg, "shards": shards}, indent=1) + "\n", encoding="utf-8")
+        (out_dir / "REPORT.txt").write_text(f"WHY82 databases={len(shards)} probes={sum(len(s['probes']) for s in shards)}\n",
+                                            encoding="utf-8")
+        return 0
     if cfg.get("runs"):
         import learn
 
