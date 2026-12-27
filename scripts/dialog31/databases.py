@@ -30,7 +30,7 @@ def bikeshop(c: sqlite3.Connection, rng: random.Random) -> None:
     """)
     for i, name in enumerate(PEOPLE, 1):
         c.execute("INSERT INTO customers VALUES (?,?,?,?)",
-                  (i, name, name.split()[0].lower() + "@example.invalid", rng.choice(["Hamburg", "Lyon", "Porto", "Graz"])))
+                  (i, name, name.split()[0].lower() + "@example.invalid", ["Hamburg", "Lyon", "Porto", "Graz"][i % 4]))
     goods = [("Roadster", "Bikes", 900), ("Trail One", "Bikes", 1200), ("City Glide", "Bikes", 650), ("Helmet", "Gear", 60),
              ("Lock", "Gear", 35), ("Pump", "Gear", 25), ("Jersey", "Clothing", 45), ("Gloves", "Clothing", 20)]
     for i, (name, category, price) in enumerate(goods, 1):
@@ -54,7 +54,7 @@ def gym(c: sqlite3.Connection, rng: random.Random) -> None:
     """)
     for i, name in enumerate(PEOPLE, 1):
         c.execute("INSERT INTO members VALUES (?,?,?,?,?)",
-                  (i, name, f"0100-555-{1000 + i}", rng.choice(["Gold", "Silver", "Basic"]), _day(rng)))
+                  (i, name, f"0100-555-{1000 + i}", ["Gold", "Silver", "Basic"][i % 3], _day(rng)))
     for i, (name, room) in enumerate([("Yoga", "Blue Room"), ("Spin", "Red Room"), ("Boxing", "Red Room"),
                                       ("Pilates", "Blue Room"), ("Rowing", "Green Room")], 1):
         c.execute("INSERT INTO classes VALUES (?,?,?)", (i, name, room))
@@ -95,7 +95,7 @@ def clinic(c: sqlite3.Connection, rng: random.Random) -> None:
         c.execute("INSERT INTO doctors VALUES (?,?,?)", (i, name, dept))
     for i, name in enumerate(PEOPLE, 1):
         c.execute("INSERT INTO patients VALUES (?,?,?,?)", (i, name, f"19{50 + i}-03-1{i % 9}",
-                                                            rng.choice(["Riverton", "Lakeside", "Hillford"])))
+                                                            ["Riverton", "Lakeside", "Hillford"][i % 3]))
     for i in range(1, 221):
         c.execute("INSERT INTO visits VALUES (?,?,?,?,?,?)",
                   (i, rng.randrange(1, 41), rng.randrange(1, 6), _day(rng), rng.choice(["Checkup", "Emergency", "Follow-up"]),
