@@ -200,6 +200,16 @@ def main() -> int:
                     seen = card()
                 return seen, before
 
+            if a.ai == "on":  # ask only once the AI takes part: until then the card says it is still getting ready
+                deadline = time.monotonic() + 900
+                while True:
+                    reader.goto(url + "/chat")
+                    core.ask_question(reader, items[0]["q"])
+                    record["setup"]["ai_ready"] = "still getting ready" not in card()["whole"]
+                    if record["setup"]["ai_ready"] or time.monotonic() > deadline:
+                        break
+                    time.sleep(20)
+                real.say(f"AI ready {record['setup']['ai_ready']}")
             for item in items:
                 entry = {"id": item["id"], "q": item["q"], "clicks": []}
                 record["questions"].append(entry)
