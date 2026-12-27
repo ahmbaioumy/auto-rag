@@ -10,6 +10,7 @@ Real SQLite file, real build, real rights, real engine, no pack. Every expected 
 from __future__ import annotations
 
 import re
+import dataclasses
 import sqlite3
 import unittest
 from decimal import Decimal
@@ -343,6 +344,79 @@ class CardAndClickTest(unittest.TestCase):
         self.auth.grant_resource("analyst", [f"{trm.SRC}/invoices/billing_country"], deny_rule=True)
         got = engine.answer(asked.choices[0].value, "ann", conversation_id="c")
         self.assertIsNotNone(got.message_id, got.text)
+
+
+def _people(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        for table, columns in (("invoices", ("billing_country", "billing_city")),
+                               ("customers", ("engine", "engine_model", "country")), ("shops", ("city", "country"))):
+            conn.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, " + " TEXT, ".join(columns) + " TEXT)")
+            conn.executemany(f"INSERT INTO {table} VALUES (?{', ?' * len(columns)})",
+                             [(i, *(f"{('red', 'blue', 'green')[(i + n) % 3]} {n}" for n in range(len(columns))))
+                              for i in range(1, 31)])
+    return path
+
+
+class OpenNameIsNotASlipTest(unittest.TestCase):
+    """The exact name of an open column the person may read is that column, not a slip of the pen for a protected one.
+    Everything else is judged as before. Which columns are protected is set here; the rest is the real app."""
+
+    def setUp(self) -> None:
+        world = trm._World(self)  # noqa: SLF001
+        world.db = _people(world.root / "people.sqlite")
+        world.svc = trm._service(world.db)  # noqa: SLF001
+        world.cfg, world.hidden = world.svc.load(), ()
+        self.auth = tr._auth(self)  # noqa: SLF001
+        self.auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        self.engine = world.engine(self.auth)
+
+    def refused(self, table: str, column: str, question: str) -> bool:
+        real = self.engine._catalogue_for  # noqa: SLF001
+        protected = ((table, column, (column.replace("_", " "),)),)
+
+        def catalogue(generation: int) -> Any:
+            found = real(generation)
+            return dataclasses.replace(found, protected=protected, entries=tuple(
+                e for e in found.entries if (e.table, e.column) != (table, column)))
+
+        with patch.object(self.engine, "_catalogue_for", catalogue):
+            self.engine._tls.catalogue = None  # noqa: SLF001
+            try:
+                return self.engine._asks_protected(question, "ann")  # noqa: SLF001
+            finally:
+                self.engine._tls.catalogue = None  # noqa: SLF001
+
+    def check(self, table: str, column: str, cases: dict[str, bool]) -> None:
+        got = {question: self.refused(table, column, question) for question in cases}
+        self.assertEqual(got, cases)
+
+    def test_billing_country_is_not_billing_city(self) -> None:
+        self.check("invoices", "billing_city", {
+            "the number of invoices, only where billing country of invoices is Canada": False,
+            "the number of invoices by billing city": True,
+            "the number of invoices by billing citty": True,
+            "invoices by billing country and billing city": True,
+            "invoices by billing country and billing citty": True})
+
+    def test_a_longer_open_name_is_not_the_shorter_protected_one_and_frees_no_word_beside_it(self) -> None:
+        self.check("customers", "engine", {
+            "the engine model of customers": False,
+            "the engine of customers": True,
+            "the enginne of customers": True,
+            "customer engine country": True,
+            "the engine model and engine of customers": True})
+
+    def test_an_open_column_of_another_table_opens_nothing(self) -> None:
+        self.check("customers", "country", {"the country of customers": True, "customers by country": True})
+        self.check("invoices", "billing_city", {"invoices by billing country": False})
+
+    def test_an_exact_protected_name_is_not_opened_by_the_same_name_elsewhere(self) -> None:
+        self.check("customers", "country", {"how many by country": True})
+
+    def test_without_the_right_to_the_open_column_it_is_refused_as_before(self) -> None:
+        self.auth.grant_resource("analyst", [f"{trm.SRC}/invoices/billing_country"], deny_rule=True)
+        self.check("invoices", "billing_city", {"invoices by billing country": True})
 
 
 def _library(path: Path) -> Path:

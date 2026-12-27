@@ -849,7 +849,23 @@ class AnswerEngine:
         def alike(text: str, target: str) -> bool:
             return text == target or (len(target) >= 5 and difflib.SequenceMatcher(None, text, target).ratio() >= least)
 
+        closed = {(t, c) for t, c, _ in cat.protected}
+        columns: list[tuple[str, str, list[list[str]]]] = []  # (table, column, its stored and everyday names) of the open ones
+        for entry in cat.entries:
+            if entry.kind == gm.COLUMN and entry.role != gm.R_PERSONAL and (entry.table, entry.column) not in closed:
+                names = (entry.column, entry.name, *(n[0] for n in entry.names if n[2] != cg._REJECTED))  # noqa: SLF001
+                columns.append((entry.table, entry.column, [parts for name in names if (parts := split(name))]))
+        tables = [t.name.split(".")[-1] for t in cat.model.tables]
+        tables += [name for entry in cat.entries if entry.kind == gm.TABLE
+                   for name in (entry.name, *(n[0] for n in entry.names if n[2] != cg._REJECTED))]  # noqa: SLF001
+        said_stems = [w.rstrip("s") for w in said]
+        named = any(said_stems[at:at + len(parts)] == parts for name in tables
+                    if (parts := [w.rstrip("s") for w in split(name)]) for at in range(len(said)))
         for table, column, everyday in cat.protected:
+            # where the sentence says, letter for letter, an open column of this table that this person may read
+            opened = [(at, at + len(parts)) for owner, open_column, names in columns if owner == table
+                      for parts in names for at in range(len(said)) if said[at:at + len(parts)] == parts
+                      and self._may_read_column(principal_id, owner, open_column, source)]
             words = split(column)
             things = set(split(table.split(".")[-1]))
             things |= {w.rstrip("s") for w in things}
@@ -861,8 +877,13 @@ class AnswerEngine:
                     for at in range(len(said) - size + 1):
                         window = said[at:at + size]
                         beside = {w.rstrip("s") for w in said[:at] + said[at + size:]} & things
-                        fits_open = set(window) <= known and not beside
-                        found = found or (not fits_open and alike("".join(window), target))
+                        text = "".join(window)
+                        # words of an open name are that column, not a slip of the pen, nor a shorter protected name inside it
+                        meant = any(a <= at and at + size <= b and (b - a > size or text != target) for a, b in opened)
+                        # the protected name itself, said with no table: the same name open elsewhere does not open it
+                        bare = text == target and not named and any(window in names for _, _, names in columns)
+                        fits_open = set(window) <= known and not beside and not bare
+                        found = found or (not fits_open and not meant and alike(text, target))
             # one word of the name ("phone"): only when no open column, table or value fits that word
             found = found or any(alike(word, part) for part in words if len(part) >= 3 for word in said if word not in known)
             if found and self._may_see_column(principal_id, table, column, source):
@@ -872,6 +893,11 @@ class AnswerEngine:
                         continue
                 return True
         return False
+
+    def _may_read_column(self, principal_id: str, table: str, column: str, source: str) -> bool:
+        """The ordinary right to an open column, as an answer reads it."""
+        paths = tuple(f"{path}/{column}" for path in mb.table_paths((table,), source))
+        return self._gate.check(principal_id, paths).allowed
 
     def _may_see_column(self, principal_id: str, table: str, column: str, source: str) -> bool:
         """The right to this one column (personal columns are released in result tables only, so that surface is asked).
