@@ -75,8 +75,20 @@ def model(svc: ConfigService) -> None:
         fetch(pins["model_url"]["default"], target, pins["model_sha256"]["default"])
 
 
+def practice() -> None:
+    """The public example database the recording uses, to connect in the app: ~/practice/northwind.sqlite."""
+    sys.path.insert(0, str(REPO / "scripts" / "result"))
+    import result_test as rt
+
+    target = Path.home() / "practice" / "northwind.sqlite"
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        rt._download_source(rt._read_yaml(REPO / "scripts" / "result" / "tuning" / "northwind" / "source.yaml"), target, rt._config()[0])
+
+
 if __name__ == "__main__":
     service = ConfigService()
     llama(service)
     model(service)
-    print("model server and model ready")
+    practice()
+    print("model server, model and practice database ready")
