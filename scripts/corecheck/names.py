@@ -41,7 +41,7 @@ def run(k: Any) -> None:
         page.goto(url + "/chat")
         return k.ask(page, question)
 
-    def kept(page) -> list[str]:
+    def kept_chats(page) -> list[str]:
         """The names on every kept conversation, each opened (the bare chat page shows their titles only)."""
         page.goto(url + "/chat")
         links = page.eval_on_selector_all("a[href*='conversation_id=']", "els => els.map(e => e.getAttribute('href'))")
@@ -216,7 +216,7 @@ def run(k: Any) -> None:
         _k, answer, _w = k.ask(page, question)
         bad += int(bool(named(answer)))
         notes.append(f"{label} {_k}: names={len(named(answer))} {' '.join(answer.split())[:100]!r}")
-    kept_names = kept(reader)
+    kept_names = kept_chats(reader)
     bad += int(bool(kept_names))
     notes.append(f"kept answers on the chat page: names={len(kept_names)}")
     picture(reader, "names-5-closed-chat")
@@ -228,15 +228,15 @@ def run(k: Any) -> None:
     t = time.monotonic()
     layer_page()
     k.submit(admin, button)
-    before_new = len(kept(reader))  # answers from before the first closing stay closed
+    before_new = len(kept_chats(reader))  # answers from before the first closing stay closed
     verdict, note = asked(spec["questions"][-1], "names-7-opened-again")
-    seen_open = len(kept(reader))  # the new answer is kept and readable: the check below looks at something
+    seen_open = len(kept_chats(reader))  # the new answer is kept and readable: the check below looks at something
     admin.goto(url + "/admin/data")
     admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
     form = f"form[action='/admin/data/column']:has(input[name=subject][value='{card}'])"
     admin.select_option(form + " select[name=choice]", "hidden")
     k.submit(admin, form + " button[type=submit]")
-    after = kept(reader)
+    after = kept_chats(reader)
     picture(reader, "names-7-hidden-chat")
     good, shown, more = closed("7-hidden-again", reader)
     bad = before_new + len(after) + shown
