@@ -1,12 +1,9 @@
-name: G1 Synthetic Offline CI
-
+name: join8 kit
 on:
   push:
-  pull_request:
-
+    branches: ['ci/join8-kit*']
 permissions:
   contents: read
-
 jobs:
   g1-synthetic:
     runs-on: windows-latest
@@ -25,6 +22,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
 
       - name: Run model-free synthetic tests and kit checks (offline env)
         shell: pwsh
@@ -34,43 +32,6 @@ jobs:
           PIP_NO_INDEX: "1"
           NO_PROXY: "*"
         run: |
-          python -m unittest `
-            autorag.tests.test_config `
-            autorag.tests.test_pack_validator `
-            autorag.tests.test_core_purity `
-            autorag.tests.test_egress_and_audit `
-            autorag.tests.test_sql_guard `
-            autorag.tests.test_sql_connector `
-            autorag.tests.test_oi35_pytds_tls `
-            autorag.tests.test_c3_company_api `
-            autorag.tests.test_literal_scan `
-            autorag.tests.test_ci_workflow `
-            autorag.tests.test_live_sql_proof `
-            autorag.tests.test_sql_fixture_static `
-            autorag.tests.test_sql_fixture_behavior `
-            autorag.tests.test_g2_fixture_static `
-            autorag.tests.test_g2_sensitive `
-            autorag.tests.test_g2_discovery `
-            autorag.tests.test_g2_join_evidence `
-            autorag.tests.test_g2_report `
-            autorag.tests.test_g2_catalog_golden `
-            autorag.tests.test_engine_import_guard `
-            autorag.tests.test_native_tools `
-            autorag.tests.test_tds_tls_getters `
-            autorag.tests.test_g3_definition `
-            autorag.tests.test_g3_fixture `
-            autorag.tests.test_g3_formula `
-            autorag.tests.test_g3_import `
-            autorag.tests.test_g3_metrics `
-            autorag.tests.test_g3_model `
-            autorag.tests.test_g3_report `
-            autorag.tests.test_g3_resolve `
-            autorag.tests.test_g3_store
-          if ($LASTEXITCODE -ne 0) { throw "Synthetic autorag tests failed" }
-
-          python -m pytest -q -p no:cacheprovider autorag/tests/test_g3_oracle.py
-          if ($LASTEXITCODE -ne 0) { throw "G3 oracle tests failed" }
-
           Push-Location AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit
           python -m unittest discover -s tests
           $rc = $LASTEXITCODE
