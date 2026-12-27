@@ -165,25 +165,25 @@
    ""
   ],
   [
-   "G5",
+   "G10",
    "G",
    "how many customers are there per title",
    "SELECT contact_title, COUNT(*) FROM customers GROUP BY 1"
   ],
   [
-   "G6",
+   "G11",
    "G",
    "which title do most customers have",
    "SELECT contact_title, COUNT(*) FROM customers GROUP BY 1 ORDER BY 2 DESC"
   ],
   [
-   "G7",
+   "G12",
    "G",
    "total freight for every country of customers",
    "SELECT c.country, SUM(o.freight) FROM orders o JOIN customers c USING(customer_id) GROUP BY 1"
   ],
   [
-   "G8",
+   "G13",
    "G",
    "number of orders by customers country",
    "SELECT c.country, COUNT(*) FROM orders o JOIN customers c USING(customer_id) GROUP BY 1"
