@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import sqlite3
 import time
 from typing import Any
@@ -39,16 +40,20 @@ def run(k: Any) -> None:
         page.goto(url + "/chat")
         return k.ask(page, question)
 
-    def right(answer: str, item: dict) -> str:
+    def right(answer: str, item: dict, whole: str = "") -> str:
         """"" = every expected name stands on a line with its number (ties: any of the tied names, the top number shown)."""
         found = rows(item["sql"])  # (name, value) or (name, other name, value)
         lines = answer.splitlines()
+        if item.get("ties"):  # one winner stands as a big number under its name: read as one line
+            lines = [*lines, " ".join(lines)] if len(lines) < 4 else lines
 
         def with_value(row) -> bool:
             return any(any(str(n).casefold() in line.casefold() for n in row[:-1]) and k.shows(line, row[-1]) for line in lines)
 
         if item.get("ties"):
             top = [r for r in found if r[-1] == found[0][-1]]
+            if len(top) > 1 and whole and "there is a tie" not in whole.casefold():
+                return f"a tie of {len(top)} is not said"
             return "" if any(with_value(r) for r in top) else f"no name with {found[0][-1]}"
         missing = [f"{r[0]}={r[-1]}" for r in found if not with_value(r)]
         return "" if not missing else "missing " + ", ".join(missing[:3])
@@ -63,12 +68,12 @@ def run(k: Any) -> None:
                     say(reader, item["text"])
                 kind, answer, whole = k.press(reader, place)
                 how = f"button {turn + 1} of {len(places)}"
-                if kind == "result" and not right(answer, item):
+                if kind == "result" and not right(answer, item, whole):
                     break
         picture(reader, picture_name)
         if kind != "result":
             return "refused", f"{item['id']}({kind}: {' '.join(answer.split())[:200]})"
-        why = right(answer, item)
+        why = right(answer, item, whole)
         if why:
             return "wrong", f"{item['id']}({how}: {why}; got {' '.join(answer.split())[:200]!r})"
         return ("right" if how == "at once" else "one_click"), f"{item['id']}({how}: {' '.join(answer.split())[:120]!r})"
@@ -123,6 +128,15 @@ def run(k: Any) -> None:
     ok = admin.locator(button).count() == 1
     if ok:
         k.submit(admin, button)
+    for child in spec.get("links", ()):  # a link the search found waits for its own Yes on the Confirm data page
+        admin.goto(url + "/admin/data")
+        admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+        yes = admin.locator("li[data-reference]").filter(has_text=re.compile(rf"{child}\.\w+ \W+ {card.split('.')[0]}\.")).locator(
+            "form:has(input[name=choice][value=accept]) button")
+        picture(admin, f"names-2-link-{child}")
+        if yes.count():
+            with admin.expect_navigation():
+                yes.first.click()
     layer_page("names-2-layer-after")
     others_after = admin.locator("form[action='/admin/understood/names']").count()
     ok = ok and admin.locator(button).count() == 0 and others_after == others_before - 1 and admin.locator(back).count() == 1

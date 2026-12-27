@@ -18,7 +18,7 @@ northwind:
         sql: "SELECT c.CompanyName, c.ContactName, COUNT(*) FROM Orders o JOIN Customers c ON c.CustomerID = o.CustomerID GROUP BY c.CustomerID ORDER BY 3 DESC"
       - id: best-5
         text: "Who are our 5 best customers by total amount?"
-        sql: "SELECT c.CompanyName, c.ContactName, ROUND(SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)), 2) FROM \"Order Details\" d JOIN Orders o ON o.OrderID = d.OrderID JOIN Customers c ON c.CustomerID = o.CustomerID GROUP BY c.CustomerID ORDER BY 3 DESC LIMIT 5"
+        sql: "SELECT c.CompanyName, c.ContactName, ROUND(SUM(d.UnitPrice * d.Quantity), 2) FROM \"Order Details\" d JOIN Orders o ON o.OrderID = d.OrderID JOIN Customers c ON c.CustomerID = o.CustomerID GROUP BY c.CustomerID ORDER BY 3 DESC LIMIT 5"
   update:
     table: Orders
     sql_apply: "INSERT INTO Orders (OrderID, CustomerID, EmployeeID, OrderDate, ShipCountry) VALUES (99999, 'ALFKI', 1, '1998-05-15', 'Germany')"
@@ -155,6 +155,7 @@ chinook:
   no_rights_question: "How many invoices are there?"
   names:
     table: Customer
+    links: [Invoice]
     all_names_sql: "SELECT FirstName || ' ' || LastName, LastName FROM Customer"
     followup: "And the 3 best?"
     questions:
