@@ -37,6 +37,10 @@ import names as names_path  # noqa: E402
 import real_start as real  # noqa: E402
 import result_test as rt  # noqa: E402
 
+DIALECT = os.environ.get("CORECHECK_DIALECT", "")  # "sqlite" / "sql_server": the SQL Server proof (scripts/sqlserver)
+if DIALECT:
+    sys.path[:0] = [str(REPO / "scripts" / "sqlserver"), str(REPO / "scripts" / "demo")]
+
 SETTINGS, _STRINGS = rt._config()
 QUESTIONS_FILE = HERE / "questions.yaml"
 STEPS = ("choose_model", "connect", "build_1", "ai_learns_1", "build_2_unchanged", "meanings_unchanged", "understood_accept", "user_with_rights", "no_rights",
@@ -198,6 +202,20 @@ def install_local_model_assets(work: Path) -> str:
 ASKED: list[float] = []  # seconds of every question of this run
 
 
+def fill_sql(page, url: str, database: str, username: str) -> None:
+    """The administrator types the SQL Server connection into its own form and presses Test and save."""
+    import sqlsrv
+
+    page.goto(url + "/admin/sources?add=1&kind=sql_server")
+    page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+    for name, value in (("name", database), ("server", sqlsrv.HOST), ("port", str(sqlsrv.PORT)), ("database", database),
+                        ("username", username), ("tls_cafile", sqlsrv.CA), ("expected_hostname", "localhost"),
+                        ("password", sqlsrv.PASSWORDS[username])):
+        page.fill(f"#sql-source-form input[name={name}]", value)
+    with page.expect_navigation(timeout=300000):
+        page.click("#sql-source-form button[type=submit]")
+
+
 def ask_question(page, question: str, timeout_ms: int = 240000) -> tuple[str, str, str]:
     """A person types on the open chat page and presses Ask. Returns (kind, answer text, whole card).
     kind: "result" (an answer), "refusal", "ask-back" or "error" (no card at all)."""
@@ -312,7 +330,9 @@ def run_database(database: str, out: Path, ai: str) -> int:
     from playwright.sync_api import sync_playwright
 
     out.mkdir(parents=True, exist_ok=True)
-    spec = yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))[database]
+    spec = (yaml.safe_load((REPO / "scripts" / "sqlserver" / "shop.yaml").read_text(encoding="utf-8")) if database == "shop"
+            else yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))[database])
+    server = DIALECT == "sql_server"
     names_spec = spec.get("names")
     if ONLY and not names_spec:
         (out / "result.json").write_text(json.dumps({"database": database, "red": False, "red_reasons": [], "steps": []}),
@@ -410,9 +430,20 @@ def run_database(database: str, out: Path, ai: str) -> int:
     excel_path = work / "orchard_sales.xlsx"
     if database == "excel":
         canaries = make_excel_and_mirror(excel_path, sqlite_path)
+    elif database == "shop":
+        import data as demo
+
+        demo.make_database(sqlite_path)
+        canaries = list(EXCEL_CANARIES)
     else:
         rt._download_source(rt._read_yaml(REPO / spec["source_yaml"]), sqlite_path, SETTINGS)
         canaries = collect_db_canaries(database, sqlite_path)
+    if server:
+        import sqlsrv
+
+        sqlsrv.load(sqlite_path, database)
+        real.SECRETS.extend(sqlsrv.PASSWORDS.values())
+        (out / "types.txt").write_text("\n".join(sqlsrv.TYPES_MADE), encoding="utf-8")
 
     loaded = real.write_settings({"sources": {"sql_connections": []}})
     from autorag import app_main
@@ -488,6 +519,22 @@ def run_database(database: str, out: Path, ai: str) -> int:
                     snap(page, "02a-connect-check")
                     submit(page, "form[action='/admin/sources/excel/confirm'] button")
                     connect_ok = "orchard_sales" in page.inner_text("body") or "Sales" in page.inner_text("body")
+                elif server:
+                    page.goto(url + "/admin/sources?kind=sql_server")
+                    off = page.locator("#sql-source-form").count() == 0 and real.text("UI-SOURCE-SQL-LOCKED") in page.inner_text("body")
+                    add_step("off_by_default", int(off), int(not off), 0, 0.0, f"no form and the reason: {off}", fatal=not off)
+                    page.goto(url + "/admin/model")
+                    page.select_option("select[name=sql_server_enabled]", "on")
+                    submit(page, "form[action='/admin/model/sql-server'] button")
+                    fill_sql(page, url, database, sqlsrv.WRITER)
+                    body = page.inner_text("body")
+                    seen_texts.append(("write_account", body))
+                    said = real.text("UI-SOURCE-TEST-WRITE") in body
+                    add_step("write_account_refused", int(said), int(not said), 0, 0.0, f"refusal shown: {said}", fatal=not said)
+                    fill_sql(page, url, database, sqlsrv.READER)
+                    seen_texts.append(("connect", page.inner_text("body")))
+                    snap(page, "02a-connect-check")
+                    connect_ok = real.text("UI-SOURCE-TEST-OK") in page.inner_text("body")
                 else:
                     real.fill_connection(page, url, database, sqlite_path)
                     snap(page, "02a-connect-check")
@@ -714,6 +761,8 @@ def run_database(database: str, out: Path, ai: str) -> int:
                 else:
                     with contextlib.closing(sqlite3.connect(sqlite_path)) as conn, conn:
                         conn.execute(spec["update"]["sql_apply"])
+                    if server:
+                        sqlsrv.execute(database, spec["update"]["sql_apply"])
                 new_val = query_scalar(sqlite_path, spec["update"]["sql_check"])
 
                 # 10. Update on the update page: the page itself shows the new line with "Completed"
@@ -748,6 +797,22 @@ def run_database(database: str, out: Path, ai: str) -> int:
                 snap(reader, "12-number-after-update")
                 add_step("ask_after_update", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
                          time.monotonic() - t_step, f"old={old_val} new={new_val} {note}", fatal=verdict == "wrong")
+
+                if DIALECT:
+                    import extra
+
+                    def restart() -> None:
+                        app.stop()
+                        app.start(float(SETTINGS["startup_timeout_seconds"]))
+                        for who, name, password in ((page, admin_user, admin_pass), (reader, READER_USER, reader_chosen)):
+                            real.sign_in_on(who, url, name, password)
+
+                    new_val = extra.run(types.SimpleNamespace(
+                        page=page, reader=reader, make_user=make_user, ask=ask_question, submit=submit, add_step=add_step,
+                        url=url, out=out, work=work, seen=seen_texts, database=database, dialect=DIALECT,
+                        sqlite_path=sqlite_path, new_val=new_val, update=run_update, restart=restart,
+                        wait_build=lambda: wait_for_build(timeout=900),
+                        password=lambda: "Nn6-" + secrets.token_urlsafe(18)))
 
             else:
                 the_names_path()
@@ -890,7 +955,7 @@ def combine(folder: Path, out: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--database", choices=("northwind", "chinook", "excel"))
+    parser.add_argument("--database", choices=("northwind", "chinook", "excel", "shop"))
     parser.add_argument("--combine")
     parser.add_argument("--out", required=True)
     parser.add_argument("--ai", choices=("off", "on"), default="off")
