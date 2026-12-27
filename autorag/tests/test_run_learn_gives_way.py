@@ -10,6 +10,7 @@ import threading
 import types
 import unittest
 from typing import Any
+from unittest import mock
 
 from autorag.engine import ai_path
 from autorag.engine import layer_learn as ll
@@ -63,6 +64,14 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.runner.learn_wait(), 0)
         self.runner.used()  # a question, a Yes
         self.assertEqual(self.runner.learn_wait(), 600)
+
+
+    def test_the_settings_of_the_ai_are_parsed_once_not_at_every_page(self) -> None:
+        ai_path.admin_choice(_Service(), "learn_quiet_minutes")
+        with mock.patch.object(ai_path.yaml, "safe_load", wraps=ai_path.yaml.safe_load) as parsed:
+            for _ in range(20):
+                ai_path.admin_choice(_Service(), "learn_quiet_minutes")
+        self.assertEqual(parsed.call_count, 0)
 
 
 class LearnerTest(words._Case):  # noqa: SLF001

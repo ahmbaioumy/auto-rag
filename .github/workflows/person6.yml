@@ -88,9 +88,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: 99bade7f5ff5529285666d7879370103afd5c812
+          ref: c956a13e65dd48eb51fdb9095913bbe34ee3e832
           path: before
-      - name: before (99bade7f) and after, same runner
+      - name: before (c956a13e) and after, same runner
         shell: bash
         run: |
           for db in ${{ matrix.pair }}; do

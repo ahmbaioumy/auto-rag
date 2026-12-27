@@ -13,7 +13,7 @@ trap 'rm -f "$index"' EXIT
 export GIT_INDEX_FILE="$index"
 git read-tree "$product"
 git rm --cached -r -q --ignore-unmatch .github/workflows scripts/corecheck
-for f in scripts/corecheck/run.py scripts/corecheck/questions.yaml scripts/corecheck/push.sh .github/workflows/corecheck.yml; do
+for f in scripts/corecheck/run.py scripts/corecheck/names.py scripts/corecheck/questions.yaml scripts/corecheck/push.sh .github/workflows/corecheck.yml; do
   git update-index --add --cacheinfo "100644,$(git hash-object -w --path="$f" "$f"),$f"
 done
 tree=$(git write-tree)
