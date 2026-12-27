@@ -6,6 +6,7 @@ Five invented databases; two people with different rights."""
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import sqlite3
@@ -18,6 +19,8 @@ from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
 from autorag.tests import test_run_measures as trm
 from autorag.ui import understood_pages as up
+from autorag.ui import understood_view as uv
+from autorag.ui.server import _text
 from autorag import app_main
 
 setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
@@ -196,6 +199,19 @@ class Publishing(_Case):
         self.assertEqual(self.publish(choice="no"), "saved")
         after = [d["question"] for d in self.way.pairs("ann")["drafts"]]
         self.assertEqual(len(after), len(before) - 1, (before, after))
+
+
+class Pages(_Case):
+    """The suggested questions on the Confirm page ("Your saved words" is checked in test_web_ui)."""
+
+    def test_the_confirm_page_shows_each_pair_with_its_answer(self) -> None:
+        data = up.collect(app_main.AdminKnowledge(self.world.store, trm.SRC, self.world.svc), "ann")
+        data["pairs"] = self.way.pairs("ann")
+        page = uv.page(data, lambda key, **values: _text(self.world.svc, key, **values), "token")
+        self.assertTrue(data["pairs"]["drafts"])
+        for draft in data["pairs"]["drafts"]:
+            self.assertIn(f'data-pair="{draft["key"]}"', page)
+            self.assertIn(html.escape(draft["question"]), page)
 
 
 class FiveDatabases(unittest.TestCase):
