@@ -190,7 +190,7 @@ def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str]
         elif gm._has(name, settings.person_group_words):  # noqa: SLF001
             if counted and distinct < rows * (settings.person_distinct_share or 1):
                 opened.add(name)
-        elif (gm._has(name, settings.thing_words) and counted  # noqa: SLF001 - "product": a few things, each in many rows
+        elif (parts and parts <= settings.thing_words and counted  # "product", never "product_owner": a few things, many rows each
               and distinct * (settings.person_list_repeat or 1) <= rows):
             opened.add(name)
         elif kinds & _NAME_VALUE_KINDS or (not mg.is_numeric_type(str(item.get("type") or ""))
