@@ -16,8 +16,9 @@ from autorag.engine.config import ConfigService, get_message
 
 
 def listed(entries: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """The entries a plan may name: personal columns and columns nothing may be done with are left out."""
-    return [e for e in entries if e["role"] != gm.R_PERSONAL and (e["group"] or e["operations"] or e["waiting"])]
+    """The entries a plan may name: personal columns and columns nothing may be done with are left out. A personal column
+    that groups is one the admin OPENED (an unopened one is no group), so it is named like any other."""
+    return [e for e in entries if (e["role"] != gm.R_PERSONAL or e["group"] is True) and (e["group"] or e["operations"] or e["waiting"])]
 
 
 def list_text(entries: Sequence[Mapping[str, Any]]) -> str:
@@ -204,6 +205,11 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     return found
 
 
+def piece_price(column: str, ids: Sequence[str]) -> bool:
+    """A price that is multiplied by a quantity: it is the price of one piece and is said so."""
+    return any(i.startswith(f"{column}*") for i in ids)
+
+
 def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> str:
     """The plan in words, written by code: every part of the plan is in it. Never the model's text: names are the catalogue's
     (the administrator's words first), values are those the calculation would use."""
@@ -221,7 +227,10 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
         return get_message("PLAN-SAY-OF", column=entry["name"], table=table)
 
     operation = form["operation"].upper()
-    parts = [get_message(f"PLAN-SAY-{operation}", name=name(form["column"]))]
+    said = name(form["column"])
+    if piece_price(form["column"], [e["id"] for e in entries]):
+        said = get_message("PLAN-SAY-PIECE", column=said)
+    parts = [get_message(f"PLAN-SAY-{operation}", name=said)]
     if form.get("counts"):  # one of the two readings of a count over several rows per thing
         parts = [get_message(f"PLAN-SAY-{form['counts'].upper()}", thing=name(form["of"]), rows=name(form["column"]))]
     entry = known.get(form["column"], {})
