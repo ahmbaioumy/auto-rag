@@ -1,6 +1,8 @@
 """HTTP behavior tests for the loopback login and chat adapter."""
 from __future__ import annotations
 
+from typing import Any
+
 import asyncio
 import json
 import re
@@ -482,6 +484,29 @@ class WebUiTests(unittest.TestCase):
         first.cookies.set("session", copied, domain="127.0.0.1", path="/")
         self.assertEqual(first.get("/chat").headers["location"], "/login")
         self.assertEqual(second.get("/chat").status_code, 200)
+
+    def test_the_saved_words_page_shows_the_persons_rows_and_forgets_one(self) -> None:
+        calls: list[tuple[Any, ...]] = []
+
+        def meanings_call(name: str, *args: Any) -> Any:
+            calls.append((name, *args))
+            if name == "unseen":
+                return 3
+            return [{"id": 7, "phrase": "<takings>", "means": "Total", "state": "in_use"}] if name == "saved" else True
+
+        self.answers.meanings_call = meanings_call  # type: ignore[attr-defined]
+        self.login()
+        page = self.client.get("/words").text
+        self.assertIn("&lt;takings&gt;", page)
+        self.assertIn(_STRINGS["UI-MEAN-STATE-in_use"] if "UI-MEAN-STATE-in_use" in _STRINGS else "In use.", page)
+        sent = self.client.post("/words/forget", data={"id": "7", "csrf_token": self.client.cookies["csrf"]},
+                                headers=self.headers())
+        self.assertEqual(sent.status_code, 303)
+        self.assertEqual(calls[-1], ("forget", "alice", 7))
+        self.assertIn("3 entries you can no longer see: forget them", page)
+        self.client.post("/words/forget", data={"id": "unseen", "csrf_token": self.client.cookies["csrf"]},
+                         headers=self.headers())
+        self.assertEqual(calls[-1], ("forget_unseen", "alice"))
 
     def test_every_authenticated_route_rejects_a_saved_cookie_after_logout_with_real_sessions(self) -> None:
         svc = ConfigService()
