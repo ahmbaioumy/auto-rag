@@ -145,6 +145,33 @@ class LearnTest(_Case):
         self.assertEqual([a["table"] for a in self.model.asked].count(first), 1)
         self.assertEqual(len({a["table"] for a in self.model.asked}), total)
 
+    def test_questions_during_the_learning_do_not_change_the_list_every_time(self) -> None:
+        busy = [True]
+        self.model.idle = lambda: not (busy[0] and len(self.model.calls) >= 3)  # type: ignore[method-assign]
+        before = self.world.store.active_generation()
+        self.assertEqual(self.learner().step(), 0)  # one table learned, a question comes: kept, the list stays
+        self.assertEqual(self.world.store.active_generation(), before)
+        busy[0] = False
+        learner = self.learner()
+        self.assertEqual(learner.step(), learner.status()["total"])
+        self.assertEqual(self.world.store.active_generation(), before + 1)
+        self.assertEqual(len({a["table"] for a in self.model.asked}), len(self.model.asked))  # nothing asked twice
+
+    def test_a_call_stopped_by_a_question_is_not_a_bad_reply(self) -> None:
+        answer = self.model.learn_form
+
+        def stopped(text: str, **more: Any) -> Any:
+            if len(self.model.calls) == 3:  # the second table's first call: a question comes in
+                self.model.learn_form, self.model.gave_way = answer, 1
+                return None
+            return answer(text, **more)
+
+        self.model.learn_form = stopped  # type: ignore[method-assign]
+        learner = self.learner()
+        learner.step()
+        learner.step()
+        self.assertEqual(learner.status()["done"], learner.status()["total"])  # asked again, none given up
+
     def test_the_admin_adds_and_deletes_and_learn_again_keeps_it_deleted(self) -> None:
         learner = self.learner()
         learner.step()

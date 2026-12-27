@@ -288,6 +288,10 @@ class Answers:
         if self._ai is not None:
             self._ai.forget_read()
 
+    def before_learning(self, look: Callable[[], None]) -> None:
+        if self._ai is not None:
+            self._ai.before_learning = look
+
     def close_reading(self) -> None:
         if self._ai is not None:
             self._ai.close_reading()
@@ -1362,14 +1366,18 @@ def confirm_source_review(config_service: ConfigService | None = None, *, data_d
 
 def start_advance_reading(answers: Answers, auth: Any, store: Any, svc: ConfigService) -> Callable[[], None]:
     """In the background: after the start, after every Build and after a change of rights the model reads the lists in
-    advance. Returns the stop call."""
-    stop = threading.Event()
+    advance. The background learning looks here before each of its calls, so it never keeps the reading out.
+    Returns the stop call."""
+    stop, turn = threading.Event(), threading.Lock()
+    done: set[str] = set()
+    finished: tuple[Any, ...] | None = None
+    started = 0
 
-    def loop() -> None:
-        done: set[str] = set()
-        finished: tuple[Any, ...] | None = None
-        started = 0
-        while not stop.wait(float(svc.engine_setting("answer", "stable_beginning_check_seconds"))):
+    def look() -> None:
+        nonlocal finished, started
+        with turn:
+            if stop.is_set():
+                return
             try:
                 if answers.server_starts() != started:  # restarted: what was read in before is gone
                     started = answers.server_starts()
@@ -1377,13 +1385,17 @@ def start_advance_reading(answers: Answers, auth: Any, store: Any, svc: ConfigSe
                     answers.forget_read()
                     finished = None
                 state = (store.active_generation(), auth.acl_epoch(), *answers.model_state())
-                if state == finished:
-                    continue
-                finished = state if answers.warm_readings(auth.one_user_per_role_set(), done) else None
+                if state != finished:
+                    finished = state if answers.warm_readings(auth.one_user_per_role_set(), done) else None
             except Exception as exc:  # never stops the app
                 _LOG.warning("advance_reading_failed error_type=%s", type(exc).__name__)
 
+    def loop() -> None:
+        while not stop.wait(float(svc.engine_setting("answer", "stable_beginning_check_seconds"))):
+            look()
+
     thread = threading.Thread(target=loop, name="advance-reading", daemon=True)
+    answers.before_learning(look)
     thread.start()
 
     def close() -> None:
