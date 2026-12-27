@@ -1135,7 +1135,7 @@ ai:
     topic: "AI model"
   closes_columns:
     name: "AI closes columns by itself"
-    default: false
+    default: true
     recommended: false
     range: [true, false]
     topic: "AI model"

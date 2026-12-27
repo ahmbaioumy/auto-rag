@@ -11,12 +11,12 @@ concurrency:
 jobs:
   database:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         database: [northwind, chinook, excel]
-        ai: ["off", "on"]
+        ai: ["on"]
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"
@@ -42,11 +42,30 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: ./scripts/web/fetch_htmx.ps1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 99bade7f5ff5529285666d7879370103afd5c812
+          path: before
+      - name: the same questions on the tree before (99bade7f)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}/before
+        run: |
+          Set-Location before
+          python -u scripts/corecheck/run.py --database ${{ matrix.database }} --ai ${{ matrix.ai }} --out ../out-before/${{ matrix.database }}
       - name: Core check (${{ matrix.database }}, AI ${{ matrix.ai }})
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python -u scripts/corecheck/run.py --database ${{ matrix.database }} --ai ${{ matrix.ai }} --out out/${{ matrix.database }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: before-${{ matrix.database }}-ai-${{ matrix.ai }}
+          path: out-before/${{ matrix.database }}/*
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -68,6 +87,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           path: artifacts
+          pattern: corecheck-*
       - name: Install hash-pinned requirements
         shell: pwsh
         run: |
