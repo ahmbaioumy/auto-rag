@@ -44,6 +44,8 @@ class _Rules:
         self.roles = frozenset(str(w).casefold() for w in get("person_role_words"))
         self.groups = frozenset(str(w).casefold() for w in get("person_group_words"))
         self.never = frozenset(str(w).casefold() for w in get("person_group_never_words"))
+        asked = service.engine_setting("answer", "question_plan_words")["personal"]  # email, phone, pin ...
+        self.asked = frozenset(str(w).casefold().replace("-", "").replace(" ", "") for w in asked)
 
 
 def _name_word(word: str) -> bool:
@@ -72,12 +74,17 @@ def _kinds(values: Sequence[Any], rules: _Rules) -> set[str]:
     return found
 
 
+def _protected_words(settings: Any, rules: _Rules) -> frozenset[str]:
+    """Every word of every protected list (who a person is, where they live, pay, birth, health, facts of one person, a
+    person in a role): THE one list of words that keep a column closed whatever else its name says."""
+    return frozenset(settings.identity_words | settings.personal_words | settings.person_name_words
+                     | rules.facts | rules.roles | rules.never | rules.asked)
+
+
 def _group_column(name: str, settings: Any, rules: _Rules) -> bool:
-    """A column whose LAST word says it holds a group ("address_country", "account_status") and no word of it pay, birth or
-    health: counting persons by it tells nothing about one person (small groups are not shown)."""
+    """A column whose LAST word says it holds a group ("marital status") and no word of it stands in a protected list."""
     words = _words(name)
-    parts = gm._name_parts(name)  # noqa: SLF001
-    return bool(words) and words[-1] in rules.groups and not parts & (rules.never | settings.personal_words)
+    return bool(words) and words[-1] in rules.groups and not gm._name_parts(name) & _protected_words(settings, rules)  # noqa: SLF001
 
 
 def _number(text: str) -> bool:
@@ -355,7 +362,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                     why = NAME_LIKE
             if not why and c.bad_values and c.bad_values > (1 - rules.share) * (c.bad_values + len(values.get(key, ()))):
                 why, c.cleared, c.crowd = UNREADABLE, False, False
-            # count31: a group of many persons behind a contact word ("address state"): groups and filters of totals only
+            # count31: a group of many persons that only its place beside the names closed: groups and filters of totals only
             if (why in ("", PERSON_TABLE) and text and shared and key not in keys and not found & {MAIL, PHONE, FREE_TEXT}
                     and _group_column(c.name, settings, rules)
                     and gm.is_personal(c.name, settings, t.name, bool(why), c.cleared)):
