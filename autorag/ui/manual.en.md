@@ -109,7 +109,7 @@ Name the figure and the period. Example: the total sales in March 2026. Use the 
 - “I did not answer” means the app could not safely give a number. It is not a zero. Read the reason below it.
 - Under an answer, open “Sources” and “How I got this”. Check the source and the period.
 
-What you say Yes to is saved for you only. The next time you are asked again with a button before a number is shown. Open “Your saved words” to see them, and select “Forget” to remove one. A saved word never gives you a right you do not have.
+What you say Yes to is saved for you only. The next time you are asked again with a button before a number is shown. Open “Your saved words” to see them, and select “Forget” to remove one. A saved word never gives you a right you do not have. After your rights change, what you saved is not shown and not used until you ask and confirm again. The page then shows only how many entries you can no longer see, and lets you forget them.
 
 Select “New conversation” to start again. Select “Sign out” when you finish.
 

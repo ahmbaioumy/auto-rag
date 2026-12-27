@@ -201,6 +201,18 @@ class PolicyGate:
         allowed = principal is not None and bool(resource_ids) and all(self._allowed(state, principal, r, surface) for r in resource_ids)
         return rc.AuthorizationSnapshot(principal_id, principal.scope if principal else (), str(state.acl_epoch), allowed)
 
+    def rights_mark(self, principal_id: str) -> str:
+        """Changes when this person's roles, their roles' table and column rules, any row rule or a column tag changes; ""
+        for nobody. Kept with what a person confirmed, never used to decide a right."""
+        state = self._source.snapshot()
+        principal = self._principal(state, principal_id)
+        if principal is None:
+            return ""
+        seen = (sorted(principal.scope),
+                sorted((r.role, r.resource, r.effect.value) for r in state.rules if r.role in principal.scope),
+                sorted(repr(r) for r in state.row_rules), sorted(state.sensitivity.items()))
+        return hashlib.sha256(repr(seen).encode("utf-8")).hexdigest()
+
     def has_any_grant(self, principal_id: str) -> bool:
         """Whether this person may read anything at all (one allow rule of one of their roles)."""
         state = self._source.snapshot()

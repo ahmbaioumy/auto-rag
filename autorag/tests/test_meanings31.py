@@ -6,18 +6,25 @@ Five invented databases; two people with different rights."""
 
 from __future__ import annotations
 
+import functools
+import html
 import json
 import re
 import sqlite3
 import unittest
 from decimal import Decimal
 from typing import Any
+from unittest import mock
 
 from autorag.engine import meanings
+from autorag.engine import policy_gate as pg
+from autorag.engine.rights import AuthPolicySource
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
 from autorag.tests import test_run_measures as trm
 from autorag.ui import understood_pages as up
+from autorag.ui import understood_view as uv
+from autorag.ui.server import _text
 from autorag import app_main
 
 setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
@@ -120,7 +127,7 @@ class Rights(_Case):
             self.assertFalse(out.choices, out.message)
             self.no_number(out)
             self.assertNotIn("invoices.total", out.message or "")
-        self.assertEqual({(r["state"], r["means"]) for r in self.way.saved("bob")}, {("closed", "")})
+        self.assertEqual((self.way.saved("bob"), self.way.unseen("bob")), ([], 2))
 
     def test_a_published_pair_answers_who_may_see_it_and_nobody_else(self) -> None:
         self.assertEqual(self.publish("What is the total of all invoices?"), "saved")
@@ -179,9 +186,9 @@ class ANewBuild(_Case):
         self.world.build()
         self.engine = self.world.engine(self.auth)
         out = self.ask("What is the total of all invoices?")
-        self.assertIn("What is the total of all invoices".casefold(), " ".join(out.note_texts).casefold())
         self.assertNotIn("2745", out.text)
-        self.assertEqual([r["state"] for r in self.engine._plan_way.pairs("ann")["published"]], ["unfit"])  # noqa: SLF001
+        # the column is gone: nobody "may see everything in it", so the entry is left out whole
+        self.assertEqual(self.engine._plan_way.pairs("ann")["published"], [])  # noqa: SLF001
 
 
 class Publishing(_Case):
@@ -196,6 +203,87 @@ class Publishing(_Case):
         self.assertEqual(self.publish(choice="no"), "saved")
         after = [d["question"] for d in self.way.pairs("ann")["drafts"]]
         self.assertEqual(len(after), len(before) - 1, (before, after))
+
+
+class Pages(_Case):
+    """The suggested questions on the Confirm page ("Your saved words" is checked in test_web_ui)."""
+
+    def test_the_confirm_page_shows_each_pair_with_its_answer(self) -> None:
+        data = up.collect(app_main.AdminKnowledge(self.world.store, trm.SRC, self.world.svc), "ann")
+        data["pairs"] = self.way.pairs("ann")
+        page = uv.page(data, lambda key, **values: _text(self.world.svc, key, **values), "token")
+        self.assertTrue(data["pairs"]["drafts"])
+        for draft in data["pairs"]["drafts"]:
+            self.assertIn(f'data-pair="{draft["key"]}"', page)
+            self.assertIn(html.escape(draft["question"]), page)
+
+
+class OnlyWhatMayBeSeenNow(_Case):
+    """Review r31: a saved entry is shown, offered or used only when the person looking may now see everything in it."""
+
+    def card_and_yes(self, who: str = "bob") -> None:
+        card = self.ask(QUESTION, who)
+        self.assertTrue(card.choices, card.message)
+        self.assertIn("20", self.ask(card.choices[0].value, who).text)
+
+    def limit_rows(self) -> None:
+        """Bob now sees only the rows of Norway."""
+        rule = pg.RowRule("viewer", f"{trm.SRC}/invoices", pg.Effect.ALLOW,
+                          (pg.Condition("billing_country", ("Norway",)),))
+        patcher = mock.patch.object(trm, "AuthPolicySource", functools.partial(AuthPolicySource, row_rules=(rule,)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.engine = self.world.engine(self.auth)
+        self.way = self.engine._plan_way  # noqa: SLF001
+
+    def gone(self, entries: int) -> None:
+        self.assertEqual(self.way.saved("bob"), [])
+        self.assertEqual(self.way.unseen("bob"), entries)
+
+    def test_an_admin_without_the_right_sees_nothing_of_a_published_question(self) -> None:
+        self.assertEqual(self.publish("What is the payroll of everything?"), "saved")
+        self.close_total()
+        seen = self.way.pairs("bob")
+        self.assertEqual(seen["published"], [])
+        self.assertNotIn("payroll", str(seen))
+        self.assertEqual(len(self.way.pairs("ann")["published"]), 1)
+
+    def test_a_column_closed_after_the_yes_takes_the_whole_entry(self) -> None:
+        self.card_and_yes()
+        self.auth.grant_resource("viewer", [f"{trm.SRC}/invoices/billing_country"], deny_rule=True)
+        self.gone(1)
+        self.assertTrue(self.way.forget_unseen("bob"))
+        self.assertEqual(self.store.own("bob"), [])
+
+    def test_a_row_limit_after_the_yes_takes_the_whole_entry(self) -> None:
+        self.card_and_yes()
+        self.limit_rows()
+        self.gone(1)
+        self.assertIsNone(self.way.known(QUESTION, "bob", "bob"))
+
+    def test_a_published_value_outside_the_persons_rows_is_left_out(self) -> None:
+        self.card_and_yes("ann")
+        row = self.store.own("ann")[0]
+        self.store.save("", row["phrase"], row["kind"], row["target"], row["version"], status=meanings.PUBLISHED,
+                        by="ann", rights=row.get("rights", ""))
+        self.assertEqual(len(self.way.pairs("bob")["published"]), 1)
+        self.limit_rows()
+        self.assertEqual(self.way.pairs("bob")["published"], [])
+        self.assertNotIn("canada", str(self.way.pairs("bob")).casefold())
+
+    def test_any_change_of_the_persons_rights_needs_a_new_yes(self) -> None:
+        self.card_and_yes()
+        self.auth.grant_resource("viewer", [f"{trm.SRC}/something_else"])
+        self.gone(1)
+        self.card_and_yes()
+        self.assertEqual([r["state"] for r in self.way.saved("bob")], ["in_use"])
+        self.assertEqual(self.way.unseen("bob"), 0)
+
+    def test_an_entry_saved_without_a_mark_is_not_seen(self) -> None:
+        self.card_and_yes()
+        with sqlite3.connect(self.store.path) as conn:
+            conn.execute("UPDATE meanings SET rights = ''")
+        self.gone(1)
 
 
 class FiveDatabases(unittest.TestCase):
