@@ -1,0 +1,44 @@
+.............................F............................               [100%]
+================================== FAILURES ===================================
+________ test_replay_idempotent_kills_before_around_after_meta_commit _________
+
+tmp_path = WindowsPath('C:/Users/lenovo/AppData/Local/Temp/pytest-of-<user>/pytest-61/test_replay_idempotent_kills_b0')
+
+    def test_replay_idempotent_kills_before_around_after_meta_commit(tmp_path: Path) -> None:
+        """F11: Real kills BEFORE (step 3), AROUND (step 4), and AFTER (step 5) meta commit; replay is idempotent."""
+        import os
+    
+        repo_root = Path(__file__).parents[2]
+        env = {**os.environ, "PYTHONPATH": str(repo_root)}
+    
+        for kill_step, expect_gen_before_replay in ((3, 1), (4, 1), (5, 2)):
+            sub_root = tmp_path / f"kill_step_{kill_step}"
+            s = ks.KnowledgeStore(_store_settings(sub_root))
+            c = _kr().RefreshCoordinator(s)
+            c.publish([c.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)], "run-1")
+    
+            ready = tmp_path / f"ready_{kill_step}.flag"
+            child_code = (
+                "import time; from pathlib import Path; "
+                "from autorag.engine import knowledge_model as km, knowledge_refresh as kr, knowledge_store as ks; "
+                f"s = ks.KnowledgeStore(ks.StoreSettings(store_folder=r'{sub_root}', commit_lock_wait_sec=2, rename_retry_count=2, rename_retry_wait_ms=10, process_time_tolerance_sec=5, versions_to_keep=3, max_build_hours=1)); "
+                "c = kr.RefreshCoordinator(s); "
+                "it = km.KnowledgeItem(item_id='syn-maple', kind='definition', authority='data_evidence', trust_level='verified', owner='system', subject='s', scope={'source_id': 'src_queues'}, content={'text': 'Queue Maple'}, source=km.ItemSource(kind='sql', locator='src_queues'), provenance=km.Provenance(item_sha256='a'*64), version=1); "
+                "cap = c.build_capture('src_queues', [it], 'wm-2', 'c2', complete=True); "
+                f"s.kill_hook = lambda step: (Path(r'{ready}').write_text('1'), time.sleep(60)) if step == {kill_step} else None; "
+                "c.publish([cap], 'run-2')"
+            )
+            proc = subprocess.Popen([sys.executable, "-B", "-c", child_code], cwd=repo_root, env=env)
+            deadline = __import__("time").monotonic() + 10.0
+            while __import__("time").monotonic() < deadline and not ready.exists():
+                __import__("time").sleep(0.05)
+>           assert ready.exists()
+E           AssertionError: assert False
+E            +  where False = exists()
+E            +    where exists = WindowsPath('C:/Users/lenovo/AppData/Local/Temp/pytest-of-<user>/pytest-61/test_replay_idempotent_kills_b0/ready_3.flag').exists
+
+autorag\tests\test_g5_refresh.py:983: AssertionError
+=========================== short test summary info ===========================
+FAILED autorag\tests\test_g5_refresh.py::test_replay_idempotent_kills_before_around_after_meta_commit
+1 failed, 57 passed in 386.79s (0:06:26)
+exit 1
