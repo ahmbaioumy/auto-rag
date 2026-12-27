@@ -933,6 +933,7 @@ class AdminKnowledge:
                 "weak": state.why in am.WEAK or (state.state == am.L_WAITING and state.share is not None and state.share < low),
                 "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
                 "parent_column": shown(state.parent_column), "can_accept": state.can_accept, "clear": state.clear,
+                "proven": state.proven,
                 "percent": None if state.share is None else int(state.share * 100)})  # rounded down: never more than measured
         self._free_text_links(build, generation, out["links"])
         endings = wording.words(self._svc)
