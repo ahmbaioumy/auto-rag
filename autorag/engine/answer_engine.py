@@ -40,7 +40,6 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import formula_ast as fa
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
-from autorag.engine import plan_list
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
@@ -890,6 +889,9 @@ class AnswerEngine:
         def alike(text: str, target: str) -> bool:
             return text == target or (len(target) >= 5 and difflib.SequenceMatcher(None, text, target).ratio() >= least)
 
+        def whole(word: str, target: str) -> bool:  # the whole word: "driven" is no "driver", "dates" no "birth_date"
+            return word == target or (len(target) >= 5 and word == target + "s")
+
         for table, column, everyday in cat.protected:
             words = split(column)
             things = set(split(table.split(".")[-1]))
@@ -904,11 +906,10 @@ class AnswerEngine:
                         beside = {w.rstrip("s") for w in said[:at] + said[at + size:]} & things
                         fits_open = set(window) <= known and not beside
                         joined = "".join(window)
-                        same = alike(joined, target) if len(parts) > 1 else plan_list.stems(joined) == plan_list.stems(target)
+                        same = alike(joined, target) if len(parts) > 1 else whole(joined, target)
                         found = found or (not fits_open and same)
             # one word of the name ("phone"): only when no open column, table or value fits that word
-            found = found or any(plan_list.stems(word) == plan_list.stems(part)  # the whole word: "driven" is no "driver"
-                                 for part in words if len(part) >= 3 for word in said if word not in known)
+            found = found or any(whole(word, part) for part in words if len(part) >= 3 for word in said if word not in known)
             if found and self._may_see_column(principal_id, table, column, source):
                 if cat.member_reader is not None:  # a word that is a value this person may see is that value
                     values = {w for _, value in cat.member_reader(principal_id) for w in split(str(value))}
