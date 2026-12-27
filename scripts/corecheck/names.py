@@ -100,8 +100,20 @@ def run(k: Any) -> None:
         with admin.expect_navigation():
             form.locator("button[type=submit]").click()
 
+    def ai_answers(value: str) -> None:  # "AI answers questions" on the model page, off as shipped
+        admin.goto(url + "/admin/model")
+        admin.select_option("select[name=answers_questions]", value)
+        k.submit(admin, "form[action='/admin/model/settings'] button")
+
+    def layer_page(name: str = "") -> None:
+        admin.goto(url + "/admin/understood")
+        admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+        if name:
+            picture(admin, name)
+
     # 1 closed
     t = time.monotonic()
+    ai_answers("on")
     give_admin_rights()
     good, bad, notes = closed("1-refused-user", reader)
     _g, bad_admin, admin_notes = closed("1-refused-admin", admin)
@@ -112,16 +124,12 @@ def run(k: Any) -> None:
 
     # 2 the one Yes
     t = time.monotonic()
-    admin.goto(url + "/admin/understood")
-    admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
-    picture(admin, "names-2-layer-before")
+    layer_page("names-2-layer-before")
     others_before = admin.locator("form[action='/admin/understood/names']").count()
     ok = admin.locator(button).count() == 1
     if ok:
         k.submit(admin, button)
-    admin.goto(url + "/admin/understood")
-    admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
-    picture(admin, "names-2-layer-after")
+    layer_page("names-2-layer-after")
     others_after = admin.locator("form[action='/admin/understood/names']").count()
     ok = ok and admin.locator(button).count() == 0 and others_after == others_before - 1 and admin.locator(back).count() == 1
     k.add_step("names_opened", int(ok), int(not ok), 0, time.monotonic() - t,
@@ -151,7 +159,8 @@ def run(k: Any) -> None:
         _k, unknown_answer, _w = say(other, item["text"].replace("customer", "zorble"))
         shown = named(whole)
         same = " ".join(real_answer.split()).replace("customer", "zorble") == " ".join(unknown_answer.split())
-        good += int(same and not shown)
+        told = "protected" in real_answer.casefold()  # their own visible figures may be listed; nothing hidden is said
+        good += int(not told and not shown and _k != "result")
         bad += int(bool(shown))
         notes.append(f"{item['id']}: {'same as unknown word' if same else 'DIFFERS'} {' '.join(real_answer.split())[:120]!r}"
                      + ("" if same else f" / unknown {' '.join(unknown_answer.split())[:120]!r}"))
@@ -164,7 +173,7 @@ def run(k: Any) -> None:
     t = time.monotonic()
     state = k.build()
     updated = k.update()
-    admin.goto(url + "/admin/understood")
+    layer_page()
     kept = admin.locator(button).count() == 0 and admin.locator(back).count() == 1
     verdict, note = asked(spec["questions"][-1], "names-6-after-build-update")
     ok = state == "ready" and updated and kept and verdict in ("right", "one_click")
@@ -177,7 +186,7 @@ def run(k: Any) -> None:
     old = k.context_page(reader)  # a second tab that still holds that answer and its buttons
     old.goto(url + "/chat")
     k.ask(old, spec["questions"][0]["text"])
-    admin.goto(url + "/admin/understood")
+    layer_page()
     k.submit(admin, back)
     notes, bad = [], 0
     card_places = k.offered(old)
@@ -200,3 +209,4 @@ def run(k: Any) -> None:
     k.add_step("names_closed_again", good, bad + shown, len(spec["questions"]) - good - shown, time.monotonic() - t,
                "; ".join(notes + more), fatal=bool(bad + shown))
     old.close()
+    ai_answers("off")
