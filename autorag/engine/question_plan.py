@@ -104,6 +104,7 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         for text in (entry["name"], entry["table"], table.get("name", ""), *identifier.split(".", 1)[-1].split("*")):
             names += _forms(text) if text else []
     names += [f["value"] for f in form["filters"] if f["value"].casefold() in question.casefold()]
+    names += [w for f in form["filters"] for w in f.get("said", ())]
     names += words["operations"].get(form["operation"], [])
     if form["split"]:
         names += words["split"]
@@ -191,7 +192,7 @@ def checks(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     if (years[0] if years else 0) != form["year"] or (months[0] if months else 0) != form["month"]:
         found.append("period")
     if any(not re.search(rf"(?<![\w-]){re.escape(f['value'].casefold())}(?![\w-])", text)
-           for f in form["filters"]):
+           for f in form["filters"] if not f.get("said")):
         found.append("value")
     selected_date = known.get(form.get("date", ""))
     counted = known.get(form["column"])
@@ -253,7 +254,8 @@ def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done
     elif form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and entry.get("kind") != gm.TABLE \
             and entry.get("role") != gm.R_DATE:  # the grain: one value per record, never per whole order or invoice
         parts.append(get_message("PLAN-SAY-PER-LINE", table=known.get(table, {}).get("name", table)))
-    parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=f["value"]) for f in form["filters"]]
+    parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=cg.shown(f["value"], f.get("op", "=")))
+              for f in form["filters"]]
     parts += [get_message("PLAN-SAY-SPLIT", column=name(s)) for s in form["split"]]
     if form["month"]:
         month = language.load().months[form["month"] - 1].capitalize()
