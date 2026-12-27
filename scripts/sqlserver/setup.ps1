@@ -5,7 +5,12 @@ $ErrorActionPreference = "Stop"
 if (-not $env:GITHUB_ACTIONS) { throw "GitHub runner only" }
 
 choco install sql-server-express -y --no-progress
-if ($LASTEXITCODE -ne 0) { throw "SQL Server Express install failed" }
+if ($LASTEXITCODE -ne 0) {  # seen once: the installer failed on one of three runners. Say why, then once more.
+    Get-ChildItem "C:\Program Files\Microsoft SQL Server\160\Setup Bootstrap\Log\Summary.txt" -ErrorAction SilentlyContinue |
+        Get-Content -TotalCount 60
+    choco install sql-server-express -y --no-progress --force
+    if ($LASTEXITCODE -ne 0) { throw "SQL Server Express install failed" }
+}
 
 $id = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL").SQLEXPRESS
 if (-not $id) { throw "instance SQLEXPRESS not found" }

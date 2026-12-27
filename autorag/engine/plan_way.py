@@ -203,7 +203,7 @@ def word_reason(question: str, entries: Sequence[Mapping[str, Any]], everything:
     closed: set[str] = set()
     tables = {e["table"] for e in entries}
     for entry in everything:
-        if entry.id not in seen and (tell_rights or (entry.role == gm.R_PERSONAL and entry.id.split(".")[0] in tables)):
+        if entry.id not in seen and (tell_rights or (entry.role == gm.R_PERSONAL and (entry.id.rpartition(".")[0] or entry.id) in tables)):
             names = (entry.name, " ".join(gm.words_of(entry.id.split(".")[-1])), *(n[0] for n in entry.names))
             closed |= {s for name in names for s in plan_list.stems(name)}
     if any(set(plan_list.stems(w)) & closed for w in unknown):

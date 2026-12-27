@@ -73,8 +73,14 @@ def run(k: Any) -> Any:
             new_value = conn.execute(rule["count_sql"]).fetchone()[0]
         kind, answer, _whole = say(k.reader, rule["count_question"])
         say(k.reader, rule["column_question"])  # recorded only: a new column may first need the admin's yes
+        if rule["count_question"] != k.update_question:  # the caller's later question counts another table
+            with contextlib.closing(sqlite3.connect(k.sqlite_path)) as conn:
+                kept = conn.execute(k.update_sql).fetchone()[0]
+        else:
+            kept = new_value
         step("extra_new_column_and_row", done and kind == "result" and real.shows(answer, new_value),
              f"update completed={done} want={new_value} got={kind} {answer[:60]!r}")
+        new_value = kept
 
     def row_limit() -> None:
         from autorag import app_main
@@ -97,6 +103,7 @@ def run(k: Any) -> Any:
     def switched_off() -> None:
         locked = "Reading a SQL Server database is switched off"
         question = spec["lists"][0]
+        before = say(k.reader, question)  # after every change above: "on again" must read exactly the same
         switch(False)
         said: dict[str, bool] = {}
         kind, _answer, whole = say(k.reader, question)
@@ -123,8 +130,8 @@ def run(k: Any) -> Any:
             response = k.page.goto(k.url + path)
             said["restarted " + path] = response is not None and response.status == 200
         switch(True)
-        kind, _answer, whole = say(k.reader, question)
-        said["on again"] = kind == "result"
+        kind, answer, whole = say(k.reader, question)
+        said["on again"] = (kind, answer) == before[:2]
         wrong = [name for name, ok in said.items() if not ok]
         step("switch_off_and_on", not wrong, "all refused with the reason, on again answers" if not wrong else f"failed: {wrong}")
 

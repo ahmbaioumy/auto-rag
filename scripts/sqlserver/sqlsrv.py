@@ -122,7 +122,9 @@ def _kind(declared: str, values: list[Any], key: bool) -> tuple[str, Any]:
         return number
 
     if "BLOB" in text or "IMAGE" in text or any(isinstance(v, bytes) for v in there):
-        return "varbinary(max)", lambda v: v if isinstance(v, bytes) else str(v).encode("utf-8")
+        import pytds  # typed as bytes, else the driver sends a picture as text
+
+        return "varbinary(max)", lambda v: pytds.Binary(v if isinstance(v, bytes) else str(v).encode("utf-8"))
     if "DATE" in text:
         if all_fit(day):
             return "date", day
@@ -161,18 +163,19 @@ def load(sqlite_path: Path, database: str) -> None:
             keys = [c[1] for c in sorted(info, key=lambda c: c[5]) if c[5]]
             linked = {f[3] for f in foreign}
             rows = source.execute(f'SELECT * FROM "{table}"').fetchall()
-            made, converters = [], []
+            made, converters, marks = [], [], []
             for index, column in enumerate(info):
                 _cid, name, declared, notnull, _default, pk = column
                 kind, convert = _kind(declared or "", [r[index] for r in rows], bool(pk) or name in linked)
                 converters.append(convert)
+                marks.append("CONVERT(varbinary(max), %s)" if kind == "varbinary(max)" else "%s")  # an empty one too
                 TYPES_MADE.append(f"{table}.{name}: {declared} -> {kind}")
                 made.append(f"{q(name)} {kind}{' NOT NULL' if pk or notnull else ' NULL'}")
             if keys:
                 made.append("PRIMARY KEY ({})".format(", ".join(q(k) for k in keys)))
             cur.execute(f"CREATE TABLE dbo.{q(table)} ({', '.join(made)})")
             if rows:
-                put = f"INSERT INTO dbo.{q(table)} VALUES ({', '.join(['%s'] * len(info))})"
+                put = f"INSERT INTO dbo.{q(table)} VALUES ({', '.join(marks)})"
                 values = [tuple(None if v is None else c(v) for c, v in zip(converters, r)) for r in rows]
                 conn.autocommit = False
                 cur.executemany(put, values)

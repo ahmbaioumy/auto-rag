@@ -387,6 +387,24 @@ def _period_text(out: Answer) -> str:
     return get_message(_ALL_DATES)
 
 
+def _as_a_file_orders(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> list[Mapping[str, Any]]:
+    """Group rows in the order a database file returns them: empty first, then numbers by value, then text by its characters
+    (a capital before a small letter). A database server promises no order at all."""
+    def key(row: Mapping[str, Any]) -> list[tuple[int, Any]]:
+        out: list[tuple[int, Any]] = []
+        for name in columns:
+            value = row.get(name)
+            if value is None:
+                out.append((0, 0))
+            elif isinstance(value, (int, float, Decimal)):
+                out.append((1, value))
+            else:
+                out.append((2, str(value)))
+        return out
+
+    return sorted(rows, key=key)
+
+
 def _group_label(label: str) -> str:
     """J6: the words for the groups without a name and the groups not known when the app was set up."""
     return get_message(_GROUP_LABELS[label]) if label in _GROUP_LABELS else label
@@ -3352,6 +3370,8 @@ class AnswerEngine:
             if built.decision.checks:  # the check columns are read here only; they are no part of the answer
                 hidden = {check.column for check in built.decision.checks}
                 raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
+            if call.group_by and self._connector.dialect != "sqlite":  # no statement orders groups: a file gives them by name
+                raw = _as_a_file_orders(raw, built.decision.columns[:len(call.group_by)])
             rows = self._release(raw, built.decision, grouped)
             raw, rows = self._enough_persons(built, raw, rows, call)
             if call.plan is not None:

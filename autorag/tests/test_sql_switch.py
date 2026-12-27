@@ -168,7 +168,7 @@ class AnswerTests(_Base):
         from autorag.engine import answer_engine as ae
 
         self.switch(True)
-        engine = Mock()
+        engine = Mock(spec=["answer", "_connector"])
         engine._connector = self.connector()
         engine.answer.return_value = ae.Answer("answer", text="42")
         answers = Answers(engine, None, max_records=5)
