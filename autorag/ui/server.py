@@ -869,6 +869,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         for turn in conv.turns:  # an unfinished text of an earlier question is over
             if isinstance(turn.answer, dict):
                 turn.answer["wording_pending"] = False
+        last = conv.turns[-1].answer if conv.turns else None  # a pressed button is shown as it read, not as it sends
+        offered = last.get("choices", []) if isinstance(last, dict) else []
+        question = next((c["label"] for c in offered if c["value"] == question), question)
         if not history.append(principal, ident, Turn(question, answer)):
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
