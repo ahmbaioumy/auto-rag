@@ -12,8 +12,8 @@ esac
 git fetch -q origin "$from"
 parent=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
 if [ -n "$parent" ]; then git fetch -q origin "$branch"; else parent=$(git rev-parse origin/master); fi
-index=$(mktemp -u); work=$(mktemp -d)
-trap 'rm -rf "$index" "$work"' EXIT
+index=$(mktemp -u); mkdir -p tmpw5/push; work=tmpw5/push
+trap 'rm -f "$index"' EXIT
 export GIT_INDEX_FILE="$index"
 git read-tree "$product"
 git rm --cached -r -q --ignore-unmatch .github/workflows
