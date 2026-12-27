@@ -119,6 +119,7 @@ MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the a
 # note kind -> its text
 MSG_SHARE_TOTAL, MSG_SHARE_ROUNDED = "CAT-NOTE-SHARE-TOTAL", "CAT-NOTE-SHARE-ROUNDED"
 MSG_RATE_PARTS, MSG_RATE_MISSING, MSG_RATE_EMPTY = "RATE-NOTE-PARTS", "RATE-NOTE-MISSING", "RATE-REFUSE-EMPTY"
+MSG_RATE_NOTHING = "RATE-REFUSE-NOTHING"
 _WHOLE_TOLERANCE = Decimal("1e-9")  # technical constant: the exact shares of one whole add up to 100 but for this
 _SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_missing": "UI-SOURCE-EXCEL-MISSING",
                  "source_locked": "UI-SOURCE-EXCEL-LOCKED",
@@ -1141,7 +1142,7 @@ class AnswerEngine:
         """The figures as the card shows them, line by line; the values behind them decide what is true."""
         lines = [_CARD_LINE.fullmatch(line) for line in out.text.split("\n")]
         plan = prepared.plan
-        if (plan.operation == gm.SHARE or prepared.edge or prepared.text or len(lines) != len(rows) or not all(lines)
+        if (plan.operation == gm.SHARE or prepared.spec.unit == rates.POINTS or prepared.edge or prepared.text or len(lines) != len(rows) or not all(lines)
                 or any(not _is_number(value) or value == 0 for _, value in rows)):
             return None
         addable = _may_total(prepared.spec.formula, self._connector.dialect, [m.additivity for m in prepared.measures],
@@ -1361,11 +1362,16 @@ class AnswerEngine:
             raise cg.Refused(cg.TOO_MANY)
         found: list[tuple[_Thing, Any]] = []
         last: Answer | None = None
+        nothing: Answer | None = None
         numbers: list[str] = []  # a rate: the two numbers of every period
         place = plan.split.index(plan.time_split)
         for label, period in pieces:
             out, call = self._calculate_one(replace(prepared, plan=replace(plan, top=0)), principal_id, period)
             if out.message_id == MSG_NO_DATA:
+                continue
+            if out.message_id == MSG_RATE_NOTHING:  # this period has rows, but nothing to divide by: said, never left out
+                nothing = out
+                numbers.append(f"{label} {get_message('RATE-NOTHING-SHORT')}")
                 continue
             if out.message_id:
                 return Calculation(out)
@@ -1376,7 +1382,7 @@ class AnswerEngine:
                     continue
                 found.append((replace(thing, time=label, place=place), value))
         if last is None:
-            return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
+            return Calculation(nothing or self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         marked = [(labels, value, thing) for labels, (thing, value)
                   in zip(_labels([thing for thing, _ in found]), found)]
         marked = cg_top(marked, plan.top, lambda row: row[1])
@@ -1387,7 +1393,8 @@ class AnswerEngine:
             combined = self._combined(last, [(labels, av.exact_number(value) * 100 if _is_number(value) else value)
                                              for labels, value in rows], percent=True)
         else:
-            combined = self._combined(last, rows, places)
+            word = f" {get_message('RATE-UNIT-POINTS')}" if prepared.spec.unit == rates.POINTS else ""
+            combined = self._combined(last, rows, places, word=word)
         if numbers:  # the numbers of every period, never only those of the last one read
             notes = tuple(replace(n, values=(("measure", dict(n.values)["measure"]), ("lines", "; ".join(numbers))))
                           if n.kind == "rate_parts" else n for n in combined.answer_notes)
@@ -1456,14 +1463,15 @@ class AnswerEngine:
         return self._calculation(out, rows)
 
     def _combined(self, out: Answer, rows: Sequence[tuple[tuple[str, ...], Any]], places: int | None = None,
-                  percent: bool = False) -> Answer:
+                  percent: bool = False, word: str = "") -> Answer:
         """The answer of several calculations: the lines of the rows, with the notes and source of the last one."""
         settings = av.VerifierSettings.from_config(self._config)
-        places, sign = (settings.display_percent_decimals, "%") if percent else (places, "")  # the unit of the SHOWN figure
+        places, sign = (settings.display_percent_decimals, "%") if percent else (places, word)  # the unit of the SHOWN figure
         listed = av.list_places([value for _, value in rows], settings, places)
         written = [(", ".join(labels), av.number_text(value, settings, places, listed) + sign, value) for labels, value in rows]
         text = "\n".join(f"{label}: {shown}" if label else shown for label, shown, _ in written)
-        exact = tuple(kept + sign for label, shown, value in written if (kept := _exact(label, shown, value)))
+        exact = tuple(kept + sign for label, shown, value in written
+                      if (kept := _exact(label, shown.removesuffix(word) if word else shown, value)))
         # "not the whole period you asked for" is about ONE period of the split: said of the whole list it would be false
         notes = tuple(n for n in out.answer_notes if n.kind != "partial_data_range")
         return replace(out, text=text, period=None, data_range=None, handoff=None, answer_notes=notes,
@@ -3405,8 +3413,8 @@ class AnswerEngine:
                 raw, rows = self._plan_rows(built, raw, rows, call)
             label = spec.name or spec.metric_id
             if spec.parts:
-                self._rate_parts(label, call.beside.get((spec.metric_id, built.certificate["certificate_id"]), []), built, raw,
-                                 rows, call)
+                self._rate_parts(spec, label, call.beside.get((spec.metric_id, built.certificate["certificate_id"]), []), built,
+                                 raw, rows, call)
             known = {m.id: m for m in (*self._catalogue.model.measures, *(call.plan.measures if call.plan else ()))}
             used = [known[c.name] for c in sqlglot.parse_one(spec.formula, dialect=self._connector.dialect).find_all(exp.Column)
                     if c.name in known]
@@ -3443,14 +3451,21 @@ class AnswerEngine:
                         call.dated.append((label + group, str(_shown_value(day[0])), built.certificate["certificate_id"]))
             call.masked += [(label, str(row.get(mg.VALUE_COLUMN))) for index, row in enumerate(rows)
                             if index not in days and not _is_number(row.get(mg.VALUE_COLUMN))]
-            bound = av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
+            # a group of a rate with nothing to divide by has no figure of its own (said with the two numbers), and it never
+            # takes the figures of the other groups with it
+            counted = [row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))
+                       and not (spec.parts and call.group_by and row.get(mg.VALUE_COLUMN) is None)]
+            if spec.parts and call.group_by and rows and not counted:
+                raise _Stop(Answer(ar.REFUSAL, message_id=MSG_RATE_NOTHING, message=get_message(
+                    MSG_RATE_NOTHING, name=label, definition=spec.definition)))
+            bound = av.bind(counted, metric_id=spec.metric_id, unit=spec.unit,
                             label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
                             certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
             places = _places(spec.formula, self._connector.dialect, [m.column_type for m in used],
                              av.VerifierSettings.from_config(self._config), outer=two_steps.operation if two_steps else "")
             bound = av.as_list([replace(claim, places=places) for claim in bound], av.VerifierSettings.from_config(self._config))
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
-                named = [row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))]  # the rows `bind` read, in their order
+                named = counted  # the rows `bind` read, in their order
                 columns_shown = built.decision.columns[:len(call.group_by)]  # first AND last name: one label of both, or two
                 bound = [replace(claim, label=" ".join(_group_label(str(row.get(c))) for c in columns_shown if row.get(c) != ""))
                          for claim, row in zip(bound, named)]
@@ -3459,7 +3474,7 @@ class AnswerEngine:
             claims += bound
         return claims
 
-    def _rate_parts(self, label: str, beside: Sequence[tuple[str, mb.Built]], built: mb.Built,
+    def _rate_parts(self, spec: mb.MetricSpec, label: str, beside: Sequence[tuple[str, mb.Built]], built: mb.Built,
                     raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], call: _Call) -> None:
         """A rate is said with the two numbers it is made of, for every line shown. Rows of a summed column without a value
         are counted and said; more of them than `answer.max_empty_value_share` = no rate."""
@@ -3485,7 +3500,13 @@ class AnswerEngine:
                             raise _Stop(Answer(ar.REFUSAL, message_id=MSG_RATE_EMPTY, message=get_message(
                                 MSG_RATE_EMPTY, name=label, column=gm.spoken(column), empty=lost, total=every)))
                         without[column] = without.get(column, 0) + lost
-            if _is_number(top) and _is_number(bottom) and bottom:
+            if not keys and (bottom is None or bottom == 0) and found.get("all", {}).get(key):
+                raise _Stop(Answer(ar.REFUSAL, message_id=MSG_RATE_NOTHING, message=get_message(
+                    MSG_RATE_NOTHING, name=label, definition=spec.definition)))
+            if keys and (bottom is None or bottom == 0):
+                name = " ".join(_group_label(str(after.get(c))) for c in keys if after.get(c) != "")
+                lines.append(f"{name}: {get_message('RATE-NOTHING-SHORT')}")
+            elif _is_number(top) and _is_number(bottom) and bottom:
                 name = " ".join(_group_label(str(after.get(c))) for c in keys if after.get(c) != "")
                 said = get_message("RATE-NUMBERS", top=av.number_text(top, settings), bottom=av.number_text(bottom, settings))
                 lines.append(f"{name}: {said}" if name else said)

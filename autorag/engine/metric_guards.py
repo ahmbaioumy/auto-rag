@@ -947,6 +947,8 @@ class _Compiler:
             for part in parts[1:]:
                 out = cls(this=out, expression=part)
             return out
+        if tag == "isnull":
+            return exp.Is(this=self.sql(args[0]), expression=exp.Null())
         if tag == "not":
             return exp.Not(this=exp.Paren(this=self.sql(args[0])))
         if tag == "in":

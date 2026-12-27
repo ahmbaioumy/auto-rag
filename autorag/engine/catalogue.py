@@ -559,7 +559,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         definition, row_column, column_types = rates.loads(entry.rule)
         compiled = rates.compile_rate(definition, row_column, column_types)
         measures, inner = compiled.measures, compiled.formula
-        unit = "percent" if definition.percent else ""
+        unit = definition.unit
         rate_parts = rates.parts_of(compiled)
     elif entry.kind == gm.PRODUCT:
         measures = tuple(gm.product_measures(entry, "additive"))

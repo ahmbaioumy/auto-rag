@@ -14,6 +14,7 @@ from typing import Any
 from autorag.engine import answer_model as am
 from autorag.engine import knowledge_build as kb
 from autorag.engine import rates
+from autorag.engine.config import get_message
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
 
@@ -34,10 +35,11 @@ def _clinic(path: Path) -> None:
     with sqlite3.connect(path) as c:
         c.execute("CREATE TABLE visits (id INTEGER PRIMARY KEY, unit TEXT NOT NULL, outcome TEXT NOT NULL, "
                   "minutes_waiting INTEGER NOT NULL, minutes_exam INTEGER NOT NULL, minutes_admin INTEGER NOT NULL, "
-                  "score INTEGER NOT NULL, visit_date DATE NOT NULL)")
-        c.executemany("INSERT INTO visits VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                  "score INTEGER NOT NULL, visit_date DATE NOT NULL, note TEXT, follow_up_days INTEGER)")
+        c.executemany("INSERT INTO visits VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                       [(i, ("Eye", "Ear")[i % 2], ("seen", "seen", "seen", "missed", "cancelled")[i % 5], i % 31, i % 19 + 5,
-                        i % 7 + 1, i % 11, f"2025-{(i % 4) + 1:02d}-{(i % 26) + 1:02d}") for i in range(1, 241)])
+                        i % 7 + 1, i % 11, f"2025-{(i % 4) + 1:02d}-{(i % 26) + 1:02d}", (None, "", "late", "ok")[i % 4],
+                        None if i % 6 == 0 else i % 9) for i in range(1, 241)])
 
 
 def _delivery(path: Path) -> None:
@@ -47,6 +49,14 @@ def _delivery(path: Path) -> None:
         c.executemany("INSERT INTO parcels VALUES (?, ?, ?, ?, ?, ?)",
                       [(i, ("Alpha", "Beta", "Gamma")[i % 3], (i * 17) % 90 - 20, i % 29 + 1, i % 6 + 1,
                         f"2025-{(i % 3) + 1:02d}-{(i % 25) + 1:02d}") for i in range(1, 271)])
+
+
+def _number(value: Any) -> bool:
+    try:
+        float(value)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _part(column: str = "", *where: tuple[str, str, str], sign: int = 1) -> rates.Part:
@@ -114,6 +124,10 @@ class Returns(_Base):
             rates.Definition("Quick returns", "", (_part("", ("returned", "=", "yes"), ("days_to_return", "<=", "14")),),
                              (_part(),)),
             rates.Definition("Refund rate of money", "", (_part("refund"),), (_part("value"),)),
+            rates.Definition("Big refunds per sale", "", (_part("refund", ("value", ">", "1000")),), (_part(),), percent=False),
+            rates.Definition("Refund per big sale", "", (_part("refund"),), (_part("", ("value", ">", "1000")),), percent=False),
+            rates.Definition("Refund per north sale", "", (_part("refund", ("shop", "=", "North")),),
+                             (_part("", ("shop", "=", "North")),), percent=False),
         ))
 
     def test_every_shape_group_month_top_and_no_data(self) -> None:
@@ -129,6 +143,20 @@ class Returns(_Base):
         nothing = self._calculate("Return share", year=2019)
         self.assertEqual(nothing.answer.message_id, "MSG-SEM-15", nothing.answer)
         self.assertNotIn("divided by 0", "".join(nothing.answer.note_texts))
+
+    def test_no_matching_row_on_top_is_zero_and_nothing_below_is_refused_with_the_reason(self) -> None:
+        self._is(self._calculate("Big refunds per sale"), self._sql(
+            "SELECT 1.0*TOTAL(CASE WHEN value>1000 THEN refund END)/COUNT(*) FROM sales"))
+        self._is(self._calculate("Big refunds per sale", split=[f"{self.table}.shop"]), self._sql(
+            "SELECT shop, 1.0*TOTAL(CASE WHEN value>1000 THEN refund END)/COUNT(*) FROM sales GROUP BY shop"))
+        out = self._calculate("Refund per big sale").answer
+        self.assertEqual(out.message_id, "RATE-REFUSE-NOTHING", (out.message_id, out.message, out.text))
+        self.assertIn("Refund per big sale", out.message)
+        north = self._calculate("Refund per north sale", split=[f"{self.table}.shop"])
+        self.assertIsNone(north.answer.message_id, north.answer.message)
+        want = self._sql("SELECT 1.0*SUM(refund)/SUM(shop='North') FROM sales WHERE shop='North'")[0][0]
+        self.assertEqual([float(v) for k, v in north.rows if _number(v)], [want], north.rows)
+        self.assertNotIn("None", north.answer.text)
 
     def test_the_answer_says_both_numbers_and_the_definition(self) -> None:
         said = self._calculate("Return share").answer
@@ -171,19 +199,44 @@ class Clinic(_Base):
                                                       _part("minutes_admin", seen)), (_part("", seen),), percent=False),
             rates.Definition("Net score", "", (_part("", ("score", ">=", "9")), _part("", ("score", "<=", "6"), sign=-1)),
                              (_part(),)),
+            rates.Definition("Without note share", "", (_part("", ("note", "empty", "")),), (_part(),)),
+            rates.Definition("Noted minutes", "", (_part("minutes_exam", ("note", "filled", "")),),
+                             (_part("", ("note", "filled", "")),), percent=False),
+            rates.Definition("Follow up missing share", "", (_part("", ("follow_up_days", "empty", "")),), (_part(),)),
         ))
+
+    def test_is_empty_and_is_filled(self) -> None:
+        self._is(self._calculate("Without note share"), self._sql(
+            "SELECT 1.0*SUM(note IS NULL OR note='')/COUNT(*) FROM visits"))
+        self._is(self._calculate("Noted minutes"), self._sql(
+            "SELECT 1.0*SUM(CASE WHEN note<>'' THEN minutes_exam ELSE 0 END)/SUM(note IS NOT NULL AND note<>'') FROM visits"))
+        self._is(self._calculate("Follow up missing share", split=[f"{self.table}.unit"]), self._sql(
+            "SELECT unit, 1.0*SUM(follow_up_days IS NULL)/COUNT(*) FROM visits GROUP BY unit"))
+        self.assertIn("note is empty", self._calculate("Without note share").answer.note_texts[-1])
 
     def test_every_shape(self) -> None:
         self._is(self._calculate("No show share", split=[f"{self.table}.unit"]), self._sql(
             "SELECT unit, 1.0*SUM(outcome='missed')/COUNT(*) FROM visits GROUP BY unit"))
         self._is(self._calculate("Handling minutes"), self._sql(
             "SELECT 1.0*SUM(minutes_waiting+minutes_exam+minutes_admin)/COUNT(*) FROM visits WHERE outcome='seen'"))
-        self._is(self._calculate("Net score", split=["month"]), self._sql(
-            "SELECT substr(visit_date,1,7), 1.0*(SUM(score>=9)-SUM(score<=6))/COUNT(*) FROM visits GROUP BY 1"))
         out = self.world.engine(self.auth).answer("no show share by unit", "ann")
         self.assertIsNone(out.message_id, out.message)
         for unit, share in self._sql("SELECT unit, 100.0*SUM(outcome='missed')/COUNT(*) FROM visits GROUP BY unit"):
             self.assertIn(f"{unit}: {share:.2f}%", out.text)
+
+    def test_a_difference_of_two_shares_is_said_in_points_never_in_percent(self) -> None:
+        word = get_message("RATE-UNIT-POINTS")
+        want = "SELECT {}100.0*(SUM(score>=9)-SUM(score<=6))/COUNT(*) FROM visits"
+        months = self._calculate("Net score", split=["month"])
+        self._is(months, self._sql(want.format("substr(visit_date,1,7), ") + " GROUP BY 1"))
+        self._is(self._calculate("Net score"), self._sql(want.format("")))
+        value = self._sql(want.format(""))[0][0]
+        for said in (self._calculate("Net score").answer, months.answer,
+                     self.world.engine(self.auth).answer("What is the net score?", "ann")):
+            self.assertIsNone(said.message_id, said.message)
+            self.assertIn(f" {word}", said.text)
+            self.assertNotIn("%", said.text + " ".join(said.note_texts))
+        self.assertIn(f"{value:.2f} {word}", self._calculate("Net score").answer.text)
 
 
 class Delivery(_Base):

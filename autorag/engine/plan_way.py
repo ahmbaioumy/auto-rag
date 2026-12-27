@@ -780,7 +780,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     for score, entry, explained in ranked:
         allowed = (*entry["operations"], *entry["waiting"])
         if entry["kind"] == gm.RATE:  # a rate is what the admin called it: only when it is named
-            operations = [gm.RATE] if plan_list.relevance(text, entry) == 2 and not per else []
+            said = any(plan_list.found(text, name) for name, _ in plan_list.every_name(entry))
+            operations = [gm.RATE] if said and not per else []
         elif per:
             operations = [op for op in asked if op in _SECOND] if gm.OP_SUM in allowed else []
         elif by_group and not asked:

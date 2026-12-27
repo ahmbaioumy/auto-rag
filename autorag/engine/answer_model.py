@@ -442,7 +442,7 @@ def _rates(chosen: Mapping[tuple[str, str], Confirmation], entries: Sequence[Any
         compiled = rates.compile_rate(definition, rows, types)
         specs.append(gm.GeneratedSpec(subject, definition.name, compiled.formula, (definition.name, *definition.words),
                                       entry.meaning, gm.READY, definition.table, "",
-                                      unit="percent" if definition.percent else "", parts=rates.parts_of(compiled)))
+                                      unit=definition.unit, parts=rates.parts_of(compiled)))
         known = {m.id for m in measures}
         measures += [m for m in compiled.measures if m.id not in known]
         made.append(entry)

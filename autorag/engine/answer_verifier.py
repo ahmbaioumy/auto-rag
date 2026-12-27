@@ -19,7 +19,7 @@ from typing import Any, Callable, Collection, Mapping, Sequence
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import metric_guards as mg
-from autorag.engine.config import _G1_PATHS_CONFIG, EngineConfig
+from autorag.engine.config import _G1_PATHS_CONFIG, EngineConfig, get_message
 from autorag.engine.sensitive import SensitivePolicy, normalize_digits
 from autorag.tools.config_loader import shared_proof_config
 
@@ -259,6 +259,10 @@ def _unit_word(unit: str) -> str:
     lang = language.load()
     if unit in _PERCENT_UNITS:
         return ""
+    from autorag.engine import rates  # late: the rate module reads the measure modules, which read this one
+
+    if unit == rates.POINTS:
+        return f" {get_message('RATE-UNIT-POINTS')}"
     if unit in lang.time_units or unit.casefold().removesuffix("s") in lang.count_nouns:
         return f" {unit}"
     return ""
