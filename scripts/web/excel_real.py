@@ -266,6 +266,7 @@ def run(case: str, out: Path) -> None:
             private(admin, "confirmation page")
             if case == "total":
                 check(admin.locator("input[name=total_0]").is_checked(), "the total row is proposed to be left out")
+                check("1 total row left out: row" in body, "the page says which total row is left out", body[:600])
             if case == "hidden":
                 check(rs.text("UI-SOURCE-EXCEL-EXCLUDED") in body and "Sales:4" in body, "the hidden column is listed", body[:600])
                 check("secret" not in body.lower(), "the hidden column's name and values are not previewed")
