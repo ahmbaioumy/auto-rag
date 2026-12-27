@@ -307,6 +307,30 @@ class CutGroupTests(unittest.TestCase):
             self.assertEqual("ORDER BY" in sql_guard._apply_row_cap(query, 100, dialect).sql(dialect), ordered)
 
 
+class SlowStatementTests(unittest.TestCase):
+    """A statement that fails after its time limit is said to be slow; one that fails at once is not."""
+
+    def test_the_clock_decides(self) -> None:
+        import time
+        from autorag.engine import sql_connector as sc
+        executor = Mock()
+        executor._egress_guard.is_healthy.return_value = True
+        executor._config_service.get_message.return_value = "slow"
+
+        def fail(after: float):
+            def statement(_deadline: float, sent: list) -> list:
+                sent.append(True)
+                time.sleep(after)
+                raise TimeoutError("recv")
+            return statement
+
+        with self.assertRaises(sc.QueryTooSlow):
+            sc._on_the_clock(executor, 0.05, fail(0.1))
+        with self.assertRaises(TimeoutError) as caught:
+            sc._on_the_clock(executor, 30, fail(0))
+        self.assertNotIsInstance(caught.exception, sc.QueryTooSlow)
+
+
 class SchemaNameTests(unittest.TestCase):
     """SQL Server names a table with its schema; the table of a table is still itself."""
 

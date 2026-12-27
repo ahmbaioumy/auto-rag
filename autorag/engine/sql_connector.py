@@ -81,6 +81,21 @@ class QueryTooSlow(TimeoutError):
     """A statement that was stopped because it ran longer than sources.query_timeout_sec."""
 
 
+def _on_the_clock(executor: Any, timeout: float,
+                  statement: Callable[[float, list[bool]], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Run one statement; a failure after its time limit is a slow statement, however the driver words it."""
+    deadline = time.monotonic() + float(timeout)
+    sent: list[bool] = []  # filled once the database was reached: a failure before that is not a slow statement
+    try:
+        return statement(deadline, sent)
+    except (EgressBlockedError, ConnectorSecurityError, QueryTooSlow):
+        raise
+    except Exception as exc:
+        if sent and time.monotonic() >= deadline and executor._egress_guard.is_healthy():
+            raise QueryTooSlow(executor._config_service.get_message("MSG-SQL-31")) from exc
+        raise
+
+
 def _connection_error_code(exc: Exception, config_service: ConfigService | None = None) -> str:
     """Return a safe category for the admin source test; never return a driver message."""
     if getattr(exc, "error_code", None):  # a refusal of this app that already says which it is
@@ -245,16 +260,8 @@ class SqliteSqlAlchemyExecutor:
         *,
         max_rows: int | None = None,
     ) -> list[dict[str, Any]]:
-        deadline = time.monotonic() + float(timeout)
-        sent: list[bool] = []  # filled once the database was reached: a failure before that is not a slow statement
-        try:
-            return self._run_statement(sql, params, timeout, max_rows, deadline, sent)
-        except (EgressBlockedError, ConnectorSecurityError, QueryTooSlow):
-            raise
-        except Exception as exc:  # each driver words a time-out its own way: the clock is what counts
-            if sent and time.monotonic() >= deadline and self._egress_guard.is_healthy():
-                raise QueryTooSlow(self._config_service.get_message("MSG-SQL-31")) from exc
-            raise
+        return _on_the_clock(self, timeout, lambda deadline, sent: self._run_statement(
+            sql, params, timeout, max_rows, deadline, sent))
 
     def _run_statement(self, sql: str, params: Mapping[str, Any] | None, timeout: float, max_rows: int | None,
                        deadline: float, sent: list[bool]) -> list[dict[str, Any]]:
@@ -503,11 +510,16 @@ class TdsReadOnlyExecutor:
         *,
         max_rows: int | None = None,
     ) -> list[dict[str, Any]]:
+        return _on_the_clock(self, timeout, lambda _deadline, sent: self._run_statement(sql, params, timeout, max_rows, sent))
+
+    def _run_statement(self, sql: str, params: Mapping[str, Any] | None, timeout: float, max_rows: int | None,
+                       sent: list[bool]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         with self._open_connection(timeout) as conn:
             self._verify_connection(conn)
             self._egress_guard.ensure_healthy()
             cur = conn.cursor()
+            sent.append(True)
             try:
                 if params:
                     param_dict = dict(params)

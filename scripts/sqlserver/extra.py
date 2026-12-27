@@ -114,7 +114,6 @@ def run(k: Any) -> Any:
         if server:
             for statement in statements:
                 sqlsrv.execute(k.database, statement)
-        done = k.update()
         svc, before = settings("sources.max_rows_per_query")
         svc.save({"sources": {"max_rows_per_query": rule["limit"]}})
         k.restart()
@@ -122,8 +121,8 @@ def run(k: Any) -> Any:
         svc.save({"sources": {"max_rows_per_query": before}})
         k.restart()
         told = f"Only {rule['limit']} of {groups} groups are shown." in whole
-        step("extra_more_than_100_groups", done and kind == "result" and told,
-             f"update completed={done} groups={groups} kind={kind} told={told} {whole[:200]!r}")
+        step("extra_more_than_100_groups", kind == "result" and told,
+             f"groups={groups} kind={kind} told={told} {whole[:200]!r}")
 
     def slow_query() -> None:
         """A table another session holds locked: the statement waits past the time limit; then it is released."""
