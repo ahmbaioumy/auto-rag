@@ -739,7 +739,9 @@ def judge(
                 protected.add(col_name)
         # a few kinds, each shared by many rows, under a name that says kind or status: a group, though capitalised
         group = (gm._has(col_name, cfg.person_group_words) and rows and _is_int(item.get("distinct_count"))  # noqa: SLF001
-                 and item["distinct_count"] * (cfg.person_list_repeat or 1) <= rows)
+                 and (item["distinct_count"] * (cfg.person_list_repeat or 1) <= rows
+                      # a short list (five products in three categories) repeats less often and is no list of persons
+                      or item["distinct_count"] < rows <= ((facts.get("rules") or {}).get("list_max") or 0)))
         if kind == "unknown" and ("free_text" in v_kinds or v_kinds & _NAME_VALUE_KINDS and not group):
             if col_name not in own_title_cols:
                 protected.add(col_name)

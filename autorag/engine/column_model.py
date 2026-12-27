@@ -81,11 +81,14 @@ def _describe(table: Any, wanted: Sequence[Any], values: Mapping[tuple[str, str,
     return "\n".join(lines)
 
 
-def _ask(adapter: Any, prompt: str, names: Sequence[str], get: Callable[[str], Any], state: dict[str, Any]) -> dict[str, str]:
+def _mark(table: Any, column: Any, get: Callable[[str], Any]) -> str:
+    """One question per column, asked once: an answer must not change because other columns, rows or counts did."""
+    held = [str(get("person_model_prompt")), table.schema_name, table.name, column.name, column.type_name]
+    return hashlib.sha256(json.dumps(held).encode("utf-8")).hexdigest()
+
+
+def _ask(adapter: Any, prompt: str, names: Sequence[str], get: Callable[[str], Any]) -> dict[str, str]:
     system, schema = str(get("person_model_prompt")), _schema(names, int(get("person_model_reason_length")))
-    mark = hashlib.sha256(json.dumps([system, prompt, schema], sort_keys=True).encode("utf-8")).hexdigest()
-    if mark in state["answers"]:
-        return state["answers"][mark]
     tokens = len(names) * int(get("person_model_tokens_per_column"))
     own = getattr(_here, "ask", None)
     if own is not None:
@@ -97,10 +100,7 @@ def _ask(adapter: Any, prompt: str, names: Sequence[str], get: Callable[[str], A
             prompt, set(names), system_prompt=system, schema_name="column_persons", schema=schema, retry_limit=1,
             max_tokens=tokens, call_timeout_sec=float(get("person_model_timeout_seconds")),
             template_args={"enable_thinking": False})["parsed"]
-    found = {n: str(parsed[n].get("answer")) for n in names if isinstance(parsed.get(n), Mapping)}
-    state["answers"][mark] = found
-    _keep(state)  # at once: a scan that gives way goes on after this table
-    return found
+    return {n: str(parsed[n].get("answer")) for n in names if isinstance(parsed.get(n), Mapping)}
 
 
 def _state() -> dict[str, Any]:
@@ -177,7 +177,7 @@ def close_more(at: Mapping[tuple[str, str], Any], values: Mapping[tuple[str, str
             name = ".".join((*place, c.name))
             if state["admin"].get(name) == "open":
                 continue
-            if state["admin"].get(name) == "closed" or name in state["closed"]:
+            if state["admin"].get(name) == "closed" or name in state["closed"] and _mark(t, c, get) not in state["answers"]:
                 close(c, CLOSED)
                 continue
             said = any(isinstance(v, str) and v.strip() for v in values.get((*place, c.name), ()))
@@ -187,25 +187,31 @@ def close_more(at: Mapping[tuple[str, str], Any], values: Mapping[tuple[str, str
                 and c.distinct_count * repeat <= filled
             if said and not few:
                 wanted.append(c)
+        answers = {c.name: state["answers"][m] for c in wanted if (m := _mark(t, c, get)) in state["answers"]}
+        fresh = [c for c in wanted if c.name not in answers]
         if adapter is None:
-            told = told and not wanted
-            continue
-        for start in range(0, len(wanted), batch):
-            part = wanted[start:start + batch]
+            told = told and not fresh
+            fresh = []
+        for start in range(0, len(fresh), batch):
+            part = fresh[start:start + batch]
             try:
-                answers = _ask(adapter, _describe(t, part, values, place in persons, shared, get), [c.name for c in part],
-                               get, state)
+                found = _ask(adapter, _describe(t, part, values, place in persons, shared, get), [c.name for c in part], get)
             except (EgressBlockedError, GaveWay):
                 raise
             except Exception as error:  # noqa: BLE001 - no answer: what the rules said stays
                 _LOG.warning("column_model_failed error_type=%s", type(error).__name__)
-                answers, told = {c.name: UNSURE for c in part}, False
+                answers.update({c.name: UNSURE for c in part})
+                told = False
+                continue
             for c in part:
-                said_of = answers.get(c.name, UNSURE)
-                if said_of == ONE_PERSON:
-                    close(c, CLOSED)
-                    state["closed"].add(".".join((*place, c.name)))
-                elif said_of == UNSURE and points:
-                    close(c, DOUBTED)
+                answers[c.name] = found.get(c.name, UNSURE)
+                state["answers"][_mark(t, c, get)] = answers[c.name]
+            _keep(state)  # at once: a scan that gives way goes on after this part
+        for c in wanted:
+            if answers.get(c.name) == ONE_PERSON:
+                close(c, CLOSED)
+                state["closed"].add(".".join((*place, c.name)))
+            elif answers.get(c.name) == UNSURE and points:
+                close(c, DOUBTED)
     state["by_model"] = told
     _keep(state)
