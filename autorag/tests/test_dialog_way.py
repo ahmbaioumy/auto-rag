@@ -90,6 +90,7 @@ class DialogWay(unittest.TestCase):
         self.assertEqual(("DIALOG-SAY-WORD", ()), (first.message_id, first.choices), first.message)
         card = self.say("I mean customers")
         self.assertTrue(card.choices, card.message)
+        self.assertNotIn("none", card.message.casefold())
         self.assertIn("How many shoppers are there?", self.ai.asked[-1])
         self.assertIn("I mean customers", self.ai.asked[-1])
         out = self.say(card.choices[0].value)
@@ -97,6 +98,7 @@ class DialogWay(unittest.TestCase):
 
     def test_the_model_question_is_written_by_code(self) -> None:
         self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
+        # "how many" in the question: the form offers no sum over a money column
         out = self.say("How many shoppers are there?")
         self.assertEqual("DIALOG-SAY-OPTIONS", out.message_id, out.message)
         self.assertIn("shoppers", out.message)
@@ -117,6 +119,7 @@ class DialogWay(unittest.TestCase):
             "year nobody said": plan(column=orders, year=2024),
             "month nobody said": plan(column=orders, month=3),
             "question back with a word nobody said": {"action": "ask_user", "words": "secret", "options": []},
+            "a sum where records are counted": plan(operation="sum", column=self.id("order_lines.amount")),
             "no action": {"operation": "rows", "column": orders, "filters": [], "unresolved": []},
         }
         passed = []

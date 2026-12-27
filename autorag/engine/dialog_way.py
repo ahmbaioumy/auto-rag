@@ -34,6 +34,7 @@ QUERY, ASK_USER = "plan", "ask_user"
 _OPTIONAL = ("split", "year", "month", "top", "per")  # only these may be left out of a plan
 _LATE = "DIALOG-SAY-LATE"
 _NUMBER = re.compile(r"\d+")
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 
 
 @dataclass
@@ -261,8 +262,11 @@ class DialogWay:
                 note = stop.text or get_message(stop.message_id, **stop.fields)
         raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
 
-    def _schema(self, seen: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        """One strict form per branch. Filters and unresolved must be written; only `_OPTIONAL` may be left out."""
+    def _schema(self, seen: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, Any]],
+                values: Sequence[tuple[str, str]], first: str, text: str, ask: bool) -> dict[str, Any]:
+        """One strict form per branch. Filters and unresolved must be written; only `_OPTIONAL` may be left out. A filter can
+        only be a stored value the words name, a year or month only one they name, and the operation the one they ask for
+        (the same word lists as everywhere); `ask`: a question back is still open (not after the person answered one)."""
         limits = self._set("question_plan_limits")
         word = {"type": "string", "maxLength": limits["value_length"]}
 
@@ -271,18 +275,48 @@ class DialogWay:
             return {"type": "object", "properties": fields, "required": [f for f in fields if f not in optional],
                     "additionalProperties": False}
 
-        out = []
+        known = {x["id"]: x for x in seen}
+        asked = plan_rules.asked_operations(first, seen, qp.words_of_the_app(self.engine._service))  # noqa: SLF001
+        named = any(x["kind"] == gm.TABLE and any(plan_list.found(first, n) for n, _ in plan_list.every_name(x))
+                    for x in seen)
+        left_out = [k for k, said in (("year", _YEAR.search(text)), ("month", qp._months_named(text)))  # noqa: SLF001
+                    if not said]
+        out, any_operation = [], []
         for plan in plan_list.schema(seen, shown, limits)["anyOf"]:
             fields = plan["properties"]
             if fields["column"]["enum"] == [cg.NONE]:  # "nothing fits" is said with the question-back form
                 continue
-            ordered = {k: fields[k] for k in ("operation", "column", "filters")}
-            ordered["unresolved"] = {"type": "array", "maxItems": limits["most_unknown"], "items": word}
-            ordered.update({k: fields[k] for k in _OPTIONAL})
-            out.append(branch(QUERY, optional=_OPTIONAL, **ordered))
+            pairs = [(c, v) for c, v in values if c in fields["filters"]["items"]["properties"]["column"]["enum"]] \
+                if fields["filters"]["maxItems"] else []
+            filters: dict[str, Any] = {"type": "array", "maxItems": 0, "items": word}
+            if pairs:
+                filters = {"type": "array", "maxItems": min(len(pairs), limits["most_filters"]), "items": {"anyOf": [
+                    {"type": "object", "properties": {"column": {"type": "string", "enum": [c]},
+                                                      "value": {"type": "string", "enum": [v]}},
+                     "required": ["column", "value"], "additionalProperties": False} for c, v in pairs]}}
+            ordered = {"operation": fields["operation"], "column": fields["column"], "filters": filters,
+                       "unresolved": {"type": "array", "maxItems": limits["most_unknown"], "items": word}}
+            ordered.update({k: fields[k] for k in _OPTIONAL if k not in left_out})
+            any_operation.append(branch(QUERY, optional=_OPTIONAL, **ordered))
+            if not asked:
+                continue
+            operations = [o for o in fields["operation"]["enum"] if o in asked]
+            columns = fields["column"]["enum"]
+            if not operations and gm.ROWS in asked and gm.OP_SUM in fields["operation"]["enum"] and not named:
+                # "number of pieces": no table is named, so pieces that are added up may be meant
+                columns = [c for c in columns if known[c]["role"] == "quantity"]
+                operations = [gm.OP_SUM] if columns else []
+            elif gm.ROWS in asked and gm.DIFFERENT in fields["operation"]["enum"]:
+                operations = [*operations, gm.DIFFERENT] if gm.DIFFERENT not in operations else operations
+            if operations:
+                out.append(branch(QUERY, optional=_OPTIONAL, **{
+                    **ordered, "operation": {"type": "string", "enum": operations},
+                    "column": {"type": "string", "enum": columns}}))
+        out = out or any_operation
         options = {"type": "array", "maxItems": int(self._set("question_plan_choices")),
                    "items": {"type": "string", "enum": [x["id"] for x in shown]}}
-        out.append(branch(ASK_USER, words=word, options=options))
+        if ask:
+            out.append(branch(ASK_USER, words=word, options=options))
         return {"anyOf": out, "required": ["action"]}
 
     def _read(self, state: _Open, principal_id: str, planner: Any, profile: Mapping[str, Any],
@@ -313,7 +347,7 @@ class DialogWay:
         seconds = min(float(profile["model_seconds"]), deadline - time.monotonic())
         if seconds <= 0:
             raise _Stop(_LATE, ask=True)
-        schema = self._schema(seen, shown)
+        schema = self._schema(seen, shown, values, first, " ".join((first, *replies)), not state.turns)
         reply = planner.plan_form("\n".join(said), principal_id, system_prompt=prompt + "\n" + listed, schema=schema,
                                   think=False, seconds=seconds, max_tokens=int(profile["out_tokens"]),
                                   schema_name="dialog", deadline=deadline)
@@ -328,8 +362,24 @@ class DialogWay:
         unresolved = [str(w) for w in reply.pop("unresolved")]
         reply.pop("action")
         form = plan_list.filled({**reply, "words_not_understood": unresolved})
+        form = self._per(form, seen)
         return plan_rules.completed(" . ".join((first, *replies)), form, seen,
                                     qp.words_of_the_app(e._service))  # noqa: SLF001
+
+    @staticmethod
+    def _per(form: dict[str, Any], seen: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """Two steps only where they exist (average, smallest, largest of the totals of a parent thing). Added up for each
+        and then summed is the plain sum; anything else is asked."""
+        per = form.pop("per", cg.NONE)
+        if per == cg.NONE:
+            return form
+        entry = next((x for x in seen if x["id"] == form["column"]), {})
+        if form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and per in entry.get("parents", ()) \
+                and entry.get("role") in ("amount", "quantity"):
+            return {**form, "per": per}
+        if form["operation"] in (gm.OP_SUM, gm.ROWS):
+            return form
+        raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
 
     def _asks(self, reply: Mapping[str, Any], seen: Sequence[Mapping[str, Any]], said: str) -> _Stop:
         """The model's question back, written by code: only words the person said, only entries the person may see."""
