@@ -573,7 +573,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     splitting = ranking or bool(_said(text, words["split"]))
     top = 0
     if ranking:
-        top = next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
+        top = plan_rules.ranked_number(question, words) \
+            or next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
     # group columns the question names: the column's own words, or its table for the column that labels the table
     # the names of the layer somebody taught (AI, use, admin): they work without a running model
     taught = {e["id"]: tuple(said for said, _ in plan_list.mentions(question, e)) for e in usable}
@@ -604,7 +605,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     by_group = bool(named) and re.match(r"\s*(?:which|what)\b", text) is not None and bool(_said(text, words["rank_by_group"]))
     if by_group and not per:
         ranking = splitting = True
-        top = top or next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
+        top = top or plan_rules.ranked_number(question, words) \
+            or next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
         asked = [op for op in asked if op not in (gm.OP_MAX, gm.OP_MIN)]
 
     said_tables = {e["table"] for e in entries if e["kind"] == gm.TABLE
@@ -878,6 +880,10 @@ class PlanWay:
         if out.message_id is None:
             return False
         if out.message_id in set(self._set("question_plan_after")):
+            return True
+        # "top 5 products": the only number is bound to a rank word, so the reading may say it
+        if out.message_id == "MSG-SEM-01" and question and plan_rules.only_ranked_numbers(question, qp.words_of_the_app(
+                self.engine._service)):  # noqa: SLF001
             return True
         # "shipped in 2005": the figure of the state "Shipped" could not be checked; the date of shipping may still be offered
         if out.message_id != "MSG-SEM-01" or not question:  # answer_verifier.MSG_REFUSED
@@ -1715,6 +1721,11 @@ class PlanWay:
             e._tls.catalogue = None  # noqa: SLF001
 
     # ---- click -------------------------------------------------------------------------------------------------------------
+
+    def is_button(self, question: str, principal_id: str, conversation_id: str) -> bool:
+        """Whether the text is, letter for letter, a button this server wrote for this conversation and still holds."""
+        pending = self._pending.get((principal_id, conversation_id))
+        return pending is not None and question.strip() in pending.shown
 
     def clicked(self, question: str, principal_id: str, conversation_id: str) -> Any:
         """The answer of a pressed button, or None when the text is no button of this conversation."""

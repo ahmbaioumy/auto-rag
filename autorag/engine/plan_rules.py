@@ -40,6 +40,29 @@ def name_column(entries: Sequence[Mapping[str, Any]], table: str) -> str:
     return found[0] if len(found) == 1 else ""
 
 
+def ranked_number(question: str, words: Mapping[str, Any]) -> int:
+    """The number bound to a rank word ("top 5", "best five", "the 3 most ..."); 0 when the question has none. A number
+    anywhere else ("last 30 days", "over 3") is not one."""
+    spelled = {w.casefold(): int(n) for n, group in words["numbers"].items() for w in group}
+    number = rf"(\d{{1,4}}|{'|'.join(map(re.escape, spelled))})"
+    either = lambda group: "|".join(map(re.escape, group))  # noqa: E731
+    text = " ".join(question.casefold().split())
+    found = re.search(rf"(?<![\w-])(?:{either(words['rank_before_number'])})[ -]{number}(?![\w.,:/%-]*\d)(?![\w%])", text) \
+        or re.search(rf"(?:^|(?<![\w-])(?:{either(words['number_openers'])}) ){number} "
+                     rf"(?:{either(words['rank_after_number'])})(?![\w-])", text)
+    if not found:
+        return 0
+    value = spelled.get(found[1]) or int(found[1])
+    return 0 if _YEAR.fullmatch(found[1]) else value
+
+
+def only_ranked_numbers(question: str, words: Mapping[str, Any]) -> bool:
+    """Whether every written number of the question, years aside, is the one bound to a rank word."""
+    top = ranked_number(question, words)
+    written = [n for n in re.findall(r"\d+", question) if not _YEAR.fullmatch(n)]
+    return bool(top and written) and written == [str(top)]
+
+
 def completed(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
               words: Mapping[str, Any]) -> dict[str, Any]:
     """What the question says and a plan may not lose, written by code: the year and month, "the most" without a number is

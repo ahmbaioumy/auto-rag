@@ -868,9 +868,11 @@ class AnswerEngine:
 
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
-    def _asks_protected(self, question: str, principal_id: str) -> bool:
+    def _asks_protected(self, question: str, principal_id: str, built: bool = False) -> bool:
         """Whether the question names a protected column (its stored name, its words, a slip of the pen), by a person who may
-        see its table. Words that also name something open do not count, unless the protected table stands beside them."""
+        see its table. Words that also name something open do not count, unless the protected table stands beside them.
+        `built`: the text is a button this server wrote; words in it that are exactly the name of an open column or table
+        are that name, never a protected one. Never for typed text."""
         if self._catalogue_for is not None:
             generation = self._store.active_generation()
             self._tls.catalogue = self._catalogue_for(generation) if generation is not None else None
@@ -888,6 +890,7 @@ class AnswerEngine:
         known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
         known = {w for text in (*known, *cat.dimension_values) for w in split(text)}
         said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
+        named = self._open_name_places(said, open_, cat, principal_id) if built else set()
         least = float(self._service.engine_setting("generated_measures", "protected_word_similarity"))
         source = cat.source_id
 
@@ -907,9 +910,13 @@ class AnswerEngine:
                         window = said[at:at + size]
                         beside = {w.rstrip("s") for w in said[:at] + said[at + size:]} & things
                         fits_open = set(window) <= known and not beside
+                        here = set(range(at, at + size))
+                        if here & named:  # the button's own open name, alone or with a small word before or after it
+                            fits_open = here <= named or "".join(window) != target and {said[i] for i in here - named} <= known
                         found = found or (not fits_open and alike("".join(window), target))
             # one word of the name ("phone"): only when no open column, table or value fits that word
-            found = found or any(alike(word, part) for part in words if len(part) >= 3 for word in said if word not in known)
+            found = found or any(alike(word, part) for part in words if len(part) >= 3 for at, word in enumerate(said)
+                                 if word not in known and at not in named)
             if found and self._may_see_column(principal_id, table, column, source):
                 if cat.member_reader is not None:  # a word that is a value this person may see is that value
                     values = {w for _, value in cat.member_reader(principal_id) for w in split(str(value))}
@@ -917,6 +924,29 @@ class AnswerEngine:
                         continue
                 return True
         return False
+
+    def _open_name_places(self, said: list[str], open_: list[Any], cat: Any, principal_id: str) -> set[int]:
+        """The places in `said` covered by the exact name of an open column or table this person may see (singular or plural
+        of its last word)."""
+        closed = {(table.casefold(), column.casefold()) for table, column, _ in cat.protected}
+        names: set[tuple[str, ...]] = set()
+        for entry in open_:
+            if entry.kind == gm.TABLE:
+                seen = self._gate.check(principal_id, mb.table_paths((entry.table,), cat.source_id),
+                                        surface=pg.Surface.RESULT_TABLE).allowed
+            else:
+                seen = (entry.table.casefold(), entry.column.casefold()) not in closed \
+                    and self._may_see_column(principal_id, entry.table, entry.column, cat.source_id)
+            if not seen:
+                continue
+            # a table's entry has its own name in place of a column
+            for text in (entry.column, entry.name, entry.table.split(".")[-1]):
+                parts = tuple(w.casefold() for w in gm.words_of(text))
+                if parts:
+                    stem = parts[-1].rstrip("s")
+                    names |= {parts, ("".join(parts),), (*parts[:-1], stem), (*parts[:-1], f"{stem}s")}
+        return {place for parts in names for at in range(len(said) - len(parts) + 1)
+                if tuple(said[at:at + len(parts)]) == parts for place in range(at, at + len(parts))}
 
     def _may_see_column(self, principal_id: str, table: str, column: str, source: str) -> bool:
         """The right to this one column (personal columns are released in result tables only, so that surface is asked).
@@ -929,7 +959,7 @@ class AnswerEngine:
         text). The catalogue the card is being made from stays in place."""
         held = getattr(self._tls, "catalogue", None)
         try:
-            return self._asks_protected(button, principal_id)
+            return self._asks_protected(button, principal_id, built=True)
         finally:
             self._tls.catalogue = held
 
@@ -952,7 +982,8 @@ class AnswerEngine:
 
         self._tls.call = None
         self._tls.made = self._tls.asked = None
-        if self._asks_protected(question, principal_id):
+        if self._asks_protected(question, principal_id, built=self._plan_way.is_button(question, principal_id,
+                                                                                       conversation_id)):
             out = Answer(ar.REFUSAL, message_id=cg.PROTECTED, message=get_message(cg.PROTECTED))
             self._record(principal_id, out, _Call())
             return out
