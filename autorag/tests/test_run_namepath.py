@@ -84,7 +84,7 @@ class NamesOfTwoColumns(unittest.TestCase):
         everything = [types.SimpleNamespace(id=f"Customer.{c}", table="Customer", role=gm.R_PERSONAL, state="doubtful")
                       for c in ("FirstName", "LastName")]
         seen = [{"id": "Customer", "table": "Customer"}, {"id": "Invoice.Total", "table": "Invoice"}]
-        words = {"rank": ["most", "best", "top"]}
+        words = {"rank": ["most", "best", "top"], "counted_after": ["most"]}
         for question in ("Which customer has the most orders?", "Who are our 5 best customers by total amount?"):
             self.assertTrue(plan_way.asks_closed_names(question, seen, everything, words), question)
             self.assertFalse(plan_way.asks_closed_names(question, seen[1:], everything, words), "no right: unknown word")
@@ -94,6 +94,8 @@ class NamesOfTwoColumns(unittest.TestCase):
         self.assertFalse(plan_way.asks_closed_names("How many customers are there?", seen, everything, words))
         ship = [types.SimpleNamespace(id="Orders.ShipName", table="Orders", role=gm.R_PERSONAL, state="doubtful")]
         orders = [*seen, {"id": "Orders", "table": "Orders"}]
+        # without the right on the customers, "orders" is what is counted, never the thing ranked
+        self.assertFalse(plan_way.asks_closed_names("Which customer has the most orders?", orders[1:], ship, words))
         self.assertFalse(plan_way.asks_closed_names("Which customer has the most orders?", orders, ship, words))
         for entry in everything:  # opened: never "protected" again, also when a reading's list leaves the name column out
             entry.state = "confirmed"
@@ -117,7 +119,7 @@ def _twins(path: Path) -> Path:
         conn.executemany("INSERT INTO staff VALUES (?,?,?)", [(i, f"Sam{chr(65 + i)}", "Reed") for i in range(1, 13)])
         conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), "
                      "staff_id INTEGER NOT NULL REFERENCES staff(id), total INTEGER NOT NULL)")
-        rows = [(1, 500), (2, 400), (3, 50), (3, 60), (3, 70), (4, 10), *((i, i) for i in range(5, 17))]
+        rows = [(1, 500), (2, 400), (3, 50), (3, 60), (3, 70), (4, 10), (4, 11), (4, 12), *((i, i) for i in range(5, 17))]
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?)", [(n, c, 1 + n % 12, t) for n, (c, t) in enumerate(rows, 1)])
     return path
 
@@ -149,9 +151,10 @@ class AskedWithAiOff(unittest.TestCase):
         self.assertEqual(up.open_names(self.admin, "admin", _CARD), "saved")
         answer = self.click(question)
         self.assertEqual(answer.text.splitlines(), ["Maria Lopez (no. 1): 500", "Maria Lopez (no. 2): 400", "Ben Stone: 180",
-                                                    "Cy HillL: 16", "Cy HillK: 15"])
+                                                    "Ann Stone: 33", "Cy HillL: 16"])
         most = self.click("Which customer has the most orders?")
-        self.assertEqual(most.text, "Ben Stone: 3")
+        self.assertEqual(sorted(most.text.splitlines()), ["Ann Stone: 3", "Ben Stone: 3"])  # a tie, said as one
+        self.assertEqual([dict(n.values) for n in most.answer_notes if n.kind == "tie"], [{"count": 2, "top": 1}])
         data = up.collect(self.admin, "admin")
         self.assertEqual(up.take_back(self.admin, "admin", "measure", _CARD, str(data["generation"])), "saved")
         refused = self.world.engine(self.auth).answer(question, "ann")

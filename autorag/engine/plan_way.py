@@ -208,17 +208,19 @@ def word_reason(question: str, entries: Sequence[Mapping[str, Any]], everything:
 def asks_closed_names(question: str, entries: Sequence[Mapping[str, Any]], everything: Sequence[Any],
                       words: Mapping[str, Any]) -> bool:
     """"Which customer has the most ...?" while the customers' names are not opened: a ranking whose FIRST named table (the
-    thing ranked: an order's "ShipName" says nothing about "which customer ... orders") has a name column this person does not
-    see. Only the reason of a refusal; a table without the right is never in `entries`."""
+    thing ranked: an order's "ShipName" says nothing about "which customer ... orders"; what is counted, "most ORDERS", is
+    not the thing ranked) has a name column this person does not see. Only the reason of a refusal; a table without the right is never in `entries`."""
     if not _said(question.casefold(), words["rank"]):
         return False
     seen = {e["id"] for e in entries}
     closed = {e.table for e in everything if e.id not in seen and e.role == gm.R_PERSONAL and e.state != "confirmed"  # no Yes
               and "name" in {w.casefold() for w in gm.words_of(e.id.split(".")[-1])}}
     called = {e["table"]: set(plan_list.stems(gm.words_of(e["table"].split(".")[-1])[-1])) for e in entries}
+    before = ""
     for word in _tokens(question):
         named = {table for table, stems in called.items() if stems & set(plan_list.stems(word))}
-        if named:
+        counted, before = before in words["counted_after"], word.casefold()
+        if named and not counted:
             return bool(named & closed)
     return False
 

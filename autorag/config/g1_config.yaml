@@ -881,6 +881,8 @@ answer:
     # besides split and rank words, what asks for one figure per group; without any of them no reading is split
     group_cues: ["which", "across", "split", "compare", "for all"]
     rank: ["most", "top", "least", "best", "worst"]
+    # the table named right behind one of these is what is counted ("most orders"), not the thing ranked
+    counted_after: ["most", "least", "fewest"]
     # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
     # words that name a thing's summed figure ("order value", "invoice total")

@@ -177,6 +177,7 @@ class Prepared:
     numbered: tuple[tuple[int, str], ...] = ()  # (place among the groups, what one is called): groups named by number
     keyed: tuple[int, ...] = ()  # places of groups that are a thing's key, behind its name: shown only to tell equal names apart
     extra: tuple[mg.Dimension, ...] = ()  # the key dimensions of those groups
+    open_keys: tuple[int, ...] = ()  # of those, the keys that are no personal column: their number may be shown
     text: bool = False  # different values of a text: the answer says when only capitals or blanks tell two apart
     edge: str = ""  # smallest | largest of a date column
     overlap: bool = False  # a thing may be in several groups: each counts it once
@@ -394,6 +395,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     groups = tuple(numbered_group(place, known[name]) if known[name].numbered else dimension(name)
                    for place, name in enumerate(plan.groups))
     keyed: list[int] = []
+    open_keys: list[int] = []
     split_tables: dict[str, list[str]] = {}
     for name in plan.groups:
         if known[name].kind == gm.COLUMN:
@@ -404,6 +406,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             continue
         keys.append(mg.Dimension(f"gm_key_{len(groups)}", table, key.column, key.column_type))
         keyed.append(len(groups))
+        if key.role != gm.R_PERSONAL:
+            open_keys.append(len(groups))
         groups = (*groups, keys[-1].id)
         needed.append((table, key.column))
     filters = tuple((dimension(name), value) for name, value in plan.filters)
@@ -492,7 +496,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                          built_by_app=True)
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), extra=tuple(keys), keyed=tuple(keyed), overlap=over is not None, edge=operation if edge else "",
+                    numbered=tuple(numbered), extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
                     text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated)

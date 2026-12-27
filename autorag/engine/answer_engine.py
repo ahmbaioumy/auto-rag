@@ -133,7 +133,7 @@ _NOTE_IDS = {
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
-    "persons_too_few": "CAT-NOTE-TOO-FEW",
+    "persons_too_few": "CAT-NOTE-TOO-FEW", "tie": "CAT-NOTE-TIE",
     "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
@@ -1870,6 +1870,8 @@ class AnswerEngine:
             raise _Stop(Answer(ar.REFUSAL, message_id=cg.TOO_MANY, message=get_message(cg.TOO_MANY)))
         if plan.top and not plan.time_split and plan.operation != gm.SHARE:
             pairs = cg_top(pairs, plan.top, lambda pair: pair[1].get(mg.VALUE_COLUMN))
+            if len(pairs) > plan.top:  # equal figures at the last place: said, never one of them shown as the best
+                call.group_notes.append(AnswerNote("tie", (("count", len(pairs)), ("top", plan.top)), "CAT-NOTE-TIE"))
         if call.plan.numbered:  # "Store 1": the number that stands for a thing without a name
             named = [dict(after) for _, after in pairs]
             for place, thing in call.plan.numbered:
@@ -1881,6 +1883,7 @@ class AnswerEngine:
         if call.plan.keyed:  # the key stands behind the name: shown as a mark only where two rows carry the same name
             columns = built.decision.columns[:len(call.group_by)]
             keys = [columns[place] for place in call.plan.keyed]
+            open_keys = {columns[place] for place in call.plan.open_keys}
             names = [column for column in columns if column not in keys]
             alike = collections.Counter(tuple(str(after.get(c)) for c in names) for after in rows)
             seen: collections.Counter = collections.Counter()
@@ -1890,7 +1893,7 @@ class AnswerEngine:
                 seen[said] += 1
                 for column in keys:  # the key itself only when it is a plain number; else the first, second ... of that name
                     number = str(row.get(column))
-                    row[column] = get_message("CAT-SAME-NAME", number=number if number.isdigit() else seen[said]) \
+                    row[column] = get_message("CAT-SAME-NAME", number=number if column in open_keys and number.isdigit() else seen[said]) \
                         if alike[said] > 1 else ""
                 marked.append((before, row))
             pairs = marked
