@@ -456,10 +456,10 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
         info = tables["resident"]
         self.assertEqual(info.table_judgment["kind"], "persons")
         protected = set(info.table_judgment["protect_columns"])
-        self.assertTrue({"first_name", "last_name", "email", "account", "age", "comment", "is_active"} <= protected,
+        self.assertTrue({"first_name", "last_name", "email", "account", "age", "comment"} <= protected,
                         protected)
         self.assertTrue({"id", "joined_on", "city", "status", "department", "level", "visits", "payment_amount", "units",
-                         "country", "region", "team", "order_count", "call_count", "hire_date"}.isdisjoint(protected),
+                         "country", "region", "team", "order_count", "call_count", "hire_date", "is_active"}.isdisjoint(protected),
                         protected)
 
     def test_b_person_evidence_never_gets_cleared_by_name_or_crowd_flags(self) -> None:
@@ -469,9 +469,10 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
             "CREATE TABLE employee (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, department TEXT, "
             "plain_label TEXT, user_name TEXT)", "employee", rows)])
         protected = set(tables["employee"].table_judgment["protect_columns"])
-        self.assertTrue({"plain_label", "user_name"} <= protected, protected)
+        self.assertIn("user_name", protected)
+        self.assertNotIn("plain_label", protected)  # two values shared by many: a group, not one person
         forced_kind = judge(tables["employee"].table_facts, decision={"kind": "event", "state": "confirmed"})
-        self.assertTrue({"plain_label", "user_name"} <= set(forced_kind["protect_columns"]))
+        self.assertIn("user_name", forced_kind["protect_columns"])
 
     def test_b_person_account_and_web_identity_columns_stay_protected(self) -> None:
         rows = [(i + 1, p.split()[0], p.split()[1], p.split()[0], p.split()[1], p.split()[1], p.split()[0], p.split()[0], p,
@@ -529,6 +530,32 @@ class MeasuredOnRealFilesTest(unittest.TestCase):
         self.assertNotIn("sum", _ready(entries["tally.attendance"]))
         self.assertNotIn("sum", _ready(entries["mix.clay_volume"]))
         self.assertIn("sum", _ready(entries["mix.volume_ml"]))
+
+    def test_b_person5_own_evidence_protects_and_the_table_alone_does_not(self) -> None:
+        words = [f"{chr(97 + i % 26)}{chr(97 + i // 26)}row" for i in range(60)]
+        said = " ".join(("the", "gate", "stood", "wide", "open"))
+        people = [(100 + i, f"m{i}@example.org", f"19{40 + i % 50}-03-1{i % 9}", ("oak", "elm")[i % 2], ("QX", "ZP")[i % 2],
+                   1 + i % 5, "2026-01-02 10:00:00" if i == 7 else "") for i in range(60)]
+        _w, _e, tables = _made(self, [
+            ("CREATE TABLE keeper (keeper_ref INTEGER, contact_email TEXT, born_on DATE, craft_line TEXT, kiln_code TEXT, "
+             "age_class INTEGER, gone_at TEXT)", "keeper", people),
+            ("CREATE TABLE board (keeper_ref INTEGER, board_tag TEXT)", "board", [(100 + i, w) for i, w in enumerate(words)]),
+            ("CREATE TABLE note (id INTEGER, jotting TEXT)", "note",
+             [(i, f"{said} {words[i % 18]}" if i % 2 else "") for i in range(60)])])
+        protected = set(tables["keeper"].table_judgment["protect_columns"])
+        self.assertTrue({"contact_email", "born_on", "gone_at"} <= protected, protected)
+        self.assertTrue({"craft_line", "kiln_code", "age_class"}.isdisjoint(protected), protected)
+        self.assertIn("board_tag", tables["board"].table_judgment["protect_columns"])
+        self.assertIn("jotting", tables["note"].table_judgment["protect_columns"])
+
+    def test_c_person5_restarting_totals_and_a_one_word_unit_column_wait(self) -> None:
+        ladder = [(i + 1, 1 + i // 30, (i % 30 + 1) * 3) for i in range(300)]
+        issue = [(i, 5 + i % 9, ("g", "ml", "m")[i % 3]) for i in range(1, 61)]
+        _w, entries, _t = _made(self, [
+            ("CREATE TABLE ladder (step_no INTEGER, rider_ref INTEGER, hours_total INTEGER)", "ladder", ladder),
+            ("CREATE TABLE issue (line_no INTEGER PRIMARY KEY, issued_amount INTEGER, issueunit TEXT)", "issue", issue)])
+        self.assertNotIn("sum", _ready(entries["ladder.hours_total"]))
+        self.assertNotIn("sum", _ready(entries["issue.issued_amount"]))
 
     def test_a_only_repeating_short_values_are_a_sure_group(self) -> None:
         rows = [(i, f"A long story number {i} about how this thing was found, repaired and sent back to the owner again",

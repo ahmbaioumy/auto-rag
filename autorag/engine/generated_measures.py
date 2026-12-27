@@ -124,6 +124,10 @@ class Settings:
     person_distinct_share: float | None = None
     change_date_words: frozenset[str] = frozenset()
     period_words: frozenset[str] = frozenset()
+    person_list_repeat: int | None = None
+    age_words: frozenset[str] = frozenset()
+    band_words: frozenset[str] = frozenset()
+    value_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -151,7 +155,9 @@ class Settings:
                    float(service.engine_setting(_SECTION, "date_complete_fill_rate")), words("person_group_words"),
                    words("person_open_words"), words("person_life_words"), words("account_words"), words("physical_words"),
                    words("measure_unit_words"), float(service.engine_setting(_SECTION, "person_distinct_share")),
-                   words("change_date_words"), words("period_words"))
+                   words("change_date_words"), words("period_words"),
+                   int(service.engine_setting(_SECTION, "person_list_repeat")), words("age_words"), words("band_words"),
+                   words("value_words"))
 
 
 @dataclass(frozen=True)
@@ -312,12 +318,20 @@ def _name_parts(name: str) -> set[str]:
     return {*words, *(a + b for a, b in zip(words, words[1:])), "".join(words)}
 
 
+def says_personal(column: str, settings: Any) -> bool:
+    """Whether the name holds a personal word; a band of ages ("age class") is a group, not one person's age."""
+    parts = _name_parts(column)
+    if parts & settings.age_words and parts & settings.band_words:
+        return False
+    return _has(column, settings.personal_words)
+
+
 def is_personal(column: str, settings: Any, table: str = "", by_values: bool = False, cleared: bool = False) -> bool:
     """Whether a column may say something about one person: its words (`personal_words`), a part of its name that names a person
     or where they live (`identity_words`), a name-like column of a table of persons, or what the values and the table say
     (`by_values`: ColumnInfo.about_a_person).
     Such a column is never usable without the admin; in doubt it waits."""
-    if _has(column, settings.personal_words) or by_values:
+    if says_personal(column, settings) or by_values:
         return True
     if cleared:  # the table and the values say: not about one person (`person_evidence.judge`)
         return False
@@ -467,7 +481,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             own = decision if confirmed else None
             proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
                                  currency, role, single)
-            if ((_mixed(info, settings) or _unit_unsaid(c.name, settings)) and role in (R_AMOUNT, R_PRICE, R_QUANTITY)
+            if ((_mixed(info, settings) or _unit_unsaid(c.name, settings, info)) and role in (R_AMOUNT, R_PRICE, R_QUANTITY)
                     and proposal.certainty != DOUBTFUL):  # a reason already given stays
                 proposal = replace(proposal, proposal="", certainty=DOUBTFUL,
                                    reason=_text(config_service, "MEA-WHY-DOUBT", column=c.name))
@@ -679,7 +693,7 @@ def _as_number(value: Any) -> float | None:
 
 def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, decision: Any,
                        personal: bool, mixed: bool = False, basis: str = "both",
-                       state: str = "") -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
+                       state: str = "", unsaid: bool = False) -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
     """The operations of one column, as `_allowed` and the admin's one decision say: counting different values at once (a personal
     column only after "use"), everything that shows or adds a value after the confirmation."""
     kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(info.type_name)
@@ -706,7 +720,7 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     if AVG in allowed:
         plain.add(OP_AVG)
     if decision is None and SUM in allowed and basis in ("both", "declared") and not _has(column, settings.doubtful_words) \
-            and not (mixed and role == R_QUANTITY) and not _unit_unsaid(column, settings):
+            and not (mixed and role == R_QUANTITY) and not unsaid:
         plain.add(OP_SUM)
     # a state (stock, balance) proven by its key: added over things, in a daily table only on one day (the newest)
     if (role == R_STOCK and state and decision is None and not info.negative and not info.cumulative
@@ -726,16 +740,24 @@ def _mixed(info: discovery.TableInfo, settings: Settings) -> bool:
         _names_a_unit(c.name, settings) and not mg.is_numeric_type(c.type_name)) for c in info.columns)
 
 
-def _unit_unsaid(column: str, settings: Settings) -> bool:
+def _unit_unsaid(column: str, settings: Settings, info: discovery.TableInfo | None = None) -> bool:
     """A physical quantity whose name does not say its unit: rows may hold different ones."""
     parts = _name_parts(column)
-    return bool(parts & settings.physical_words) and not parts & settings.measure_unit_words
+    if parts & settings.measure_unit_words:
+        return False
+    if parts & settings.physical_words:
+        return True
+    # a bare "value" beside a column that says what kind of reading it is: each kind may have its own unit
+    return bool(info and parts & settings.value_words and not parts & (set(settings.money_words) - settings.value_words) and any(
+        c.name != column and _name_parts(c.name) & settings.person_group_words and not _is_number(c)
+        and (c.distinct_count or 0) > 1 for c in info.columns))
 
 
 def _names_a_unit(column: str, settings: Settings) -> bool:
     """"unit", "unit code", "weight uom"; not "quantity per unit", which describes a pack."""
     words = [w.casefold() for w in words_of(column)]
-    return bool(words) and "per" not in words and bool({words[0], words[-1]} & settings.unit_words)
+    return bool(words) and "per" not in words and (bool({words[0], words[-1]} & settings.unit_words)
+                                                   or any(words[-1].endswith(u) for u in settings.unit_words))
 
 
 def _products(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, str], discovery.ColumnInfo],
@@ -817,7 +839,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             basis = role_basis(c.name, found, settings, role, info.row_count,
                                int(service.load().get("auto_build.min_value_check_rows")))
             operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings),
-                                                       basis, state)
+                                                       basis, state, _unit_unsaid(c.name, settings, info))
             if (OP_SUM in dict(operations)) and state != "daily":
                 operations += ((SHARE, dict(operations)[OP_SUM]),)
             name = str(getattr(decision, "name", "") or "") or spoken(c.name)

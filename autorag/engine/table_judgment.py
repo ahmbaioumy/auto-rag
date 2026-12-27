@@ -159,36 +159,43 @@ def _basis_for_column(name: str, item: Mapping[str, Any], settings: Any, role: s
 
 def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str], foreign_keys: Collection[str],
                                settings: Any, rows: int | None) -> set[str]:
-    """The measured positive list allowed to remain open in a table of persons."""
+    """The columns of a table of persons without evidence of their own: the table alone protects nothing."""
     opened: set[str] = set()
+    # the words that two or more name-like columns share ("guardian_a", "guardian_b"): a text beside them is a name part
+    stems = Counter(w for name, item in columns.items() if isinstance(item, Mapping)
+                    and set(item.get("value_kinds") or ()) & _NAME_VALUE_KINDS
+                    and not gm._has(name, settings.person_group_words | settings.person_open_words)  # noqa: SLF001
+                    for w in set(_words(name)) if w)
     for name, item in columns.items():
         if not isinstance(item, Mapping):
             continue
+        kinds = set(item.get("value_kinds") or ())
+        parts = gm._name_parts(name)  # noqa: SLF001
         if ((item.get("sensitive") is True and item.get("sensitive_reason") != gm._FEW_VALUES_REASON)  # noqa: SLF001
                 or item.get("person_evidence")
                 or item.get("birth_like") is True
-                or gm._name_parts(name) & settings.person_life_words  # noqa: SLF001
-                or gm._has(name, settings.personal_words)  # noqa: SLF001
+                or parts & (settings.person_life_words | settings.identity_words | settings.account_words)
+                or gm.says_personal(name, settings)
                 or _explicit_person_name(name, settings)
-                or gm._name_parts(name) & settings.identity_words):  # noqa: SLF001
+                or kinds & (_VALUE_PERSON_KINDS | {"web", "free_text"})):
             continue
+        distinct = item.get("distinct_count")
+        counted = rows and _is_int(distinct)
         if name in keys or name in foreign_keys:
             opened.add(name)
-            continue
-        if (item.get("date_candidate") is True
-                and not gm._name_parts(name) & (settings.personal_words | settings.person_part_words)):  # noqa: SLF001
+        elif item.get("date_candidate") is True and not parts & (settings.personal_words | settings.person_part_words):
             opened.add(name)
-            continue
-        if gm._has(name, settings.address_words | settings.region_words | settings.person_open_words):  # noqa: SLF001
+        elif gm._has(name, settings.address_words | settings.region_words | settings.person_open_words):  # noqa: SLF001
             opened.add(name)
-            continue
-        if gm._has(name, settings.person_group_words) and rows and _is_int(item.get("distinct_count")):
-            distinct = item["distinct_count"]
-            if 1 < distinct < rows * (settings.person_distinct_share or 1):
+        elif gm._has(name, settings.person_group_words):  # noqa: SLF001
+            if counted and distinct < rows * (settings.person_distinct_share or 1):
                 opened.add(name)
-            continue
-        role = _role_for_column(name, item, settings, protected=False, is_key=False, is_fk=False)
-        if role in (gm.R_AMOUNT, gm.R_QUANTITY) or item.get("counted") is True:
+        elif kinds & _NAME_VALUE_KINDS or (not mg.is_numeric_type(str(item.get("type") or ""))
+                                           and any(stems[w] >= 2 for w in _words(name))):
+            continue  # reads like names, or stands among them
+        elif (_role_for_column(name, item, settings, protected=False, is_key=False, is_fk=False)
+              in (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_SCORE)
+              or counted and distinct * (settings.person_list_repeat or 1) <= rows):  # shared by many: no one person
             opened.add(name)
     return opened
 
@@ -243,7 +250,8 @@ def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, f
     accounts = any(gm._name_parts(c) & cfg.account_words for c in order)  # noqa: SLF001
     both_parts = sum(_explicit_person_name(c, cfg) for c in order) >= 2
     if (by_name or life or both_parts or (named and accounts) or (identity and (named or born or identity >= 2))
-            or (named and any(k & _VALUE_PERSON_KINDS for k in own.values())) or (named and born) or len(single) >= 2):
+            or (named and any(k & _VALUE_PERSON_KINDS for k in own.values())) or (named and born and not titles)
+            or len(single) >= 2):
         return "persons", frozenset()
     return "", frozenset()
 
@@ -360,14 +368,7 @@ def collect_facts(
         neg_raw = _get(column, "negative")
         negative = neg_raw if isinstance(neg_raw, bool) else None
 
-        low, high = gm._as_number(_get(column, "min_value")), gm._as_number(_get(column, "max_value"))  # noqa: SLF001
-        # a count by its values: whole, from nothing or one upwards, many times the same, and not one after the other
-        counted = bool(base in cfg.integer_discount_types and low in (0, 1) and high is not None and high > 1
-                       and distinct is not None and rows and distinct > 2 and running is not True
-                       and distinct <= rows * (cfg.person_distinct_share or 0))
-
         column_facts[col_name] = {
-            "counted": counted or None,
             "type": type_str,
             "base_type": base,
             "date_candidate": True if (is_date is True or is_month) else is_date,
@@ -736,7 +737,10 @@ def judge(
             if (v_kinds & _NAME_VALUE_KINDS or "free_text" in v_kinds
                     or gm._has(col_name, cfg.person_columns | cfg.person_name_words)):  # noqa: SLF001
                 protected.add(col_name)
-        if kind == "unknown" and ("free_text" in v_kinds or v_kinds & _NAME_VALUE_KINDS):
+        # a few kinds, each shared by many rows, under a name that says kind or status: a group, though capitalised
+        group = (gm._has(col_name, cfg.person_group_words) and rows and _is_int(item.get("distinct_count"))  # noqa: SLF001
+                 and item["distinct_count"] * (cfg.person_list_repeat or 1) <= rows)
+        if kind == "unknown" and ("free_text" in v_kinds or v_kinds & _NAME_VALUE_KINDS and not group):
             if col_name not in own_title_cols:
                 protected.add(col_name)
         if item.get("looks") == "number_text" or (_is_int(item.get("bad_values")) and item.get("bad_values") > 0):

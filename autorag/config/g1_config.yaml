@@ -1448,8 +1448,8 @@ generated_measures:
     range: [0.0, 1.0]
     topic: measures
   person_group_words:
-    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
-    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
+    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
+    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
     range: words
     topic: measures
   person_open_words:
@@ -1495,6 +1495,36 @@ generated_measures:
   date_year_words:
     default: [year, yr, season]
     recommended: [year, yr, season]
+    range: words
+    topic: measures
+  person_date_pattern:
+    default: '(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{4})([ T].*)?$'
+    recommended: '(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{4})([ T].*)?$'
+    range: text
+    topic: measures
+  running_total_rise_share:
+    default: 0.9
+    recommended: 0.9
+    range: [0.5, 1.0]
+    topic: measures
+  person_reference_words:
+    default: [id, ref, "no", nr, key, code]
+    recommended: [id, ref, "no", nr, key, code]
+    range: words
+    topic: measures
+  age_words:
+    default: [age, ages]
+    recommended: [age, ages]
+    range: words
+    topic: measures
+  band_words:
+    default: [class, band, group, range, bracket]
+    recommended: [class, band, group, range, bracket]
+    range: words
+    topic: measures
+  value_words:
+    default: [value, reading]
+    recommended: [value, reading]
     range: words
     topic: measures
   date_year_digits:

@@ -160,7 +160,7 @@ class ThreeStatesTest(unittest.TestCase):
         listed = {e["id"] for e in self._listed()}
         text = question_plan.list_text(self._listed())
         self.assertEqual([c for c in PROTECTED if c in listed or f"{c} |" in text], [])
-        for column in ("tenant.home_town", "blocks.block_name", "blocks.town", "blocks.postcode",
+        for column in ("tenant.home_town", "tenant.sex", "blocks.block_name", "blocks.town", "blocks.postcode",
                        "blocks.opened", "blocks.flats", "repairs.trade", "repairs.cost", "tenant.rent_amount"):
             self.assertIn(column, listed)
 

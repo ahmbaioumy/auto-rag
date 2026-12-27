@@ -380,8 +380,8 @@ generated_measures:
     topic: "Measures"
   person_group_words:
     name: "Repeated group columns that stay open in person tables"
-    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
-    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency]
+    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
+    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
     range: words
     topic: "Measures"
   person_open_words:
@@ -436,6 +436,42 @@ generated_measures:
     name: "Words of a column that holds years"
     default: [year, yr, season]
     recommended: [year, yr, season]
+    range: words
+    topic: "Measures"
+  person_date_pattern:
+    name: "Pattern of a date written as text"
+    default: '(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{4})([ T].*)?$'
+    recommended: '(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{4})([ T].*)?$'
+    range: text
+    topic: "Measures"
+  running_total_rise_share:
+    name: "Share of rising steps that makes a total that starts again"
+    default: 0.9
+    recommended: 0.9
+    range: [0.5, 1.0]
+    topic: "Measures"
+  person_reference_words:
+    name: "Words of a column that refers to a thing or person"
+    default: [id, ref, "no", nr, key, code]
+    recommended: [id, ref, "no", nr, key, code]
+    range: words
+    topic: "Measures"
+  age_words:
+    name: "Words of an age"
+    default: [age, ages]
+    recommended: [age, ages]
+    range: words
+    topic: "Measures"
+  band_words:
+    name: "Words that make an age a group of ages"
+    default: [class, band, group, range, bracket]
+    recommended: [class, band, group, range, bracket]
+    range: words
+    topic: "Measures"
+  value_words:
+    name: "Words of a value whose unit is not said"
+    default: [value, reading]
+    recommended: [value, reading]
     range: words
     topic: "Measures"
   date_year_digits:
