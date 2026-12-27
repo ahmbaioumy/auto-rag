@@ -109,7 +109,7 @@ class OfferHarness(unittest.TestCase):
         engine = SimpleNamespace(
             _tls=SimpleNamespace(planner=None), catalogue_now=lambda: catalogue, _wall=lambda: _dt.datetime(2026, 1, 15),
             _service=SimpleNamespace(engine_setting=setting, load_prompt=lambda key: "Answer with a number."),
-            _ask_back=SimpleNamespace(_access=lambda pid: 1, _members=lambda pid: ()),
+            _click_refuses=lambda button, pid: False, _ask_back=SimpleNamespace(_access=lambda pid: 1, _members=lambda pid: ()),
             _gate=SimpleNamespace(check=lambda pid, paths: SimpleNamespace(allowed=True)),
             _hidden=lambda: (), _hidden_now_pass=lambda out: out, _worded=lambda out: out,
             _record=lambda *a, **k: None, _clean=lambda w: w,
