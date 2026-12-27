@@ -106,6 +106,11 @@ class ModelPageTests(unittest.TestCase):
         for text in ('value="60"', 'value="40"', 'value="300"', "Show details", "Back to recommended"):
             self.assertIn(text, page)
 
+    def test_save_is_the_only_button_of_the_settings_form(self):
+        self.sign_in("ada")
+        form = self._get().split('action="/admin/model/settings"')[1].split("</form>")[0]
+        self.assertEqual(form.count("<button"), 1)  # the core check and a person pressing Enter meet "Save", nothing else
+
     def test_wrong_ai_profile_values_are_refused_and_nothing_is_saved(self):
         base = self._own_settings_file()
         for key, value in (("profile", "huge"), ("turn_seconds", "-1"), ("turn_seconds", "4"), ("turn_seconds", "601"),

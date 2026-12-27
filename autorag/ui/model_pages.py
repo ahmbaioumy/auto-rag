@@ -116,26 +116,31 @@ def _profile_group(ctx: AdminContext, snapshot: dict[str, Any]) -> str:
         return "<tr><th scope=\"row\">{}</th>{}</tr>".format(say(label), "".join("<td>{}</td>".format(c) for c in cells))
 
     def table(heads: list[str], rows: list[str]) -> str:
-        return '<div style="overflow-x:auto"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        return '<div class="table-scroll"><table class="run-table"><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
             "".join('<th scope="col">{}</th>'.format(say(h)) for h in heads), "".join(rows))
+
+    def explain(meaning: str, user: str, default: Any = None, recommended: Any = None, allowed: str = "") -> str:
+        """One cell: what it means, the default, the recommended value and the allowed ones, and who uses it."""
+        numbers = "" if default is None else _t(ctx, "UI-ADMIN-PROFILE-NUMBERS", default=str(default),
+                                                recommended=str(recommended))
+        if allowed:
+            numbers += " " + _t(ctx, "UI-ADMIN-PROFILE-ALLOWED", allowed=allowed)
+        return "{}<br>{}{}<em>{}</em>".format(say(meaning), numbers, "<br>" if numbers else "", user)
 
     values = []
     for key, (label, explanation) in _PROFILE_NUMBERS.items():
         entry = entries[key]
-        values.append(row(label, [*(shown(presets[n][key]) for n in names), number(key, entry), say("SAME"), say("SAME"),
-                                  _escape(_allowed(ctx, entry)), say(explanation), who]))
+        values.append(row(label, [*(shown(presets[n][key]) for n in names), number(key, entry), explain(
+            explanation, who, _text(ctx.config, "UI-ADMIN-PROFILE-SAME"),
+            _text(ctx.config, "UI-ADMIN-PROFILE-SAME"), _allowed(ctx, entry))]))
     for key, (label, explanation) in _PROFILE_FIXED.items():
-        fixed = say("FIXED")
-        values.append(row(label, [*(shown(presets[n][key]) for n in names), fixed, fixed, fixed, fixed,
-                                  say(explanation), who]))
+        values.append(row(label, [*(shown(presets[n][key]) for n in names), say("FIXED"), explain(explanation, who)]))
     for key, (label, explanation) in _PROFILE_SHARED.items():
         value = shown(ctx.config.engine_setting("answer", key))
-        fixed = say("FIXED")
-        values.append(row(label, [value, value, value, fixed, value, value, fixed, say(explanation), who]))
-    limits = [row(label, [number(key, entries[key]), _escape(str(entries[key]["default"])),
-                          _escape(str(entries[key]["recommended"])), _escape(_allowed(ctx, entries[key])),
-                          say("THRESHOLD-HELP"), say("USED-PAGE")])
-              for key, label in _PROFILE_LIMITS.items()]
+        values.append(row(label, [value, value, value, say("SHARED"), explain(explanation, who)]))
+    limits = [row(label, [number(key, entries[key]), explain(
+        "THRESHOLD-HELP", say("USED-PAGE"), entries[key]["default"], entries[key]["recommended"],
+        _allowed(ctx, entries[key]))]) for key, label in _PROFILE_LIMITS.items()]
     now = str(admin_choice(ctx.config, "profile"))
     select = '<select name="profile" data-recommended="{}">{}</select>'.format(recommended, "".join(
         '<option value="{}"{}>{}</option>'.format(n, " selected" if n == now else "", of(n)) for n in names))
@@ -144,11 +149,11 @@ def _profile_group(ctx: AdminContext, snapshot: dict[str, Any]) -> str:
                  recommended=_text(ctx.config, "UI-ADMIN-PROFILE-" + recommended.upper()))
     return ('<fieldset id="ai-profile"><legend>{}</legend><p>{}</p><p><label>{} {}</label> {}</p><p>{}<br>{}<br>{}</p>'
             '<details><summary>{}</summary>{}{}</details>'
-            '<p><button type="button" data-profile-reset>{}</button> {}</p></fieldset>').format(
+            # a link, not a button: the form's only button stays "Save"
+            '<p><a href="#ai-profile" class="button-link" role="button" data-profile-reset>{}</a> {}</p></fieldset>').format(
         say("HEADING"), say("INTRO"), say("LABEL"), select, who, say("HELP"), summary, _escape(why), say("DETAILS"),
-        table(["SETTING", "WEAK", "MIDDLE", "STRONG", "YOURS", "DEFAULT", "RECOMMENDED", "ALLOWED", "MEANING", "WHO"],
-              values),
-        table(["SETTING", "YOURS", "DEFAULT", "RECOMMENDED", "ALLOWED", "MEANING", "WHO"], limits),
+        table(["SETTING", "WEAK", "MIDDLE", "STRONG", "YOURS", "MEANING"], values),
+        table(["SETTING", "YOURS", "MEANING"], limits),
         say("RESET"), say("RESET-HELP"))
 
 
