@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine.app_update import create_update_service
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine import value_store as vs
+from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as rm
 
@@ -63,6 +66,29 @@ def _later(path: Path) -> Path:
                  ("INSERT INTO riders VALUES (?, ?)", [(f"R{i}", ("north", "south")[i % 2]) for i in range(1, 41)]),
                  ("CREATE TABLE trips (id INTEGER PRIMARY KEY, handle TEXT REFERENCES riders(handle), km INTEGER)", []),
                  ("INSERT INTO trips VALUES (?, ?, ?)", [(i, f"R{1 + i % 40}", i % 30) for i in range(1, 201)]))
+
+
+def _linked_years(path: Path) -> Path:
+    """`terms` refers to `schools.id`; in `mailbox` a column of the same name holds mail addresses, so `id` is a hidden name."""
+    return _fill(path,
+                 ("CREATE TABLE mailbox (id TEXT, folder TEXT)", []),
+                 ("INSERT INTO mailbox VALUES (?, ?)", [(f"pat{i}@example.org", ("in", "out")[i % 2]) for i in range(1, 41)]),
+                 ("CREATE TABLE schools (id INTEGER PRIMARY KEY, town TEXT)", []),
+                 ("INSERT INTO schools VALUES (?, ?)", [(i, ("north", "south")[i % 2]) for i in range(1, 41)]),
+                 ("CREATE TABLE terms (school_id INTEGER REFERENCES schools(id), year INTEGER, pupils INTEGER)", []),
+                 ("INSERT INTO terms VALUES (?, ?, ?)", [(1 + i % 40, 2000 + i % 5, i % 90) for i in range(1, 201)]))
+
+
+def _state_link(path: Path) -> Path:
+    """`depots.state` is almost empty at first, so it is hidden; `shops.state` is a link column of the same name."""
+    states = [f"S{i:02d}" for i in range(1, 41)]
+    return _fill(path,
+                 ("CREATE TABLE depots (id INTEGER PRIMARY KEY, state TEXT, bays INTEGER)", []),
+                 ("INSERT INTO depots VALUES (?, ?, ?)", [(i, "D1" if i < 3 else None, i % 9) for i in range(1, 41)]),
+                 ("CREATE TABLE regions (state TEXT PRIMARY KEY, zone TEXT)", []),
+                 ("INSERT INTO regions VALUES (?, ?)", [(v, ("north", "south")[i % 2]) for i, v in enumerate(states)]),
+                 ("CREATE TABLE shops (id INTEGER PRIMARY KEY, state TEXT REFERENCES regions(state), takings INTEGER)", []),
+                 ("INSERT INTO shops VALUES (?, ?, ?)", [(i, states[i % 40], i % 90) for i in range(1, 201)]))
 
 
 def _become_personal(path: Path) -> None:
@@ -127,6 +153,91 @@ class SecondBuildIsReady(_Case):
         self.assertNotIn("example.org", json.dumps(second[:2]))
         self.build(world)
         self.assertEqual(self.stored(world), second)
+
+
+class ALinkOnAHiddenName(_Case):
+    def test_is_left_out_and_never_stops_the_build(self) -> None:
+        world = self.world(_state_link)
+        self.build(world)
+        self.assertIn("state", self.stored(world)[2])
+        with sqlite3.connect(world.db) as conn:
+            conn.execute("UPDATE depots SET state = 'D' || (id % 5)")
+        self.build(world)  # no column called `state` is marked any more, the name is still on the stored hide list
+        items = self.stored(world)[0]
+        self.assertFalse([content for _ident, content, _usable in items if '"from_cols": ["state"]' in content])
+        self.build(world)
+
+
+class AColumnTooBigToCount(_Case):
+    def test_is_looked_up_live_and_never_stops_the_build(self) -> None:
+        world = self.world(_hidden_link)
+        real = ReadOnlySqlConnector.execute_query
+
+        def slow(connector: Any, sql: str, *args: Any, **more: Any) -> Any:
+            if "member_count" in sql and "shift" in sql:
+                raise sqlite3.OperationalError("interrupted")  # what the query time limit raises on a very large table
+            return real(connector, sql, *args, **more)
+
+        with patch.object(ReadOnlySqlConnector, "execute_query", slow):
+            self.build(world)
+
+
+class _ServerGaveUp(Exception):
+    """Stub of what a SQL Server driver raises: the number says why, the text says nothing usable."""
+
+    def __init__(self, number: int) -> None:
+        super().__init__("die Anforderung wurde abgebrochen")
+        self.msg_no = number
+
+
+class TheValueStepHasAnEnd(_Case):
+    def counted(self, world: Any, fail: Any) -> list[str]:
+        real, asked = ReadOnlySqlConnector.execute_query, []
+
+        def slow(connector: Any, sql: str, *args: Any, **more: Any) -> Any:
+            if "member_count" in sql:
+                asked.append(sql)
+                fail()
+            return real(connector, sql, *args, **more)
+
+        with patch.object(ReadOnlySqlConnector, "execute_query", slow):
+            self.build(world)
+        return asked
+
+    def test_a_server_timeout_or_cancel_is_passed_over(self) -> None:
+        for error in (_ServerGaveUp(1222), _ServerGaveUp(-2), TimeoutError("timed out")):
+            with self.subTest(error=repr(error)):
+                def fail(error: Exception = error) -> None:
+                    raise error
+
+                self.assertTrue(self.counted(self.world(_state_link), fail))
+
+    def test_another_server_error_still_stops_the_build(self) -> None:
+        world = self.world(_state_link)
+        with self.assertRaises(AssertionError):
+            self.counted(world, lambda: (_ for _ in ()).throw(_ServerGaveUp(229)))  # 229: permission denied
+
+    def test_after_the_time_of_the_whole_step_no_column_is_read_any_more(self) -> None:
+        def fail() -> None:
+            time.sleep(1.1)
+            raise TimeoutError("timed out")
+
+        real = vs.setting
+        with patch.object(vs, "setting", lambda service, key: 1 if key == "max_prepare_seconds" else real(service, key)):
+            self.assertEqual(len(self.counted(self.world(_state_link), fail)), 1)
+
+
+class ATableNoLongerChosen(_Case):
+    def test_its_links_are_left_out_and_the_build_is_ready(self) -> None:
+        world = self.world(_linked_years)
+        self.build(world)
+        data = world.svc.load().to_dict()
+        data["sources"]["selected_tables"] = ["mailbox", "schools"]
+        world.cfg = world.svc._validate_and_build(data)  # noqa: SLF001 - what the table choice saves
+        with patch.object(type(world.svc), "load", lambda _self, overrides=None: world.cfg):
+            self.build(world)
+            items = self.stored(world)[0]
+        self.assertFalse([content for _ident, content, _usable in items if "main.terms" in content], "a link of the unchosen table")
 
 
 class UpdateAndReopenAreReady(_Case):

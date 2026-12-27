@@ -11,6 +11,7 @@ the query, BEFORE the rows reach claims, the model draft, the answer text, the a
 
 from __future__ import annotations
 
+import collections
 import datetime as _dt
 from decimal import Decimal
 import difflib
@@ -109,6 +110,7 @@ MSG_KEY_REPEATS = "MSG-SEM-130"  # a measured key repeats now: the link stops
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_GROUPS_OVERLAP = "CAT-NOTE-OVERLAP"  # a thing in several groups is counted in each
 MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and without capitals and blanks
+MSG_DATA_UPDATED = "PLAN-SAY-DATA-UPDATED"
 MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed by the admin
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
@@ -838,7 +840,9 @@ class AnswerEngine:
         lang = language.load()
         known = [item for name in vars(lang) if isinstance(getattr(lang, name), tuple)
                  for item in getattr(lang, name) if isinstance(item, str)]
-        known += [e.column for e in cat.entries if e.role != gm.R_PERSONAL] + [e.name for e in cat.entries if e.role != gm.R_PERSONAL]
+        open_ = [e for e in cat.entries  # an OPENED name is open: "first name of customer" is not the closed employee one
+                 if e.role != gm.R_PERSONAL or any(ready for _, ready in e.operations)]
+        known += [e.column for e in open_] + [e.name for e in open_]
         known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
         known = {w for text in (*known, *cat.dimension_values) for w in split(text)}
         said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
@@ -864,13 +868,28 @@ class AnswerEngine:
                         found = found or (not fits_open and alike("".join(window), target))
             # one word of the name ("phone"): only when no open column, table or value fits that word
             found = found or any(alike(word, part) for part in words if len(part) >= 3 for word in said if word not in known)
-            if found and self._gate.check(principal_id, tuple(mb.table_paths((table,), source))).allowed:
+            if found and self._may_see_column(principal_id, table, column, source):
                 if cat.member_reader is not None:  # a word that is a value this person may see is that value
                     values = {w for _, value in cat.member_reader(principal_id) for w in split(str(value))}
                     if values & {w for w in said if w not in known} and not {w for w in said if w not in known} - values:
                         continue
                 return True
         return False
+
+    def _may_see_column(self, principal_id: str, table: str, column: str, source: str) -> bool:
+        """The right to this one column (personal columns are released in result tables only, so that surface is asked).
+        Without it the column is a word like any invented one."""
+        paths = tuple(f"{path}/{column}" for path in mb.table_paths((table,), source))
+        return self._gate.check(principal_id, paths, surface=pg.Surface.RESULT_TABLE).allowed
+
+    def _click_refuses(self, button: str, principal_id: str) -> bool:
+        """For a card: whether pressing this button would be refused as protected (`answer` asks this first, of the button's
+        text). The catalogue the card is being made from stays in place."""
+        held = getattr(self._tls, "catalogue", None)
+        try:
+            return self._asks_protected(button, principal_id)
+        finally:
+            self._tls.catalogue = held
 
     def no_access(self, principal_id: str) -> Answer | None:
         """A person with no right to any data: one fixed refusal before anything is read, the same for every question."""
@@ -1098,7 +1117,30 @@ class AnswerEngine:
 
     def calculate(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
         """One plan {operation, column, filters, split, year, month, top} through the SAME guarded path as a question. What the
-        catalogue does not allow is refused with the true reason; a person without the right learns nothing about a column."""
+        catalogue does not allow is refused with the true reason; a person without the right learns nothing about a column.
+        A result of several calculations comes from one state of the data: when an update arrives between two of them the
+        whole is calculated once again, and when that one is met too, no number is given."""
+        for _again in (False, True):
+            self._tls.states = states = []
+            try:
+                result = self._calculate_plan(plan, principal_id)
+            finally:
+                self._tls.states = None
+            if self._one_state(states):
+                return result
+        self._tls.made = None
+        out = Answer(ar.REFUSAL, message_id=MSG_DATA_UPDATED, message=get_message(MSG_DATA_UPDATED))
+        self._record(principal_id, out, _Call())
+        return Calculation(out)
+
+    def _one_state(self, states: Sequence[tuple[int, Any]]) -> bool:
+        """(data generation, time marks) of every part: equal, or apart by learned words only."""
+        if len({marks for _, marks in states}) > 1:
+            return False
+        generations = [generation for generation, _ in states]
+        return not generations or self._store.only_words_since(min(generations), max(generations))
+
+    def _calculate_plan(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
         try:
             asked = cg.read_plan(plan)
             catalogue = self.catalogue_now()
@@ -1578,8 +1620,11 @@ class AnswerEngine:
             # (the coordinator itself would give an empty source list an access refusal).
             raise _Stop(self._nothing_found(first.kind, question, principal_id))
         handoff = self._prepare(keyed, principal_id, sources, tables, first.kind)
-        if self._catalogue_for is not None and handoff.pin.generation != generation:
+        if self._catalogue_for is not None and not self._store.only_words_since(generation, handoff.pin.generation):
             raise _Moved(handoff.pin.generation)
+        states = getattr(self._tls, "states", None)
+        if states is not None:  # a calculation of several parts: the state each part reads
+            states.append((handoff.pin.generation, handoff.source_watermarks))
         with self._store.reader_for(handoff.pin.generation) as reader:
             items = reader.read_items()
         passages, items = self._permitted_passages(items, principal_id, call)
@@ -1833,8 +1878,25 @@ class AnswerEngine:
                     if row.get(column) is not None:
                         row[column] = get_message("CAT-NUMBERED", thing=thing.capitalize(), number=row[column])
             pairs = [(before, row) for (before, _), row in zip(pairs, named)]
+        if call.plan.keyed:  # the key stands behind the name: shown as a mark only where two rows carry the same name
+            columns = built.decision.columns[:len(call.group_by)]
+            keys = [columns[place] for place in call.plan.keyed]
+            names = [column for column in columns if column not in keys]
+            alike = collections.Counter(tuple(str(after.get(c)) for c in names) for after in rows)
+            seen: collections.Counter = collections.Counter()
+            marked = []
+            for before, after in pairs:
+                said, row = tuple(str(after.get(c)) for c in names), dict(after)
+                seen[said] += 1
+                for column in keys:  # the key itself only when it is a plain number; else the first, second ... of that name
+                    number = str(row.get(column))
+                    row[column] = get_message("CAT-SAME-NAME", number=number if number.isdigit() else seen[said]) \
+                        if alike[said] > 1 else ""
+                marked.append((before, row))
+            pairs = marked
         for _, row in pairs:
-            labels = tuple(_group_label(str(row.get(column))) for column in built.decision.columns[:len(call.group_by)])
+            labels = tuple(_group_label(str(row.get(column))) for column in built.decision.columns[:len(call.group_by)]
+                           if row.get(column) != "")
             call.rows.append((labels, row.get(mg.VALUE_COLUMN)))
         return [before for before, _ in pairs], [after for _, after in pairs]
 
@@ -3246,7 +3308,7 @@ class AnswerEngine:
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
                 named = [row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))]  # the rows `bind` read, in their order
                 columns_shown = built.decision.columns[:len(call.group_by)]  # first AND last name: one label of both, or two
-                bound = [replace(claim, label=" ".join(_group_label(str(row.get(c))) for c in columns_shown))  # Franks are one
+                bound = [replace(claim, label=" ".join(_group_label(str(row.get(c))) for c in columns_shown if row.get(c) != ""))
                          for claim, row in zip(bound, named)]
             if call.group_by and len(builds) > 1:  # n10 point E: several measures in one breakdown: measure AND group on every number
                 bound = [replace(claim, label=get_message(MSG_MEASURE_GROUP, measure=label, group=claim.label)) for claim in bound]

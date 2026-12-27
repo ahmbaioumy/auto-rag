@@ -1146,6 +1146,8 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
                 else '<p class="answer-text">{}</p>'.format(_escape(text)))
         if is_admin and message_id in _PROTECTED_IDS:  # the admin reads where it is opened; nobody else is told
             said += '<p><a href="/admin/understood">{}</a></p>'.format(t("UI-ADMIN-NAMES-WHERE"))
+        elif is_admin and message_id == "PLAN-SAY-NOT-CONFIRMED":
+            said += '<p><a href="/admin/understood">{}</a></p>'.format(t("UI-ADMIN-CONFIRM-WHERE"))
         body = '<h2 class="card-title">{}</h2>{}{}{}'.format(t("UI-NOT-ANSWERED"), said, notes_html, id_html)
         kind = "refusal"
     else:

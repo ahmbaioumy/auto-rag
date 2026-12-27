@@ -88,8 +88,11 @@ class _Adapter:
         self.fail = fail
         self.calls = 0
 
-    def complete_json(self, prompt, required_keys, schema_name):
+    def complete_json(self, prompt, required_keys, schema_name, **_kwargs):
         self.calls += 1
+        allowed = (_kwargs.get("schema") or {}).get("properties", {}).get("status", {}).get("enum")
+        if allowed != ["ready"]:
+            raise AssertionError("the connection test lets the model write another word")
         if self.fail:
             raise RuntimeError("connection test failed")
         if not prompt or required_keys != {"status"} or not schema_name:

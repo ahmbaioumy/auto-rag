@@ -846,7 +846,7 @@ answer:
   # Such a word counts only when it stands in the name of a figure or in a stored value: a reading by meaning never explains
   # it away, and a typing mistake is never guessed from it or into it. Editable list.
   condition_words: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
-    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "our", "other",
+    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "other",
     "than", "over", "under", "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this",
     "next", "previous", "active", "inactive", "new", "old"]
   # Topic: answers. Plain name: "Words that open a question". Default and recommended: this list. Range: any words. Used with
@@ -887,6 +887,9 @@ answer:
     figure_words: ["value", "total", "totals", "amount"]
     # words beside "name" in a column that names a row ("CompanyName")
     label_words: ["company", "full"]
+    # a person's name in two columns (both together name the person), or the name of a company's contact
+    name_parts: ["first", "last"]
+    contact_word: "contact"
     # a column ending in one of these also splits "by country" (an order's "ShipCountry")
     place_words: ["country", "city", "region"]
     # columns taken off a figure: offered only when the question says the word
@@ -913,7 +916,7 @@ answer:
     # Topic: answers. Plain name: "Words that may stand before the records". Never a number word. Editable words.
     link_articles: ["a", "an", "any", "the", "at least one"]
     # words that carry no part of a calculation
-    harmless: ["something", "anything", "single", "place", "are there", "there are", "in total", "placed", "made", "issued", "number",
+    harmless: ["our", "something", "anything", "single", "place", "are there", "there are", "in total", "placed", "made", "issued", "number",
       "database", "data", "system", "generated", "across", "split", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
@@ -1924,6 +1927,12 @@ value_store:
   # Topic: answers. Plain name: "Longest text kept for word search, characters on average". Default 200, recommended 200,
   # range 20-10000. A column of longer texts (documents, notes) is not kept; its words are looked up in the source when asked.
   max_average_value_length: 200
+  # Topic: answers. Plain name: "Longest time for reading values at Build and update, in seconds". Default 600, recommended 600,
+  # range 30-7200. Columns not read by then are looked up in the source when asked.
+  max_prepare_seconds: 600
+  # Topic: answers. Plain name: "SQL Server error numbers that mean stopped for time". Default -2, 1222, 8645, 8649 (query
+  # timeout, lock wait, memory wait, cost limit). A column stopped like this is looked up in the source when asked.
+  time_limit_error_numbers: [-2, 1222, 8645, 8649]
   # Topic: answers. Plain name: "Longest name looked up in the source, in words". Default 6, recommended 6, range 1-12.
   lookup_max_words: 6
   # Topic: answers. Plain name: "Most word groups of one question looked up in the source". Default 40, recommended 40,
@@ -1937,6 +1946,9 @@ value_store:
 layer_learn:
   check_seconds: 30      # how often the app looks for a table that is not learned yet
   think: false           # the model's thinking while it learns
+  # Plain name: "Tables learned before their words are shown, while people ask". Each showing makes the model read the list
+  # of tables again. Default 8, recommended 8, range 1-200; all the rest is shown when the learning ends.
+  publish_tables: 8
   seconds: 900           # longest time for one table
   tokens_base: 600
   tokens_per_column: 110
