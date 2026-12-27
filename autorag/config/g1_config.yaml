@@ -1733,6 +1733,16 @@ generated_measures:
     recommended: [label, caption, displayname]
     range: words
     topic: measures
+  person_private_words:
+    default: [health, blood, bmi, pulse, heart, pressure, cholesterol, glucose, sugar, disease, diagnosis, medical, disability, sick, dose, medication, allergy, smoker, pregnancy, iq, debt, loan, credit, fine, ssn, insurance, passport, nino, iban, card, badge, pin, phone, mobile, number, no, nr, code, id, key]
+    recommended: [health, blood, bmi, pulse, heart, pressure, cholesterol, glucose, sugar, disease, diagnosis, medical, disability, sick, dose, medication, allergy, smoker, pregnancy, iq, debt, loan, credit, fine, ssn, insurance, passport, nino, iban, card, badge, pin, phone, mobile, number, no, nr, code, id, key]
+    range: words
+    topic: measures
+  person_title_words:
+    default: [title]
+    recommended: [title]
+    range: words
+    topic: measures
   person_thing_words:
     default: [product, item, article, goods, brand, model, service, appliance, company, album, category, type, kind, parcel, place, location, site, district, area, zone, branch, depot, warehouse, store, shop, workshop, city, town, country, region]
     recommended: [product, item, article, goods, brand, model, service, appliance, company, album, category, type, kind, parcel, place, location, site, district, area, zone, branch, depot, warehouse, store, shop, workshop, city, town, country, region]
