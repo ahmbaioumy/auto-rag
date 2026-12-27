@@ -78,5 +78,38 @@ class PersonNamesThatRepeatTest(unittest.TestCase):
                     "contact_method": ["Phone", "Email", "Visit"], "agent_code": ["AX", "BQ"]}, True)
 
 
+class FiguresAndTitlesOfAPersonsRecordTest(unittest.TestCase):
+    """person14: a table of persons protects the persons, not every number in it: a figure or a title is no personal data by
+    itself. Pay, health, birth and numbers that stand for a person stay closed."""
+
+    def check(self, table: str, open_columns: dict, closed: dict, uncounted: bool = False) -> None:
+        rows = range(_N)
+        columns = {"first_name": ("TEXT", [f"{'ABCDEFGH'[i % 8]}{'klmnopqr'[i // 8]}ra" for i in rows]),
+                   "surname": ("TEXT", [f"{'MNPRSTVW'[i // 8]}{'aeiouaei'[i % 8]}rk" for i in rows]),
+                   "email": ("TEXT", [f"p{i}@example.invalid" for i in rows]), **open_columns, **closed}
+        info, values = _table(table, columns)
+        if uncounted:
+            info.row_count = None
+        found = _judge((info, values))
+        settings = gm.Settings.read(ConfigService())
+        hidden = {n: c.sensitive or gm.is_personal(c.name, settings, table, c.about_a_person, c.cleared)
+                  for n in (*open_columns, *closed) for c in (found[f"{table}.{n}"],)}
+        self.assertEqual([], [n for n in open_columns if hidden[n]])
+        self.assertEqual([], [n for n in closed if not hidden[n]])
+
+    def test_players_with_many_figures_in_a_table_nobody_counted(self) -> None:
+        figure = lambda step: ("INTEGER", [30 + (i * step) % 41 for i in range(_N)])
+        self.check("players", {"stamina": figure(3), "sliding_tackle": figure(7), "reflexes": figure(11)},
+                   {"salary": figure(13), "blood_pressure": figure(17), "passport_number": ("INTEGER", list(range(900000, 900000 + _N)))},
+                   uncounted=True)
+
+    def test_employees_figures_and_titles(self) -> None:
+        self.check("employees", {
+            "years_served": ("INTEGER", [i % 23 for i in range(_N)]), "rating_avg": ("REAL", [i / 7 for i in range(_N)]),
+            "title": _of([f"Sales Representative {chr(65 + i)}" for i in range(25)]),
+            "title_of_courtesy": _of(["Mr.", "Ms.", "Dr."])},
+            {"bonus": ("INTEGER", [i * 10 for i in range(_N)]), "heart_rate": ("INTEGER", [60 + i % 30 for i in range(_N)])})
+
+
 if __name__ == "__main__":
     unittest.main()
