@@ -33,6 +33,7 @@ from autorag.engine.ai_reasons import (  # noqa: F401 - the reason ids, shared w
 from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.model_adapter import CancelToken
+from autorag.tools.config_loader import own_copy, shared_yaml
 
 _SETTINGS_FILE = Path(__file__).resolve().parent.parent / "ui" / "settings.proposal.yaml"
 _SECTION = "ai"
@@ -47,7 +48,7 @@ class AiStopped(Exception):
 
 
 def _proposal() -> dict[str, Any]:
-    loaded = yaml.safe_load(_SETTINGS_FILE.read_text(encoding="utf-8")) or {}
+    loaded = shared_yaml(_SETTINGS_FILE) or {}  # parsed once per content: every page and question asks; read only
     return loaded if isinstance(loaded, dict) else {}
 
 
@@ -57,7 +58,7 @@ def setting(service: Any, key: str) -> Any:
     """`ai.<key>`: the engine settings first, else the default of ui/settings.proposal.yaml (read fresh every time). A value of
     another kind than the declared default (a settings object that does not know the key) gives the default."""
     entry = _proposal()[_SECTION][key]
-    default = entry["default"] if isinstance(entry, dict) else entry
+    default = own_copy(entry["default"] if isinstance(entry, dict) else entry)
     try:
         value = service.engine_setting(_SECTION, key)
     except Exception:  # noqa: BLE001 - not in the engine settings: the declared default
@@ -67,7 +68,7 @@ def setting(service: Any, key: str) -> Any:
 
 def setting_entry(key: str) -> dict[str, Any]:
     """The declared entry of `ai.<key>` (default, recommended, range), for the page that edits it."""
-    return _spec(key)
+    return own_copy(_spec(key))
 
 
 def _spec(key: str) -> dict[str, Any]:
@@ -104,7 +105,7 @@ def _options_path(service: Any) -> Path | None:
 
 def _options(side: Path) -> dict[str, Any]:
     try:
-        stored = yaml.safe_load(side.read_text(encoding="utf-8")) or {}
+        stored = shared_yaml(side) or {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {}
     return stored if isinstance(stored, dict) else {}
@@ -123,7 +124,7 @@ def save_choices(service: Any, choices: dict[str, Any]) -> bool:
     if side is None or not all(_ok(_spec(key), value) for key, value in choices.items()):
         return False
     with SETTINGS_LOCK:  # the lock the answer release step holds
-        stored = _options(side)
+        stored = own_copy(_options(side))
         stored.update({f"{_SECTION}.{key}": value for key, value in choices.items()})
         temporary = side.with_name(side.name + ".new")
         try:
@@ -198,6 +199,8 @@ class AiRunner:
         self._warm_ticket: object | None = None
         self._learning: CancelToken | None = None  # the background learning's running call, stopped by a question too
         self.gave_way = 0  # how often a question stopped it: the learning asks that table again later
+        self._used_at: float | None = None  # the last time somebody did something in the app
+        self._at_once = False  # "Learn now": looking at pages does not stop the learning
         self._read: set[str] = set()  # the marks of the texts read to the end
         self.before_learning: Callable[[], None] | None = None  # set by the app: a list still to be read in advance goes first
 
@@ -378,6 +381,39 @@ class AiRunner:
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
 
+    def used(self, *, view: bool = False) -> None:
+        """Somebody uses the app (`view`: a page is looked at): the running learning call is stopped and the learning stays
+        quiet until nobody has done anything for `ai.learn_quiet_minutes`. After "Learn now" looking does not stop it."""
+        with self._turn:
+            if view and self._at_once:
+                return
+            self._at_once = False
+            self._used_at = self._clock()
+            self._stop_learning()
+
+    def learn_at_once(self) -> None:
+        with self._turn:
+            self._at_once = True
+
+    def stop_learning(self) -> None:
+        with self._turn:
+            self._stop_learning()
+
+    def learn_wait(self) -> float:
+        """Seconds until the learning may go on; 0 = now."""
+        with self._turn:
+            if self._at_once or self._used_at is None:
+                return 0
+            quiet = 60 * float(admin_choice(self._service, "learn_quiet_minutes"))
+            return max(0, self._used_at + quiet - self._clock())
+
+    def _stop_learning(self) -> None:
+        """Called with the line held."""
+        if self._learning is not None:
+            self._learning.cancel()
+            self._learning = None
+            self.gave_way += 1
+
     def idle(self) -> bool:
         """Nobody is waiting for the model."""
         with self._turn:
@@ -410,6 +446,9 @@ class AiRunner:
         token, ticket = CancelToken(), object()
         with self._turn:
             if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
+                return None
+            if not answering and self.learn_wait():  # somebody came between the learner's look and this call
+                self.gave_way += 1
                 return None
             self._stop_warm()
             if not answering:
@@ -481,10 +520,7 @@ class AiRunner:
         """Called with the line held: a question never waits for an advance reading or for the background learning."""
         if self._warm is not None:
             self._warm.cancel()
-        if self._learning is not None:
-            self._learning.cancel()
-            self._learning = None
-            self.gave_way += 1
+        self._stop_learning()
 
     def server_starts(self) -> int:
         """How often the model server was started: a new one has read nothing."""

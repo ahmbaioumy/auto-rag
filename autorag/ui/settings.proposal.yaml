@@ -935,6 +935,12 @@ ai:
     recommended: "automatic"
     range: ["automatic", "always"]
     topic: "AI model"
+  learn_quiet_minutes:
+    name: "Learning waits after the app was used (minutes)"
+    default: 10
+    recommended: 10
+    range: [0, 240]
+    topic: "AI model"
   plan_wait_seconds:
     name: "Longest wait for the model (seconds)"
     default: 180

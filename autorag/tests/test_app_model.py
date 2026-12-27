@@ -93,6 +93,9 @@ class _Adapter:
         allowed = (_kwargs.get("schema") or {}).get("properties", {}).get("status", {}).get("enum")
         if allowed != ["ready"]:
             raise AssertionError("the connection test lets the model write another word")
+        # a small model that thinks first writes hundreds of tokens; a slow PC then runs out of the time limit
+        if _kwargs.get("template_args") != {"enable_thinking": False}:
+            raise AssertionError("the connection test lets the model think")
         if self.fail:
             raise RuntimeError("connection test failed")
         if not prompt or required_keys != {"status"} or not schema_name:
