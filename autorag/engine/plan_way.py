@@ -694,6 +694,12 @@ def _named_amount(entry: Mapping[str, Any]) -> bool:
     return entry["role"] == "amount" and entry.get("basis") != "facts"
 
 
+def _told(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], said: str) -> str:
+    """The statement above a follow-up's answer; what was kept and noted stands on its own line behind it."""
+    rest = said.removeprefix(qp.sentence(form, entries)).strip()
+    return "\n".join(x for x in (qp.two_lines(*qp.lines(form, entries, told=True)), rest) if x)
+
+
 class PlanWay:
     def __init__(self, engine: Any) -> None:
         self.engine = engine
@@ -1327,16 +1333,18 @@ class PlanWay:
                     break  # a reading the core would refuse is no button
                 explained = tuple(x for x in explained if x not in spelling.values())
                 if explained:
-                    took = get_message("PLAN-SAY-TOOK", words=", ".join(explained), column=known[form["column"]]["name"])
-                    sentence, value = f"{sentence} {took}", f"{value} ({', '.join(explained)})"
+                    took = get_message("PLAN-SAY-TOOK", words=", ".join(explained),
+                                       column=qp.said_name(form["column"], entries))
+                    sentence, value = f"{sentence}\n{took}", f"{value} ({', '.join(explained)})"
                 if first is modelled.form:  # words only the model ties to an entry are said as that
                     for said_as, identifier in only_model:
-                        sentence += " " + get_message("PLAN-SAY-TOOK", words=said_as, column=known[identifier]["name"])
+                        sentence += "\n" + get_message("PLAN-SAY-TOOK", words=said_as,
+                                                        column=qp.said_name(identifier, entries))
                 for word, identifier in read_as.get(id(first), {}).items():
-                    sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=known[identifier]["name"])
+                    sentence += "\n" + get_message("PLAN-SAY-TOOK", words=word, column=qp.said_name(identifier, entries))
                     value = f"{value} ({word}: {known[identifier]['name']})"
                 for word, right in spelling.items():
-                    sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=right)
+                    sentence += "\n" + get_message("PLAN-SAY-TOOK", words=word, column=right)
                 for message_id, fields in not_looked:
                     sentence += " " + get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
                 if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden) \
@@ -1508,8 +1516,8 @@ class PlanWay:
         e._tls.catalogue = None  # noqa: SLF001
         entries = self._listing(catalogue, principal_id)
         read_as = qp.two_lines(*qp.lines(form, entries, told=True))
-        if pending.follow:  # what was kept and noted stays behind the statement
-            return replace(out, read_note=read_as + sentence.removeprefix(qp.sentence(form, entries)))
+        if pending.follow:
+            return replace(out, read_note=_told(form, entries, sentence))
         return replace(out, note_texts=(read_as, *out.note_texts))
 
     # ---- follow-up -----------------------------------------------------------------------------------------------------------
@@ -1676,8 +1684,7 @@ class PlanWay:
         far = any(f["column"].rsplit(".", 1)[0] not in near for f in form["filters"])  # a detour is asked, not taken
         if not self._whole() and not far and not not_looked and _letter_for_letter(question, last.form, form, entries):
             out = self._confirm(form, principal_id, conversation_id)
-            note = qp.two_lines(*qp.lines(form, entries, told=True)) + got.said.removeprefix(qp.sentence(form, entries))
-            return out if out.message_id else replace(out, read_note=note)
+            return out if out.message_id else replace(out, read_note=_told(form, entries, got.said))
         refusal = self._computes(form, principal_id)
         if refusal is not None:
             return said(refusal.message_id, refusal.message)

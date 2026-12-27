@@ -84,11 +84,11 @@ class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
         base = {"operation": "rows", "column": "Invoice", "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
         ask = lambda **change: qp.lines({**base, **change}, entries)
         self.assertEqual(ask(), ("How many orders are there?",
-                                 ("Period: all dates up to today (by invoicedate)",)))
+                                 ("Period: all dates up to today (by invoice date)",)))
         self.assertEqual(ask(split=["Invoice.Country"])[0], "How many orders are there per region?")
         self.assertEqual(ask(split=["Invoice.Country"], top=5)[0], "Which 5 regions have the most orders?")
         self.assertEqual(ask(operation="sum", column="Invoice.Total", year=2012),
-                         ("What is the total amount of all orders?", ("Period: 2012 (by invoicedate)",)))
+                         ("What is the total amount of all orders?", ("Period: 2012 (by invoice date)",)))
         self.assertEqual(ask(operation="average", column="Invoice.Total")[0], "What is the average amount of an order?")
         self.assertEqual(ask(operation="different", column="Invoice.CustomerId")[0],
                          "How many different customers are there in orders?")
@@ -97,6 +97,13 @@ class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
         told = qp.lines({**base, "split": ["Invoice.Country"]}, entries, told=True)[0]
         self.assertEqual(told, "I counted: orders per region.")
         self.assertNotIn("Right?", told)
+
+    def test_an_identifying_column_is_named_by_the_things_it_points_to(self) -> None:
+        entries = [{**ENTRIES[0], "id": "Customer", "table": "Customer", "name": "Customers"},
+                   {**ENTRIES[3], "id": "Invoice.CustomerId", "name": "Customer ID", "role": "id"},
+                   {**ENTRIES[3], "id": "Invoice.City", "name": "Customer City"}]
+        self.assertEqual(qp.said_name("Invoice.CustomerId", entries), "customers")
+        self.assertEqual(qp.said_name("Invoice.City", entries), "Customer City")
 
     def test_words_not_used_are_named(self) -> None:
         self.assertIn("unpaid", qp.sentence(RIGHT, ENTRIES, unused=("unpaid",)))

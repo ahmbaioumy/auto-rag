@@ -16,7 +16,8 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import language
 from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
-from autorag.engine.config import get_engine_setting, get_message
+from autorag.engine import wording
+from autorag.engine.config import ConfigService, get_engine_setting, get_message
 
 PLAN, NEW, UNCLEAR = "plan", "new", "unclear"
 _UNITS = (cg.YEAR, cg.MONTH)
@@ -318,7 +319,10 @@ def _kept(last: Mapping[str, Any], form: Mapping[str, Any], entries: Sequence[Ma
 
     out = []
     if (last["operation"], last["column"]) == (form["operation"], form["column"]):
-        out.append(get_message(f"PLAN-SAY-{form['operation'].upper()}", name=name(form["column"])))
+        counted = known.get(form["column"], {})
+        out.append(wording.many(wording.one(counted["name"], *forms), *forms).lower()
+                   if form["operation"] == gm.ROWS and counted.get("kind") == gm.TABLE
+                   and (forms := wording.words(ConfigService())) else get_message(f"PLAN-SAY-{form['operation'].upper()}", name=name(form["column"])))
     out += [f["value"] for f in last["filters"] if f in form["filters"]]
     month = language.load().months[last["month"] - 1].capitalize() if last["month"] else ""
     if last["year"] and last["month"] and (last["year"], last["month"]) == (form["year"], form["month"]):
