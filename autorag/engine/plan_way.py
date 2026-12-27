@@ -1696,6 +1696,10 @@ class PlanWay:
     def _whole(self) -> bool:
         return str(self._set("read_whole_sentence")) == "on"
 
+    def forget(self, principal_id: str, conversation_id: str) -> None:
+        for kept in (self._pending, self._confirmed, self._direct, self._refused):
+            kept.pop((principal_id, conversation_id), None)
+
     def take_confirmed(self, principal_id: str, conversation_id: str) -> Any:
         """The last answered reading; every other answer of the conversation ends it. Whole sentence reading on: a confirmed
         reading stays available after a clarification until a new answer is confirmed."""
