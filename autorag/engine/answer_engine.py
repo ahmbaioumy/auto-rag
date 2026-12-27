@@ -106,6 +106,7 @@ MSG_KEY_REPEATS = "MSG-SEM-130"  # a measured key repeats now: the link stops
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_GROUPS_OVERLAP = "CAT-NOTE-OVERLAP"  # a thing in several groups is counted in each
 MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and without capitals and blanks
+MSG_DATA_UPDATED = "PLAN-SAY-DATA-UPDATED"
 MSG_FOUND_ALONE = "CAT-NOTE-AUTO"  # {name}: usable at once, not yet confirmed by the admin
 MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
@@ -857,13 +858,19 @@ class AnswerEngine:
                         found = found or (not fits_open and alike("".join(window), target))
             # one word of the name ("phone"): only when no open column, table or value fits that word
             found = found or any(alike(word, part) for part in words if len(part) >= 3 for word in said if word not in known)
-            if found and self._gate.check(principal_id, tuple(mb.table_paths((table,), source))).allowed:
+            if found and self._may_see_column(principal_id, table, column, source):
                 if cat.member_reader is not None:  # a word that is a value this person may see is that value
                     values = {w for _, value in cat.member_reader(principal_id) for w in split(str(value))}
                     if values & {w for w in said if w not in known} and not {w for w in said if w not in known} - values:
                         continue
                 return True
         return False
+
+    def _may_see_column(self, principal_id: str, table: str, column: str, source: str) -> bool:
+        """The right to this one column (personal columns are released in result tables only, so that surface is asked).
+        Without it the column is a word like any invented one."""
+        paths = tuple(f"{path}/{column}" for path in mb.table_paths((table,), source))
+        return self._gate.check(principal_id, paths, surface=pg.Surface.RESULT_TABLE).allowed
 
     def _click_refuses(self, button: str, principal_id: str) -> bool:
         """For a card: whether pressing this button would be refused as protected (`answer` asks this first, of the button's
@@ -1100,7 +1107,30 @@ class AnswerEngine:
 
     def calculate(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
         """One plan {operation, column, filters, split, year, month, top} through the SAME guarded path as a question. What the
-        catalogue does not allow is refused with the true reason; a person without the right learns nothing about a column."""
+        catalogue does not allow is refused with the true reason; a person without the right learns nothing about a column.
+        A result of several calculations comes from one state of the data: when an update arrives between two of them the
+        whole is calculated once again, and when that one is met too, no number is given."""
+        for _again in (False, True):
+            self._tls.states = states = []
+            try:
+                result = self._calculate_plan(plan, principal_id)
+            finally:
+                self._tls.states = None
+            if self._one_state(states):
+                return result
+        self._tls.made = None
+        out = Answer(ar.REFUSAL, message_id=MSG_DATA_UPDATED, message=get_message(MSG_DATA_UPDATED))
+        self._record(principal_id, out, _Call())
+        return Calculation(out)
+
+    def _one_state(self, states: Sequence[tuple[int, Any]]) -> bool:
+        """(data generation, time marks) of every part: equal, or apart by learned words only."""
+        if len({marks for _, marks in states}) > 1:
+            return False
+        generations = [generation for generation, _ in states]
+        return not generations or self._store.only_words_since(min(generations), max(generations))
+
+    def _calculate_plan(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
         try:
             asked = cg.read_plan(plan)
             catalogue = self.catalogue_now()
@@ -1581,6 +1611,9 @@ class AnswerEngine:
         handoff = self._prepare(keyed, principal_id, sources, tables, first.kind)
         if self._catalogue_for is not None and not self._store.only_words_since(generation, handoff.pin.generation):
             raise _Moved(handoff.pin.generation)
+        states = getattr(self._tls, "states", None)
+        if states is not None:  # a calculation of several parts: the state each part reads
+            states.append((handoff.pin.generation, handoff.source_watermarks))
         with self._store.reader_for(handoff.pin.generation) as reader:
             items = reader.read_items()
         passages, items = self._permitted_passages(items, principal_id, call)
