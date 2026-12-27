@@ -245,7 +245,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
         t = at[place]
         positions = {n for one, two in zip(t.columns, t.columns[1:]) if _position(one, two, rules) for n in (one.name, two.name)}
         return tj.collect_facts(
-            t, [_edge(a, b) for a, b in links], settings=settings,
+            t, [_edge(a, b, at) for a, b in links], settings=settings,
             value_kinds={c.name: kinds[(*place, c.name)] for c in t.columns},
             birth_columns={c.name for c in t.columns if _born(c, rules)}, position_columns=positions,
             min_value_check_rows=int(service.load().get("auto_build.min_value_check_rows")),
@@ -356,10 +356,14 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             c.name for c in t.columns if gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared))
 
 
-def _edge(child: tuple[str, str, str], parent: tuple[str, str, str]) -> dict[str, Any]:
-    return {"from_schema": child[0], "from_table": child[1], "from_cols": (child[2],), "to_schema": parent[0],
-            "to_table": parent[1], "to_cols": (parent[2],), "trust_level": "declared", "cardinality": "many_to_one",
-            "accepted": None, "rel_id": ".".join(child) + ">" + ".".join(parent)}
+def _edge(child: tuple[str, str, str], parent: tuple[str, str, str], scanned: Mapping[tuple[str, str], Any]) -> dict[str, Any]:
+    """A declared link as evidence. To or from a table that was not scanned (hidden, not chosen) it still counts, but the
+    facts are stored with the snapshot, so nothing of that table is written: neither its columns nor the link's id."""
+    child_in, parent_in = child[:2] in scanned, parent[:2] in scanned
+    return {"from_schema": child[0], "from_table": child[1], "from_cols": (child[2],) if child_in else (),
+            "to_schema": parent[0], "to_table": parent[1], "to_cols": (parent[2],) if parent_in else (),
+            "trust_level": "declared", "cardinality": "many_to_one", "accepted": None,
+            "rel_id": ".".join(child) + ">" + ".".join(parent) if child_in and parent_in else None}
 
 
 def _tokens(text: str) -> list[str]:
