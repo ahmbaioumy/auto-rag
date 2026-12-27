@@ -313,7 +313,7 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
                 )
         elif e.kind == gm.TABLE and e.state == kl.DOUBTFUL and e.table not in data["unique"]:
             add("tables", e, {"row": e.row} if e.row else None, None)
-    return _ordered(data, _per_table(data, out))
+    return _ordered(data, _same_kind(data, _per_table(data, out)))
 
 
 def _mark(entry: Any, choice: str) -> str:
@@ -352,6 +352,34 @@ def _per_table(data: dict[str, Any], doubts: list[dict[str, Any]]) -> list[dict[
             group = groups[e.table] = {"key": f"sums|{e.table}", "cause": "sums", "subject": table.id, "items": []}
             out.append(group)
         group["items"].append({**d, "mark": _mark(e, d["yes"]["choice"]), "name_only": e.basis == "name"})
+    return out
+
+
+# the column's name says what it is and that it is never added up: the same evidence, so one question may hold several
+_ONE_KIND = (gm.P_RATE, gm.P_DOUBT, gm.P_STORED_AVG)
+
+
+def _same_kind(data: dict[str, Any], doubts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """"May it be used?" of the same kind with the same evidence: one Yes that names every column, each with its own way out.
+    Never a sum (that stays its own Yes), never a personal column (none has a question of this kind)."""
+    def kind(d: dict[str, Any]) -> tuple[str, str] | None:
+        if d["cause"] != "kind" or d["yes"]["choice"] not in (gm.USE, gm.AVG):
+            return None
+        found = data["proposals"][d["subject"]].kind
+        return (found, d["yes"]["choice"]) if found in _ONE_KIND else None
+
+    same: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for d in doubts:
+        if kind(d) is not None:
+            same.setdefault(kind(d), []).append(d)
+    out: list[dict[str, Any]] = []
+    for d in doubts:
+        items = same.get(kind(d) or ("", ""), ())
+        if len(items) < 2:
+            out.append(d)
+        elif d is items[0]:
+            out.append({"key": "kind|{}|{}".format(*kind(d)), "cause": "kind", "subject": d["subject"], "items": [
+                {**i, "mark": _mark(data["entries"][i["subject"]], i["yes"]["choice"]), "name_only": False} for i in items]})
     return out
 
 

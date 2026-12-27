@@ -344,24 +344,28 @@ class _View:
         """One table, one proposal: what is added up, of what only the latest value counts. One Yes; single points under
         "Change". Everything the Yes covers is named in the proposal."""
         table = self.entries[doubt["subject"]]
+        sums = doubt["cause"] == "sums"  # else one kind of "may it be used?", over several tables: each name says its table
         ticks, reasons, adds, latest = [], [], [], []
         for place, item in enumerate(doubt["items"]):
             entry = self.entries[item["subject"]]
             only = " <em>({})</em>".format(self.say("UI-UNDERSTOOD-NAME-ONLY")) if item["name_only"] else ""
             if entry.kind == gm.PRODUCT and len(entry.parts) > 2:  # the Yes covers the discount too: say it
                 only += " ({})".format(self.say("UI-UNDERSTOOD-LESS-DISCOUNT"))
-            (latest if item["adding"] == gm.LAST else adds).append(self.name(entry) + only)
+            if not sums:
+                only = " ({})".format(self.table_name(entry.table))
+            (latest if item.get("adding") == gm.LAST else adds).append(self.name(entry) + only)
             ticks.append('<label class="u-tick"><input type="checkbox" name="t_{0}" value="1" checked> {1}</label>'
                          '<input type="hidden" name="s_{0}" value="{2}"><input type="hidden" name="m_{0}" value="{3}">'
-                         .format(place, self.name(entry), escape(entry.id), escape(item["mark"])))
+                         .format(place, self.name(entry) + ("" if sums else only), escape(entry.id), escape(item["mark"])))
             stored = self.joined([c for c, _ in entry.parts]) if entry.kind == gm.PRODUCT else entry.column
             after = "UI-UNDERSTOOD-AFTER-" + ("click" if item.get("click") else
-                                              "last" if item["adding"] == gm.LAST else "sums")
+                                              "kind" if not sums else "last" if item["adding"] == gm.LAST else "sums")
             reasons.append("<li><strong>{}</strong> ({}): {}. {}</li>".format(
                 self.name(entry), self.say("UI-UNDERSTOOD-STORED", name=stored), escape(entry.evidence),
                 self.say(after, name=self.plain(entry))))
         parts = []
-        for key, names in (("UI-UNDERSTOOD-P-ADD", adds), ("UI-UNDERSTOOD-P-LAST", latest)):
+        first = "UI-UNDERSTOOD-P-ADD" if sums else "UI-UNDERSTOOD-P-" + doubt["items"][0]["yes"]["choice"].upper()
+        for key, names in ((first, adds), ("UI-UNDERSTOOD-P-LAST", latest)):
             if names:  # the names carry their own mark, so the sentence is put together after escaping
                 parts.append(self.say(key, names="\x00").replace("\x00", self.joined(names)))
         button = '<button type="submit" name="choice" value="{}"{}>{}</button>'
@@ -370,12 +374,12 @@ class _View:
                 '<input type="hidden" name="key" value="{key}"><div class="u-buttons">{yes}</div>'
                 '<details><summary>{change}</summary>{ticks}<ul>{reasons}</ul><div class="u-buttons">{none}{table_link}</div>'
                 '</details></form></article>').format(
-                    key=escape(doubt["key"]), cause=self.say("UI-UNDERSTOOD-CAUSE-sums"), asked=self.asked(doubt),
-                    table=self.table_name(table.table), proposal="; ".join(parts), hidden=self.hidden,
+                    key=escape(doubt["key"]), cause=self.say("UI-UNDERSTOOD-CAUSE-" + doubt["cause"]), asked=self.asked(doubt),
+                    table=self.table_name(table.table) if sums else self.say("UI-UNDERSTOOD-SAME-KIND", number=len(adds)), proposal="; ".join(parts), hidden=self.hidden,
                     yes=button.format("yes", "", self.say("UI-UNDERSTOOD-YES")), change=self.say("UI-UNDERSTOOD-CHANGE"),
                     ticks="".join(ticks), reasons="".join(reasons),
                     none=button.format("none", ' class="secondary"', self.say("UI-UNDERSTOOD-NONE-OF")),
-                    table_link=self.change_link(table))
+                    table_link=self.change_link(table) if sums else "")
 
     # ---------------------------------------------------------------------------------------------- one table
 
