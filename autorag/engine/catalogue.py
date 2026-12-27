@@ -141,6 +141,26 @@ def parts(first: _dt.date, last: _dt.date, unit: str) -> list[tuple[str, tuple[_
     return [(f"{year:04d}-{month + 1:02d}", span(year, month + 1)) for year, month in months]  # type: ignore[misc]
 
 
+def _names_a_row(table: str, columns: Sequence[str]) -> bool:
+    """Whether these columns together are the NAME of one row: "name", "title", "CompanyName", "ContactName", a table's own
+    word with "name", or first and last name. A first name alone, or a name of something else ("ShipName"), is a value."""
+    own = {w.casefold().rstrip("s") for w in gm.words_of(table.split(".")[-1])}
+    said = [{w.casefold().rstrip("s") for w in gm.words_of(c)} - own for c in columns]
+    if len(columns) > 1:
+        return all("name" in {w.casefold() for w in gm.words_of(c)} for c in columns)
+    return said[0] <= {"name", "title", "company", "full", "contact"}
+
+
+def _naming_key(catalogue: Any, known: Mapping[str, Any], table: str) -> Any:
+    """The entry of the column that tells the rows of `table` apart: what a link into it points at, else its id column."""
+    for link in catalogue.model.links:
+        if link.accepted and not link.private and link.parent_table == table:
+            found = known.get(f"{table}.{link.parent_column}")
+            if found is not None:
+                return found
+    return next((e for e in catalogue.entries if e.table == table and e.kind == gm.COLUMN and e.role == gm.R_ID), None)
+
+
 @dataclass(frozen=True)
 class Prepared:
     """A plan turned into what the guarded path reads: one figure, its measures, the group ids and the filters."""
@@ -156,7 +176,9 @@ class Prepared:
     range_only: bool = False
     per: tuple[str, ...] = ()  # (table, column, declared type) the first step sums by
     numbered: tuple[tuple[int, str], ...] = ()  # (place among the groups, what one is called): groups named by number
+    keyed: tuple[int, ...] = ()  # places of groups that are a thing's key, behind its name: shown only to tell equal names apart
     extra: tuple[mg.Dimension, ...] = ()  # the key dimensions of those groups
+    open_keys: tuple[int, ...] = ()  # of those, the keys that are no personal column: their number may be shown
     text: bool = False  # different values of a text: the answer says when only capitals or blanks tell two apart
     edge: str = ""  # smallest | largest of a date column
     overlap: bool = False  # a thing may be in several groups: each counts it once
@@ -248,6 +270,24 @@ def entries_by_id(catalogue: Any) -> dict[str, gm.Entry]:
     return {e.id: e for e in catalogue.entries}
 
 
+class Listing(list):
+    """A listing that knows its catalogue: the sentence about a plan asks `prepare` what the calculation really reads."""
+    def __init__(self, entries: Sequence[dict[str, Any]], catalogue: Any) -> None:
+        super().__init__(entries)
+        self.catalogue = catalogue
+
+
+def date_read(catalogue: Any, prepared: "Prepared") -> tuple[str, str] | None:
+    """(table, column) of the date this calculation reads; None when it reads no date."""
+    if not prepared.time_column:
+        return None
+    table = prepared.measures[0].table
+    used = prepared.dated or next((t for t in catalogue.model.tables if t.name == table), None)
+    if used is not None and used.date_via:
+        return used.date_via[1], used.date_via[3]
+    return table, prepared.time_column
+
+
 def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
     """The catalogue as one person may see it. `allowed(table, column)`: that person's rights (column "" = the table)."""
     groups = {(d.table, d.column) for d in catalogue.model.dimensions}
@@ -265,6 +305,8 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
                     "group": e.numbered if e.kind == gm.TABLE else (e.table, e.column) in groups,
                     "date": dates.get(e.table, ""), **_form(e),
                     **({"parts": [gm.spoken(c) for c, _ in e.parts]} if e.kind == gm.PRODUCT else {})})
+        if e.kind == gm.PRODUCT and len(e.parts) > 2:  # the discount it takes off: said on the button
+            out[-1]["less"] = " ".join(gm.words_of(e.parts[2][0])).lower()
     return out
 
 
@@ -374,6 +416,22 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
 
     groups = tuple(numbered_group(place, known[name]) if known[name].numbered else dimension(name)
                    for place, name in enumerate(plan.groups))
+    keyed: list[int] = []
+    open_keys: list[int] = []
+    split_tables: dict[str, list[str]] = {}
+    for name in plan.groups:
+        if known[name].kind == gm.COLUMN:
+            split_tables.setdefault(known[name].table, []).append(known[name].column)
+    for table, mine in split_tables.items():  # by a thing's NAME = by its KEY: two "Maria Lopez" are two, never one sum
+        key = _naming_key(catalogue, known, table) if _names_a_row(table, mine) else None
+        if key is None or key.column in mine:
+            continue
+        keys.append(mg.Dimension(f"gm_key_{len(groups)}", table, key.column, key.column_type))
+        keyed.append(len(groups))
+        if key.role != gm.R_PERSONAL:
+            open_keys.append(len(groups))
+        groups = (*groups, keys[-1].id)
+        needed.append((table, key.column))
     filters = tuple((dimension(name), value) for name, value in plan.filters)
     fact, over = entry.table, None
     if entry.kind == gm.TABLE and operation == gm.ROWS and plan.groups:
@@ -435,6 +493,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                                aggregate=mg.ROW_COUNT if operation == gm.ROWS else None),)
         inner = _PLAN_MEASURE
     name, meaning, per = entry.name, entry.meaning, ()
+    if any(e.kind == gm.PRODUCT and e.id.startswith(f"{entry.id}*") for e in catalogue.entries):
+        name = get_message("PLAN-SAY-PIECE", column=entry.name)  # multiplied by a quantity: it is one piece's price
     if plan.per:
         table = known.get(plan.per)
         into = [k for k in catalogue.model.links if k.accepted and not k.private and k.parent_table == plan.per]
@@ -458,14 +518,19 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         columns = tuple(dict.fromkeys((*columns, (entry.table, via[0]), (via[1], via[2]), (via[1], via[3]))))
     if operation == gm.DIFFERENT and over is None and entry.role in (gm.R_ID, gm.R_LINK, gm.R_GROUP):  # "Customers"
         tables = [e.name for e in catalogue.entries if e.kind == gm.TABLE]
-        forms = wording.words(ConfigService())
-        pointed = wording.pointed(name, tables, *forms)
+        service = ConfigService()
+        forms = wording.words(service)
+        asked = (*(c for c, _ in plan.filters), *plan.groups)
+        others = [e.name for e in catalogue.entries
+                  if e.kind == gm.COLUMN and e.id != entry.id and (e.table == entry.table or e.id in asked)]
+        keys = service.engine_setting("generated_measures", "key_words")  # a name is no key: names may repeat
+        pointed = wording.pointed(name, tables, others, keys, *forms)
         name = wording.many(wording.one(pointed, *forms), *forms) if pointed else name
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), extra=tuple(keys), overlap=over is not None, edge=operation if edge else "",
+                    numbered=tuple(numbered), extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
                     text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated)

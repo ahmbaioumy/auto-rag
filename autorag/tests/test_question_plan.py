@@ -4,8 +4,10 @@ the core, not the model, says which words of the question are used."""
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from autorag.engine import question_plan as qp
+from autorag.engine.plan_way import _tied, _told
 
 ENTRIES = [
     {"id": "Invoice", "kind": "table", "table": "Invoice", "name": "Invoice", "role": "unknown", "group": False,
@@ -97,6 +99,14 @@ class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
         told = qp.lines({**base, "split": ["Invoice.Country"]}, entries, told=True)[0]
         self.assertEqual(told, "I counted: orders per region.")
         self.assertNotIn("Right?", told)
+        tie = qp.lines({**base, "split": ["Invoice.Country"], "top": 1}, entries, told=True, tied=4)[0]
+        self.assertEqual(tie, "4 regions share the most orders.")
+        out = SimpleNamespace(answer_notes=(SimpleNamespace(kind="tie", values=(("count", 4), ("top", 1))),))
+        above = _told({**base, "split": ["Invoice.Country"], "top": 1}, entries, "", _tied(out))
+        self.assertEqual(above.splitlines()[0], tie)
+        priced = [*entries, {"id": "Invoice.Total*Quantity", "kind": "column", "table": "Invoice", "name": "x"}]
+        self.assertIn("price of one piece (amount)", qp.lines({**base, "operation": "sum", "column": "Invoice.Total"},
+                                                              priced, told=True)[0])
 
     def test_an_identifying_column_is_named_by_the_things_it_points_to(self) -> None:
         entries = [{**ENTRIES[0], "id": "Customer", "table": "Customer", "name": "Customers"},

@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import traceback
+import types
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -29,8 +30,10 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(REPO), str(REPO / "scripts" / "web"), str(REPO / "scripts" / "result")]
+sys.path[:0] = [str(HERE), str(REPO), str(REPO / "scripts" / "web"), str(REPO / "scripts" / "result")]
+ONLY = os.environ.get("CORECHECK_ONLY", "")  # "names": only the name path after the users are made (while building it)
 
+import names as names_path  # noqa: E402
 import real_start as real  # noqa: E402
 import result_test as rt  # noqa: E402
 
@@ -144,6 +147,10 @@ def query_scalar(sqlite_path: Path, sql: str) -> Any:
     with contextlib.closing(sqlite3.connect(sqlite_path)) as conn:
         row = conn.execute(sql).fetchone()
     return row[0] if row else None
+
+
+class _Done(Exception):
+    """CORECHECK_ONLY: the part asked for has run."""
 
 
 def true_reason(text: str) -> bool:
@@ -305,6 +312,11 @@ def run_database(database: str, out: Path, ai: str) -> int:
 
     out.mkdir(parents=True, exist_ok=True)
     spec = yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))[database]
+    names_spec = spec.get("names")
+    if ONLY and not names_spec:
+        (out / "result.json").write_text(json.dumps({"database": database, "red": False, "red_reasons": [], "steps": []}),
+                                         encoding="utf-8")
+        return 0
     work = Path(tempfile.mkdtemp(prefix=f"corecheck-{database}-", dir=os.environ.get("RUNNER_TEMP") or None)).resolve()
     os.environ["PYTHONUTF8"] = "1"
     if os.environ.get("LOCALAPPDATA"):  # the browsers stay where "playwright install" put them
@@ -508,6 +520,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
 
             t_step = time.monotonic()
             limit = float(yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))["settings"]["learn_limit_seconds"])
+            limit = float(os.environ.get("CORECHECK_LEARN_SECONDS") or limit)
             full, learned = wait_learned(page, url, limit)
             add_step("ai_learns_1", int(full), 0, 0, time.monotonic() - t_step,
                      learned if full else f"NOT FINISHED within {limit:.0f} s ({learned}); went on without it")
@@ -564,7 +577,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
                          f"yes={accepted} {type(exc).__name__}: {exc}", fatal=True)
 
             # 6. Two users made on the users page: one with every table ticked (asks all sentences), one with none
-            def make_user(role: str, name: str, temporary: str, chosen: str, every_table: bool):
+            def make_user(role: str, name: str, temporary: str, chosen: str, every_table: bool, without: str = ""):
                 page.goto(url + "/admin/users")
                 page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
                 role_form = "form[action='/admin/roles/create']"
@@ -584,6 +597,10 @@ def run_database(database: str, out: Path, ai: str) -> int:
                     boxes = rights.locator("input[type=checkbox][name^='r:']")
                     ticked = boxes.count()
                     for i in range(ticked):
+                        box = boxes.nth(i).get_attribute("name") or ""
+                        # `without` a table: not that one, and not the box of the whole source
+                        if without and (box.endswith("/" + without) or "/" not in box):
+                            continue
                         boxes.nth(i).check()
                     with page.expect_navigation():
                         rights.locator("button[type=submit]").click()
@@ -652,24 +669,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
                          "; ".join(notes) or "all as expected", fatal=bool(counts["wrong"]),
                          one_click=counts["one_click"], several=counts["several"])
 
-            asked("sentences_20", spec["sentences"], True, "08-ask")
-
-            # 8. 5 follow-ups in one conversation
-            asked("followups_5", spec["followups"], False, "10-followups")
-
-            # 9. Change one table in the source
-            old_val = query_scalar(sqlite_path, spec["update"]["sql_check"])
-            if database == "excel":
-                append_excel_and_mirror(excel_path, sqlite_path)
-            else:
-                with contextlib.closing(sqlite3.connect(sqlite_path)) as conn, conn:
-                    conn.execute(spec["update"]["sql_apply"])
-            new_val = query_scalar(sqlite_path, spec["update"]["sql_check"])
-
-            # 10. Update on the update page: the page itself shows the new line with "Completed"
-            t_step = time.monotonic()
-            update_ok, line = False, ""
-            try:
+            def run_update() -> bool:
                 page.goto(url + "/admin/update")
                 rows = page.locator("#update-panel tbody tr")
                 before = (rows.count(), rows.first.text_content() if rows.count() else "")
@@ -681,27 +681,80 @@ def run_database(database: str, out: Path, ai: str) -> int:
                     page.goto(url + "/admin/update")
                     now = (rows.count(), rows.first.text_content() if rows.count() else "")
                     if now[0] and now != before:
-                        line = " | ".join((c or "").strip() for c in rows.first.locator("td").all_text_contents())
-                        update_ok = rows.first.locator("td").first.text_content().strip() == real.text("UI-ADMIN-UPDATE-OK")
-                        break
-                snap(page, "11-update")
-                add_step("update", int(update_ok), int(not update_ok), 0, time.monotonic() - t_step,
-                         f"rows {old_val}->{new_val}; {line or 'no new line on the page'}", fatal=not update_ok)
-            except Exception as exc:  # noqa: BLE001
-                snap(page, "11-update")
-                add_step("update", 0, 1, 0, time.monotonic() - t_step, f"{type(exc).__name__}: {exc}", fatal=True)
+                        return rows.first.locator("td").first.text_content().strip() == real.text("UI-ADMIN-UPDATE-OK")
+                return False
 
-            # 11. Ask again after the update: the NEW number
-            t_step = time.monotonic()
-            reader.goto(url + "/chat")
-            verdict, note = score(reader, "after_update", spec["update"]["question"], new_val)
-            snap(reader, "12-number-after-update")
-            add_step("ask_after_update", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
-                     time.monotonic() - t_step, f"old={old_val} new={new_val} {note}", fatal=verdict == "wrong")
+            def the_names_path() -> None:
+                try:
+                    names_path.run(types.SimpleNamespace(
+                        page=page, reader=reader, make_user=make_user, ask=ask_question, offered=offered, press=press,
+                        submit=submit, add_step=add_step, shows=real.shows, build=build, update=run_update, spec=names_spec,
+                        sqlite_path=sqlite_path, url=url, out=out, seen=seen_texts, context_page=lambda p: p.context.new_page(),
+                        password=lambda: "Nn6-" + secrets.token_urlsafe(18)))
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    snap(page, "names-crash-admin")
+                    red_reasons.append(f"names: {type(exc).__name__}: {str(exc)[:300]}")
+
+            if not ONLY:
+                asked("sentences_20", spec["sentences"], True, "08-ask")
+
+                # 8. 5 follow-ups in one conversation
+                asked("followups_5", spec["followups"], False, "10-followups")
+
+                if names_spec:
+                    the_names_path()
+
+                # 9. Change one table in the source
+                old_val = query_scalar(sqlite_path, spec["update"]["sql_check"])
+                if database == "excel":
+                    append_excel_and_mirror(excel_path, sqlite_path)
+                else:
+                    with contextlib.closing(sqlite3.connect(sqlite_path)) as conn, conn:
+                        conn.execute(spec["update"]["sql_apply"])
+                new_val = query_scalar(sqlite_path, spec["update"]["sql_check"])
+
+                # 10. Update on the update page: the page itself shows the new line with "Completed"
+                t_step = time.monotonic()
+                update_ok, line = False, ""
+                try:
+                    page.goto(url + "/admin/update")
+                    rows = page.locator("#update-panel tbody tr")
+                    before = (rows.count(), rows.first.text_content() if rows.count() else "")
+                    with page.expect_navigation():
+                        page.click("form[action='/admin/update/run'] button")
+                    deadline = time.monotonic() + 600
+                    while time.monotonic() < deadline:
+                        time.sleep(3)
+                        page.goto(url + "/admin/update")
+                        now = (rows.count(), rows.first.text_content() if rows.count() else "")
+                        if now[0] and now != before:
+                            line = " | ".join((c or "").strip() for c in rows.first.locator("td").all_text_contents())
+                            update_ok = rows.first.locator("td").first.text_content().strip() == real.text("UI-ADMIN-UPDATE-OK")
+                            break
+                    snap(page, "11-update")
+                    add_step("update", int(update_ok), int(not update_ok), 0, time.monotonic() - t_step,
+                             f"rows {old_val}->{new_val}; {line or 'no new line on the page'}", fatal=not update_ok)
+                except Exception as exc:  # noqa: BLE001
+                    snap(page, "11-update")
+                    add_step("update", 0, 1, 0, time.monotonic() - t_step, f"{type(exc).__name__}: {exc}", fatal=True)
+
+                # 11. Ask again after the update: the NEW number
+                t_step = time.monotonic()
+                reader.goto(url + "/chat")
+                verdict, note = score(reader, "after_update", spec["update"]["question"], new_val)
+                snap(reader, "12-number-after-update")
+                add_step("ask_after_update", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
+                         time.monotonic() - t_step, f"old={old_val} new={new_val} {note}", fatal=verdict == "wrong")
+
+            else:
+                the_names_path()
 
             browser.close()
 
         # 12. Restart and ask again
+        if ONLY:
+            raise _Done
         t_step = time.monotonic()
         app.stop()
         app.start(float(SETTINGS["startup_timeout_seconds"]))
@@ -721,6 +774,8 @@ def run_database(database: str, out: Path, ai: str) -> int:
         add_step("restart_ask", int(verdict == "right"), int(verdict == "wrong"), int(verdict == "refused"),
                  time.monotonic() - t_step, f"new={new_val} {note}", fatal=verdict == "wrong")
 
+    except _Done:
+        pass
     except Exception as exc:  # noqa: BLE001
         traceback.print_exc()
         red_reasons.append(f"crash: {type(exc).__name__}: {exc}")
@@ -742,7 +797,8 @@ def run_database(database: str, out: Path, ai: str) -> int:
              ", ".join(leaks[:5]) if leaks else f"0 leaks ({len(canaries)} values on {len(seen_texts)} pages)",
              fatal=bool(leaks) or not seen_texts)
     ran = {s["step"] for s in steps}
-    for name in STEPS:  # a step that did not run is a line of its own and never green
+    wanted = STEPS if not ONLY else STEPS[:4] + ("user_with_rights", "personal_leaks")
+    for name in (*wanted, *(names_path.STEPS if names_spec else ())):  # a step that did not run is a line of its own and never green
         if name not in ran:
             add_step(name, 0, 0, 0, 0.0, "NOT RUN", fatal=True)
 

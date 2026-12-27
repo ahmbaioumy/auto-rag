@@ -11,6 +11,7 @@ the query, BEFORE the rows reach claims, the model draft, the answer text, the a
 
 from __future__ import annotations
 
+import collections
 import datetime as _dt
 from decimal import Decimal
 import difflib
@@ -132,7 +133,7 @@ _NOTE_IDS = {
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
-    "persons_too_few": "CAT-NOTE-TOO-FEW",
+    "persons_too_few": "CAT-NOTE-TOO-FEW", "tie": "CAT-NOTE-TIE",
     "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
@@ -839,7 +840,9 @@ class AnswerEngine:
         lang = language.load()
         known = [item for name in vars(lang) if isinstance(getattr(lang, name), tuple)
                  for item in getattr(lang, name) if isinstance(item, str)]
-        known += [e.column for e in cat.entries if e.role != gm.R_PERSONAL] + [e.name for e in cat.entries if e.role != gm.R_PERSONAL]
+        open_ = [e for e in cat.entries  # an OPENED name is open: "first name of customer" is not the closed employee one
+                 if e.role != gm.R_PERSONAL or any(ready for _, ready in e.operations)]
+        known += [e.column for e in open_] + [e.name for e in open_]
         known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
         known = {w for text in (*known, *cat.dimension_values) for w in split(text)}
         said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
@@ -1784,6 +1787,11 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
         answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
         answer_notes = (*answer_notes, *call.probe_notes)
+        columns = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
+        for dimension, value in sorted(applied.items()):  # which column a value was looked for in is never left out
+            note = self._filter_note(*columns.get(dimension, (dimension.rpartition(".")[0], dimension)), str(value))
+            if note not in answer_notes:
+                answer_notes = (*answer_notes, note)
         answer_notes = (*answer_notes, *_source_refresh_notes(self._connector))
         all_empty = any(note.kind == "inputs_all_empty" for note in answer_notes)
         answer_notes = tuple(note for note in answer_notes if note.kind != "inputs_all_empty")
@@ -1872,6 +1880,8 @@ class AnswerEngine:
             raise _Stop(Answer(ar.REFUSAL, message_id=cg.TOO_MANY, message=get_message(cg.TOO_MANY)))
         if plan.top and not plan.time_split and plan.operation != gm.SHARE:
             pairs = cg_top(pairs, plan.top, lambda pair: pair[1].get(mg.VALUE_COLUMN))
+            if len(pairs) > plan.top:  # equal figures at the last place: said, never one of them shown as the best
+                call.group_notes.append(AnswerNote("tie", (("count", len(pairs)), ("top", plan.top)), "CAT-NOTE-TIE"))
         if call.plan.numbered:  # "Store 1": the number that stands for a thing without a name
             named = [dict(after) for _, after in pairs]
             for place, thing in call.plan.numbered:
@@ -1880,8 +1890,26 @@ class AnswerEngine:
                     if row.get(column) is not None:
                         row[column] = get_message("CAT-NUMBERED", thing=thing.capitalize(), number=row[column])
             pairs = [(before, row) for (before, _), row in zip(pairs, named)]
+        if call.plan.keyed:  # the key stands behind the name: shown as a mark only where two rows carry the same name
+            columns = built.decision.columns[:len(call.group_by)]
+            keys = [columns[place] for place in call.plan.keyed]
+            open_keys = {columns[place] for place in call.plan.open_keys}
+            names = [column for column in columns if column not in keys]
+            alike = collections.Counter(tuple(str(after.get(c)) for c in names) for after in rows)
+            seen: collections.Counter = collections.Counter()
+            marked = []
+            for before, after in pairs:
+                said, row = tuple(str(after.get(c)) for c in names), dict(after)
+                seen[said] += 1
+                for column in keys:  # the key itself only when it is a plain number; else the first, second ... of that name
+                    number = str(row.get(column))
+                    row[column] = get_message("CAT-SAME-NAME", number=number if column in open_keys and number.isdigit() else seen[said]) \
+                        if alike[said] > 1 else ""
+                marked.append((before, row))
+            pairs = marked
         for _, row in pairs:
-            labels = tuple(_group_label(str(row.get(column))) for column in built.decision.columns[:len(call.group_by)])
+            labels = tuple(_group_label(str(row.get(column))) for column in built.decision.columns[:len(call.group_by)]
+                           if row.get(column) != "")
             call.rows.append((labels, row.get(mg.VALUE_COLUMN)))
         return [before for before, _ in pairs], [after for _, after in pairs]
 
@@ -2124,16 +2152,20 @@ class AnswerEngine:
             table, column = places[ordered[0]]
             if not self._own_closed(counted, {column.casefold()}, call.principal):
                 if ordered[0] in dims:
-                    entry = next((e for e in self._catalogue.entries if e.id == f"{table}.{column}"), None)
-                    name = next((e.name for e in self._catalogue.entries if e.id == table), "") or table
-                    call.probe_notes.append(AnswerNote("filter_elsewhere", (
-                        ("column", self._clean(entry.name if entry is not None and entry.name else column)),
-                        ("table", self._clean(name)), ("value", self._clean(value))), MSG_FILTER_ELSEWHERE))
+                    call.probe_notes.append(self._filter_note(table, column, value))
                 return set(ordered)
         said = ", ".join(self._clean(get_message("PLAN-SAY-OF", column=places[i][1], table=places[i][0]))
                          for i in (ordered or sorted(found)))
         raise _Stop(Answer(kind, message_id=MSG_VALUE_AMBIGUOUS, labels=tuple(ordered or sorted(found)),
                            message=get_message(MSG_VALUE_AMBIGUOUS, value=self._clean(value), places=said)))
+
+    def _filter_note(self, table: str, column: str, value: str) -> AnswerNote:
+        """The column a value filter used, said beside the figure in the names of the app."""
+        entry = next((e for e in self._catalogue.entries if e.id == f"{table}.{column}"), None)
+        name = next((e.name for e in self._catalogue.entries if e.id == table), "") or table
+        return AnswerNote("filter_elsewhere", (
+            ("column", self._clean(entry.name if entry is not None and entry.name else column)),
+            ("table", self._clean(name)), ("value", self._clean(value))), MSG_FILTER_ELSEWHERE)
 
     def _own_closed(self, counted: str, names: set[str], principal_id: str) -> bool:
         """Whether the counted table has a column of one of these names that was not searched (protected, waiting, or not for
@@ -3291,7 +3323,10 @@ class AnswerEngine:
                              av.VerifierSettings.from_config(self._config), outer=two_steps.operation if two_steps else "")
             bound = av.as_list([replace(claim, places=places) for claim in bound], av.VerifierSettings.from_config(self._config))
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
-                bound = [replace(claim, label=_group_label(claim.label)) for claim in bound]
+                named = [row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))]  # the rows `bind` read, in their order
+                columns_shown = built.decision.columns[:len(call.group_by)]  # first AND last name: one label of both, or two
+                bound = [replace(claim, label=" ".join(_group_label(str(row.get(c))) for c in columns_shown if row.get(c) != ""))
+                         for claim, row in zip(bound, named)]
             if call.group_by and len(builds) > 1:  # n10 point E: several measures in one breakdown: measure AND group on every number
                 bound = [replace(claim, label=get_message(MSG_MEASURE_GROUP, measure=label, group=claim.label)) for claim in bound]
             claims += bound

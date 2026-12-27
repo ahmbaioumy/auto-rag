@@ -846,7 +846,7 @@ answer:
   # Such a word counts only when it stands in the name of a figure or in a stored value: a reading by meaning never explains
   # it away, and a typing mistake is never guessed from it or into it. Editable list.
   condition_words: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
-    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "our", "other",
+    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "other",
     "than", "over", "under", "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this",
     "next", "previous", "active", "inactive", "new", "old"]
   # Topic: answers. Plain name: "Words that open a question". Default and recommended: this list. Range: any words. Used with
@@ -881,12 +881,21 @@ answer:
     # besides split and rank words, what asks for one figure per group; without any of them no reading is split
     group_cues: ["which", "across", "split", "compare", "for all"]
     rank: ["most", "top", "least", "best", "worst"]
+    # the table named right behind one of these is what is counted ("most orders"), not the thing ranked
+    counted_after: ["most", "least", "fewest"]
     # in "which <group> had the ... <figure>": these words rank the groups by the sum (never a column's largest value)
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
     # words that name a thing's summed figure ("order value", "invoice total")
-    figure_words: ["value", "total", "totals", "amount"]
+    figure_words: ["value", "total", "totals", "amount", "worth"]
+    # Topic: answers. Plain name: "Words that say the price of one piece". Editable phrases; with one of them a price column
+    # may be offered for a line or order, else the whole line (price times quantity) is meant.
+    one_piece_words: ["unit price", "price each", "each piece", "per piece", "per unit", "one piece", "price per",
+      "single piece", "single unit"]
     # words beside "name" in a column that names a row ("CompanyName")
     label_words: ["company", "full"]
+    # a person's name in two columns (both together name the person), or the name of a company's contact
+    name_parts: ["first", "last"]
+    contact_word: "contact"
     # a column ending in one of these also splits "by country" (an order's "ShipCountry")
     place_words: ["country", "city", "region"]
     # columns taken off a figure: offered only when the question says the word
@@ -913,7 +922,7 @@ answer:
     # Topic: answers. Plain name: "Words that may stand before the records". Never a number word. Editable words.
     link_articles: ["a", "an", "any", "the", "at least one"]
     # words that carry no part of a calculation
-    harmless: ["something", "anything", "single", "place", "are there", "there are", "in total", "placed", "made", "issued", "number",
+    harmless: ["our", "something", "anything", "single", "place", "are there", "there are", "in total", "placed", "made", "issued", "number",
       "database", "data", "system", "generated", "across", "split", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
