@@ -65,7 +65,7 @@ Open “Confirm data”. The app shows what it understood. Check it before anyon
 - Under “How your tables belong together”, select “Yes” only when the link is true. Otherwise select “No”.
 - Under “Columns: use or keep hidden”, select “Accept all recommended” for the clear ones.
 - Decide the other columns one by one, then select “Save”. “Keep hidden” means nobody can ask about that column.
-- Under “Suggested questions” you may publish a question the app wrote, with the answer it gives you. “Yes, publish” lets everyone with the right to that data get the answer to exactly this question. “No” removes the suggestion. This is optional. “Remove” takes a published question back.
+- Under “Suggested questions (optional)” you may publish a question the app wrote, with the answer it gives you. “Yes, publish” lets everyone with the right to that data get the answer to exactly this question. “No” removes the suggestion. This is optional. “Remove” takes a published question back.
 
 ## Users and rights
 
