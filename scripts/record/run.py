@@ -67,7 +67,7 @@ def write_page(out: Path, commit: str, steps: list[dict], failed: str) -> None:
     calls = [sum(s["calls"] or 0 for s in steps if s["title"].startswith(f"Question {n} of")) for n in range(1, 13)
              if any(s["title"].startswith(f"Question {n} of") for s in steps)]
     used = (f"AI answering is switched on. Of {len(calls)} questions the AI model was asked for {sum(map(bool, calls))}; "
-            f"the other {calls.count(0)} never needed it. Questions were asked after the AI had finished learning words.")
+            f"the other {calls.count(0)} never needed it. Questions were asked after the AI had stopped learning words (see the layer page).")
     warn = f'<p class="bad">This run did not finish as expected: {html.escape(failed)}</p>' if failed else ""
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
