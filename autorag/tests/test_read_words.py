@@ -150,32 +150,23 @@ class OfferHarness(unittest.TestCase):
 
 
 class TheOffer(OfferHarness):
-    def test_whole_sentence_multiple_phrases_are_correlated_before_a_single_click_card(self) -> None:
+    def test_whole_sentence_reading_does_not_guess_unknown_phrases(self) -> None:
         self.settings.update({"read_whole_sentence": "on", "one_reader": "ask", "second_reading": "always",
                               "whole_sentence_call_seconds": 12, "whole_sentence_deadline_seconds": 30,
                               "whole_sentence_rewrite_tokens": 128, "whole_sentence_direct_tokens": 256,
                               "whole_sentence_rewrite_chars": 300, "question_plan_list_tokens": 1800,
                               "question_plan_ai_tokens": 256, "question_plan_thinking": "automatic",
                               "question_plan_limits": get_engine_setting("answer", "question_plan_limits")})
-        direct = {"operation": "sum", "column": "workout.fee", "filters": [], "split": ["trainer.name"],
-                  "year": 0, "month": 0, "top": 0, "per": "none",
-                  "bindings": [{"words": "coach", "entry": "trainer"},
-                               {"words": "rake in", "entry": "workout.fee"}],
-                  "words_not_understood": []}
         calls = []
 
         def plan_form(question, principal_id, **more):
             calls.append(more["schema"])
-            return direct if "anyOf" in more["schema"] else {"question": "total fee by trainer name"}
+            return {}
 
         self.way.engine._tls.planner = SimpleNamespace(plan_form=plan_form, count_tokens=len)
         out = self.way.offer("How much did each coach rake in?", "ann", "c")
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(len(out.choices), 2)  # one reading and "None of these"
-        pending = self.way._pending[("ann", "c")].shown[out.choices[0].value]
-        self.assertEqual((pending[0]["column"], pending[0]["split"]), ("workout.fee", ["trainer.name"]))
-        self.assertIn("coach", pending[1])
-        self.assertIn("rake in", pending[1])
+        self.assertEqual(calls, [], "a word nothing stands for is never guessed by a model (STOP11)")
+        self.assertFalse(out and out.choices)
 
     def test_a_table_without_the_right_is_in_no_prompt_and_in_no_log(self) -> None:
         whole = [*_studio(), _entry("bonus", "table", ["rows"], kind="table", name="hush bonus"),
@@ -192,13 +183,11 @@ class TheOffer(OfferHarness):
         planner.plan_form = lambda user, pid, **more: (sent.append(more["system_prompt"] + user), ask(user, pid, **more))[1]
         self.way.engine._tls.planner = planner
         self.patches["_listing"].stop()
-        with mock.patch.object(plan_way.cg, "listing", listing), mock.patch.object(self.way, "_everything", lambda c: whole), \
-                self.assertLogs("autorag.engine.plan_way", "WARNING") as logged:
-            self.way.offer("How much did each coach rake?", "ann", "c", "MSG-SEM-31")
-        self.assertTrue(sent)
-        for text in (*sent, *logged.output):
-            self.assertNotIn("sweetener", text)
-            self.assertNotIn("hush", text)
+        with mock.patch.object(plan_way.cg, "listing", listing), mock.patch.object(self.way, "_everything", lambda c: whole):
+            out = self.way.offer("How much did each coach rake?", "ann", "c", "MSG-SEM-31")
+        self.assertEqual(sent, [], "unknown words: the model gets no prompt at all (STOP11)")
+        self.assertNotIn("hush", f"{out and out.message}")
+        self.assertNotIn("sweetener", f"{out and out.message}")
 
     def test_a_condition_of_the_question_is_never_read_away(self) -> None:
         out = self._ask("How many late gurus are there?", {"gurus": "trainer", "late": "trainer"})
@@ -209,13 +198,10 @@ class TheOffer(OfferHarness):
         out = self._ask("How many workouts are not by a guru?", {"guru": "trainer"})
         self.assertFalse(out and out.choices)
 
-    def test_the_date_of_the_question_stays_in_the_plan(self) -> None:
-        self.entries[4]["date"] = "workout.day"
-        out = self._ask("How much did each coach rake in March 2025?",
-                        {"coach": "trainer", "rake": "fee of workout"})
-        self.assertTrue(out.choices, out.message_id)
-        form = self.way._pending["ann", "c"].shown[out.choices[0].value][0]
-        self.assertEqual((form["month"], form["year"]), (3, 2025))
+    def test_unknown_words_beside_a_date_are_not_guessed(self) -> None:
+        out = self._ask("How much did each coach rake in March 2025?", {"coach": "trainer", "rake": "fee of workout"})
+        self.assertFalse(out and out.choices)
+        self.assertEqual(self.planner.asked, [], "a word nothing stands for is never guessed by a model (STOP11)")
 
     def test_a_word_bound_to_a_figure_that_waits_gets_no_other_figure(self) -> None:
         self.entries.append(_entry("workout.tip", "amount", [], parents=("trainer",)))
@@ -238,28 +224,24 @@ class TheOffer(OfferHarness):
         self.assertEqual([u for u in self.planner.asked if "Word:" in u], [])
         self.assertFalse(out and out.choices)
 
-    def test_two_unknown_words_are_bound_and_said_before_the_click(self) -> None:
+    def test_two_unknown_words_are_not_guessed(self) -> None:
         out = self._ask("How much did each coach rake?", {"coach": "trainer", "rake": "fee of workout"})
-        self.assertTrue(out.choices, out.message_id)
-        sentence = self.way._pending["ann", "c"].shown[out.choices[0].value]
-        self.assertEqual((sentence[0]["column"], sentence[0]["split"], sentence[0]["operation"]),
-                         ("workout.fee", ["trainer.name"], "sum"))
-        self.assertIn('"coach"', sentence[1])
-        self.assertIn('"rake"', sentence[1])
-
-    def test_a_condition_word_of_the_model_is_refused_with_the_word(self) -> None:
-        out = self._ask("How many workouts were rowdy?", {"rowdy": "?"})
-        self.assertEqual(out.message_id, "PLAN-SAY-NO-DEFINITION")
-        self.assertIn("rowdy", out.message)
         self.assertFalse(out and out.choices)
+        self.assertEqual(self.planner.asked, [], "a word nothing stands for is never guessed by a model (STOP11)")
+
+    def test_an_unknown_condition_word_gives_no_button(self) -> None:
+        out = self._ask("How many workouts were rowdy?", {"rowdy": "?"})
+        self.assertFalse(out and out.choices)
+        self.assertEqual(self.planner.asked, [], "a word nothing stands for is never guessed by a model (STOP11)")
 
     def test_a_word_that_stands_for_nothing_gives_no_button(self) -> None:
         out = self._ask("What is the humidity of each trainer?", {"humidity": ""})
         self.assertFalse(out and out.choices)
 
-    def test_two_different_answers_are_two_buttons(self) -> None:
+    def test_a_word_with_two_possible_meanings_is_not_guessed(self) -> None:
         out = self._ask("How many gurus are there?", {"gurus": ["trainer", "workout"]})
-        self.assertEqual(len(out.choices), 3, out.choices)  # two readings and "None of these"
+        self.assertFalse(out and out.choices)
+        self.assertEqual(self.planner.asked, [], "a word nothing stands for is never guessed by a model (STOP11)")
 
     def test_switched_off_the_model_is_not_asked_about_words(self) -> None:
         self.settings.update({"read_words": "off", "question_plan_thinking": "off"})
