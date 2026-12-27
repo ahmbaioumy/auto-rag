@@ -11,9 +11,11 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import answer_model as am
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import person_evidence as pe
+from autorag.engine import waiting_count
 from autorag.engine.config import ConfigService
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
@@ -131,6 +133,61 @@ class CountTest(unittest.TestCase):
     def test_suppliers_are_no_persons(self) -> None:
         answer = self.engine.answer("how many suppliers per country", "ann")
         self.assertIn("Norway: 1", answer.text)
+
+
+
+def _shop(path: Path, *, orphan: bool = False, second: bool = False) -> Path:
+    """No key is declared: a sale names its product by a column the parent table names the same way."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE product (product_id INTEGER, product_name TEXT, category TEXT)")
+        conn.executemany("INSERT INTO product VALUES (?, ?, ?)",
+                         [(i, f"Item {i}", ("tools", "paint", "garden")[i % 3]) for i in range(1, 61)])
+        if second:
+            conn.execute("CREATE TABLE products (product_id INTEGER, label TEXT)")
+            conn.executemany("INSERT INTO products VALUES (?, ?)", [(i, f"Old {i}") for i in range(1, 61)])
+        conn.execute("CREATE TABLE sale (sale_id INTEGER, product_id INTEGER, amount REAL)")
+        conn.executemany("INSERT INTO sale VALUES (?, ?, ?)", [(i, (i * 7) % 60 + 1, i % 90 + 0.5) for i in range(1, 801)])
+        if orphan:
+            conn.execute("INSERT INTO sale VALUES (801, 999, 1.0)")
+    return path
+
+
+class ProvenLinkTest(unittest.TestCase):
+    def _engine(self, **kwargs: Any) -> tuple[Any, Any, Any]:
+        world = trm._World(self)  # noqa: SLF001
+        world.db = _shop(world.root / "shop2.sqlite", **kwargs)
+        world.svc = trm._service(world.db)  # noqa: SLF001
+        world.cfg = world.svc.load()
+        world.hidden = ()
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        return world, world.engine(auth), [s for s in world.model().link_states if s.child_column == "product_id"]
+
+    def test_a_link_the_data_proves_needs_no_yes(self) -> None:
+        world, engine, states = self._engine()
+        self.assertEqual([(s.proven, am.is_asked(s)) for s in states], [(True, False)])
+        answer = engine.answer("how many sales per category", "ann")
+        self.assertIsNone(answer.message_id, answer.message)
+        with sqlite3.connect(world.db) as conn:
+            for category, count in conn.execute("SELECT category, COUNT(*) FROM sale JOIN product USING (product_id) "
+                                                "GROUP BY 1"):
+                self.assertIn(f"{category}: {count}", answer.text)
+
+    def test_a_link_with_one_exception_or_two_targets_is_not_proven(self) -> None:
+        for kwargs in ({"orphan": True}, {"second": True}):
+            with self.subTest(**kwargs):
+                _, _, states = self._engine(**kwargs)
+                self.assertFalse([s for s in states if s.proven])
+
+    def test_a_sum_still_waits_and_the_questions_behind_it_are_counted(self) -> None:
+        world, engine, _ = self._engine()
+        for _ in range(2):
+            self.assertEqual(engine.answer("total amount", "ann").message_id, "MSG-KNW-04")
+        counts = waiting_count.read(world.store)
+        self.assertEqual(waiting_count.of(counts, ["sale.amount"]), 2, counts)
+        self.assertEqual(waiting_count.of(counts, ["sale.sale_id"]), 0)
+        self.assertNotIn("total", " ".join(counts))
 
 
 if __name__ == "__main__":

@@ -205,6 +205,9 @@ class Link:
     evidenced: bool = field(default=False, compare=False)  # a name, a view or a declaration of the database points here
     chance: bool = field(default=False, compare=False)  # open, and dense running numbers explain the overlap by chance
     found: bool = field(default=False, compare=False)  # live by the link search alone: the answer names it
+    # count31: found AND proven by the data (no row without its partner, a key that never repeats, the names say the same,
+    # one target only): no Yes is needed
+    proven: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)

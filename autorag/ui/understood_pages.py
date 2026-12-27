@@ -22,6 +22,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import layer_changes as lc
 from autorag.engine import source_review as src_review
+from autorag.engine import waiting_count
 from autorag.engine import wording
 from autorag.engine import pdf_library
 from autorag.engine.knowledge_store import StoreRefusedError
@@ -132,7 +133,11 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         "limit": _limit(knowledge._svc), "readable": _readable(knowledge._svc),  # noqa: SLF001
         "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
     data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
+    data["asked"] = waiting_count.read(store)  # count31: the questions that waited for a Yes, per column
     data["doubts"] = _doubts(data)
+    for doubt in data["doubts"]:
+        doubt["questions"] = waiting_count.of(data["asked"], [i["subject"] for i in doubt.get("items", (doubt,))])
+    data["doubts"].sort(key=lambda d: -d["questions"])  # stable: among equals the order of `_ordered` stays
     seen = lambda subject: knowledge._may_see(principal, paths.get(subject, ""))  # noqa: E731, SLF001
     data["taken"] = _taken(data, hidden, seen)
     data["new"] = _new(data, lc.new_since(items, hidden), visible)

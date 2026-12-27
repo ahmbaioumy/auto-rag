@@ -21,6 +21,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
 from autorag.engine.join_evidence import DENSE_OVERLAP, NOT_ASKED, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
+from autorag.engine.join_evidence import name_fits_parent
 from autorag.engine.join_evidence import name_score as link_name_score
 
 if TYPE_CHECKING:
@@ -117,6 +118,7 @@ class LinkState:
     share: float | None = None  # share of the child rows that have a parent row, as measured
     can_accept: bool = False  # an admin "yes" would put it in use
     clear: bool = False  # waiting, and nothing speaks against it: one click may confirm it with the others
+    proven: bool = False  # count31: the data itself proves it (`_proven`): in use for every figure, no Yes is asked
 
 
 @dataclass(frozen=True)
@@ -572,6 +574,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         elif reason == R_NOT_PROVEN and not item.admin_conflict and _only_values_point_there(edge):
             why = W_CHANCE if DENSE_OVERLAP in edge.corroboration_flags else reason
             values_only.append(((child, child_cols[0]), LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=True)))
+    out, states[:] = _proven(out, states, edges, items, names)
     used = {(k.child_table, k.child_column) for k in out}
     states.extend(state for column, state in values_only if column not in used)
     still = _still_open(open_links, out)
@@ -582,6 +585,27 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         if id(link) in kept_open:  # a second target for the same column is a doubt: never confirmed with the clear ones
             states.append(dataclasses.replace(state, clear=state.clear and rivals[(link.child_table, link.child_column)] == 1))
     return out, joined
+
+
+def _proven(links: list[mg.Link], states: list[LinkState], edges: Mapping[str, JoinEdge], items: Sequence[km.KnowledgeItem],
+            names: Mapping[str, tuple[str, discovery.TableInfo]]) -> tuple[list[mg.Link], list[LinkState]]:
+    """count31: a link the search found that the data itself proves needs no Yes: every row has its partner, the parent key
+    never repeats, dense running numbers do not explain the overlap, the names say the same, and no second target is known."""
+    targets = Counter((s.child, s.child_column) for s in states)
+    sure = set()
+    for s in states:
+        if s.state != L_UNCONFIRMED or s.why != W_FOUND or s.share != 1 or targets[(s.child, s.child_column)] != 1:
+            continue
+        item = next((i for i in items if i.item_id == s.subject), None)
+        edge = None if item is None else edges.get(str(item.content.get("rel_id"))) or _published_edge(item.content)
+        if (edge is not None and edge.accepted and edge.unique_parent_key and edge.orphan_rows == 0
+                and edge.cardinality in _ONE_PARENT and DENSE_OVERLAP not in edge.corroboration_flags
+                and name_fits_parent(s.child_column, s.parent.split(".")[-1], s.parent_column)):
+            sure.add((s.child, s.child_column, s.parent, s.parent_column))
+    return ([dataclasses.replace(k, proven=True) if k.found and (k.child_table, k.child_column, k.parent_table, k.parent_column)
+             in sure else k for k in links],
+            [dataclasses.replace(s, proven=True) if (s.child, s.child_column, s.parent, s.parent_column) in sure else s
+             for s in states])
 
 
 def _through_link_tables(links: Sequence[mg.Link], names: Mapping[str, tuple[str, discovery.TableInfo]],
@@ -607,7 +631,7 @@ def _through_link_tables(links: Sequence[mg.Link], names: Mapping[str, tuple[str
 def is_asked(state: LinkState) -> bool:
     """A Yes is asked for only where it can be given and something beside the values points there: without it the link is
     simply not used, which is safe."""
-    return state.can_accept and state.state in (L_WAITING, L_UNCONFIRMED) and state.why not in WEAK
+    return state.can_accept and state.state in (L_WAITING, L_UNCONFIRMED) and state.why not in WEAK and not state.proven
 
 
 def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:

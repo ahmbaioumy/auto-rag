@@ -50,6 +50,7 @@ from autorag.engine import plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
+from autorag.engine import waiting_count
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
@@ -627,9 +628,10 @@ def _admin_text(message_id: str, fields: Mapping[str, str]) -> str:
 def _model_for(spec: mb.MetricSpec, model: mg.Model) -> mg.Model:
     """A figure the Build made itself and a link the search found itself are two guesses: the planner then treats that link as
     one that waits for the administrator (refused with the true reason; confirmed = used). The company's figures are unchanged."""
-    if not spec.built_by_app or not any(link.found for link in model.links):
+    if not spec.built_by_app or not any(link.found and not link.proven for link in model.links):
         return model
-    return replace(model, links=tuple(replace(link, accepted=False) if link.found else link for link in model.links))
+    return replace(model, links=tuple(replace(link, accepted=False) if link.found and not link.proven else link
+                                      for link in model.links))
 
 
 _CARD_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
@@ -3430,6 +3432,8 @@ class AnswerEngine:
             return
         if getattr(self._tls, "quiet", False):  # an answer already given and recorded, read again for a follow-up
             return
+        if out.message_id == MSG_UNCONFIRMED and out.resources:  # count31: what the admin's Yes is waited for, by number
+            waiting_count.add(self._store, out.resources)
         notices = {"admin_notices": [km.redact_restricted(item, call.restricted_names)
                                      for item in self._catalogue.admin_notices]} if self._catalogue.admin_notices else {}
         self._write(_REFUSED if out.message_id else _RELEASED,
