@@ -6,7 +6,9 @@ word of its name is a contact word. It never lists; a group of fewer persons tha
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -14,10 +16,12 @@ from typing import Any
 from autorag import app_main
 from autorag.engine import answer_model as am
 from autorag.engine import catalogue as cg
+from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine import person_evidence as pe
 from autorag.engine import waiting_count
 from autorag.engine.config import ConfigService
+from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.ui import links_view
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
@@ -120,6 +124,47 @@ class JudgeTest(unittest.TestCase):
                     c = found[name]
                     with self.subTest(table=table_name, column=name, declared=declared):
                         self.assertEqual(gm.is_personal(name, settings, table_name, c.about_a_person, c.cleared), name in closed)
+
+
+class UnreadTargetTest(unittest.TestCase):
+    """count35: a declared key counts although the admin left its target out of the scan. A real scan of an invented database."""
+
+    def _open(self, child: str, target: str, parent: str, columns: tuple[str, ...]) -> set[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "unread.sqlite"
+            with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+                if parent:
+                    conn.execute(f"CREATE TABLE {target} ({parent})")
+                conn.execute(f"CREATE TABLE {child} (id INTEGER PRIMARY KEY, emp_no INTEGER REFERENCES {target}(id), "
+                             + ", ".join(f"{name} TEXT" for name in columns) + ")")
+                conn.executemany(f"INSERT INTO {child} VALUES ({', '.join('?' * (2 + len(columns)))})",
+                                 [(i, i % 40, *(("first", "second")[i % 2] for _ in columns)) for i in range(200)])
+            svc = ConfigService()
+            connect = lambda allowed: ReadOnlySqlConnector.for_sqlite(path, allowed_tables=list(allowed), config_service=svc)  # noqa: E731
+            catalog = connect([])
+            self.assertTrue(catalog.test_connection().ok)
+
+            def data(allowed: Any) -> Any:
+                found = connect(allowed)
+                self.assertTrue(found.test_connection().ok)
+                return found
+
+            snap = discovery.scan(catalog, data_connector_factory=data, config_service=svc, config=svc.load(),
+                                  selected_tables=[child], write_output=False)
+            settings = gm.Settings.read(svc)
+            return {c.name for t in snap.tables for c in t.columns if c.name in columns and not c.sensitive
+                    and not gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared)}
+
+    def test_a_key_to_a_table_that_was_not_read(self) -> None:
+        for child, target, parent, expected in (
+                ("absence", "employee", "id INTEGER PRIMARY KEY", {"payment_type"}),        # a person by its name
+                ("absence", "Employee", "id INTEGER PRIMARY KEY", {"payment_type"}),
+                ("absence", "ma_stamm", "id INTEGER PRIMARY KEY, vn TEXT, birth_date DATE", {"payment_type"}),  # by its columns
+                ("absence", "ma_stamm", "id INTEGER PRIMARY KEY", {"payment_type"}),        # nothing tells: closed
+                ("absence", "ma_stamm", "", {"payment_type"}),                              # not there to be read
+                ("absence", "product", "id INTEGER PRIMARY KEY, label TEXT", {"diagnosis", "payment_type"})):
+            with self.subTest(target=target, told=parent):
+                self.assertEqual(self._open(child, target, parent, ("diagnosis", "payment_type")), expected)
 
 
 def _db(path: Path) -> Path:
