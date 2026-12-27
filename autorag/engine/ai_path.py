@@ -198,6 +198,8 @@ class AiRunner:
         self._warm_ticket: object | None = None
         self._learning: CancelToken | None = None  # the background learning's running call, stopped by a question too
         self.gave_way = 0  # how often a question stopped it: the learning asks that table again later
+        self._used_at: float | None = None  # the last time somebody did something in the app
+        self._at_once = False  # "Learn now": looking at pages does not stop the learning
         self._read: set[str] = set()  # the marks of the texts read to the end
         self.before_learning: Callable[[], None] | None = None  # set by the app: a list still to be read in advance goes first
 
@@ -378,6 +380,39 @@ class AiRunner:
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
 
+    def used(self, *, view: bool = False) -> None:
+        """Somebody uses the app (`view`: a page is looked at): the running learning call is stopped and the learning stays
+        quiet until nobody has done anything for `ai.learn_quiet_minutes`. After "Learn now" looking does not stop it."""
+        with self._turn:
+            if view and self._at_once:
+                return
+            self._at_once = False
+            self._used_at = self._clock()
+            self._stop_learning()
+
+    def learn_at_once(self) -> None:
+        with self._turn:
+            self._at_once = True
+
+    def stop_learning(self) -> None:
+        with self._turn:
+            self._stop_learning()
+
+    def learn_wait(self) -> float:
+        """Seconds until the learning may go on; 0 = now."""
+        with self._turn:
+            if self._at_once or self._used_at is None:
+                return 0
+            quiet = 60 * float(admin_choice(self._service, "learn_quiet_minutes"))
+            return max(0, self._used_at + quiet - self._clock())
+
+    def _stop_learning(self) -> None:
+        """Called with the line held."""
+        if self._learning is not None:
+            self._learning.cancel()
+            self._learning = None
+            self.gave_way += 1
+
     def idle(self) -> bool:
         """Nobody is waiting for the model."""
         with self._turn:
@@ -410,6 +445,9 @@ class AiRunner:
         token, ticket = CancelToken(), object()
         with self._turn:
             if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
+                return None
+            if not answering and self.learn_wait():  # somebody came between the learner's look and this call
+                self.gave_way += 1
                 return None
             self._stop_warm()
             if not answering:
@@ -481,10 +519,7 @@ class AiRunner:
         """Called with the line held: a question never waits for an advance reading or for the background learning."""
         if self._warm is not None:
             self._warm.cancel()
-        if self._learning is not None:
-            self._learning.cancel()
-            self._learning = None
-            self.gave_way += 1
+        self._stop_learning()
 
     def server_starts(self) -> int:
         """How often the model server was started: a new one has read nothing."""

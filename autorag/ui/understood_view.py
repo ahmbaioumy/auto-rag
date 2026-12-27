@@ -58,9 +58,17 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
         one = "-ONE" if data["waiting"] == 1 else ""
         out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING" + one, number=data["waiting"])))
     meanings = data.get("meanings")
-    if meanings and meanings["done"]:
+    if meanings and meanings["done"] and meanings.get("state") in (None, "done", "no_model"):
         out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
-    if not data["learned"]:
+    if meanings and meanings.get("state") in ("running", "waiting", "paused"):
+        out.append('<div class="u-learn notice" role="status"><span>{}</span> '.format(escape(meanings["text"])))
+        buttons = [("/learn", "UI-UNDERSTOOD-LEARN")]
+        if meanings["state"] != "paused":
+            buttons.append(("/pause", "UI-UNDERSTOOD-PAUSE"))
+        out.extend('<form method="post" action="/admin/understood{}">{}<button type="submit">{}</button></form>'.format(
+            path, hidden, say(label)) for path, label in buttons)
+        out.append('</div>')
+    elif not data["learned"] and (meanings or {}).get("state") != "done":
         out.append('<form class="u-learn notice" method="post" action="/admin/understood/learn">{}<span>{}</span> '
                    '<button type="submit">{}</button></form>'.format(
                        hidden, say("UI-UNDERSTOOD-NOT-LEARNED"), say("UI-UNDERSTOOD-LEARN")))
