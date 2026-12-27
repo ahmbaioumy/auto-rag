@@ -20,6 +20,7 @@ import datetime as _dt
 import json
 import re
 import threading
+import time
 from collections import Counter
 from typing import Any, Callable, Collection, Mapping, Sequence
 
@@ -238,7 +239,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
     over_limit = False
     over_ids: set[str] = set()
     # The generation value store covers source text columns that did not make the answer layer too. Keep those values
-    # available for disambiguation, but never let their synthetic ids turn into executable layer filters.
+    # available for disambiguation, but never let their made-up ids turn into executable layer filters.
     for table, column in value_columns:
         identifier = f"{table}.{column}"
         if (table, column) not in dimension_columns:
@@ -310,6 +311,15 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
     return tuple(found)
 
 
+_TIMED_OUT = "interrupted"  # what SQLite says when the query time limit stops a statement
+
+
+def _gave_up(exc: BaseException, numbers: Collection[int]) -> bool:
+    """The statement was stopped for its time: by our limit, by the driver, or cancelled by SQL Server (error number)."""
+    found = (exc, getattr(exc, "orig", None), exc.__cause__)
+    return any(isinstance(e, TimeoutError) or getattr(e, "msg_no", None) in numbers for e in found) or _TIMED_OUT in str(exc)
+
+
 def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
                    hidden_names: Collection[str], config_service: ConfigService, *, source_id: str = "",
                    denied: Collection[str] = ()) -> dict[str, Any]:
@@ -333,6 +343,8 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
         left = vs.setting(config_service, "max_values_total")
         longest = vs.setting(config_service, "max_average_value_length")
         policy = build_policy(config_service.load(), config_service)
+        until = time.monotonic() + vs.setting(config_service, "max_prepare_seconds")  # the whole step, all columns
+        gave_up = {int(n) for n in config_service.engine_setting(vs.SECTION, "time_limit_error_numbers")}
 
         def release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             return ae.release_result(rows, {}, policy=policy, audit=None, config_service=config_service)
@@ -345,26 +357,31 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
                 raise ConnectorSecurityError(status.message)
             for table, column in wanted:
                 path = tuple(part.casefold() for part in (*((source_id,) if source_id else ()), *table.split("."), column))
-                if any(path[:len(parts)] == parts for parts in refused):
+                if time.monotonic() >= until or any(path[:len(parts)] == parts for parts in refused):
                     columns[vs.column_key(table, column)] = {"over": True}
                     continue
-                count_query = _member_count_query(table, column, connector.dialect)
-                count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
-                count_rows = connector.execute_query(count_plan.sql(connector.dialect))
-                count = int(count_rows[0][_MEMBER_COUNT_ALIAS]) if count_rows else 0
-                if count > min(per_column, left):
-                    columns[vs.column_key(table, column)] = {"over": True}
-                    continue
-                query = _member_query(table, column, connector.dialect)
-                plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
-                raw = connector.execute_query(plan.sql(connector.dialect))
-                # documents and notes are typed by nobody: not copied, looked up live like a column over the limit
-                long_texts = sum(len(str(row.get(_MEMBER_ALIAS))) for row in raw) > longest * len(raw)
-                if long_texts or len(raw) < count:  # the query row limit cut the list: never a part of a column as all of it
-                    columns[vs.column_key(table, column)] = {"over": True}
-                    continue
-                left -= count
-                columns[vs.column_key(table, column)] = {"values": _visible_members(column, raw, release, redact)}
+                try:
+                    count_query = _member_count_query(table, column, connector.dialect)
+                    count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
+                    count_rows = connector.execute_query(count_plan.sql(connector.dialect))
+                    count = int(count_rows[0][_MEMBER_COUNT_ALIAS]) if count_rows else 0
+                    if count > min(per_column, left):
+                        columns[vs.column_key(table, column)] = {"over": True}
+                        continue
+                    query = _member_query(table, column, connector.dialect)
+                    plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
+                    raw = connector.execute_query(plan.sql(connector.dialect))
+                    # documents and notes are typed by nobody: not copied, looked up live like a column over the limit
+                    long_texts = sum(len(str(row.get(_MEMBER_ALIAS))) for row in raw) > longest * len(raw)
+                    if long_texts or len(raw) < count:  # the query row limit cut the list: never a part of a column as all of it
+                        columns[vs.column_key(table, column)] = {"over": True}
+                        continue
+                    left -= count
+                    columns[vs.column_key(table, column)] = {"values": _visible_members(column, raw, release, redact)}
+                except Exception as exc:  # noqa: BLE001 - only a time limit is passed over
+                    if not _gave_up(exc, gave_up):
+                        raise
+                    columns[vs.column_key(table, column)] = {"over": True}  # too large to read in time: looked up live
         finally:
             close = getattr(connector, "close", None)
             if callable(close):

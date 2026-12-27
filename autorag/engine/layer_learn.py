@@ -459,15 +459,27 @@ class Learner:
                 for item in items if going else ():
                     if not self._figures(knowledge, checks, item, pending, shared):
                         break
+            if not self._ai.idle() and self._ready() is not None and self._unfinished(items, learned, pending) \
+                    and sum(bool(v.get("items")) for v in pending.values()) < int(self._setting("publish_tables")):
+                return 0  # a question came: a few words would change the list every time; kept for a whole batch
             return self._publish(knowledge, checks, pending, shared)
+
+    def _unfinished(self, items: Sequence[Mapping[str, Any]], learned: Mapping[str, str],
+                    pending: Mapping[str, Any]) -> bool:
+        """A table still to ask or a figure still to choose."""
+        return any(v.get("figures") for v in pending.values()) or any(
+            i["mark"] not in self._failed and i["table"] not in pending and learned.get(i["id"]) != i["mark"] for i in items)
 
     def _call(self, text: str, system: str, schema: Mapping[str, Any], tokens: int) -> tuple[bool, Any]:
         """One call. (False, None): stop this round (no model, closing, or people are waiting for it)."""
         adapter = self._ready()
         if adapter is None or self._stopped.is_set() or not self._ai.idle():
             return False, None
+        gave_way = getattr(self._ai, "gave_way", 0)
         reply = self._ai.learn_form(text, system_prompt=system, schema=schema, think=bool(self._setting("think")),
                                     seconds=float(self._setting("seconds")), max_tokens=tokens)
+        if reply is None and getattr(self._ai, "gave_way", 0) != gave_way:
+            return False, None  # a question stopped the call: no bad reply, asked again later
         if self._ready() is not adapter:
             return False, None  # the model stopped or was replaced: asked again later
         return True, reply
@@ -566,7 +578,8 @@ class Learner:
                                   "learned_from": content.get("learned_from", "")}
         items = [kl.suggestion_item(**{**s, "names": [w for w in s["names"] if keeps(subject, w)]})
                  for subject, s in fresh.items()]
-        kb.republish(knowledge.store, generation, add_items=items)  # raced: kept, next round
+        made = kb.republish(knowledge.store, generation, add_items=items)  # raced: kept, next round
+        knowledge.store.note_words_only(generation, made.gen_id)
         tables = sum(bool(held.get("items")) for held in pending.values())
         self._keep(knowledge, {t: {**held, "items": []} for t, held in pending.items() if held.get("figures")},
                    [word for word, subject in owner.items() if not subject])
