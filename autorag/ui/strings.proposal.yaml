@@ -599,6 +599,8 @@ UI-SOURCE-PDF-WORKER-TIMEOUT: "How long a PDF Build worker may run before it is 
 UI-PDF-FOUND-IN-DOCUMENTS: "Found in your documents."
 UI-PDF-PASSAGE: 'File "{file}", {page} (read on {read}): "{passage}"'
 UI-PDF-NO-PASSAGES: "Nothing good enough was found in your documents."
+UI-PDF-NOTHING-READ: "No document has been read yet, so there is nothing to search. Ask your admin to run Build."
+UI-PDF-CANNOT-READ: "This installation cannot read PDF files, so there is nothing to search. Ask your admin."
 UI-PDF-SEARCH-CHOICE: "Search in documents"
 UI-PDF-SEARCH-LIMIT-HELP: "At most the configured number of matching passages is shown."
 UI-PDF-SEARCH-THRESHOLD-HELP: "A passage is shown only when at least this share of the meaningful words of the question stands in it."

@@ -483,8 +483,12 @@ class Answers:
             return None if fallback else ae.Answer(ar.REFUSAL, message_id="MSG-ACL-01")
         try:
             chosen = self._pdf_selection() if self._pdf_selection is not None else None
-            if chosen is None or self._documents_index_path is None:
-                return nothing
+            # nothing was read: the same true reason for everybody, before any right is asked (rights are not the reason)
+            unread = getattr(chosen, "problem", "")
+            if chosen is None or self._documents_index_path is None or not self._documents_index_path.is_file():
+                unread = unread or pdf_library.NOTHING_READ
+            if unread:
+                return None if fallback else ae.Answer(ar.REFUSAL, message_id=unread, message=service.get_message(unread))
             if self._gate is None or not self._gate.check(principal_id, (chosen.resource,)).allowed:
                 # the same words for every question: nothing about the files can be probed
                 return None if fallback else ae.Answer(ar.REFUSAL, message_id="MSG-ACL-01",
