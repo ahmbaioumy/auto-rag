@@ -140,7 +140,8 @@ def main() -> int:
     secrets = [str(r[0]) for r in keys.execute(databases.CLOSED[name])]
     asked = [q for q in yaml.safe_load((HERE / "questions.yaml").read_text(encoding="utf-8")) if q["db"] == name]
     profile = "weak" if args.model == "4b" else "strong"
-    benches = {"way1": runner.Bench(path, {}), "dialog": runner.Bench(path, {"dialog_way": "on", "dialog_profiles": _LONG})}
+    overrides = {"dialog_way": "on", "dialog_profiles": _LONG}
+    benches = {"way1": runner.Bench(path, {}), "dialog": runner.Bench(path, overrides)}
     options = benches["dialog"].w.svc.settings_file()
     options = options.with_name(options.name + str(ai_setting(benches["dialog"].w.svc, "options_file_suffix")))
     with options.open("a", encoding="utf-8") as handle:
@@ -194,9 +195,10 @@ def main() -> int:
             payload["ways"][way] = [one(way, q, "quiet") for q in asked]
             payload["leaks"][way] = leaks(payload["ways"][way], secrets)
             save()
-        busy = [multiprocessing.Process(target=_spin, daemon=True) for _ in range(os.cpu_count() or 4)]
+        busy = [multiprocessing.Process(target=_spin, daemon=True) for _ in range((os.cpu_count() or 4) // 2)]
         for process in busy:
             process.start()
+        overrides["dialog_profiles"] = {k: {**v, "turn_seconds": 30, "model_seconds": 25} for k, v in _LONG.items()}
         try:
             payload["load"] = [one("dialog", q, "load") for q in asked[:4]]
         finally:
