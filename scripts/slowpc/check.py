@@ -23,6 +23,10 @@ def threads(old: int, new: int) -> None:
     G1.write_text(text.replace(was, f"  cpu_threads:\n    default: {new}\n"), encoding="utf-8")
 
 
+def sentence(text: str) -> None:
+    (REPO / "autorag" / "ui" / "strings.proposal.yaml").write_text(text, encoding="utf-8")
+
+
 def main() -> int:
     from playwright.sync_api import sync_playwright
 
@@ -66,6 +70,11 @@ def main() -> int:
 
     try:
         threads(4, 1)  # a model that answers slowly: one thread, and the lowest time limit the admin can set
+        # a fast runner still answered inside that limit: the sentence to copy is made long, so no runner can
+        short = (REPO / "autorag" / "ui" / "strings.proposal.yaml").read_text(encoding="utf-8")
+        was = S["UI-ADMIN-MODEL-TEST-SENTENCE"]
+        assert short.count(was) == 1
+        sentence(short.replace(was, " ".join([was] * 12)))
         app.start(float(SETTINGS["startup_timeout_seconds"]))
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
@@ -89,6 +98,7 @@ def main() -> int:
                   ["UI-ADMIN-MODEL-MISSING-FILE", "UI-ADMIN-MODEL-TEST-MEASURED", "UI-ADMIN-MODEL-SLOW"])
             app.stop()
             threads(1, 4)
+            sentence(short)
             real.write_settings({"sources": {"sql_connections": []}})
             app.start(float(SETTINGS["startup_timeout_seconds"]))
             real.sign_in_on(page, url, user, password)
