@@ -306,7 +306,7 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
         except cg.Refused:
             return get_message("PLAN-SAY-READ-AS" if told else "PLAN-SAY-READ", plan=plan_words(form, entries)), ()
         used = cg.date_read(catalogue, prepared)
-        if operation == gm.OP_SUM and prepared.operation == gm.OP_LAST:  # a state is never added over days
+        if operation == gm.OP_SUM and getattr(prepared, "operation", "") == gm.OP_LAST:  # a state is never added over days
             operation = gm.OP_LAST
     entry = known.get(form["column"])
     home = known.get(entry["table"]) if entry else None
