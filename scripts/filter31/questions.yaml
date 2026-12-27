@@ -1,0 +1,44 @@
+# Own questions of filter31: a value of a linked table, a yes/no column, a number column; and ones that must not give a number.
+- {id: b1, database: beer_factory, q: "How many caffeinated root beer brands are there?", sql: "select count(*) from rootbeerbrand where Caffeinated='TRUE'"}
+- {id: b2, database: beer_factory, q: "How many brands contain honey?", sql: "select count(*) from rootbeerbrand where Honey='TRUE'"}
+- {id: b3, database: beer_factory, q: "How many brands contain corn syrup?", sql: "select count(*) from rootbeerbrand where CornSyrup='TRUE'"}
+- {id: b4, database: beer_factory, q: "How many brands are available in bottles?", sql: "select count(*) from rootbeerbrand where AvailableInBottles='TRUE'"}
+- {id: b5, database: beer_factory, q: "How many brands are available in kegs?", sql: "select count(*) from rootbeerbrand where AvailableInKegs='TRUE'"}
+- {id: b6, database: beer_factory, q: "How many brands contain cane sugar and are caffeinated?", sql: "select count(*) from rootbeerbrand where CaneSugar='TRUE' and Caffeinated='TRUE'"}
+- {id: b7, database: beer_factory, q: "How many 5-star reviews are there?", sql: "select count(*) from rootbeerreview where StarRating=5"}
+- {id: b8, database: beer_factory, q: "How many 1 star reviews are there?", sql: "select count(*) from rootbeerreview where StarRating=1"}
+- {id: b9, database: beer_factory, q: "How many brands are not caffeinated?", sql: "select count(*) from rootbeerbrand where Caffeinated='FALSE'"}
+- {id: b10, database: beer_factory, q: "How many brands are available only in bottles?", sql: "select count(*) from rootbeerbrand where AvailableInBottles='TRUE' and AvailableInCans='FALSE' and AvailableInKegs='FALSE'"}
+- {id: b11, database: beer_factory, q: "How many brands contain honey or corn syrup?", sql: "select count(*) from rootbeerbrand where Honey='TRUE' or CornSyrup='TRUE'"}
+- {id: b12, database: beer_factory, q: "How many reviews of caffeinated brands are there?", sql: "select count(*) from rootbeerreview r join rootbeerbrand b using(BrandID) where b.Caffeinated='TRUE'"}
+- {id: b13, database: beer_factory, q: "How many purchases of caffeinated brands were made?", sql: "select count(*) from \"transaction\" t join rootbeer r using(RootBeerID) join rootbeerbrand b using(BrandID) where b.Caffeinated='TRUE'"}
+- {id: b14, database: beer_factory, q: "How many alcohol-free brands are there?", sql: "select count(*) from rootbeerbrand where Alcoholic='FALSE'"}
+- {id: c1, database: car_retails, q: "How many Classic Cars products are there?", sql: "select count(*) from products where productLine='Classic Cars'"}
+- {id: c2, database: car_retails, q: "How many Motorcycles are there in the products?", sql: "select count(*) from products where productLine='Motorcycles'"}
+- {id: c3, database: car_retails, q: "What is the total quantity ordered for Classic Cars?", sql: "select sum(quantityOrdered) from orderdetails d join products p using(productCode) where p.productLine='Classic Cars'"}
+- {id: c4, database: car_retails, q: "How many order lines are for Planes?", sql: "select count(*) from orderdetails d join products p using(productCode) where p.productLine='Planes'"}
+- {id: c5, database: car_retails, q: "How many products have 0 in stock?", sql: "select count(*) from products where quantityInStock=0"}
+- {id: c6, database: car_retails, q: "How many products have more than 100 in stock?", sql: "select count(*) from products where quantityInStock>100"}
+- {id: c7, database: car_retails, q: "How many customers are in France?", sql: "select count(*) from customers where country='France'"}
+- {id: c8, database: car_retails, q: "How many orders came from customers in Spain?", sql: "select count(*) from orders o join customers c using(customerNumber) where c.country='Spain'"}
+- {id: n1, database: northwind, q: "How many discontinued products are there?", sql: "select count(*) from Products where Discontinued in (1,'1')"}
+- {id: n2, database: northwind, q: "How many products are not discontinued?", sql: "select count(*) from Products where Discontinued in (0,'0')"}
+- {id: n3, database: northwind, q: "How many products are in Beverages?", sql: "select count(*) from Products p join Categories c using(CategoryID) where c.CategoryName='Beverages'"}
+- {id: n4, database: northwind, q: "How many products have 0 units in stock?", sql: "select count(*) from Products where UnitsInStock=0"}
+- {id: n5, database: northwind, q: "How many order details are for Seafood?", sql: "select count(*) from \"Order Details\" d join Products p using(ProductID) join Categories c using(CategoryID) where c.CategoryName='Seafood'"}
+- {id: n6, database: northwind, q: "How many products come from suppliers in Japan?", sql: "select count(*) from Products p join Suppliers s using(SupplierID) where s.Country='Japan'"}
+- {id: h1, database: chinook, q: "How many tracks are Jazz?", sql: "select count(*) from Track t join Genre g using(GenreId) where g.Name='Jazz'"}
+- {id: h2, database: chinook, q: "How many invoice lines are for Metal tracks?", sql: "select count(*) from InvoiceLine l join Track t using(TrackId) join Genre g using(GenreId) where g.Name='Metal'"}
+- {id: h3, database: chinook, q: "How many invoices are billed to Brazil?", sql: "select count(*) from Invoice where BillingCountry='Brazil'"}
+- {id: h4, database: chinook, q: "How many invoice lines have quantity 1?", sql: "select count(*) from InvoiceLine where Quantity=1"}
+- {id: h5, database: chinook, q: "How many tracks have no composer?", sql: "select count(*) from Track where Composer is null"}
+- {id: s1, database: sakila, q: "How many films are rated PG?", sql: "select count(*) from film where rating='PG'"}
+- {id: s2, database: sakila, q: "How many films are in the Horror category?", sql: "select count(distinct fc.film_id) from film_category fc join category c using(category_id) where c.name='Horror'"}
+- {id: s3, database: sakila, q: "How many films have a rental duration of 7?", sql: "select count(*) from film where rental_duration=7"}
+- {id: s4, database: sakila, q: "How many active customers are there?", sql: "select count(*) from customer where active in (1,'1')"}
+- {id: s5, database: sakila, q: "How many films are longer than 100 minutes?", sql: "select count(*) from film where length>100"}
+- {id: s6, database: sakila, q: "How many films are in English?", sql: "select count(*) from film f join language l using(language_id) where l.name='English'"}
+- {id: e1, database: excel, q: "How many sales are in the Fruits category?", sql: "select count(*) from Sales s join Products p using(product) where p.category='Fruits'"}
+- {id: e2, database: excel, q: "What is the total revenue for Vegetables?", sql: "select sum(s.revenue) from Sales s join Products p using(product) where p.category='Vegetables'"}
+- {id: e3, database: excel, q: "How many sales have a quantity of 3?", sql: "select count(*) from Sales where quantity=3"}
+- {id: e4, database: excel, q: "How many sales are not in the North region?", sql: "select count(*) from Sales where region<>'North'"}
