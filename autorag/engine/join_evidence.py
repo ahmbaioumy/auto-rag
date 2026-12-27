@@ -373,7 +373,10 @@ def _singular(name: str) -> str:
 
 def _table_forms(name: str) -> set[str]:
     normalized = _norm(name)
-    return {normalized, _plural(normalized), _singular(normalized)}
+    forms = {normalized, _plural(normalized), _singular(normalized)}
+    if normalized.endswith("es"):  # "machines", "sites": the singular keeps its e
+        forms.add(normalized[:-1])
+    return forms
 
 
 class _Naming(IntEnum):

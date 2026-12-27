@@ -82,18 +82,18 @@ def ask(engine, catalogue, child: str, parent: str) -> tuple[bool, str]:
     """Count the child rows split by a column of the parent table: the plainest question that needs the link."""
     cols = [e for e in catalogue.entries if e.kind == gm.COLUMN and e.table == parent]
     cols.sort(key=lambda e: (e.role != gm.R_GROUP, e.role == gm.R_ID))
-    why = "parent has no column in the catalogue"
+    why: list[str] = []
     for e in cols[:6]:
         plan = {"operation": "rows", "column": child, "filters": [], "split": [e.id], "year": 0, "month": 0, "top": 0, "per": ""}
         try:
             result = engine.calculate(plan, w.USER)
         except Exception as error:  # noqa: BLE001
-            why = f"{type(error).__name__}: {error}"[:200]
+            why.append(f"{e.column} {type(error).__name__}: {error}"[:200])
             continue
         if not result.answer.message_id:
             return True, e.id
-        why = f"{result.answer.message_id} {result.answer.message}"[:200]
-    return False, why
+        why.append(f"{e.column} {result.answer.message_id}")
+    return False, "; ".join(why) or "parent has no column in the catalogue"
 
 
 def evidence(db: Path, tmp: Path):
@@ -119,47 +119,60 @@ def not_looked(snap, child: str, column: str, parent: str, target: str) -> str:
     return "; ".join(ends)
 
 
+def classify(world, auth, snap, edges, wanted) -> tuple[list[dict], list[str]]:
+    """Every true link and every usable link that is not true, as the answer model is now."""
+    build = world.model()
+    engine = world.engine(auth)
+    catalogue = engine.catalogue_now()
+    states = {key_of(s.child, s.child_column, s.parent, s.parent_column): s for s in build.link_states if s.child_column}
+    hidden = {(s.child.split(".")[-1].casefold(), s.parent.split(".")[-1].casefold()): s
+              for s in build.link_states if not s.child_column}
+    links = {key_of(k.child_table, k.child_column, k.parent_table, k.parent_column): k for k in build.model.links}
+    one_click = {s.subject for s in am.recommended_links(build.link_states)} | {s.subject for s in am.listed_links(build.link_states)}
+    rows = []
+    for key, source in sorted(wanted.items()):
+        edge, state, link = edges.get(key), states.get(key), links.get(key)
+        if state is None and link is not None and not link.accepted:
+            state = hidden.get((key[0], key[2]))
+        flags = sorted(set(edge.corroboration_flags)) if edge else []
+        row = {"link": "%s.%s>%s.%s" % key, "source": source, "flags": flags,
+               "trust": edge.trust_level if edge else "", "share": round(edge.inclusion, 3) if edge and edge.inclusion is not None else None}
+        if link is not None and link.accepted and not (link.found and not link.proven):
+            ok, detail = ask(engine, catalogue, link.child_table, link.parent_table)
+            why = "private" if link.private else "proven" if link.found else "declared or confirmed"
+            row.update(state="usable" if ok else "no_question", why=why, detail=detail)
+        elif state is not None and state.can_accept and state.state in (am.L_WAITING, am.L_UNCONFIRMED) and state.why not in am.WEAK:
+            row.update(state="proposed", why=state.why + (" one-click" if state.subject in one_click else " single"))
+        elif edge is not None or state is not None:
+            why = (state.why + (" not-askable" if not state.can_accept else " folded")) if state is not None else "no state"
+            row.update(state="kept_out", why=why, dropped=bool(edge and edge.dropped), detail=not_looked(snap, *key))
+        else:
+            row.update(state="not_looked", why=not_looked(snap, *key))
+        rows.append(row)
+    extra = sorted("%s.%s>%s.%s" % k for k, x in links.items()
+                   if x.accepted and not (x.found and not x.proven) and k not in wanted)
+    return rows, extra
+
+
 def one(name: str, tmp: Path) -> dict:
     db = database(name, tmp).resolve()
     wanted = truth(db, name)
     started = time.monotonic()
     world, auth = w.start(db)
     seconds = round(time.monotonic() - started, 1)
-    build = world.model()
-    engine = world.engine(auth)
-    catalogue = engine.catalogue_now()
     snap, ev = evidence(db, tmp)
     edges = {key_of(e.from_table, e.from_cols[0], e.to_table, e.to_cols[0]): e for e in ev.edges if len(e.from_cols) == 1}
-    hidden_states = [s for s in build.link_states if not s.child_column]
-    states = {key_of(s.child, s.child_column, s.parent, s.parent_column): s for s in build.link_states if s.child_column}
-    links = {key_of(k.child_table, k.child_column, k.parent_table, k.parent_column): k for k in build.model.links}
-    one_click = {s.subject for s in am.recommended_links(build.link_states)} | {s.subject for s in am.listed_links(build.link_states)}
-    rows = []
-    for key, source in sorted(wanted.items()):
-        edge, state, link = edges.get(key), states.get(key), links.get(key)
-        flags = sorted(set(edge.corroboration_flags)) if edge else []
-        row = {"link": "%s.%s>%s.%s" % key, "source": source, "flags": flags,
-               "trust": edge.trust_level if edge else "", "share": round(edge.inclusion, 3) if edge and edge.inclusion is not None else None}
-        if link is not None and link.accepted and not link.private and not (link.found and not link.proven):
-            ok, detail = ask(engine, catalogue, link.child_table, link.parent_table)
-            row.update(state="usable" if ok else "no_question", why="proven" if link.found else "declared", detail=detail)
-        elif state is not None and state.can_accept and state.state in (am.L_WAITING, am.L_UNCONFIRMED) and state.why not in am.WEAK:
-            row.update(state="proposed", why=state.why + (" one-click" if state.subject in one_click else " single"))
-        elif link is not None and link.accepted and link.private:
-            ok, detail = ask(engine, catalogue, link.child_table, link.parent_table)
-            row.update(state="usable" if ok else "no_question", why="private", detail=detail)
-        elif edge is not None or state is not None:
-            why = (state.why + (" not-askable" if not state.can_accept else " folded")) if state is not None else "no state"
-            row.update(state="kept_out", why=why, dropped=bool(edge and edge.dropped), detail=not_looked(snap, *key))
-        else:
-            reason = not_looked(snap, *key)
-            row.update(state="not_looked", why=reason)
-        rows.append(row)
-    extra = sorted("%s.%s>%s.%s" % k for k, x in links.items()
-                   if x.accepted and not x.private and not (x.found and not x.proven) and k not in wanted)
+    rows, extra = classify(world, auth, snap, edges, wanted)
+    w.say_yes_to_name_cards(world)
+    w.confirm(world, everything=False)  # "use the recommended choices": the one common Yes
+    after, extra_after = classify(world, auth, snap, edges, wanted)
+    for row, then in zip(rows, after):
+        row.update(after=then["state"], after_why=then["why"], after_detail=then.get("detail", ""))
+    tables = len(world.model().model.tables)
     world.close()
-    return {"database": name, "build_seconds": seconds, "tables": len(build.model.tables), "true_links": len(wanted),
-            "hidden_states": len(hidden_states), "counts": dict(collections.Counter(r["state"] for r in rows)), "extra": extra,
+    return {"database": name, "build_seconds": seconds, "tables": tables, "true_links": len(wanted),
+            "counts": dict(collections.Counter(r["state"] for r in rows)),
+            "after_yes": dict(collections.Counter(r["after"] for r in rows)), "extra": extra, "extra_after_yes": extra_after,
             "counter": ev.candidate_counts, "links": rows}
 
 
@@ -178,9 +191,10 @@ def main(out: str, names: list[str]) -> None:
         (target / f"{name}.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
         print("LINKS", name, json.dumps({k: v for k, v in report.items() if k not in ("links", "counter")}), flush=True)
         for r in report.get("links", []):
-            if r["state"] != "usable" and name != "table300":
-                print("  ", r["state"], r["link"], r["source"], r["why"], r.get("detail", ""), ",".join(r["flags"]), flush=True)
-        groups = collections.Counter((r["state"], r["why"] if r["state"] != "not_looked" else "", ",".join(r["flags"]))
+            if r["after"] != "usable" and name != "table300" or r["state"] != "usable" and name != "table300":
+                print("  ", r["state"], "->", r["after"], r["link"], r["source"], r["why"], "|", r.get("detail", ""), "|",
+                      r["after_why"], r["after_detail"], ",".join(r["flags"]), flush=True)
+        groups = collections.Counter((r["state"], r["after"], r["why"] if r["state"] != "not_looked" else "", ",".join(r["flags"]))
                                      for r in report.get("links", []))
         for key, count in groups.most_common():
             print("  GROUP", count, *key, flush=True)

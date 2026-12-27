@@ -496,8 +496,12 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             else:
                 open_links.append(link)
                 declared = "declared_fk" in (content.get("sources") or ())
+                # links36: a declared key whose values were checked (accepted by the search) is part of the one common Yes
+                checked = declared and content.get("accepted") is True and not item.admin_conflict
+                origin = link.parent_key_origin or content.get("parent_key_origin")
                 asked.append((link, LinkState(item.item_id, child, "", parent, "", L_WAITING, W_HIDDEN if declared else W_HIDDEN_WEAK,
-                                              can_accept=link.parent_key_origin is not None or (link.parent_column,) in keys.get(parent, ()))))
+                                              can_accept=origin in {"declared", "measured"} or (link.parent_column,) in keys.get(parent, ()),
+                                              clear=checked and origin == "declared")))
             continue
         if content.get("hidden_refs") and not hidden_declared_proof:
             continue  # hidden objects stay out (and are never asked); a measured declared key may still join internally
@@ -581,10 +585,11 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     still = _still_open(open_links, out)
     out.extend(still)
     kept_open = {id(link) for link in still}
-    rivals = Counter((k.child_table, k.child_column) for k in still)
+    # a target only equal numbers point to (folded, never asked) is no doubt about one the names point to
+    rivals = Counter((k.child_table, k.child_column) for k in still if k.evidenced and not k.chance)
     for link, state in asked:
         if id(link) in kept_open:  # a second target for the same column is a doubt: never confirmed with the clear ones
-            states.append(dataclasses.replace(state, clear=state.clear and rivals[(link.child_table, link.child_column)] == 1))
+            states.append(dataclasses.replace(state, clear=state.clear and rivals[(link.child_table, link.child_column)] <= 1))
     return out, joined
 
 
