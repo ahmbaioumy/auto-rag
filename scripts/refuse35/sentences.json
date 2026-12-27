@@ -242,5 +242,73 @@
    "how many products are in cakes",
    "SELECT category_name, COUNT(*) FROM products p JOIN categories c USING(category_id) WHERE category_name LIKE '%Cakes%' GROUP BY 1"
   ]
+ ],
+ "stall": [
+  [
+   "C1",
+   "C",
+   "top 3 products by revenue",
+   "SELECT product, SUM(revenue) FROM Sales GROUP BY 1 ORDER BY 2 DESC LIMIT 3"
+  ],
+  [
+   "C2",
+   "C",
+   "total revenue per product",
+   "SELECT product, SUM(revenue) FROM Sales GROUP BY 1"
+  ],
+  [
+   "C3",
+   "C",
+   "total quantity by product",
+   "SELECT product, SUM(quantity) FROM Sales GROUP BY 1"
+  ],
+  [
+   "C4",
+   "C",
+   "what are the total units",
+   "SELECT SUM(quantity) FROM Sales"
+  ],
+  [
+   "C5",
+   "C",
+   "which category has the most units",
+   "SELECT category, SUM(quantity) FROM Sales JOIN Products USING(product) GROUP BY 1 ORDER BY 2 DESC LIMIT 1"
+  ],
+  [
+   "C6",
+   "C",
+   "total units in 2025",
+   "SELECT SUM(quantity) FROM Sales WHERE sale_date LIKE '2025%'"
+  ],
+  [
+   "C7",
+   "C",
+   "what is the largest single sale by revenue",
+   "SELECT MAX(revenue) FROM Sales"
+  ],
+  [
+   "C8",
+   "C",
+   "what was the smallest sale by revenue",
+   "SELECT MIN(revenue) FROM Sales"
+  ],
+  [
+   "C9",
+   "C",
+   "the highest sale by quantity",
+   "SELECT MAX(quantity) FROM Sales"
+  ],
+  [
+   "C10",
+   "C",
+   "total revenue by category",
+   "SELECT category, SUM(revenue) FROM Sales JOIN Products USING(product) GROUP BY 1"
+  ],
+  [
+   "C11",
+   "C",
+   "average revenue by revenue",
+   "SELECT AVG(revenue) FROM Sales"
+  ]
  ]
 }

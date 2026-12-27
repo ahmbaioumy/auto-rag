@@ -72,6 +72,20 @@ def bakery(c: sqlite3.Connection) -> None:
         (i, 1 + r.randrange(500), 1 + r.randrange(40), r.randrange(2, 35), r.randrange(1, 20)) for i in range(1, 1501)])
 
 
+def stall(c: sqlite3.Connection) -> None:
+    c.executescript("""
+    CREATE TABLE Sales (sale_id INTEGER PRIMARY KEY, sale_date DATE NOT NULL, product TEXT NOT NULL, quantity INTEGER NOT NULL,
+        revenue REAL NOT NULL);
+    CREATE TABLE Products (product TEXT PRIMARY KEY, category TEXT NOT NULL, unit_price REAL NOT NULL);
+    """)
+    r = random.Random(3)
+    names = ["Mango", "Lime", "Fig", "Date", "Kiwi", "Plum", "Pear", "Yam"]
+    c.executemany("INSERT INTO Products VALUES (?,?,?)", [(n, ["Fruit", "Root", "Dried"][i % 3], 2 + i) for i, n in enumerate(names)])
+    c.executemany("INSERT INTO Sales VALUES (?,?,?,?,?)", [
+        (i, f"{2024 + i % 2}-{1 + r.randrange(12):02d}-{1 + r.randrange(27):02d}", names[r.randrange(8)], r.randrange(1, 40),
+         r.randrange(5, 500)) for i in range(1, 401)])
+
+
 QS = json.loads((HERE / "sentences.json").read_text(encoding="utf-8"))
 causes = set(sys.argv[4].split(",")) if len(sys.argv) > 4 else set()
 data = Path(sys.argv[2]).parent / "tmp_refuse35"
@@ -87,7 +101,7 @@ for name in sys.argv[3].split(","):
     path = data / f"{name}.sqlite"
     if not path.exists():
         with sqlite3.connect(path) as conn:
-            {"library": library, "bakery": bakery}[name](conn)
+            {"library": library, "bakery": bakery, "stall": stall}[name](conn)
     b = runner.Bench(path, {})
     for n, (ident, cause, question, truth) in enumerate(QS[name]):
         if causes and cause not in causes:

@@ -558,6 +558,28 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     """Plans written by code for this question, best first, each with the words understood by the column's meaning. Only
     plans no check speaks against are returned. `values`: (column id, stored value) the person may see and the question says.
     `read`: words bound to an entry by the word step."""
+    found = _candidates(question, entries, values, words, why, read, named_by_column)
+    for entry in qp.listed(entries):
+        # only where nothing was read, or the only group is the records of the figure itself
+        if entry["role"] not in (gm.R_AMOUNT, gm.R_PRICE, gm.R_QUANTITY) \
+                or any(set(form["split"]) - {entry["table"]} for form, _ in found):
+            continue
+        for name in (entry["name"], " ".join(gm.words_of(entry["id"].split(".")[-1]))):
+            # "the biggest sale by revenue": "by <the figure itself>" is no group
+            without = re.sub(rf"(?<![\w-])by (?=(?:the )?{re.escape(name)}(?![\w-]))", "", question, flags=re.IGNORECASE)
+            if without != question:
+                own = [(form, said) for form, said in _candidates(without, entries, values, words, None, read,
+                                                                  named_by_column)
+                       if form["column"] == entry["id"] and not form["split"]]
+                if own:
+                    return own
+    return found
+
+
+def _candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
+                words: Mapping[str, Any], why: list[tuple[str, dict[str, str]]] | None,
+                read: Sequence[str], named_by_column: Sequence[Sequence[Mapping[str, Any]]]
+                ) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
     usable = qp.listed(entries)
     tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
     text = question.casefold()
@@ -748,6 +770,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                             "year": years[0] if years else 0, "month": months[0] if months and years else 0,
                             "top": top if split else 0, "words_not_understood": [], "sure": "no",
                             **({"date": date_column} if date_column else {}), **({"per": per} if per else {})}
+                    form = plan_rules.own_column(question, form, entries)
                     if operation == gm.SHARE and not (split or chosen):
                         continue  # a share is of a group or of a condition
                     if form in seen or any(f["column"] == entry["id"] for f in chosen):
