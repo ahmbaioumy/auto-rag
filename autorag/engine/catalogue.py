@@ -22,7 +22,8 @@ from sqlglot import exp
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
-from autorag.engine.config import get_message
+from autorag.engine import wording
+from autorag.engine.config import ConfigService, get_message
 
 YEAR, MONTH = "year", "month"
 NONE = "none"
@@ -284,7 +285,8 @@ def listing(catalogue: Any, allowed: Any) -> list[dict[str, Any]]:
                     "operations": [op for op, ready in e.operations if ready], "not_confirmed": list(e.automatic),
                     "waiting": [op for op, ready in e.operations if not ready],
                     "group": e.numbered if e.kind == gm.TABLE else (e.table, e.column) in groups,
-                    "date": dates.get(e.table, ""), **_form(e)})
+                    "date": dates.get(e.table, ""), **_form(e),
+                    **({"parts": [gm.spoken(c) for c, _ in e.parts]} if e.kind == gm.PRODUCT else {})})
         if e.kind == gm.PRODUCT and len(e.parts) > 2:  # the discount it takes off: said on the button
             out[-1]["less"] = " ".join(gm.words_of(e.parts[2][0])).lower()
     return out
@@ -496,6 +498,11 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         name = get_message("CAT-PARENT-DATE", name=name, thing=parent.one if parent else via[1])
         meaning = get_message("CAT-PARENT-DATE", name=meaning.rstrip("."), thing=parent.one if parent else via[1])
         columns = tuple(dict.fromkeys((*columns, (entry.table, via[0]), (via[1], via[2]), (via[1], via[3]))))
+    if operation == gm.DIFFERENT and over is None and entry.role in (gm.R_ID, gm.R_LINK, gm.R_GROUP):  # "Customers"
+        tables = [e.name for e in catalogue.entries if e.kind == gm.TABLE]
+        forms = wording.words(ConfigService())
+        pointed = wording.pointed(name, tables, *forms)
+        name = wording.many(wording.one(pointed, *forms), *forms) if pointed else name
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
     columns = tuple(dict.fromkeys((*columns, *needed)))

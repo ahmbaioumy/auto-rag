@@ -777,6 +777,17 @@ def _named_amount(entry: Mapping[str, Any]) -> bool:
     return entry["role"] == "amount" and entry.get("basis") != "facts"
 
 
+def _tied(out: Any) -> int:
+    """How many rows share the first place of an answer; 0 = no tie."""
+    return next((int(dict(n.values)["count"]) for n in out.answer_notes if n.kind == "tie"), 0)
+
+
+def _told(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], said: str, tied: int = 0) -> str:
+    """The statement above a follow-up's answer; what was kept and noted stands on its own line behind it."""
+    rest = said.removeprefix(qp.sentence(form, entries)).strip()
+    return "\n".join(x for x in (qp.two_lines(*qp.lines(form, entries, told=True, tied=tied)), rest) if x)
+
+
 class PlanWay:
     def __init__(self, engine: Any) -> None:
         self.engine = engine
@@ -1425,16 +1436,16 @@ class PlanWay:
                     break  # a reading the core would refuse is no button
                 explained = tuple(x for x in explained if x not in spelling.values())
                 if explained:
-                    took = get_message("PLAN-SAY-TOOK", words=", ".join(explained), column=known[form["column"]]["name"])
-                    sentence, value = f"{sentence} {took}", f"{value} ({', '.join(explained)})"
+                    sentence += qp.took(", ".join(explained), qp.said_name(form["column"], entries))
+                    value = f"{value} ({', '.join(explained)})"
                 if first is modelled.form:  # words only the model ties to an entry are said as that
                     for said_as, identifier in only_model:
-                        sentence += " " + get_message("PLAN-SAY-TOOK", words=said_as, column=known[identifier]["name"])
+                        sentence += qp.took(said_as, qp.said_name(identifier, entries))
                 for word, identifier in read_as.get(id(first), {}).items():
-                    sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=known[identifier]["name"])
+                    sentence += qp.took(word, qp.said_name(identifier, entries))
                     value = f"{value} ({word}: {known[identifier]['name']})"
                 for word, right in spelling.items():
-                    sentence += " " + get_message("PLAN-SAY-TOOK", words=word, column=right)
+                    sentence += qp.took(word, right)
                 for message_id, fields in not_looked:
                     sentence += " " + get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
                 if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden) \
@@ -1481,12 +1492,14 @@ class PlanWay:
         while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._pending.popitem(last=False)
         none = get_message("PLAN-SAY-NONE")
-        buttons = tuple(ask_back.Choice(v, v) for v in shown) + (ask_back.Choice(none, none),)
+        labels, common = qp.buttons({v: form for v, (form, _) in shown.items()}, entries)
+        buttons = tuple(map(ask_back.Choice, labels, shown)) + (ask_back.Choice(none, none),)
         text = (get_message("PLAN-SAY-READER-CHOICES", first=sentences[0], second=sentences[1])
                 if differing_readers and len(sentences) > 1 else
-                get_message("PLAN-SAY-ONE", sentence=sentences[0]) if len(sentences) == 1 else get_message(ASK))
+                get_message("PLAN-SAY-ONE", sentence=sentences[0]) if len(sentences) == 1 else
+                qp.two_lines(get_message(ASK), [common] if common else []))
         if which:
-            text = " ".join(dict.fromkeys(which))
+            text = qp.two_lines(" ".join(dict.fromkeys(which)), [common] if common else [])
         return e._hidden_now_pass(Answer(  # noqa: SLF001
             ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
 
@@ -1602,9 +1615,12 @@ class PlanWay:
         out = self._confirm(form, principal_id, conversation_id)
         if out.message_id:
             return out
+        catalogue = e.catalogue_now()
+        e._tls.catalogue = None  # noqa: SLF001
+        entries = self._listing(catalogue, principal_id)
+        read_as = qp.two_lines(*qp.lines(form, entries, told=True, tied=_tied(out)))
         if pending.follow:
-            return replace(out, read_note=sentence)
-        read_as = get_message("PLAN-SAY-READ-AS", plan=word)
+            return replace(out, read_note=_told(form, entries, sentence, _tied(out)))
         return replace(out, note_texts=(read_as, *out.note_texts))
 
     # ---- follow-up -----------------------------------------------------------------------------------------------------------
@@ -1760,11 +1776,12 @@ class PlanWay:
                 which.append(get_message("PLAN-SAY-MORE-PLACES"))
             if not shown_places:
                 return said("PLAN-SAY-WHICH-PLACE", " ".join(dict.fromkeys(which)))
+            labels, common = qp.buttons({v: f for v, (f, _) in shown_places.items()}, entries)
             self._pending[(principal_id, conversation_id)] = _Pending(shown_places, question, access, mark,
                                                                      thought=True, follow=True)
             none = get_message("PLAN-SAY-NONE")
-            return said(ASK, " ".join(dict.fromkeys(which)), route=ar.METRIC,
-                        choices=(*(ask_back.Choice(v, v) for v in shown_places), ask_back.Choice(none, none)))
+            return said(ASK, qp.two_lines(" ".join(dict.fromkeys(which)), [common] if common else []), route=ar.METRIC,
+                        choices=(*map(ask_back.Choice, labels, shown_places), ask_back.Choice(none, none)))
         form = forms[0]
         for message_id, fields in not_looked:
             got = replace(got, said=f"{got.said} " + get_message(message_id,
@@ -1774,7 +1791,7 @@ class PlanWay:
         far = any(f["column"].rsplit(".", 1)[0] not in near for f in form["filters"])  # a detour is asked, not taken
         if not self._whole() and not far and not not_looked and _letter_for_letter(question, last.form, form, entries):
             out = self._confirm(form, principal_id, conversation_id)
-            return out if out.message_id else replace(out, read_note=got.said)
+            return out if out.message_id else replace(out, read_note=_told(form, entries, got.said, _tied(out)))
         refusal = self._computes(form, principal_id)
         if refusal is not None:
             return said(refusal.message_id, refusal.message)
@@ -1784,4 +1801,4 @@ class PlanWay:
         self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,
                                                                  thought=True, follow=True)
         return said(ASK, get_message("PLAN-SAY-ONE", sentence=got.said), route=ar.METRIC,
-                    choices=(ask_back.Choice(value, value), ask_back.Choice(none, none)))
+                    choices=(ask_back.Choice(qp.buttons({value: form}, entries)[0][0], value), ask_back.Choice(none, none)))
