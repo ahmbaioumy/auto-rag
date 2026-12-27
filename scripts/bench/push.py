@@ -79,7 +79,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--offered", action="store_true", help="no model: is the right reading among the candidates")
     parser.add_argument("--learnt", nargs="?", const="all", default="", metavar="run,run",
                         help="learn the everyday words, then the runs of settings.yaml learnt_runs (all or the named ones)")
-    parser.add_argument("--why", action="store_true", help="no model: why the answerable sentences are refused (why.py)")
     parser.add_argument("--dry-run", action="store_true", help="make the commit, do not push")
     args = parser.parse_args(argv)
 
@@ -109,9 +108,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.learnt:
         config["runs"] = [r for r in SETTINGS["learnt_runs"]["default"]
                           if args.learnt == "all" or r["name"] in args.learnt.split(",")]
-        config["shards"] = 1
-    if args.why:
-        config["why"] = True
         config["shards"] = 1
     if args.variants:
         def one(pairs: str) -> dict:
