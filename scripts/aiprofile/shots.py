@@ -61,11 +61,14 @@ def main(out: Path) -> None:
     stop = serve(world, world.app.svc, model)
     with sync_playwright() as pw:
         page = pw.chromium.launch().new_page(viewport={"width": 1280, "height": 900})
-        page.goto(URL + "/login")
-        page.fill("#username", "ada")
-        page.fill("#password", _PASSWORD)
-        page.click("button[type=submit]")
-        page.wait_for_load_state()
+        def sign_in() -> None:
+            page.goto(URL + "/login")
+            page.fill("#username", "ada")
+            page.fill("#password", _PASSWORD)
+            page.click("button[type=submit]")
+            page.wait_for_load_state()
+
+        sign_in()
 
         def open_page() -> None:
             page.goto(URL + "/admin/model")
@@ -75,8 +78,8 @@ def main(out: Path) -> None:
             print(name, page.locator("#ai-profile > p").nth(2).inner_text().replace("\n", " | "))
 
         def save() -> None:
-            page.locator("form:has(#ai-profile) > button").click()
-            page.wait_for_load_state()
+            with page.expect_navigation():
+                page.locator("form[action='/admin/model/settings'] button").click()
 
         open_page()
         page.screenshot(path=str(out / "00-whole-page.png"), full_page=True)
@@ -102,6 +105,7 @@ def main(out: Path) -> None:
         world.app.svc.user_config_path = saved
         print("read after restart:", stored_choice(restarted, "turn_seconds"), stored_choice(restarted, "profile"))
         stop = serve(world, world.app.svc, model)
+        sign_in()
         open_page()
         page.click("#ai-profile summary")
         picture("06-changed-value-after-restart")
