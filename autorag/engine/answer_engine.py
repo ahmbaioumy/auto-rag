@@ -1787,6 +1787,11 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
         answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
         answer_notes = (*answer_notes, *call.probe_notes)
+        columns = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
+        for dimension, value in sorted(applied.items()):  # which column a value was looked for in is never left out
+            note = self._filter_note(*columns.get(dimension, (dimension.rpartition(".")[0], dimension)), str(value))
+            if note not in answer_notes:
+                answer_notes = (*answer_notes, note)
         answer_notes = (*answer_notes, *_source_refresh_notes(self._connector))
         all_empty = any(note.kind == "inputs_all_empty" for note in answer_notes)
         answer_notes = tuple(note for note in answer_notes if note.kind != "inputs_all_empty")
@@ -2147,16 +2152,20 @@ class AnswerEngine:
             table, column = places[ordered[0]]
             if not self._own_closed(counted, {column.casefold()}, call.principal):
                 if ordered[0] in dims:
-                    entry = next((e for e in self._catalogue.entries if e.id == f"{table}.{column}"), None)
-                    name = next((e.name for e in self._catalogue.entries if e.id == table), "") or table
-                    call.probe_notes.append(AnswerNote("filter_elsewhere", (
-                        ("column", self._clean(entry.name if entry is not None and entry.name else column)),
-                        ("table", self._clean(name)), ("value", self._clean(value))), MSG_FILTER_ELSEWHERE))
+                    call.probe_notes.append(self._filter_note(table, column, value))
                 return set(ordered)
         said = ", ".join(self._clean(get_message("PLAN-SAY-OF", column=places[i][1], table=places[i][0]))
                          for i in (ordered or sorted(found)))
         raise _Stop(Answer(kind, message_id=MSG_VALUE_AMBIGUOUS, labels=tuple(ordered or sorted(found)),
                            message=get_message(MSG_VALUE_AMBIGUOUS, value=self._clean(value), places=said)))
+
+    def _filter_note(self, table: str, column: str, value: str) -> AnswerNote:
+        """The column a value filter used, said beside the figure in the names of the app."""
+        entry = next((e for e in self._catalogue.entries if e.id == f"{table}.{column}"), None)
+        name = next((e.name for e in self._catalogue.entries if e.id == table), "") or table
+        return AnswerNote("filter_elsewhere", (
+            ("column", self._clean(entry.name if entry is not None and entry.name else column)),
+            ("table", self._clean(name)), ("value", self._clean(value))), MSG_FILTER_ELSEWHERE)
 
     def _own_closed(self, counted: str, names: set[str], principal_id: str) -> bool:
         """Whether the counted table has a column of one of these names that was not searched (protected, waiting, or not for
