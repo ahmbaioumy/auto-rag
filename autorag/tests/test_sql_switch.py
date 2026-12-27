@@ -296,5 +296,15 @@ class SettingsRouteTests(unittest.TestCase):
         self.assertIn("{}=off".format(_SWITCH), str(self.world.audit()))
 
 
+class SchemaNameTests(unittest.TestCase):
+    """SQL Server names a table with its schema; the table of a table is still itself."""
+
+    def test_the_table_of_a_table_and_of_a_column(self) -> None:
+        from autorag.engine import plan_list
+        entries = [{"id": "dbo.orders", "table": "dbo.orders"}]
+        self.assertEqual(plan_list.table_of(entries, "dbo.orders"), "dbo.orders")
+        self.assertEqual(plan_list.table_of(entries, "dbo.orders.ship_country"), "dbo.orders")
+
+
 if __name__ == "__main__":
     unittest.main()

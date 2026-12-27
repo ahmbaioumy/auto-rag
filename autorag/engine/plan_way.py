@@ -271,7 +271,7 @@ def _letter_for_letter(question: str, last: Mapping[str, Any], form: Mapping[str
     names = {e["id"]: e["name"] for e in entries}
 
     def named(identifier: str) -> list[str]:
-        table = identifier.rsplit(".", 1)[0]
+        table = plan_list.table_of(entries, identifier)
         label = identifier.rsplit(".", 1)[-1].casefold() in ("name", "title")
         return _said(question, [names.get(identifier, identifier), *([names.get(table, table)] if label else [])])
 
@@ -653,10 +653,10 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     if dear:  # "most expensive": the price of the thing that is named, never another figure
         forms = []
         for _, column in named:
-            mine = _name_columns(column.rsplit(".", 1)[0], entries, words)
+            mine = _name_columns(plan_list.table_of(entries, column), entries, words)
             split = mine if column in mine else [column]
             for e in usable:
-                if e["kind"] == gm.COLUMN and e["role"] == gm.R_PRICE and e["table"] == column.rsplit(".", 1)[0] \
+                if e["kind"] == gm.COLUMN and e["role"] == gm.R_PRICE and e["table"] == plan_list.table_of(entries, column) \
                         and gm.OP_MAX in e["operations"]:
                     form = {"operation": gm.OP_MAX, "column": e["id"], "filters": [], "split": split,
                             "year": years[0] if years else 0, "month": months[0] if months and years else 0, "top": top or 1,
@@ -686,7 +686,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         if per:
             operations = [op for op in asked if op in _SECOND] if gm.OP_SUM in allowed else []
         elif by_group and not asked:
-            own = bool(named) and entry["table"] == named[0][1].rsplit(".", 1)[0]
+            own = bool(named) and entry["table"] == plan_list.table_of(entries, named[0][1])
             # the total of each group; one record only where it is asked, or as well where the records are named
             one = [gm.OP_MAX] if gm.OP_MAX in allowed else []
             total = [gm.OP_SUM] if gm.OP_SUM in allowed else []
@@ -817,8 +817,9 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     # "payment amount": where the question names the table of a reading, a column of another table that only the meaning of a
     # word reached ("replacement cost" of films) is no second reading
     def in_named(form: Mapping[str, Any]) -> bool:
-        table = tables.get(form["column"].rsplit(".", 1)[0], form["column"])
-        groups = {t for s in form["split"] if s.rsplit(".", 1)[0] != form["column"].rsplit(".", 1)[0]  # "for each product"
+        own = plan_list.table_of(entries, form["column"])
+        table = tables.get(own, form["column"])
+        groups = {t for s in form["split"] if s.rsplit(".", 1)[0] != own  # "for each product"
                   for t in _tokens(tables.get(s.rsplit(".", 1)[0], ""))}
         return bool(set(_tokens(table)) & (asked_words - groups))
 

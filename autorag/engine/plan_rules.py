@@ -516,7 +516,7 @@ def meant_columns(question: str, columns: Sequence[str], entries: Sequence[Mappi
 def misplaced(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
               values: Sequence[tuple[str, str]]) -> bool:
     """A filter or a group of the plan stands in another column than the question says."""
-    figure_table = str(form.get("column", "")).rpartition(".")[0] or str(form.get("column", ""))
+    figure_table = plan_list.table_of(entries, str(form.get("column", "")))
     for chosen in form.get("filters", ()):
         columns = [c for c, v in values if v.casefold() == str(chosen["value"]).casefold()]
         if chosen["column"] in columns and chosen["column"] not in meant_columns(question, columns, entries, figure_table):

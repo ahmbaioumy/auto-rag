@@ -650,7 +650,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
                     for i in range(ticked):
                         box = boxes.nth(i).get_attribute("name") or ""
                         # `without` a table: not that one, and not the box of the whole source
-                        if without and (box.endswith("/" + without) or "/" not in box):
+                        if without and (box.endswith("/" + without.replace(".", "/")) or "/" not in box):
                             continue
                         boxes.nth(i).check()
                     with page.expect_navigation():
