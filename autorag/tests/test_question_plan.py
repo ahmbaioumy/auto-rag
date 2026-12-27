@@ -105,6 +105,14 @@ class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
         self.assertEqual(qp.said_name("Invoice.CustomerId", entries), "customers")
         self.assertEqual(qp.said_name("Invoice.City", entries), "Customer City")
 
+    def test_a_button_without_a_sentence_keeps_its_old_text(self) -> None:
+        split = {**RIGHT, "split": ["Invoice.City"], "top": 1}
+        forms = {qp.plan_words(f, ENTRIES): f for f in ({**split, "operation": "largest"}, {**split, "operation": "smallest"})}
+        labels, _ = qp.buttons(forms, ENTRIES)
+        self.assertTrue(labels[0].startswith("Which city has the largest total of one invoice"), labels)
+        self.assertEqual(labels[1], list(forms)[1])
+        self.assertEqual(qp.took("Total", "total"), "")
+
     def test_words_not_used_are_named(self) -> None:
         self.assertIn("unpaid", qp.sentence(RIGHT, ENTRIES, unused=("unpaid",)))
 

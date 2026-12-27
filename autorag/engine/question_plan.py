@@ -276,7 +276,7 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
     named = [*split, *(f["column"] for f in form["filters"])]
     if entry is None or home is None or form.get("per") or operation == gm.SHARE \
             or any(i not in known and i not in (cg.YEAR, cg.MONTH) for i in named) \
-            or top and (len(split) != 1 or operation not in (gm.ROWS, gm.DIFFERENT, gm.OP_SUM, gm.OP_AVG)):
+            or top and (len(split) != 1 or operation not in (gm.ROWS, gm.DIFFERENT, gm.OP_SUM, gm.OP_AVG, gm.OP_MAX)):
         return get_message("PLAN-SAY-READ-AS" if told else "PLAN-SAY-READ", plan=plan_words(form, entries)), ()
     forms = wording.words(ConfigService())
 
@@ -378,6 +378,12 @@ def said_name(identifier: str, entries: Sequence[Mapping[str, Any]]) -> str:
     return _small(pointed) if pointed else column["name"]
 
 
+def took(words: str, name: str) -> str:
+    """The note on a card about a word read as a name; nothing when it is that name."""
+    same = words.casefold() == name.casefold()
+    return "" if same else "\n" + get_message("PLAN-SAY-TOOK", words=words, column=name)
+
+
 def two_lines(line: str, facts: Sequence[str]) -> str:
     return f"{line}\n{'; '.join(facts)}" if facts else line
 
@@ -386,11 +392,12 @@ def buttons(forms: Mapping[str, Mapping[str, Any]], entries: Sequence[Mapping[st
     """What the buttons of one card show (by what each sends) and the facts all of them share. A button shows line 1, and in
     brackets what differs; two that would still read alike show the whole reading."""
     said = [lines(form, entries) for form in forms.values()]
-    common = [f for f in said[0][1] if all(f in facts for _, facts in said)] if said else []
+    told = [facts for _, facts in said if facts]
+    common = [f for f in told[0] if all(f in facts for facts in told)] if told else []
     labels = []
-    for line, facts in said:
+    for value, (line, facts) in zip(forms, said):
         own = [f for f in facts if f not in common]
-        labels.append(f"{line} ({'; '.join(own)})" if own else line)
+        labels.append(value if not facts else f"{line} ({'; '.join(own)})" if own else line)
     labels = [value if labels.count(label) > 1 else label for value, label in zip(forms, labels)]
     return labels, "; ".join(common)
 
