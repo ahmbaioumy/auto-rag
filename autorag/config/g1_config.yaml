@@ -917,7 +917,7 @@ answer:
     # Topic: answers. Plain name: "Words before a number that compare it". A number after one of them is no plain condition.
     compare_words: [more, less, fewer, over, under, least, most, than, above, below, between, to, and, top, best, worst, first, last]
     # Topic: answers. Plain name: "Words of a number column name that need not be said" ("5 stars" means the star rating).
-    number_optional: [rating, score, level, grade, count, number]
+    number_optional: [rating, score, level, grade, count, number, quantity, units]
     # Topic: answers. Plain name: "Words that offer one condition or another". With two conditions they stop the reading.
     either_words: ["or", "either", "neither", "nor"]
     # Topic: answers. Plain name: "Words that only state where data lies". Editable phrases; ignored only when no layer name or condition is attached.

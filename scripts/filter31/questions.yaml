@@ -42,3 +42,9 @@
 - {id: e2, database: excel, q: "What is the total revenue for Vegetables?", sql: "select sum(s.revenue) from Sales s join Products p using(product) where p.category='Vegetables'"}
 - {id: e3, database: excel, q: "How many sales have a quantity of 3?", sql: "select count(*) from Sales where quantity=3"}
 - {id: e4, database: excel, q: "How many sales are not in the North region?", sql: "select count(*) from Sales where region<>'North'"}
+- {id: b15, database: beer_factory, q: "How many caffeinated rootbeerbrands are there?", sql: "select count(*) from rootbeerbrand where Caffeinated='TRUE'"}
+- {id: b16, database: beer_factory, q: "How many rootbeerbrands contain honey?", sql: "select count(*) from rootbeerbrand where Honey='TRUE'"}
+- {id: b17, database: beer_factory, q: "How many rootbeerbrands are available in bottles?", sql: "select count(*) from rootbeerbrand where AvailableInBottles='TRUE'"}
+- {id: b18, database: beer_factory, q: "How many 5-star rootbeerreviews are there?", sql: "select count(*) from rootbeerreview where StarRating=5"}
+- {id: b19, database: beer_factory, q: "How many rootbeerbrands are not caffeinated?", sql: "select count(*) from rootbeerbrand where Caffeinated='FALSE'"}
+- {id: b20, database: beer_factory, q: "How many rootbeers of caffeinated rootbeerbrands are there?", sql: "select count(*) from rootbeer r join rootbeerbrand b using(BrandID) where b.Caffeinated='TRUE'"}

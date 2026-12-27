@@ -126,7 +126,8 @@ def conditions(question: str, entries: Sequence[Mapping[str, Any]], types: Mappi
         table = set(_stems_of(" ".join(gm.words_of(entry["table"]))))
         stems: set[str] = set()
         for name in _names(entry):  # every word of one of its names is said; a word of the scale ("rating") need not be
-            own = set(_stems_of(name)) - table - optional - set(words.get("number_joiners", ()))
+            whole = set(_stems_of(name)) - set(words.get("number_joiners", ()))
+            own = whole - table - optional or whole
             if own and own <= said:
                 stems |= own
         for number, piece in _said_number(lower, tokens, stems, words):
