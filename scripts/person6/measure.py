@@ -102,32 +102,49 @@ def main() -> int:
                 server, adapter, _ = service._local_candidate(model)  # noqa: SLF001
 
                 class Watched:
-                    def complete_json(self, prompt, keys, **more):
+                    def ask(self, prompt, system, schema, tokens):
                         started = time.monotonic()
-                        out = adapter.complete_json(prompt, keys, **more)
+                        keys = set(schema["required"])
+                        out = adapter.complete_json(prompt, keys, system_prompt=system, schema_name="column_persons",
+                                                    schema=schema, retry_limit=1, max_tokens=tokens, call_timeout_sec=300.0,
+                                                    template_args={"enable_thinking": False})
                         table = prompt.splitlines()[0]
                         asked.append((table, len(keys), round(time.monotonic() - started, 1)))
                         for name, said in out["parsed"].items():
                             print(f"  MODEL {table} {name}: {said.get('answer')} ({said.get('reason')})", flush=True)
-                        return out
+                        return out["parsed"]
 
-                column_model.set_provider(lambda: Watched())
+                watched = Watched()
             settings = gm.Settings.read(ConfigService())
             catalog = w.connect([])
             started = time.monotonic()
-            snap = discovery.scan(catalog, data_connector_factory=w.connect, config_service=w.svc, config=w.cfg,
-                                  write_output=False)
+            found_by_model = set()
+            if args.model:  # what the model would close with the admin's switch on; a tree before person9 closes in the scan
+                from autorag.engine import column_model
+
+                with column_model.collecting() as items:
+                    snap = discovery.scan(catalog, data_connector_factory=w.connect, config_service=w.svc, config=w.cfg,
+                                          write_output=False)
+                for item in items:
+                    answers = column_model.judge_table(item, w.svc, watched.ask) or {}
+                    points = item["persons"] or bool(item["shared"])
+                    found_by_model |= {f"{item['table']}.{c}" for c, a in answers.items()
+                                       if a == column_model.ONE_PERSON or a == column_model.UNSURE and points}
+            else:
+                snap = discovery.scan(catalog, data_connector_factory=w.connect, config_service=w.svc, config=w.cfg,
+                                      write_output=False)
             seconds += time.monotonic() - started
             tables += len(snap.tables)
             found = {f"{t.name}.{c.name}": (t, c) for t in snap.tables for c in t.columns}
             for side in total:
                 for place in expect[side]:
                     t, c = found[place]
-                    closed = c.sensitive or gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared)
+                    closed = place in found_by_model or c.sensitive or gm.is_personal(c.name, settings, t.name, c.about_a_person, c.cleared)
                     good = closed if side == "protect" else not closed if side == "open" else closed or bool(c.cumulative)
                     total[side] += 1
                     if not good:
-                        wrong[side].append(f"{place} [{expect[side][place]}]" + (f" <{c.person}>" if c.person else ""))
+                        wrong[side].append(f"{place} [{expect[side][place]}]" + (f" <{c.person}>" if c.person else "")
+                                           + (" <model>" if place in found_by_model else ""))
             w.close()
     finally:
         if server is not None:

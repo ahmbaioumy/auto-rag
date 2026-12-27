@@ -135,6 +135,7 @@ class Settings:
     age_words: frozenset[str] = frozenset()
     band_words: frozenset[str] = frozenset()
     value_words: frozenset[str] = frozenset()
+    person_label_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -165,7 +166,7 @@ class Settings:
                    words("measure_unit_words"), float(service.engine_setting(_SECTION, "person_distinct_share")),
                    words("change_date_words"), words("period_words"),
                    int(service.engine_setting(_SECTION, "person_list_repeat")), words("age_words"), words("band_words"),
-                   words("value_words"))
+                   words("value_words"), words("person_label_words"))
 
 
 @dataclass(frozen=True)
@@ -945,7 +946,10 @@ def name_columns(table: str, info: discovery.TableInfo, settings: Settings) -> t
     judgment = getattr(info, "table_judgment", None) or {}
     if judgment.get("kind") != "persons":
         return ()
-    return tuple(c.name for c in info.columns if _name_parts(c.name) & settings.person_name_words
+    own = {w.casefold() for form in table_forms(table, settings) for w in words_of(form)}
+    return tuple(c.name for c in info.columns
+                 if (_name_parts(c.name) & settings.person_name_words
+                     or _name_parts(c.name) & settings.person_label_words and _name_parts(c.name) & own)
                  and is_personal(c.name, settings, table, c.about_a_person, c.cleared))
 
 

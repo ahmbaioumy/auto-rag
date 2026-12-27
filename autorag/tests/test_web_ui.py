@@ -509,7 +509,7 @@ class WebUiTests(unittest.TestCase):
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
                        "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/data/complete", "/admin/update/run",
                        "/admin/update/schedule", "/admin/update/changes", "/admin/model/test", "/admin/model/settings",
-                       "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/sums",
+                       "/admin/understood/ai-columns", "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/sums",
                        "/admin/understood/take-back")
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
                       "/admin/understood")

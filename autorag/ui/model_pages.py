@@ -30,7 +30,7 @@ _THINKING = ("automatic", "always")
 
 def setting_entries() -> dict[str, Any]:
     return {key: setting_entry(key) for key in ("answers_questions", *_PLAN_KEYS, "users_may_change",
-                                                "learn_quiet_minutes")}
+                                                "learn_quiet_minutes", "closes_columns")}
 
 
 def _now(ctx: AdminContext, key: str) -> Any:
@@ -72,6 +72,9 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str) -> str:
         low, high, int(_now(ctx, "learn_quiet_minutes")))
     fields.append(field("UI-ADMIN-AI-LEARN-QUIET", control, "learn_quiet_minutes", "UI-ADMIN-AI-LEARN-QUIET-HELP", str,
                         low=low, high=high))
+    fields.append(field("UI-ADMIN-AI-CLOSES", choose("closes_columns", on_off,
+                  "on" if _now(ctx, "closes_columns") else "off"), "closes_columns", "UI-ADMIN-AI-CLOSES-HELP",
+                  lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
     fields.append(field("UI-ADMIN-AI-USERS", choose("users_may_change", on_off,
                   "on" if _now(ctx, "users_may_change") else "off"), "users_may_change", "UI-ADMIN-AI-USERS-HELP",
                   lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
@@ -179,6 +182,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         quiet = str(data.get("learn_quiet_minutes", "")).strip()
         if quiet.isascii() and quiet.isdigit() and len(quiet) < 7:
             choices["learn_quiet_minutes"] = int(quiet)
+        if data.get("closes_columns") in ("on", "off"):
+            choices["closes_columns"] = data["closes_columns"] == "on"
         if users in ("on", "off"):
             choices["users_may_change"] = users == "on"
         if complete and await run_in_threadpool(save_choices, ctx.config, choices):
