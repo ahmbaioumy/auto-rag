@@ -582,7 +582,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     out, states[:] = _proven(out, states, edges, items, names, service)
     used = {(k.child_table, k.child_column) for k in out}
     states.extend(state for column, state in values_only if column not in used)
-    still = _still_open(open_links, out)
+    still = _still_open(open_links, out, keys)
     out.extend(still)
     kept_open = {id(link) for link in still}
     # a target only equal numbers point to (folded, never asked) is no doubt about one the names point to
@@ -707,14 +707,19 @@ def _one_state_each(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
     return tuple(sorted(best.values(), key=lambda s: (s.child, s.child_column, s.parent, s.parent_column, s.subject)))
 
 
-def _still_open(open_links: Sequence[mg.Link], live: Sequence[mg.Link]) -> list[mg.Link]:
+def _still_open(open_links: Sequence[mg.Link], live: Sequence[mg.Link],
+                keys: Mapping[str, Sequence[tuple[str, ...]]] | None = None) -> list[mg.Link]:
     """The open links that are still a question: not already in use, and not another target for a column whose link to that very
     table is DECIDED (declared by the database or confirmed by the administrator). A link the search found by itself decides
-    nothing: its siblings stay open."""
+    nothing: its siblings stay open. links36: except one the data PROVES, against a column of that very table that is no key
+    (it repeats, so it could only multiply rows): left open it takes the proven link away from every question."""
     used = {(k.child_table, k.child_column, k.parent_table, k.parent_column) for k in live}
     decided = {(k.child_table, k.child_column, k.parent_table) for k in live if not k.found}
+    proven = {(k.child_table, k.child_column, k.parent_table) for k in live if k.proven} if keys is not None else set()
     return [k for k in open_links if (k.child_table, k.child_column, k.parent_table, k.parent_column) not in used
-            and (k.child_table, k.child_column, k.parent_table) not in decided]
+            and (k.child_table, k.child_column, k.parent_table) not in decided
+            and not ((k.child_table, k.child_column, k.parent_table) in proven
+                     and (k.parent_column,) not in keys.get(k.parent_table, ()))]
 
 
 def _hidden_link(item: km.KnowledgeItem, names: Mapping[str, tuple[str, discovery.TableInfo]],

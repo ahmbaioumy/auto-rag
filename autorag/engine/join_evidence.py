@@ -1334,6 +1334,12 @@ class _Joiner:
                     keep_as_question.append(edge)
                 else:
                     to_drop.append(edge)
+            # links36: a column of a table that repeats is no rival to a key of that very table the names also point to (a link
+            # to it could only multiply rows): it stays a question
+            keyed = {(edge.to_schema, edge.to_table) for edge in plausible if edge.unique_parent_key}
+            repeating = [edge for edge in plausible if not edge.unique_parent_key and (edge.to_schema, edge.to_table) in keyed]
+            keep_as_question.extend(repeating)
+            plausible = [edge for edge in plausible if edge not in repeating]
             if len(plausible) > 1:
                 table_named = [
                     edge for edge in plausible
