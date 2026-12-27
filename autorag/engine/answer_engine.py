@@ -1250,6 +1250,25 @@ class AnswerEngine:
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
 
+    def few_persons(self, column: str, value: str, principal_id: str) -> bool:
+        """refuse36: `value` of `column` ("table.column") is held by fewer persons than the calculation shows this person
+        (`_enough_persons` with his row rules, tried alone; what cannot be tried counts as too few). Such a value is never
+        offered or named unless the person typed it in full. A column without persons: never."""
+        table, _, name = column.rpartition(".")
+        catalogue = self.catalogue_now()
+        crowd = {(d.table, d.column) for d in catalogue.model.dimensions if d.persons}
+        if (table, name) not in crowd | {(t, c) for t, c, _ in catalogue.person_amounts}:
+            return False
+        saved = dict(self._tls.__dict__)  # a question in work is not disturbed by the trial
+        self._tls.trial = self._tls.count_persons = True
+        try:
+            form = {"operation": gm.ROWS, "column": table, "filters": [{"column": column, "value": value}], "split": [],
+                    "year": 0, "month": 0, "top": 0}
+            return self.calculate(form, principal_id).answer.message_id is not None
+        finally:
+            self._tls.__dict__.clear()
+            self._tls.__dict__.update(saved)
+
     def newest_day(self, plan: Mapping[str, Any], principal_id: str) -> _dt.date | None:
         """The newest day with data of a plan's figure and filters, in any period, through the guarded path."""
         try:
@@ -1803,6 +1822,9 @@ class AnswerEngine:
         if builds and (stale := self._stale(handoff)) is not None:  # before any probe reads the data of a stale source
             raise _Stop(Answer(route.kind, message_id=stale))
         if builds and call.plan is not None and getattr(self._tls, "trial", False):  # run-ask-plan: rights, links and the
+            if getattr(self._tls, "count_persons", False):  # `few_persons`: the rule for enough people, and only it
+                for _, built in builds:
+                    self._enough_persons(built, [{}], [{}], call)
             getattr(self._tls, "trial_resources", []).extend(planned)
             raise _Stop(Answer(route.kind))  # formula passed; no data is read for a reading that is only offered
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day

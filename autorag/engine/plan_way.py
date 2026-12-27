@@ -1036,6 +1036,10 @@ class PlanWay:
                 places = [chosen["column"]]
             if not places or len(places) == 1 and chosen["column"] != places[0]:
                 return [], []
+            if question and not language.phrase_spans(question, [chosen["value"]]):
+                places = [c for c in places if not e.few_persons(c, chosen["value"], principal_id)]
+                if not places:
+                    return [], []
             usable = [c for c in places if c in known]
             if not usable:
                 return [], [("PLAN-SAY-NOT-IN-LAYER", {"column": places[0].rsplit(".", 1)[-1]})]
@@ -1062,10 +1066,13 @@ class PlanWay:
         """`loose_values`: the question with each loosely said value written as it is stored (noted in `spelling`). Values are
         those this person may see. Where several fit, `_offer_values` is told and `taken` says which one this pass reads.
         (question, None): more fit than buttons stand."""
-        stored = [value for _, value in self.engine._ask_back._members(principal_id)]  # noqa: SLF001
+        members = self.engine._ask_back._members(principal_id)  # noqa: SLF001
+        layer = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
+        stored = [value for _, value in members]
         never = (*self._set("ask_back_never_correct_words"), *self._set("condition_words"))
         done: list[str] = []
-        for _ in range(len(question.split())):
+        left_over = len(question.split())
+        while left_over > 0:
             left = read_words.unknown(question, entries, [v for _, v in values] + done, words)
             found = loose_values.find(question, left, stored, never,
                                       int(self._set("ask_back_typo_min_letters_single_word")),
@@ -1073,6 +1080,12 @@ class PlanWay:
             if found is None:
                 break
             start, end, fits = found
+            few = {v for v in fits if all(self.engine.few_persons(layer.get(d, d), v, principal_id)
+                                          for d, held in members if held == v)}
+            if few:  # read as if the data did not hold it
+                stored = [v for v in stored if v not in few]
+                continue
+            left_over -= 1
             if len(fits) > 1:
                 if len(fits) > int(self._set("question_plan_choices")) or getattr(self.engine._tls, "fits", []) not in ([], fits):  # noqa: SLF001
                     return question, None
@@ -1085,7 +1098,13 @@ class PlanWay:
             done.append(value)
             question = question[:start] + value + question[end:]
             values = self._values(catalogue, entries, question, principal_id)
+            values = [(c, v) for c, v in values if v not in done or not self.engine.few_persons(c, v, principal_id)]
         return question, values
+
+    def _few(self, form: Mapping[str, Any], typed: str, principal_id: str) -> bool:
+        """A value of the reading that the person did not type in full and that too few people hold."""
+        return any(not f.get("kind") and not language.phrase_spans(typed, [f["value"]])
+                   and self.engine.few_persons(f["column"], f["value"], principal_id) for f in form["filters"])
 
     def _spelled(self, question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
                  values: Sequence[tuple[str, str]]) -> dict[str, str]:
@@ -1672,6 +1691,7 @@ class PlanWay:
                 for message_id, fields in not_looked:
                     sentence += " " + get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
                 if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden) \
+                        or self._few(form, typed, principal_id) \
                         or e._click_refuses(value, principal_id):  # noqa: SLF001 - never a button that answers "protected"
                     if several:
                         continue
