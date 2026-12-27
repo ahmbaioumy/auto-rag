@@ -17,6 +17,7 @@ from autorag import app_main
 from autorag.engine import catalogue
 from autorag.engine import generated_measures as gm
 from autorag.engine import plan_way
+from autorag.engine import question_plan
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_catalog as trc
 from autorag.tests import test_run_measures as trm
@@ -122,6 +123,15 @@ def _twins(path: Path) -> Path:
         rows = [(1, 500), (2, 400), (3, 50), (3, 60), (3, 70), (4, 10), (4, 11), (4, 12), *((i, i) for i in range(5, 17))]
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?)", [(n, c, 1 + n % 12, t) for n, (c, t) in enumerate(rows, 1)])
     return path
+
+
+class TheDiscountOnTheButton(unittest.TestCase):
+    def test_a_figure_that_takes_a_discount_off_says_so_in_its_reading(self) -> None:
+        figure = {"id": "Lines.Price*Qty", "kind": gm.PRODUCT, "table": "Lines", "name": "price times quantity",
+                  "role": gm.R_AMOUNT, "less": "discount"}
+        form = {"operation": gm.OP_SUM, "column": figure["id"], "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
+        self.assertIn("price times quantity of Lines (less discount)", question_plan.plan_words(form, [figure]))
+        self.assertNotIn("(less", question_plan.plan_words(form, [{**figure, "less": ""}]))
 
 
 class AskedWithAiOff(unittest.TestCase):
