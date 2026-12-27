@@ -650,7 +650,10 @@ def _other_level(text: str, form: Mapping[str, Any], known: Mapping[str, Mapping
     counted = known[form["column"]]["table"]
     per = form.get("per", cg.NONE)
     level = known[per]["table"] if per in known else counted
-    beside = {known[i]["table"] for i in (*form["split"], *(f["column"] for f in form["filters"])) if i in known}
+    single = form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)
+    # "the average order" is one figure over orders: a list with one line per order does not stand for it
+    splits = [i for i in form["split"] if not (single and i in known and known[i]["kind"] == gm.TABLE)]
+    beside = {known[i]["table"] for i in (*splits, *(f["column"] for f in form["filters"])) if i in known}
     parents = {known[p]["table"] for x in entries if x["kind"] == gm.TABLE and x["table"] == counted
                for p in x.get("parents", ()) if p in known}
     added = form["operation"] in (gm.OP_SUM, gm.SHARE)  # the same sum at every level above the records
@@ -671,7 +674,7 @@ def _not_asked(text: str, form: Mapping[str, Any], known: Mapping[str, Mapping[s
         return identifier in meant.values() or bool(own & stems) \
             or any(plan_list.found(text, name) for name, _ in plan_list.every_name(x)) \
             or bool(plan_way._said(text.casefold(), words["roles"].get(x["role"], ()))) \
-            or bool(plan_way._related(text, {"column": identifier, "split": [], "filters": []})) \
+            or bool({plan_way._stem(w) for w in own} & {plan_way._stem(w) for w in stems}) \
             or table_is_enough and x["table"] in tables
 
     column = known[form["column"]]
