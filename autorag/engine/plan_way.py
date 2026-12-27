@@ -1590,9 +1590,6 @@ class PlanWay:
                 else ("PLAN-SAY-WORD-LEFT", {"words": ", ".join(modelled.left)})
         elif after in set(self._set("question_plan_no_split_after")):
             message_id, fields = "PLAN-SAY-NO-SPLIT", {}
-        elif read_words.unknown(question, entries, [v for _, v in values], words):
-            message_id, fields = "PLAN-SAY-WORD-LEFT", {
-                "words": ", ".join(read_words.unknown(question, entries, [v for _, v in values], words))}
         else:
             return None
         said = fields.get("") or get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
