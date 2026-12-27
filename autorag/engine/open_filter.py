@@ -11,6 +11,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import generated_measures as gm
+from autorag.engine import language
 from autorag.engine import plan_list
 
 YES_NO, NUMBER = "yesno", "number"
@@ -68,6 +69,7 @@ def _said_number(question: str, tokens: Sequence[tuple[str, str, int, int]], ste
     said_as = {word.casefold(): number for number, group in words.get("numbers", {}).items() for word in group}
     joiners = set(words.get("number_joiners", ()))
     compares = set(words.get("compare_words", ()))
+    periods = {w.casefold() for w in (*words.get("period_words", ()), *language.load().months)}
     out = []
     for at, (word, _, start, end) in enumerate(tokens):
         number = word if word.isdigit() else said_as.get(word.casefold(), "")
@@ -76,6 +78,8 @@ def _said_number(question: str, tokens: Sequence[tuple[str, str, int, int]], ste
             continue
         if compares & {t[0].casefold() for t in tokens[max(0, at - 3):at]} or question[:start].rstrip().endswith(("<", ">")):
             continue
+        if at and re.fullmatch(r"(?:19|20)\d\d", word) and tokens[at - 1][0].casefold() in periods:
+            continue  # "sold in 2026" is the period asked for, never a value of the column beside it
         after = at + 1
         while after < len(tokens) and tokens[after][0].casefold() in joiners:
             after += 1

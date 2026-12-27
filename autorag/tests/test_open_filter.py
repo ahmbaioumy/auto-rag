@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine import catalogue as cg
+from autorag.engine import open_filter
+from autorag.engine.config import ConfigService
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
 
@@ -51,6 +53,16 @@ def _library(path: Path) -> Path:
                      "days INTEGER NOT NULL)")
         conn.executemany("INSERT INTO loans VALUES (?, ?, ?)", [(i, (i * 11) % 90 + 1, i % 21 + 1) for i in range(1, 301)])
     return path
+
+
+class AYearIsThePeriod(unittest.TestCase):
+    def test_a_year_after_a_period_word_is_no_column_value(self) -> None:
+        words = ConfigService().engine_setting("answer", "question_plan_words")
+        def said(question: str) -> list[str]:
+            return [n for n, _ in open_filter._said_number(question, open_filter._tokens(question), {"sold", "order"}, words)]  # noqa: SLF001
+        self.assertEqual(said("how many sales were sold in 2026"), [])
+        self.assertEqual(said("how many were ordered in march 2015, orders in 2015"), [])
+        self.assertEqual(said("how much was sold 7"), ["7"])
 
 
 class _Base(unittest.TestCase):
