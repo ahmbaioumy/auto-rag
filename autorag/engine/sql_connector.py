@@ -63,6 +63,13 @@ class ConnectorSecurityError(PermissionError):
     """Raised when a connector violates read-only, least-privilege, or disabled-feature policy."""
 
 
+def _switched_off_error(svc: ConfigService) -> ConnectorSecurityError:
+    """The refusal while SQL Server is switched off; its message id is what the daily update reports as the reason."""
+    error = ConnectorSecurityError(svc.get_message("MSG-SQL-04"))
+    error.message_id = "MSG-REP-CLI-locked"  # type: ignore[attr-defined]
+    return error
+
+
 class CredentialVaultError(RuntimeError):
     """Raised when the OS credential vault is locked or unavailable (MSG-ACC-04)."""
 
@@ -579,7 +586,7 @@ class ReadOnlySqlConnector:
 
     def _require_switched_on(self) -> None:
         if self.server_switched_off():
-            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+            raise _switched_off_error(self._config_service)
 
     @property
     def allowed_tables(self) -> tuple[str, ...]:
@@ -698,7 +705,7 @@ class ReadOnlySqlConnector:
                         "reason": "sources.sql_server_enabled is false",
                     },
                 )
-            raise ConnectorSecurityError(svc.get_message("MSG-SQL-04"))
+            raise _switched_off_error(svc)
         if not (
             bool(cfg.get("sources.python_tds_enabled"))
             and str(cfg.get("sources.sql_driver")) == "python-tds"

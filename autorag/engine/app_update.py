@@ -50,6 +50,8 @@ def startup_update_due(last_success: datetime | None, now: datetime, daily_time:
 
 
 def classify_update_failure(kind: str, error_id: str | None = None) -> str:
+    if error_id == MSG_SERVER_LOCKED:  # SQL Server switched off by the admin
+        return "UI-SOURCE-SQL-LOCKED"
     reasons = {
         "database_unreachable": "UI-ADMIN-UPDATE-REASON-DATABASE",
         "credentials": "UI-ADMIN-UPDATE-REASON-CREDENTIALS",
@@ -63,7 +65,9 @@ def classify_update_failure(kind: str, error_id: str | None = None) -> str:
     return "UI-ADMIN-UPDATE-REASON-UNKNOWN"
 
 
-def classify_update_action(kind: str) -> str:
+def classify_update_action(kind: str, error_id: str | None = None) -> str:
+    if error_id == MSG_SERVER_LOCKED:
+        return "UI-SOURCE-SQL-SWITCH-LINK"
     actions = {
         "database_unreachable": "UI-ADMIN-UPDATE-ACTION-DATABASE",
         "credentials": "UI-ADMIN-UPDATE-ACTION-CREDENTIALS",

@@ -1129,6 +1129,7 @@ class RefreshCoordinator:
                 config_service=self._config_service,
                 audit_store=getattr(connector, "_audit_store", None),
                 executor=getattr(connector, "_executor", None) if connector._engine is None else None,
+                live_switch_off=getattr(connector, "_live_switch_off", None),
             )
             catalog_status = catalog.test_connection()
             if not catalog_status.ok:
