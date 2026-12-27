@@ -22,7 +22,8 @@ from sqlglot import exp
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
-from autorag.engine.config import get_message
+from autorag.engine import wording
+from autorag.engine.config import ConfigService, get_message
 
 YEAR, MONTH = "year", "month"
 NONE = "none"
@@ -455,6 +456,11 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         name = get_message("CAT-PARENT-DATE", name=name, thing=parent.one if parent else via[1])
         meaning = get_message("CAT-PARENT-DATE", name=meaning.rstrip("."), thing=parent.one if parent else via[1])
         columns = tuple(dict.fromkeys((*columns, (entry.table, via[0]), (via[1], via[2]), (via[1], via[3]))))
+    if operation == gm.DIFFERENT and over is None and entry.role in (gm.R_ID, gm.R_LINK, gm.R_GROUP):  # "Customers"
+        tables = [e.name for e in catalogue.entries if e.kind == gm.TABLE]
+        forms = wording.words(ConfigService())
+        pointed = wording.pointed(name, tables, *forms)
+        name = wording.many(wording.one(pointed, *forms), *forms) if pointed else name
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
     columns = tuple(dict.fromkeys((*columns, *needed)))
