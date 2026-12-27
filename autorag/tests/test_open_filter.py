@@ -148,6 +148,15 @@ class DrinksTest(_Base):
     def test_part_of_a_column_name_is_not_enough(self) -> None:
         self.refused("how many sales with 3 count")
 
+    def test_a_follow_up_never_keeps_the_old_number(self) -> None:
+        question = "how many sales with 5 stars"
+        out = self.engine.answer(question, "ann", conversation_id="f", without_ai=True)
+        self.engine.answer(out.choices[0].value, "ann", conversation_id="f", without_ai=True)
+        want = self.world.sql("SELECT COUNT(*) FROM sales WHERE stars=3")
+        for said in ("and with 3 stars?", "and 3 stars?"):
+            after = self.engine.answer(said, "ann", conversation_id="f", without_ai=True)
+            self.assertIn(_figures(after), ([], [want]), (said, after.text))
+
     def test_number_equals(self) -> None:
         self.number("how many sales with 5 stars", "SELECT COUNT(*) FROM sales WHERE stars=5")
 
