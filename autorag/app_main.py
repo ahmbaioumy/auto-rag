@@ -264,7 +264,7 @@ class Answers:
                 held += len(texts)
                 for text in texts:
                     mark = hashlib.sha256(text.encode("utf-8")).hexdigest()
-                    if mark not in done:
+                    if mark not in done or not getattr(ai, "has_read", lambda _text: True)(text):  # or its slot was taken
                         if not ai.warm(text, seconds):
                             return False  # a question came: again at the next look
                         done.add(mark)
