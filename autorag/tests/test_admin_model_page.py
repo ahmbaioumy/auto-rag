@@ -98,7 +98,7 @@ class ModelPageTests(unittest.TestCase):
                                       "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
         self.assertEqual(response.status_code, 303)
         page = self.client.get("/admin/model", headers=_HOST).text
-        self.assertIn("Test: 12 seconds; 0.5 words per second", page)
+        self.assertIn("Test: 12.0 seconds; 0.5 words per second.", page)
         self.assertIn("This PC is slow for this model. Answers without the AI are recommended here.", page)
         self.assertIn('<option value="off" selected>', page)
         self.assertFalse(self.model.ai_answers_changed)
@@ -118,6 +118,9 @@ class _ModelService:
 
     def company_allowed(self):
         return False
+
+    def model_file_path(self, name):
+        return Path("models") / name
 
     def test_choice(self, **_values):
         self.calls += 1
