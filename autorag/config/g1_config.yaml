@@ -914,6 +914,8 @@ answer:
     yesno_link: [contain, contains, containing, have, has, include, includes, that, which, are, is, with]
     # Topic: answers. Plain name: "Words that may stand between a column's word and its number" ("rating of 5", "5 in stock").
     number_joiners: [of, is, in, "with"]
+    # Topic: answers. Plain name: "Words before a year that make it the period". Such a year is never read as a number of a column (month names count too).
+    period_words: [in, during, since, year]
     # Topic: answers. Plain name: "Words before a number that compare it". A number after one of them is no plain condition.
     compare_words: [more, less, fewer, over, under, least, most, than, above, below, between, to, and, top, best, worst, first, last]
     # Topic: answers. Plain name: "Words of a number column name that need not be said" ("5 stars" means the star rating).

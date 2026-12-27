@@ -1170,7 +1170,7 @@ class AnswerEngine:
 
     def forget_conversation(self, principal_id: str, conversation_id: str) -> None:
         """Nothing said before in this conversation is continued (it used information closed since)."""
-        self._plan_way.forget(principal_id, conversation_id)
+        self._plan_way.forget_conversation(principal_id, conversation_id)
 
     def calculate(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
         """One plan {operation, column, filters, split, year, month, top} through the SAME guarded path as a question. What the
