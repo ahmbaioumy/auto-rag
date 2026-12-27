@@ -243,7 +243,8 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
     elif form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and entry.get("kind") != gm.TABLE \
             and entry.get("role") != gm.R_DATE:  # the grain: one value per record, never per whole order or invoice
         parts.append(get_message("PLAN-SAY-PER-LINE", table=known.get(table, {}).get("name", table)))
-    parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=f["value"]) for f in form["filters"]]
+    parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=cg.shown(f["value"], f.get("op", "=")))
+              for f in form["filters"]]
     parts += [get_message("PLAN-SAY-SPLIT", column=name(s)) for s in form["split"]]
     if form["month"]:
         month = language.load().months[form["month"] - 1].capitalize()

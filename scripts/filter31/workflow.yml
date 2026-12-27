@@ -9,7 +9,7 @@ permissions:
 env:
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUTF8: '1'
-  BEFORE: bb4622fe
+  BEFORE: e7684874
 jobs:
   ask:
     runs-on: windows-latest
@@ -39,6 +39,9 @@ jobs:
           git worktree add -q ../before "$BEFORE"
           cp -r scripts/filter31 ../before/scripts/filter31
           python -u ../before/scripts/filter31/measure.py --database ${{ matrix.database }} --out filter31-out/before --data filter31-db
+      - name: The calculation tool against own SQL
+        if: always()
+        run: python -u scripts/filter32/calc.py --database ${{ matrix.database }} --out filter31-out/calc --data filter31-db
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

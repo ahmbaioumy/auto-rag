@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import catalogue as cg
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
 
@@ -92,12 +93,79 @@ class _Base(unittest.TestCase):
             self.assertEqual(_figures(pressed), [], (choice.value, pressed.text))
 
 
+_NO = object()
+
+
+def _form(column: str, *filters: tuple[str, str, str], operation: str = "rows", **extra: Any) -> dict[str, Any]:
+    return {"operation": operation, "column": column, "filters": [{"column": c, "op": o, "value": v} for c, o, v in filters], **extra}
+
+
 def _figures(out: Any) -> list[Decimal]:
     """The figure of a released number answer: the number behind the last colon of its first line."""
     if out.message_id or not out.text:
         return []
     found = re.findall(r":\s*([\d,]+(?:\.\d+)?)", out.text.splitlines()[0])
     return [Decimal(found[-1].replace(",", ""))] if found else []
+
+
+class _Calls(_Base):
+    """The calculation the AI calls as a tool: a filter is column + comparison + value."""
+
+    def calc(self, form: dict[str, Any], sql: str, *said: str) -> None:
+        out = self.engine.calculate(form, "ann").answer
+        self.assertEqual(_figures(out), [self.world.sql(sql)], (out.message_id, out.message, out.text))
+        for words in said:
+            self.assertIn(words, str(out.filters))
+
+    def no(self, form: dict[str, Any]) -> None:
+        try:
+            out = self.engine.calculate(form, "ann").answer
+        except cg.Refused:
+            return
+        self.assertEqual(_figures(out), [], out.text)
+
+
+class CalculationTest(_Calls):
+    make = staticmethod(_drinks)
+
+    def test_every_comparison_on_a_number(self) -> None:
+        for op, sign in (("=", "="), ("!=", "<>"), ("<", "<"), ("<=", "<="), (">", ">"), (">=", ">=")):
+            self.calc(_form("brands", ("brands.stock_count", op, "74")), f"SELECT COUNT(*) FROM brands WHERE stock_count{sign}74")
+
+    def test_the_comparison_is_said(self) -> None:
+        self.calc(_form("brands", ("brands.stock_count", ">", "100")), "SELECT COUNT(*) FROM brands WHERE stock_count>100", "> 100")
+
+    def test_linked_number_and_linked_text_over_two_links(self) -> None:
+        self.calc(_form("sales.quantity", ("brands.stock_count", ">=", "100"), ("categories.category_name", "!=", "juices"),
+                        operation="sum"),
+                  "SELECT SUM(s.quantity) FROM sales s JOIN brands b USING(brand_id) JOIN categories l USING(category_id) "
+                  "WHERE b.stock_count>=100 AND l.category_name<>'Juices'")
+
+    def test_true_false_and_stored_text(self) -> None:
+        self.calc(_form("brands", ("brands.caffeinated", "=", "true"), ("brands.honey", "=", "false")),
+                  "SELECT COUNT(*) FROM brands WHERE caffeinated=1 AND honey='FALSE'")
+        self.calc(_form("brands", ("brands.caffeinated", "!=", "yes")), "SELECT COUNT(*) FROM brands WHERE caffeinated<>1")
+
+    def test_the_same_value_with_another_comparison_is_another_figure(self) -> None:
+        for op in ("=", ">", "=", "<"):
+            self.calc(_form("sales", ("sales.stars", op, "3")), f"SELECT COUNT(*) FROM sales WHERE stars{op}3")
+
+    def test_a_filter_is_never_dropped(self) -> None:
+        good = {"column": "brands.stock_count", "value": "74"}
+        for bad in ({"operator": ">"}, {"op": "like"}, {"op": None}, {"op": ["<"]}):
+            self.no({**_form("brands"), "filters": [{**good, **bad}]})
+        self.no({**_form("brands"), "where": "stock_count > 74"})
+        for column, op, value in (("brands.stock_count", ">", "many"), ("brands.brand_name", ">", "Brand 01"),
+                                  ("categories.category_name", ">", "Juices"), ("categories.category_name", "!=", "Wine"),
+                                  ("brands.caffeinated", ">", "true"), ("brands.unknown", "=", "1"),
+                                  ("sales.quantity", ">", "3")):  # a record below the counted one would repeat rows
+            self.no(_form("brands", (column, op, value)))
+
+    def test_a_column_this_person_may_not_see(self) -> None:
+        self.world.hidden = ("stock_count",)
+        self.world.build()
+        self.engine = self.world.engine(self.auth)
+        self.no(_form("brands", ("brands.stock_count", ">", "74")))
 
 
 class DrinksTest(_Base):

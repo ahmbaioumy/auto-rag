@@ -223,17 +223,24 @@ class Filter:
     value: str
     raw_values: tuple[str, ...] = ()  # exact source spellings for this canonical member, read under the user's current rights
     number: bool = False  # the column holds numbers (or true/false): compared as a number, never as a text
+    op: str = "="  # = != < <= > >= (a row without a value meets none of them)
 
 
 class MemberListLimitExceeded(RuntimeError):
     """The principal-visible distinct member set exceeds its configured query row limit."""
 
 
+_ORDER = {"<": exp.LT, "<=": exp.LTE, ">": exp.GT, ">=": exp.GTE}
+
+
 def member_filter_predicate(column: exp.Expression, item: Filter) -> exp.Expression:
     """Match one canonical member through the exact raw spellings found in the source; keep the predicate indexable."""
     values = tuple(dict.fromkeys(item.raw_values or (item.value,)))
     literal = exp.Literal.number if item.number else exp.Literal.string
-    return exp.In(this=column.copy(), expressions=[literal(value) for value in values])
+    if item.op in _ORDER:
+        return _ORDER[item.op](this=column.copy(), expression=literal(values[0]))
+    among = exp.In(this=column.copy(), expressions=[literal(value) for value in values])
+    return exp.Not(this=among) if item.op == "!=" else among
 
 
 def group_member_expression(column: exp.Expression, dimension: str,
