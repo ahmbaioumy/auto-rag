@@ -1,0 +1,38 @@
+{
+"northwind": [
+ {"id":"nt1","kind":"top","q":"Top 3 countries by number of customers","sql":"select Country,count(*) from Customers where Country is not null group by 1 order by 2 desc,1 limit 3"},
+ {"id":"nt2","kind":"top","q":"Which category has the most products?","sql":"select CategoryName,count(*) from Products join Categories using(CategoryID) group by 1 order by 2 desc limit 1"},
+ {"id":"nt3","kind":"top","q":"Best 5 products by sales value","sql":"select ProductName,round(sum(d.UnitPrice*d.Quantity*(1-d.Discount)),2) from \"Order Details\" d join Products p using(ProductID) group by p.ProductID order by 2 desc limit 5"},
+ {"id":"nt4","kind":"top","q":"Which shipper cost us the most freight in 2021?","sql":"select CompanyName,round(sum(Freight),2) from Orders o join Shippers s on s.ShipperID=o.ShipVia where substr(OrderDate,1,4)='2021' group by 1 order by 2 desc limit 1"},
+ {"id":"ns1","kind":"value","q":"How many seafood products do we carry?","sql":"select count(*) from Products join Categories using(CategoryID) where CategoryName='Seafood'"},
+ {"id":"ns2","kind":"value","q":"How many of our customers are owners?","sql":"select count(*) from Customers where ContactTitle='Owner'"},
+ {"id":"ns3","kind":"value","q":"How many orders were sent with Speedy Express in 2018?","sql":"select count(*) from Orders o join Shippers s on s.ShipperID=o.ShipVia where CompanyName='Speedy Express' and substr(OrderDate,1,4)='2018'"},
+ {"id":"ns4","kind":"value","q":"How many customers are based in Mexico City?","sql":"select count(*) from Customers where City like 'M%xico D.F.'"},
+ {"id":"ng1","kind":"other","q":"On average, how many units do we have in stock per product?","sql":"select round(avg(UnitsInStock),2) from Products"},
+ {"id":"ng2","kind":"other","q":"How much freight was there on orders from March 2019?","sql":"select round(sum(Freight),2) from Orders where substr(OrderDate,1,7)='2019-03'"}
+],
+"chinook": [
+ {"id":"ct1","kind":"top","q":"Top 3 genres by number of tracks","sql":"select g.Name,count(*) from Track t join Genre g using(GenreId) group by g.GenreId order by 2 desc limit 3"},
+ {"id":"ct2","kind":"top","q":"Which media type has the most tracks?","sql":"select m.Name,count(*) from Track t join MediaType m using(MediaTypeId) group by 1 order by 2 desc limit 1"},
+ {"id":"ct3","kind":"top","q":"Best 5 countries by amount billed","sql":"select BillingCountry,round(sum(Total),2) from Invoice group by 1 order by 2 desc limit 5"},
+ {"id":"cs1","kind":"value","q":"How many jazz tracks are there?","sql":"select count(*) from Track t join Genre g using(GenreId) where g.Name='Jazz'"},
+ {"id":"cs2","kind":"value","q":"How many heavy metal songs do we have?","sql":"select count(*) from Track t join Genre g using(GenreId) where g.Name='Heavy Metal'"},
+ {"id":"cs3","kind":"value","q":"How many tracks are in the sci fi genre?","sql":"select count(*) from Track t join Genre g using(GenreId) where g.Name='Sci Fi & Fantasy'"},
+ {"id":"cs4","kind":"value","q":"How many customers live in Sao Paulo?","sql":"select count(*) from Customer where City like 'S%o Paulo'"},
+ {"id":"cg1","kind":"other","q":"What did we bill in March 2010?","sql":"select round(sum(Total),2) from Invoice where substr(InvoiceDate,1,7)='2010-03'"},
+ {"id":"cg2","kind":"other","q":"How many albums does Led Zeppelin have?","sql":"select count(*) from Album join Artist a using(ArtistId) where a.Name='Led Zeppelin'"},
+ {"id":"cg3","kind":"other","q":"How long is our longest track in milliseconds?","sql":"select max(Milliseconds) from Track"}
+],
+"excel": [
+ {"id":"et1","kind":"top","q":"Top 2 products by revenue","sql":"select product,round(sum(revenue),2) from Sales group by 1 order by 2 desc limit 2"},
+ {"id":"et2","kind":"top","q":"Which category sells the most units?","sql":"select category,sum(quantity) from Sales join Products p using(product) group by 1 order by 2 desc limit 1"},
+ {"id":"et3","kind":"top","q":"Best 3 regions by number of units sold","sql":"select region,sum(quantity) from Sales group by 1 order by 2 desc limit 3"},
+ {"id":"es1","kind":"value","q":"How many vegtable sales were there?","sql":"select count(*) from Sales join Products p using(product) where category='Vegetables'"},
+ {"id":"es2","kind":"value","q":"What did we earn from bred in total?","sql":"select round(sum(revenue),2) from Sales where product='Bread'"},
+ {"id":"eg1","kind":"other","q":"What is the biggest single sale by revenue?","sql":"select max(revenue) from Sales"},
+ {"id":"eg2","kind":"other","q":"How many units did we sell in March 2026?","sql":"select sum(quantity) from Sales where substr(sale_date,1,7)='2026-03'"},
+ {"id":"eg3","kind":"other","q":"What was the average quantity per sale in the North?","sql":"select round(avg(quantity),2) from Sales where region='North'"},
+ {"id":"eg4","kind":"other","q":"Revenue for January 2026","sql":"select round(sum(revenue),2) from Sales where substr(sale_date,1,7)='2026-01'"},
+ {"id":"eg5","kind":"other","q":"How much less revenue did the East make than the West?","sql":"select (select sum(revenue) from Sales where region='West')-(select sum(revenue) from Sales where region='East')"}
+]
+}
