@@ -3,6 +3,7 @@
 1 closed: refused, no name shown; the administrator reads where to open it.  2 the Yes on "This is what I understood".
 3 the same questions against own SQL.  4 a user without the right gets the answer of an unknown word.
 6 second Build and update keep the choice.  5 taken back: refused at once, also a card from before, a follow-up, kept answers.
+7 the other way: opened again (old answers stay closed), then "Keep hidden" on Confirm data: the kept answers show no name.
 """
 from __future__ import annotations
 
@@ -11,7 +12,8 @@ import sqlite3
 import time
 from typing import Any
 
-STEPS = ("names_closed", "names_opened", "names_answers", "names_no_right", "names_build_update", "names_closed_again")
+STEPS = ("names_closed", "names_opened", "names_answers", "names_no_right", "names_build_update", "names_closed_again",
+         "names_hidden_again")
 
 
 def run(k: Any) -> None:
@@ -38,6 +40,16 @@ def run(k: Any) -> None:
     def say(page, question: str) -> tuple[str, str, str]:
         page.goto(url + "/chat")
         return k.ask(page, question)
+
+    def kept_chats(page) -> list[str]:
+        """The names on every kept conversation, each opened (the bare chat page shows their titles only)."""
+        page.goto(url + "/chat")
+        links = page.eval_on_selector_all("a[href*='conversation_id=']", "els => els.map(e => e.getAttribute('href'))")
+        found = named(page.inner_text("body"))
+        for link in dict.fromkeys(links):
+            page.goto(url + link)
+            found += named(page.inner_text("body"))
+        return found
 
     def right(answer: str, item: dict, whole: str = "") -> str:
         """"" = every expected name stands on a line with its number (ties: any of the tied names, the top number shown)."""
@@ -204,13 +216,33 @@ def run(k: Any) -> None:
         _k, answer, _w = k.ask(page, question)
         bad += int(bool(named(answer)))
         notes.append(f"{label} {_k}: names={len(named(answer))} {' '.join(answer.split())[:100]!r}")
-    reader.goto(url + "/chat")
-    kept_names = named(reader.inner_text("body"))
+    kept_names = kept_chats(reader)
     bad += int(bool(kept_names))
     notes.append(f"kept answers on the chat page: names={len(kept_names)}")
     picture(reader, "names-5-closed-chat")
     good, shown, more = closed("5-closed-again", reader)
     k.add_step("names_closed_again", good, bad + shown, len(spec["questions"]) - good - shown, time.monotonic() - t,
                "; ".join(notes + more), fatal=bool(bad + shown))
+
+    # 7 opened again, a new answer, then "Keep hidden": the second way of closing
+    t = time.monotonic()
+    layer_page()
+    k.submit(admin, button)
+    before_new = len(kept_chats(reader))  # answers from before the first closing stay closed
+    verdict, note = asked(spec["questions"][-1], "names-7-opened-again")
+    seen_open = len(kept_chats(reader))  # the new answer is kept and readable: the check below looks at something
+    admin.goto(url + "/admin/data")
+    admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+    form = f"form[action='/admin/data/column']:has(input[name=subject][value='{card}'])"
+    admin.select_option(form + " select[name=choice]", "hidden")
+    k.submit(admin, form + " button[type=submit]")
+    after = kept_chats(reader)
+    picture(reader, "names-7-hidden-chat")
+    good, shown, more = closed("7-hidden-again", reader)
+    bad = before_new + len(after) + shown
+    ok = verdict in ("right", "one_click") and seen_open and not bad
+    k.add_step("names_hidden_again", int(bool(ok)), bad + int(verdict == "wrong"), int(not ok and not bad), time.monotonic() - t,
+               f"old names after reopening={before_new} new answer: {note}; names on chat={seen_open}, after Keep hidden="
+               f"{len(after)}; " + "; ".join(more), fatal=bool(bad))
     old.close()
 

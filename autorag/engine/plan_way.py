@@ -29,6 +29,7 @@ from autorag.engine import plan_list
 from autorag.engine import open_filter
 from autorag.engine import plan_rules
 from autorag.engine import question_plan as qp
+from autorag.engine import ranking_bindings as rb
 from autorag.engine import read_words
 from autorag.engine import value_store as vs
 from autorag.engine.config import get_engine_setting, get_message
@@ -628,6 +629,24 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
         if score > 0:
             ranked.append((score, e, explained))
     ranked.sort(key=lambda item: -item[0])
+    dear = rb.price_asked(question)
+    if dear:  # "most expensive": the price of the thing that is named, never another figure
+        forms = []
+        for _, column in named:
+            mine = _name_columns(column.rsplit(".", 1)[0], entries, words)
+            split = mine if column in mine else [column]
+            for e in usable:
+                if e["kind"] == gm.COLUMN and e["role"] == gm.R_PRICE and e["table"] == column.rsplit(".", 1)[0] \
+                        and gm.OP_MAX in e["operations"]:
+                    form = {"operation": gm.OP_MAX, "column": e["id"], "filters": [], "split": split,
+                            "year": years[0] if years else 0, "month": months[0] if months and years else 0, "top": top or 1,
+                            "words_not_understood": [], "sure": "no"}
+                    said = (*dear, *_said(text, words["rank"]), *words["roles"].get(gm.R_PRICE, ()))
+                    if not values and form not in forms and not qp.unused(question, form, entries, words, said):
+                        forms.append(form)
+        if not forms and why is not None:
+            why[:] = [("PLAN-SAY-NO-PRICE", {})]
+        return [(form, ()) for form in forms]
     if asked == [gm.SHARE] and named:
         group = next(e for e in usable if e["id"] == named[0][1])
         # nothing else is named: no figure, no other table than the group's own
@@ -648,8 +667,12 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             operations = [op for op in asked if op in _SECOND] if gm.OP_SUM in allowed else []
         elif by_group and not asked:
             own = bool(named) and entry["table"] == named[0][1].rsplit(".", 1)[0]
+            # the total of each group; one record only where it is asked, or as well where the records are named
+            one = [gm.OP_MAX] if gm.OP_MAX in allowed else []
+            total = [gm.OP_SUM] if gm.OP_SUM in allowed else []
             operations = [gm.ROWS] if entry["kind"] == gm.TABLE else \
-                [gm.OP_MAX] if own and gm.OP_MAX in allowed else [gm.OP_SUM] if gm.OP_SUM in allowed else []
+                one if rb.single_record(question) else \
+                [*total, *(one if rb.records_named(question, entry["table"], words) else ())] if total else one if own else []
         elif entry["id"] in event_keys:
             operations = [gm.DIFFERENT]
         elif entry["kind"] == gm.TABLE:
@@ -715,7 +738,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                         continue
                     seen.append(form)
                     if by_group:
-                        explained = (*explained, *_said(text, words["rank_by_group"]))
+                        explained = (*explained, *_said(text, words["rank_by_group"]), *rb.single_record(question))
                     split_names = tuple(w for i in (*split, *(f["column"] for f in chosen)) for w in taught.get(i, ()))
                     event_words = event_keys.get(form["column"], ())
                     rule_words = plan_rules.explained_verbs(question, form, entries)
@@ -852,7 +875,7 @@ class PlanWay:
                 known[table, column] = e._gate.check(principal_id, tuple(paths)).allowed  # noqa: SLF001
             return known[table, column]
 
-        return self._with_many(catalogue, self._with_parents(catalogue, cg.listing(catalogue, allowed)))
+        return cg.Listing(self._with_many(catalogue, self._with_parents(catalogue, cg.listing(catalogue, allowed))), catalogue)
 
     @staticmethod
     def _with_parents(catalogue: Any, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1294,7 +1317,7 @@ class PlanWay:
             values = self._values(catalogue, entries, question, principal_id)
         said_values = " ".join(value for _, value in values).casefold()
         if [w for w in _said(question, words["personal"]) if w not in said_values] or _cannot(question, words) \
-                or plan_rules.undefined(question, entries, [v for _, v in values]):
+                or rb.cannot(question) or plan_rules.undefined(question, entries, [v for _, v in values]):
             return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
         if self._is_fragment(typed, entries, words, values):  # nothing to continue: never read as something else
             return None
@@ -1317,7 +1340,11 @@ class PlanWay:
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         held = bool(best) and best[0][0]["column"] not in {x["id"] for x in entries}
         free = planner is not None and not [w for w in why if w[0] != "PLAN-SAY-PER-WHOLE"] and not held \
+<<<<<<< HEAD
             and not named_by_column  # a condition named by its column is read by code only: a model could drop it
+=======
+            and not rb.price_asked(question)
+>>>>>>> bb4622fe
         meant: tuple[list[dict[str, str]], list[str], list[str]] | None = None  # readings, conditions, words for nothing
         if reads and free and not whole_sentence and (rule is None or rule.allowed):
             meant = self._read_words(question, principal_id, catalogue, entries, words, values, planner)
@@ -1388,6 +1415,9 @@ class PlanWay:
         selected_plans = plans if differing_readers else plans[: most * most]
         which: list[str] = []  # a value of several places: what the question back says besides the buttons
         for place, (first, explained) in enumerate(selected_plans):
+            entry = known.get(first["column"])
+            if entry is not None and rb.one_record_for_a_total(question, first, entry, words):
+                continue
             of_rows = plan_rules.row_value(question, first, everything, words)
             if of_rows is not None:  # the value of a row or order: the calculation that stands for it, else no number
                 word, products = of_rows
@@ -1552,8 +1582,8 @@ class PlanWay:
                                     bool(self._set("missing_right_reason")))
         if [w for w in _said(question, words["personal"]) if w not in said]:
             message_id, fields = "PLAN-SAY-PERSONAL", {}
-        elif _cannot(question, words):
-            message_id, fields = _cannot(question, words), {}
+        elif _cannot(question, words) or rb.cannot(question):
+            message_id, fields = _cannot(question, words) or rb.cannot(question), {}
         elif asks_closed_names(question, entries, catalogue.entries, words):
             message_id, fields = "PLAN-SAY-PROTECTED", {}
         elif plan_rules.undefined(question, entries, [v for _, v in values]):
@@ -1735,7 +1765,8 @@ class PlanWay:
         e = self.engine
         refused = self._refused.get((principal_id, conversation_id))
         settings = self._set("followup")
-        if last is None and refused is None and not followup.opens_back(question, settings):
+        back = rb.said(question, settings["back_references"])
+        if last is None and refused is None and not back and not followup.opens_back(question, settings):
             return None
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
@@ -1755,8 +1786,13 @@ class PlanWay:
             return out
 
         if isinstance(last, _Direct):
-            last = None if followup.own_question(asked, entries, values, words, settings) else \
+            last = None if not back and followup.own_question(asked, entries, values, words, settings) else \
                 self._plan_of(last, principal_id, conversation_id, catalogue, entries, words)
+        # "those": every filter and the period of the answer before stay, or there is no number
+        if back and (last is None or last.form["top"]):
+            e._tls.catalogue = None  # noqa: SLF001
+            word = e._clean(", ".join(back))  # noqa: SLF001
+            return said("FOLLOW-SAY-NOT-THOSE", get_message("FOLLOW-SAY-NOT-THOSE", words=word))
         if last is None and refused is None:  # nothing answered before: a fragment is never read on its own
             e._tls.catalogue = None  # noqa: SLF001
             if not self._is_fragment(question, entries, words, values):

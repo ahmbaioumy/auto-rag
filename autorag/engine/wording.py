@@ -51,11 +51,15 @@ def many(phrase: str, endings: Pairs, irregular: Pairs = ()) -> str:
     return f"{head} {last}".strip()
 
 
-def pointed(column: str, tables: Sequence[str], endings: Pairs, irregular: Pairs = ()) -> str:
-    """The table an identifying column names ("Customer ID" -> "Customers": its words and one short word more); "" else."""
+def pointed(column: str, tables: Sequence[str], others: Sequence[str], ends: Sequence[str],
+            endings: Pairs, irregular: Pairs = ()) -> str:
+    """The table whose key or name a column is ("Customer ID" -> "Customers": the thing's words and one word of `ends`) when no
+    other column of `others` reads the same; "" else, and then the full name stays ("Customer age")."""
     name = column.casefold().split()
     for table in tables:
         start = one(table, endings, irregular).casefold().split()
-        if name[:len(start)] == start and len(name) == len(start) + 1 and len(name[-1]) <= 3:
+        if name[:-1] == start and name[-1] in ends and not any(
+                one(o, endings, irregular).casefold().split() == start
+                or o.casefold().split()[:-1] == start and o.casefold().split()[-1] in ends for o in others):
             return table
     return ""
