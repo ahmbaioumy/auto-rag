@@ -1,0 +1,326 @@
+"""Plain-language source setup, table choice, build, and review steps."""
+
+from __future__ import annotations
+
+from html import escape
+from typing import Any, Callable, Mapping, Sequence
+from urllib.parse import quote_plus
+
+from autorag.engine.app_sources import NO_TABLES_SELECTED
+
+_KINDS = ("sql_server", "sqlite")
+_NUMBER_FORMAT_LABELS = {
+    "period_decimal": "UI-SOURCE-EXCEL-NUMBER-FORMAT-period_decimal",
+    "comma_decimal": "UI-SOURCE-EXCEL-NUMBER-FORMAT-comma_decimal",
+    "day_first": "UI-SOURCE-EXCEL-DATE-FORMAT-day_first",
+    "month_first": "UI-SOURCE-EXCEL-DATE-FORMAT-month_first",
+}
+
+from autorag.engine.pdf_library import update_notice
+
+def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str]) -> str:
+    proposal = state.get("excel_preview")
+    if not isinstance(proposal, Mapping):
+        return ('<form id="excel-upload-form" method="post" action="/admin/sources/excel/preview" '
+                'enctype="application/x-www-form-urlencoded" data-read-error="{}">{}'
+                '<label for="excel-workbook">{}</label><input id="excel-workbook" type="file" '
+                'accept=".xlsx,.csv" required><input type="hidden" name="workbook_name">'
+                '<input type="hidden" name="workbook_data"><p id="excel-upload-status" role="status"></p>'
+                '<button>{}</button></form><p>{}</p>'
+                '<form method="post" action="/admin/sources/excel/path-preview">{}'
+                '<label for="excel-workbook-path">{}</label><input id="excel-workbook-path" name="workbook_path" '
+                'type="text" autocomplete="off"><p>{}</p><button>{}</button></form>'
+                '<form method="post" action="/admin/sources/excel/pick">{}<button>{}</button></form>'
+                '<script src="/static/excel_upload.js" defer></script>').format(
+                    t("UI-SOURCE-EXCEL-READ-FAILED"), csrf, t("UI-SOURCE-EXCEL-ONE-TIME"), t("UI-SOURCE-EXCEL-PREVIEW"),
+                    t("UI-SOURCE-EXCEL-ONE-TIME"), csrf, t("UI-SOURCE-EXCEL-PATH-LABEL"),
+                    t("UI-SOURCE-EXCEL-PATH-HELP"), t("UI-SOURCE-EXCEL-READ-PATH"), csrf,
+                    t("UI-SOURCE-EXCEL-CHOOSE-WINDOW"))
+    parts = ['<section aria-labelledby="excel-confirm-heading"><h3 id="excel-confirm-heading">{}</h3>'.format(
+        t("UI-SOURCE-EXCEL-CONFIRM")), '<p>{}</p>'.format(escape(str(proposal.get("file_name") or ""))),
+        '<form method="post" action="/admin/sources/excel/confirm">{}<input type="hidden" name="pending_id" value="{}">'.format(
+            csrf, escape(str(proposal.get("pending_id") or "")))]
+    for table_index, table in enumerate(proposal.get("tables", ())):
+        parts.append('<fieldset><legend>{}</legend>'.format(escape(str(table.get("sheet") or table.get("name") or ""))))
+        parts.append('<label for="excel-table-name-{}">{}</label><input id="excel-table-name-{}" name="table_name_{}" value="{}">'.format(
+            table_index, t("UI-SOURCE-EXCEL-TABLE-NAME"), table_index, table_index, escape(str(table.get("name") or ""))))
+        parts.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-TABLE-RANGE", table_range=table.get("range") or "")))
+        if table.get("delimiter"):
+            parts.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-CSV-SETTINGS", delimiter=table["delimiter"], encoding=table["encoding"])))
+        parts.append('<label><input type="checkbox" name="include_{}" value="1" checked>{}</label>'.format(
+            table_index, t("UI-SOURCE-EXCEL-INCLUDE-SHEET")))
+        parts.append('<label for="excel-header-{}">{}</label><input id="excel-header-{}" name="header_{}" type="number" value="{}">'.format(
+            table_index, t("UI-SOURCE-EXCEL-HEADER-ROW"), table_index, table_index, escape(str(table.get("header_row") or ""))))
+        candidates = table.get("total_rows") or [row for row in (table.get("total_candidate"),) if row]
+        parts.append('<label for="excel-total-{}">{}</label><input id="excel-total-{}" name="total_row_{}" inputmode="numeric" value="{}">'.format(
+            table_index, t("UI-SOURCE-EXCEL-TOTAL-ROW"), table_index, table_index,
+            escape(", ".join(map(str, candidates)))))
+        parts.append('<label><input type="checkbox" name="total_{}" value="1"{}>{}</label>'.format(
+            table_index, " checked" if candidates else "", t("UI-SOURCE-EXCEL-EXCLUDE-TOTAL")))
+        for column_index, column in enumerate(table.get("columns", ())):
+            field = "type_{}_{}".format(table_index, column_index)
+            kind_labels = {"text": "UI-SOURCE-EXCEL-TYPE-text", "number": "UI-SOURCE-EXCEL-TYPE-number",
+                           "date": "UI-SOURCE-EXCEL-TYPE-date"}
+            options = "".join('<option value="{}"{}>{}</option>'.format(
+                kind, " selected" if kind == str(column.get("type") or "text") else "", t(kind_labels[kind]))
+                for kind in ("text", "number", "date"))
+            parts.append('<label for="{}">{}: {}</label><select id="{}" name="{}">{}</select>'.format(
+                field, escape(str(column.get("name") or "")), t("UI-SOURCE-EXCEL-COLUMN-TYPE"), field, field, options))
+            if column.get("reason"):
+                parts.append('<p role="status">{}</p>'.format(t(str(column["reason"]))))
+            if column.get("format_review"):
+                format_field = "format_{}_{}".format(table_index, column_index)
+                names = (("day_first", "month_first") if column.get("reason") == "UI-SOURCE-EXCEL-DATE-TEXT-REVIEW"
+                         else ("period_decimal", "comma_decimal"))
+                format_options = "".join('<option value="{}"{}>{}</option>'.format(
+                    format_name, " selected" if format_name == column.get("number_format") else "",
+                    t(_NUMBER_FORMAT_LABELS[format_name])) for format_name in names)
+                parts.append('<label for="{}">{}</label><select id="{}" name="{}"><option value="">{}</option>{}</select>'.format(
+                    format_field, t("UI-SOURCE-EXCEL-NUMBER-FORMAT-CHOOSE"), format_field, format_field,
+                    t("UI-SOURCE-EXCEL-NUMBER-FORMAT-UNCLEAR"), format_options))
+        for label, rows in (("UI-SOURCE-EXCEL-FIRST-ROWS", table.get("preview_first", ())),
+                            ("UI-SOURCE-EXCEL-LAST-ROWS", table.get("preview_last", ()))):
+            parts.append('<h4>{}</h4><pre class="excel-preview">{}</pre>'.format(t(label), escape("\n".join(" | ".join(
+                "" if value is None else str(value) for value in row) for row in rows))))
+        parts.append('</fieldset>')
+    excluded = [*proposal.get("excluded_sheets", ()), *proposal.get("excluded_rows", ()),
+                *proposal.get("excluded_columns", ())]
+    if excluded:
+        parts.append('<p>{}: {}</p>'.format(t("UI-SOURCE-EXCEL-EXCLUDED"), escape(", ".join(map(str, excluded)))))
+    parts.append('<button>{}</button></form></section>'.format(t("UI-SOURCE-EXCEL-PUBLISH")))
+    return "".join(parts)
+
+
+def connection_result(result: Mapping[str, Any]) -> str:
+    if result.get("ok"):
+        return "UI-SOURCE-TEST-OK"
+    code = str(result.get("error_code") or "")
+    if code in {"LOGIN_FAILED", "AUTH", "AUTHENTICATION_FAILED"}:
+        return "UI-SOURCE-TEST-CREDENTIALS"
+    if code in {"CERTIFICATE", "CERTIFICATE_VERIFY_FAILED", "TLS_CERTIFICATE", "TLS"}:
+        return "UI-SOURCE-TEST-CERTIFICATE"
+    if code in {"WRITE", "READ_ONLY_NOT_ENFORCED", "WRITE_PERMISSION"}:
+        return "UI-SOURCE-TEST-WRITE"
+    if "SECURITY" in code.upper() or "EGRESS" in code.upper():
+        return "UI-SOURCE-TEST-POLICY"
+    return "UI-SOURCE-TEST-UNREACHABLE"
+
+
+def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mapping[str, Any]], selected: Sequence[str],
+               state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *, active_id: str = "",
+               chosen_count: int | None = None, total_count: int | None = None, form_values: Mapping[str, Any] | None = None,
+               form_error: str = "", page: int = 0, page_count: int = 1, search: str = "", edit_id: str = "",
+               view_id: str = "", progress_poll_sec: int | None = None, kind: str = "", add: bool = False,
+               pdf_folder: str = "", pdf_files: Sequence[Mapping[str, Any]] = (),
+               pdf_selected: Sequence[str] = (), pdf_error: str = "") -> str:
+    t = lambda key, **values: escape(messages(key, **values))
+    values = form_values or {}
+    selected_set = set(str(name) for name in selected)
+    if selected_set == {NO_TABLES_SELECTED}:
+        selected_set.clear()
+    if chosen_count is None:
+        chosen_count = len(selected_set)
+    if total_count is None:
+        total_count = len(tables)
+    selected_connection = view_id or active_id
+    csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(escape(csrf_token))
+
+    def input_field(prefix: str, name: str, label: str, kind: str = "text", help_id: str = "") -> str:
+        ident = prefix + "-" + name
+        value = "" if name == "password" else str(values.get(name) or "")
+        return '<div><label for="{}">{}</label><input id="{}" name="{}" type="{}" value="{}" autocomplete="{}">{}</div>'.format(
+            ident, t(label), ident, escape(name), kind, escape(value), "new-password" if name == "password" else "off",
+            "<small>{}</small>".format(t(help_id)) if help_id else "")
+
+    edit = next((item for item in connections if str(item.get("id") or "") == edit_id), {})
+    if edit and not values:
+        values = {key: edit.get(key, "") for key in ("id", "name", "server", "port", "database", "username", "tls_cafile", "expected_hostname")}
+    hidden_id_sql = '<input type="hidden" name="id" value="{}">'.format(escape(str(values.get("id") or "")))
+    hidden_id_sqlite = '<input type="hidden" name="id" value="{}">'.format(escape(str(values.get("id") or "")))
+    # one type at a time: the posted values, the connection being changed or the link chosen say which
+    kind = str(values.get("dialect") or edit.get("dialect") or kind)
+    kind = kind if kind in _KINDS else ""
+    locked = str(state.get("sql_policy_text") or "") == "UI-SOURCE-SQL-LOCKED"
+    shown_form = kind == "sqlite" or (kind == "sql_server" and not locked)
+    form_reason = "<p role=\"alert\">{}</p>".format(t(form_error)) if form_error else ""
+    sql_form = ('<form id="sql-source-form" method="post" action="/admin/sources/connect">{}{}'
+                '<input type="hidden" name="dialect" value="sql_server">{}{}{}{}{}'
+                '<details><summary>{}</summary>{}{}</details>{}'
+                '<p>{}</p><button type="submit">{}</button></form>').format(
+        csrf, hidden_id_sql,
+        input_field("sql", "name", "UI-SOURCE-NAME", help_id="UI-SOURCE-NAME-HELP"),
+        input_field("sql", "server", "UI-SOURCE-SERVER", help_id="UI-SOURCE-SERVER-HELP"),
+        input_field("sql", "port", "UI-SOURCE-PORT", "number", "UI-SOURCE-PORT-HELP"),
+        input_field("sql", "database", "UI-SOURCE-DATABASE", help_id="UI-SOURCE-DATABASE-HELP"),
+        input_field("sql", "username", "UI-SOURCE-USERNAME", help_id="UI-SOURCE-USERNAME-HELP"),
+        t("UI-SOURCE-CERTIFICATE"), input_field("sql", "tls_cafile", "UI-SOURCE-CERTIFICATE", help_id="UI-SOURCE-CERTIFICATE-HELP"),
+        input_field("sql", "expected_hostname", "UI-SOURCE-CERTIFICATE-HOST", help_id="UI-SOURCE-CERTIFICATE-HOST-HELP"),
+        form_reason + input_field("sql", "password", "UI-SOURCE-PW", "password", "UI-SOURCE-PW-HELP"),
+        t("UI-SOURCE-CHANGE-IDENTITY-HELP"), t("UI-SOURCE-TEST-AND-SAVE"))
+    sqlite_form = ('<form id="sqlite-source-form" method="post" action="/admin/sources/connect">{}{}'
+                   '<input type="hidden" name="dialect" value="sqlite">{}{}{}'
+                   '<p>{}</p><button type="submit">{}</button></form>').format(
+        csrf, hidden_id_sqlite,
+        input_field("sqlite", "name", "UI-SOURCE-NAME", help_id="UI-SOURCE-NAME-HELP"),
+        input_field("sqlite", "database", "UI-SOURCE-FILE", help_id="UI-SOURCE-FILE-HELP"),
+        form_reason, t("UI-SOURCE-CHANGE-IDENTITY-HELP"), t("UI-SOURCE-TEST-AND-SAVE"))
+
+    cards, removals = [], []
+    for item in connections:
+        ident = str(item.get("id") or "")
+        name = str(item.get("name") or ident)
+        card = ['<article><h3>{}</h3><p>{}</p>'.format(escape(name), t(str(item.get("status_text") or "UI-SOURCE-NOT-TESTED")))]
+        if item.get("active"):
+            card.append('<p>{}</p>'.format(t("UI-SOURCE-ACTIVE")))
+        if item.get("excel_file_name"):
+            card.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-SOURCE", file_name=item["excel_file_name"])))
+            card.append('<p>{}</p>'.format(t(str(item.get("excel_status_text") or "UI-SOURCE-EXCEL-UNAVAILABLE"))))
+            if item.get("excel_read_at"):
+                card.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-READ-AT", read_at=item["excel_read_at"])))
+        if item.get("last_reading"):
+            card.append('<p>{}</p>'.format(t("UI-SOURCE-LAST-READ", last_reading=str(item["last_reading"]))))
+        elif item.get("last_tested"):
+            card.append('<p>{}</p>'.format(t("UI-SOURCE-LAST-TESTED", last_tested=str(item["last_tested"]))))
+        if item.get("needs_password_again"):
+            card.append('<p role="status">{}</p>'.format(t("UI-SOURCE-REENTER-PW")))
+        if not item.get("excel_file_name"):
+            card.append('<p><a href="/admin/sources?edit={}#connect">{}</a></p>'.format(escape(ident), t("UI-SOURCE-CHANGE")))
+        card.append('<form method="post" action="/admin/sources/test-saved">{}<input type="hidden" name="id" value="{}"><button>{}</button></form>'.format(
+            csrf, escape(ident), t("UI-SOURCE-TEST-AGAIN")))
+        pack = str(state.get("pack_name") or "")
+        if pack:  # a pack counts only for the database the admin assigned it to
+            options = "".join('<option value="{}"{}>{}</option>'.format(
+                escape(value), " selected" if value == str(item.get("domain_pack") or "") else "", label)
+                for value, label in (("", t("UI-SOURCE-PACK-NONE")), (pack, escape(pack))))
+            card.append('<form method="post" action="/admin/sources/pack">{}<input type="hidden" name="id" value="{}">'
+                        '<label for="pack-{}">{}</label><select id="pack-{}" name="pack">{}</select><button>{}</button></form>'.format(
+                            csrf, escape(ident), escape(ident), t("UI-SOURCE-PACK"), escape(ident), options,
+                            t("UI-SOURCE-PACK-SAVE")))
+        card.append('</article>')
+        cards.append("".join(card))
+        removals.append('<form method="post" action="/admin/sources/remove">{}<input type="hidden" name="id" value="{}">'
+                        '<label class="check"><input type="checkbox" name="confirmed" value="yes" required><span>{}</span></label>'
+                        '<button>{}</button></form>'.format(csrf, escape(ident), t("UI-SOURCE-REMOVE-CONFIRM", name=name),
+                                                            t("UI-SOURCE-REMOVE")))
+    removal = "<section><h2>{}</h2>{}</section>".format(t("UI-SOURCE-REMOVE-HEADING"), "".join(removals)) if removals else ""
+
+    # the connect area: folded away behind "Add" or "Change" once a connection exists
+    if connections and not (add or kind or edit_id):
+        connect = '<p><a href="/admin/sources?add=1#connect">{}</a></p>'.format(t("UI-SOURCE-ADD"))
+    else:
+        choices = " ".join('<a class="button-link" href="/admin/sources?kind={}{}#connect"{}>{}</a>'.format(
+            name, "&edit=" + escape(quote_plus(edit_id)) if edit_id else "", ' aria-current="true"' if name == kind else "", t(label))
+            for name, label in zip(_KINDS, ("UI-SOURCE-KIND-SQL", "UI-SOURCE-KIND-SQLITE")))
+        connect = '<h3>{}</h3><p class="choices kind-choice">{}</p>'.format(t("UI-SOURCE-KIND"), choices)
+        if kind == "sql_server":
+            connect += "<p>{}</p>".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")))
+        if shown_form:
+            connect += sql_form if kind == "sql_server" else sqlite_form
+    said = str(state.get("test_result") or "")  # a card says the same when the test just worked: told once
+    if said == "UI-SOURCE-TEST-OK" and any(str(item.get("status_text") or "") == said for item in connections):
+        said = ""
+    step_messages = (
+        ("<p role=\"status\">{}</p>".format(t(said)) if said else "")
+        + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "")
+        + ("" if shown_form else form_reason))  # a refusal is told once: in its form, else here
+
+    connection_options = "".join('<option value="{}"{}>{}</option>'.format(
+        escape(str(item.get("id") or "")), " selected" if str(item.get("id") or "") == selected_connection else "",
+        escape(str(item.get("name") or item.get("id") or ""))) for item in connections)
+    table_rows = "".join('<label class="check"><input type="hidden" name="visible:{}" value="1"><input type="checkbox" name="chosen:{}" value="1"{}><span>{} ({})</span></label>'.format(
+        escape(str(row.get("name") or "")), escape(str(row.get("name") or "")),
+        " checked" if str(row.get("name") or "") in selected_set else "", escape(str(row.get("name") or "")),
+        escape(str(row.get("columns") or ""))) for row in tables)
+    next_prev = ('<a href="/admin/sources?connection={}&search={}&page={}">{}</a>'.format(
+        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page - 1, t("UI-SOURCE-PREVIOUS")) if page > 0 else "")
+    next_link = ('<a href="/admin/sources?connection={}&search={}&page={}">{}</a>'.format(
+        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page + 1, t("UI-SOURCE-NEXT"))
+        if page + 1 < page_count else "")
+    select_all = '<a href="/admin/sources?connection={}&search={}&page={}&select=all">{}</a>'.format(
+        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page, t("UI-SOURCE-SELECT-ALL"))
+    select_none = '<a href="/admin/sources?connection={}&search={}&page={}&select=none">{}</a>'.format(
+        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page, t("UI-SOURCE-SELECT-NONE"))
+    choice_count = t("UI-SOURCE-CHOSEN-COUNT", chosen=chosen_count, total=total_count)
+    pdf_selection = set(str(name) for name in pdf_selected)
+    pdf_rows = "".join(
+        '<label class="check"><input type="hidden" name="pdf_visible:{}" value="1">'
+        '<input type="checkbox" name="pdf_chosen:{}" value="1"{}><span>{} ({})</span></label>'.format(
+            escape(str(item.get("name") or "")), escape(str(item.get("name") or "")),
+            " checked" if str(item.get("name") or "") in pdf_selection else "",
+            escape(str(item.get("name") or "")), escape(str(item.get("size_bytes") or "")))
+        for item in pdf_files
+    )
+    pdf_notice = '<p role="alert">{}</p>'.format(t(pdf_error)) if pdf_error else ""
+    pdf_controls = (
+        '<form method="get" action="/admin/sources">'
+        '<label for="pdf-folder">{}</label><input id="pdf-folder" name="pdf_folder" type="text" value="{}">'
+        '<button>{}</button></form>{}{}'
+    ).format(t("UI-SOURCE-PDF-FOLDER"), escape(pdf_folder), t("UI-SOURCE-PDF-PREVIEW"), pdf_notice,
+             '<form method="post" action="/admin/sources/pdfs">{}<input type="hidden" name="folder" value="{}">{}'
+             '<button>{}</button></form>'.format(
+                 csrf, escape(pdf_folder), pdf_rows or t("UI-SOURCE-PDF-EMPTY"), t("UI-SOURCE-PDF-SAVE"))
+             if pdf_folder else "")
+    cannot_choose = t("UI-SOURCE-TABLES-NEED-CONNECTION") if not connections else ""
+    reason = str(state.get("reason") or "")
+    build_reason = '<p role="alert">{}</p>'.format(t(reason)) if reason and reason != state.get("step_text") else ""
+    running = state.get("state") == "running"
+    has_build_source = bool(connections or state.get("pdf_files"))
+    build_actions = ('<form method="post" action="/admin/sources/stop">{}<button>{}</button></form>'.format(
+        csrf, t("UI-SOURCE-BUILD-STOP")) if running else
+        '<form method="post" action="/admin/sources/build">{}<button>{}</button></form>'.format(
+            csrf, t("UI-SOURCE-BUILD-START")) if has_build_source else "<p>{}</p>".format(t("UI-SOURCE-BUILD-NEEDS-CONNECTION")))
+    progress = progress_html(state, messages, csrf_token, poll_seconds=progress_poll_sec)
+    choose = ("<p>{}</p>".format(cannot_choose) if not connections else (
+        '<p>{}</p><form method="get" action="/admin/sources">'
+        '<label for="table-connection">{}</label><select id="table-connection" name="connection">{}</select>'
+        '<label for="table-search">{}</label><input id="table-search" name="search" type="search" value="{}">'
+        '<button>{}</button></form><p>{}</p><form method="post" action="/admin/sources/choice">{}'
+        '<input type="hidden" name="id" value="{}">{}<button>{}</button></form>{} {} {} {}{}').format(
+            t("UI-SOURCE-STATUS-CHOOSE"), t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"),
+            escape(search), t("UI-SOURCE-SEARCH-BUTTON"), choice_count, csrf, escape(selected_connection), table_rows,
+            t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
+            '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
+    return (
+        '<div class="admin-forms"><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p>'
+        '<section><h2>{}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div>{}</section>'
+        '<section><h2>{}</h2><p>{}</p>{}<div>{}</div>{}</section><section><h2>{}</h2>{}{}</section>'
+        '<section><h2>{}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
+    ).format(
+        t("UI-ADMIN-BACK"), t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
+        t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
+        str(state.get("notice") or "") + step_messages, "".join(cards), connect, _excel_panel(state, csrf, t),
+        t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
+        progress + ('<script src="/static/refresh.js" defer></script>' if running else ""), build_actions,
+        t("UI-SOURCE-STEP-CHOOSE"), choose, pdf_controls,
+        t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"),
+        t("UI-SOURCE-CONFIRM-HELP"), t("UI-SOURCE-EXCEL-LATER"), t("UI-SOURCE-PDF-LATER"), removal)
+
+
+def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *, poll_seconds: int | None = None) -> str:
+    t = lambda key, **values: escape(messages(key, **values))
+    status = t(str(state.get("step_text") or "UI-SOURCE-BUILD-IDLE"))
+    if not state.get("state"):  # nothing has run yet: no counts, no starter, no time
+        return '<div id="source-build-progress"><p>{}</p></div>'.format(status)
+    lines = [status]
+    if state.get("state") == "running":
+        lines.append(t("UI-SOURCE-PROGRESS-STEP", done=state.get("done", 0), total=state.get("total", 0)))
+    if state.get("tables_total"):
+        lines.append(t("UI-SOURCE-PROGRESS-TABLES", tables_done=state.get("tables_done", 0),
+                       tables_total=state.get("tables_total", 0)))
+    if state.get("figures"):  # no figure was checked: no line, never "0"
+        lines.append(t("UI-SOURCE-PROGRESS-FIGURES", figures=state["figures"]))
+    indexed = [str(name) for name in state.get("pdf_indexed", ())]
+    if indexed:
+        lines.append(t("UI-SOURCE-PDF-INDEXED", count=len(indexed)))
+        lines.extend(escape(name) for name in indexed)
+    lines.extend(escape(str(warning)) for warning in state.get("pdf_warnings", ()))
+    lines.extend(t("UI-PDF-CHANGED-ADMIN", file=str(name)) for name in state.get("pdf_changed", ()))
+    notice = update_notice(state, messages)
+    if notice:
+        lines.append(escape(notice))
+    lines.append(t("UI-SOURCE-PROGRESS-STARTED-BY", admin=state.get("started_by") or messages("UI-UNKNOWN")))
+    if state.get("elapsed_seconds"):
+        lines.append(t("UI-SOURCE-PROGRESS-ELAPSED", seconds=state["elapsed_seconds"]))
+    trigger = (' hx-get="/admin/sources/state" hx-trigger="every {}s" hx-swap="outerHTML"'.format(poll_seconds)
+               if state.get("state") == "running" and poll_seconds is not None else "")
+    return '<div id="source-build-progress"{}>{}</div>'.format(trigger, "".join("<p>{}</p>".format(line) for line in lines))
