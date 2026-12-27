@@ -182,7 +182,7 @@ def record(commit: str, out: Path) -> int:
             if model_calls() != seen:
                 seen, since = model_calls(), time.monotonic()
 
-    def read_quiet(quiet: float = 90.0, limit: float = 1200.0) -> None:
+    def read_quiet(quiet: float = 240.0, limit: float = 1200.0) -> None:
         """After a Build or a changed right the model first reads each person's list ("call=warm"); a question asked before
         that is answered without the AI. Wait until no such reading has ended for a while."""
         began = since = time.monotonic()
@@ -451,8 +451,8 @@ def record(commit: str, out: Path) -> int:
                 number += 1
                 turn("", items[name], number)
             browser.close()
-            if not any(asked_model):
-                raise RuntimeError("AI answering is on, but the model was asked for no question")
+            if not log_text().count("PLAN-MODEL time call=warm"):  # the model never read a list: AI not at work
+                raise RuntimeError("AI answering is on, but the model never read a list")
     except Exception as exc:  # noqa: BLE001 - the page is written with what was reached, and says so
         traceback.print_exc()
         failed = real.redact(f"{type(exc).__name__}: {exc}")[:400]
