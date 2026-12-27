@@ -14,6 +14,7 @@ from typing import Any
 from unittest import mock
 
 from autorag import app_main
+from autorag.engine import catalogue
 from autorag.engine import generated_measures as gm
 from autorag.engine import plan_way
 from autorag.tests import test_app3_rights as tr
@@ -103,6 +104,65 @@ class NamesOfTwoColumns(unittest.TestCase):
         for is_admin in (True, False):
             shown = web._answer_html("q", answer, self.world.svc, is_admin=is_admin)  # noqa: SLF001
             self.assertEqual('href="/admin/understood"' in shown, is_admin)
+
+
+
+def _twins(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL)")
+        people = [("Maria", "Lopez"), ("Maria", "Lopez"), ("Ben", "Stone"), ("Ann", "Stone")]
+        conn.executemany("INSERT INTO customers VALUES (?,?,?)",
+                         [(i + 1, *p) for i, p in enumerate(people + [("Cy", f"Hill{chr(65 + i)}") for i in range(12)])])
+        conn.execute("CREATE TABLE staff (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL)")
+        conn.executemany("INSERT INTO staff VALUES (?,?,?)", [(i, f"Sam{chr(65 + i)}", "Reed") for i in range(1, 13)])
+        conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), "
+                     "staff_id INTEGER NOT NULL REFERENCES staff(id), total INTEGER NOT NULL)")
+        rows = [(1, 500), (2, 400), (3, 50), (3, 60), (3, 70), (4, 10), *((i, i) for i in range(5, 17))]
+        conn.executemany("INSERT INTO orders VALUES (?,?,?,?)", [(n, c, 1 + n % 12, t) for n, (c, t) in enumerate(rows, 1)])
+    return path
+
+
+class AskedWithAiOff(unittest.TestCase):
+    """RED FIRST (629c2f06): the opened names are in no list of the code way, so "customers" is an unknown word and no card
+    comes; two "Maria Lopez" are one line with 900."""
+
+    def setUp(self) -> None:
+        with mock.patch.object(trm, "_db", _twins):
+            self.world = trm._World(self)  # noqa: SLF001
+        self.world.hidden = ()
+        self.auth = tr._auth(self)  # noqa: SLF001
+        self.auth.grant_resource("analyst", [trm.SRC])
+        self.world.build()
+        self.admin = app_main.AdminKnowledge(self.world.store, trm.SRC, self.world.svc)
+        gm.confirm_all_clear(self.world.store, self.world.model(), by="admin")
+
+    def click(self, question: str) -> Any:
+        engine = self.world.engine(self.auth)
+        card = engine.answer(question, "ann", conversation_id="c")
+        self.assertTrue(card.choices, f"{card.message_id} {card.message} {card.text}")  # a card, never a number at once
+        return engine.answer(card.choices[0].value, "ann", conversation_id="c")
+
+    def test_closed_open_asked_closed(self) -> None:
+        question = "Who are our 5 best customers by total amount?"
+        engine = self.world.engine(self.auth)
+        self.assertFalse(engine.answer(question, "ann").choices)
+        self.assertEqual(up.open_names(self.admin, "admin", _CARD), "saved")
+        answer = self.click(question)
+        self.assertEqual(answer.text.splitlines(), ["Maria Lopez (no. 1): 500", "Maria Lopez (no. 2): 400", "Ben Stone: 180",
+                                                    "Cy HillL: 16", "Cy HillK: 15"])
+        most = self.click("Which customer has the most orders?")
+        self.assertEqual(most.text, "Ben Stone: 3")
+        data = up.collect(self.admin, "admin")
+        self.assertEqual(up.take_back(self.admin, "admin", "measure", _CARD, str(data["generation"])), "saved")
+        refused = self.world.engine(self.auth).answer(question, "ann")
+        self.assertFalse(refused.choices)
+        self.assertNotIn("Lopez", f"{refused.text} {refused.message}")
+
+    def test_a_name_that_is_not_the_name_of_a_row_is_a_value(self) -> None:
+        self.assertTrue(catalogue._names_a_row("Customers", ["CompanyName"]))  # noqa: SLF001
+        self.assertTrue(catalogue._names_a_row("products", ["ProductName"]))  # noqa: SLF001
+        self.assertFalse(catalogue._names_a_row("Orders", ["ShipName"]))  # noqa: SLF001
+        self.assertFalse(catalogue._names_a_row("customers", ["first_name"]))  # noqa: SLF001
 
 
 if __name__ == "__main__":

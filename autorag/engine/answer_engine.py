@@ -11,6 +11,7 @@ the query, BEFORE the rows reach claims, the model draft, the answer text, the a
 
 from __future__ import annotations
 
+import collections
 import datetime as _dt
 from decimal import Decimal
 import difflib
@@ -839,7 +840,9 @@ class AnswerEngine:
         lang = language.load()
         known = [item for name in vars(lang) if isinstance(getattr(lang, name), tuple)
                  for item in getattr(lang, name) if isinstance(item, str)]
-        known += [e.column for e in cat.entries if e.role != gm.R_PERSONAL] + [e.name for e in cat.entries if e.role != gm.R_PERSONAL]
+        open_ = [e for e in cat.entries  # an OPENED name is open: "first name of customer" is not the closed employee one
+                 if e.role != gm.R_PERSONAL or any(ready for _, ready in e.operations)]
+        known += [e.column for e in open_] + [e.name for e in open_]
         known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
         known = {w for text in (*known, *cat.dimension_values) for w in split(text)}
         said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
@@ -1875,8 +1878,25 @@ class AnswerEngine:
                     if row.get(column) is not None:
                         row[column] = get_message("CAT-NUMBERED", thing=thing.capitalize(), number=row[column])
             pairs = [(before, row) for (before, _), row in zip(pairs, named)]
+        if call.plan.keyed:  # the key stands behind the name: shown as a mark only where two rows carry the same name
+            columns = built.decision.columns[:len(call.group_by)]
+            keys = [columns[place] for place in call.plan.keyed]
+            names = [column for column in columns if column not in keys]
+            alike = collections.Counter(tuple(str(after.get(c)) for c in names) for after in rows)
+            seen: collections.Counter = collections.Counter()
+            marked = []
+            for before, after in pairs:
+                said, row = tuple(str(after.get(c)) for c in names), dict(after)
+                seen[said] += 1
+                for column in keys:  # the key itself only when it is a plain number; else the first, second ... of that name
+                    number = str(row.get(column))
+                    row[column] = get_message("CAT-SAME-NAME", number=number if number.isdigit() else seen[said]) \
+                        if alike[said] > 1 else ""
+                marked.append((before, row))
+            pairs = marked
         for _, row in pairs:
-            labels = tuple(_group_label(str(row.get(column))) for column in built.decision.columns[:len(call.group_by)])
+            labels = tuple(_group_label(str(row.get(column))) for column in built.decision.columns[:len(call.group_by)]
+                           if row.get(column) != "")
             call.rows.append((labels, row.get(mg.VALUE_COLUMN)))
         return [before for before, _ in pairs], [after for _, after in pairs]
 
@@ -3288,7 +3308,7 @@ class AnswerEngine:
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
                 named = [row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))]  # the rows `bind` read, in their order
                 columns_shown = built.decision.columns[:len(call.group_by)]  # first AND last name: one label of both, or two
-                bound = [replace(claim, label=" ".join(_group_label(str(row.get(c))) for c in columns_shown))  # Franks are one
+                bound = [replace(claim, label=" ".join(_group_label(str(row.get(c))) for c in columns_shown if row.get(c) != ""))
                          for claim, row in zip(bound, named)]
             if call.group_by and len(builds) > 1:  # n10 point E: several measures in one breakdown: measure AND group on every number
                 bound = [replace(claim, label=get_message(MSG_MEASURE_GROUP, measure=label, group=claim.label)) for claim in bound]

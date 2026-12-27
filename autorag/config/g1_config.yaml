@@ -846,7 +846,7 @@ answer:
   # Such a word counts only when it stands in the name of a figure or in a stored value: a reading by meaning never explains
   # it away, and a typing mistake is never guessed from it or into it. Editable list.
   condition_words: ["late", "paid", "unpaid", "open", "closed", "cancelled", "canceled", "returned", "pending", "rejected",
-    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "our", "other",
+    "approved", "failed", "overdue", "excluding", "except", "without", "not", "no", "never", "only", "my", "mine", "other",
     "than", "over", "under", "above", "below", "before", "after", "since", "until", "between", "versus", "vs", "ago", "this",
     "next", "previous", "active", "inactive", "new", "old"]
   # Topic: answers. Plain name: "Words that open a question". Default and recommended: this list. Range: any words. Used with
@@ -887,6 +887,9 @@ answer:
     figure_words: ["value", "total", "totals", "amount"]
     # words beside "name" in a column that names a row ("CompanyName")
     label_words: ["company", "full"]
+    # a person's name in two columns (both together name the person), or the name of a company's contact
+    name_parts: ["first", "last"]
+    contact_word: "contact"
     # a column ending in one of these also splits "by country" (an order's "ShipCountry")
     place_words: ["country", "city", "region"]
     # columns taken off a figure: offered only when the question says the word
@@ -913,7 +916,7 @@ answer:
     # Topic: answers. Plain name: "Words that may stand before the records". Never a number word. Editable words.
     link_articles: ["a", "an", "any", "the", "at least one"]
     # words that carry no part of a calculation
-    harmless: ["something", "anything", "single", "place", "are there", "there are", "in total", "placed", "made", "issued", "number",
+    harmless: ["our", "something", "anything", "single", "place", "are there", "there are", "in total", "placed", "made", "issued", "number",
       "database", "data", "system", "generated", "across", "split", "amount", "value", "them", "their", "each", "per", "by", "single"]
     # words a column of one role is understood by; shown to the person in the sentence
     roles:
