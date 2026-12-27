@@ -122,8 +122,8 @@ def run(k: Any) -> Any:
         kind, _answer, whole = say(k.reader, rule["question"])
         svc.save({"sources": {"max_rows_per_query": before}})
         k.restart()
-        told = f"Only {rule['limit']} of {groups} groups are shown." in whole
-        step("extra_more_than_100_groups", kind == "result" and told,
+        told = "There are too many groups or periods" in whole  # no number, and never all rows as one unknown group
+        step("extra_more_than_100_groups", uncut == "result" and kind == "refusal" and told,
              f"groups={groups} uncut={uncut} kind={kind} told={told} {whole[:200]!r}")
 
     def slow_query() -> None:

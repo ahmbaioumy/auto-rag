@@ -247,7 +247,8 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
             searchable_ids.add(identifier)
             dimension_columns.add((table, column))
     prepared: list[tuple[mg.Dimension, exp.Expression | None, Sequence[str]]] = []  # served from the store
-    for dim in dimensions:
+    # the column a breakdown is by is listed first: it must not lose its list to the columns before it
+    for dim in sorted(dimensions, key=lambda d: d.id not in vs.GROUPED.get()):
         table_path = _SEPARATOR.join((*((source_id,) if source_id else ()), *dim.table.split(".")))
         if not gate.check(principal_id, (table_path + _SEPARATOR + dim.column,)).allowed:
             continue  # hidden or denied column: not read at all
@@ -272,6 +273,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
             continue
         if over_limit:  # no list any more: only the typed words are looked up in this column
             over_ids.add(dim.id)
+            vs.CUT.set((*vs.CUT.get(), dim.id))
             prepared.append((dim, rows, ()))
             continue
         count_query = _member_count_query(dim.table, dim.column, connector.dialect, rows)
@@ -284,6 +286,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
                 raise mg.MemberListLimitExceeded
             over_limit = True
             over_ids.add(dim.id)
+            vs.CUT.set((*vs.CUT.get(), dim.id))
             prepared.append((dim, rows, ()))
             continue
         query = _member_query(dim.table, dim.column, connector.dialect, rows)

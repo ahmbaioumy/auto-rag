@@ -94,4 +94,5 @@ jobs:
           autorag/tests/test_app_update_path2c.py autorag/tests/test_config.py autorag/tests/test_app3_sources.py
           autorag/tests/test_app3_main.py autorag/tests/test_g5_refresh.py autorag/tests/test_oi35_pytds_tls.py
           autorag/tests/test_literal_scan.py autorag/tests/test_plan_way.py
-          autorag/tests/test_question_plan.py
+          autorag/tests/test_question_plan.py autorag/tests/test_run_speed.py
+          autorag/tests/test_value_paths.py autorag/tests/test_value_places.py
