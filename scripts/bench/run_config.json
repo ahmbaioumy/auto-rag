@@ -1,0 +1,24 @@
+{
+ "product_commit": "7ab24572518ec1e493e20176b38aa416899aed6d",
+ "model": "4b",
+ "way": "1",
+ "subset": "all",
+ "overrides": {},
+ "databases": [
+  "car_retails",
+  "beer_factory"
+ ],
+ "shards": 1,
+ "runs": [
+  {
+   "name": "words-on_ai-off",
+   "words": true,
+   "ai": false
+  },
+  {
+   "name": "words-on_ai-on",
+   "words": true,
+   "ai": true
+  }
+ ]
+}
