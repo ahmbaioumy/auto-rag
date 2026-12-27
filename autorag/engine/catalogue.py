@@ -140,26 +140,6 @@ def parts(first: _dt.date, last: _dt.date, unit: str) -> list[tuple[str, tuple[_
     return [(f"{year:04d}-{month + 1:02d}", span(year, month + 1)) for year, month in months]  # type: ignore[misc]
 
 
-def _names_a_row(table: str, columns: Sequence[str]) -> bool:
-    """Whether these columns together are the NAME of one row: "name", "title", "CompanyName", "ContactName", a table's own
-    word with "name", or first and last name. A first name alone, or a name of something else ("ShipName"), is a value."""
-    own = {w.casefold().rstrip("s") for w in gm.words_of(table.split(".")[-1])}
-    said = [{w.casefold().rstrip("s") for w in gm.words_of(c)} - own for c in columns]
-    if len(columns) > 1:
-        return all("name" in {w.casefold() for w in gm.words_of(c)} for c in columns)
-    return said[0] <= {"name", "title", "company", "full", "contact"}
-
-
-def _naming_key(catalogue: Any, known: Mapping[str, Any], table: str) -> Any:
-    """The entry of the column that tells the rows of `table` apart: what a link into it points at, else its id column."""
-    for link in catalogue.model.links:
-        if link.accepted and not link.private and link.parent_table == table:
-            found = known.get(f"{table}.{link.parent_column}")
-            if found is not None:
-                return found
-    return next((e for e in catalogue.entries if e.table == table and e.kind == gm.COLUMN and e.role == gm.R_ID), None)
-
-
 @dataclass(frozen=True)
 class Prepared:
     """A plan turned into what the guarded path reads: one figure, its measures, the group ids and the filters."""
@@ -175,7 +155,6 @@ class Prepared:
     range_only: bool = False
     per: tuple[str, ...] = ()  # (table, column, declared type) the first step sums by
     numbered: tuple[tuple[int, str], ...] = ()  # (place among the groups, what one is called): groups named by number
-    keyed: tuple[int, ...] = ()  # places of groups that are a thing's key, behind its name: shown only to tell equal names apart
     extra: tuple[mg.Dimension, ...] = ()  # the key dimensions of those groups
     text: bool = False  # different values of a text: the answer says when only capitals or blanks tell two apart
     edge: str = ""  # smallest | largest of a date column
@@ -393,19 +372,6 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
 
     groups = tuple(numbered_group(place, known[name]) if known[name].numbered else dimension(name)
                    for place, name in enumerate(plan.groups))
-    keyed: list[int] = []
-    split_tables: dict[str, list[str]] = {}
-    for name in plan.groups:
-        if known[name].kind == gm.COLUMN:
-            split_tables.setdefault(known[name].table, []).append(known[name].column)
-    for table, mine in split_tables.items():  # by a thing's NAME = by its KEY: two "Maria Lopez" are two, never one sum
-        key = _naming_key(catalogue, known, table) if _names_a_row(table, mine) else None
-        if key is None or key.column in mine:
-            continue
-        keys.append(mg.Dimension(f"gm_key_{len(groups)}", table, key.column, key.column_type))
-        keyed.append(len(groups))
-        groups = (*groups, keys[-1].id)
-        needed.append((table, key.column))
     filters = tuple((dimension(name), value) for name, value in plan.filters)
     fact, over = entry.table, None
     if entry.kind == gm.TABLE and operation == gm.ROWS and plan.groups:
@@ -492,7 +458,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                          built_by_app=True)
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), extra=tuple(keys), keyed=tuple(keyed), overlap=over is not None, edge=operation if edge else "",
+                    numbered=tuple(numbered), extra=tuple(keys), overlap=over is not None, edge=operation if edge else "",
                     text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated)

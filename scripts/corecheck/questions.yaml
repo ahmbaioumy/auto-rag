@@ -7,18 +7,6 @@ settings:
 northwind:
   source_yaml: scripts/result/tuning/northwind/source.yaml
   no_rights_question: "How many orders are there?"
-  names:
-    table: Customers
-    all_names_sql: "SELECT CompanyName, ContactName FROM Customers"
-    followup: "And the 3 best?"
-    questions:
-      - id: most-orders
-        text: "Which customer has the most orders?"
-        ties: true
-        sql: "SELECT c.CompanyName, c.ContactName, COUNT(*) FROM Orders o JOIN Customers c ON c.CustomerID = o.CustomerID GROUP BY c.CustomerID ORDER BY 3 DESC"
-      - id: best-5
-        text: "Who are our 5 best customers by total amount?"
-        sql: "SELECT c.CompanyName, c.ContactName, ROUND(SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)), 2) FROM \"Order Details\" d JOIN Orders o ON o.OrderID = d.OrderID JOIN Customers c ON c.CustomerID = o.CustomerID GROUP BY c.CustomerID ORDER BY 3 DESC LIMIT 5"
   update:
     table: Orders
     sql_apply: "INSERT INTO Orders (OrderID, CustomerID, EmployeeID, OrderDate, ShipCountry) VALUES (99999, 'ALFKI', 1, '1998-05-15', 'Germany')"
@@ -153,18 +141,6 @@ northwind:
 chinook:
   source_yaml: scripts/result/tuning/chinook/source.yaml
   no_rights_question: "How many invoices are there?"
-  names:
-    table: Customer
-    all_names_sql: "SELECT FirstName || ' ' || LastName, LastName FROM Customer"
-    followup: "And the 3 best?"
-    questions:
-      - id: most-invoices
-        text: "Which customer has the most invoices?"
-        ties: true
-        sql: "SELECT c.FirstName || ' ' || c.LastName, COUNT(*) FROM Invoice i JOIN Customer c ON c.CustomerId = i.CustomerId GROUP BY c.CustomerId ORDER BY 2 DESC"
-      - id: best-5
-        text: "Who are our 5 best customers by total amount?"
-        sql: "SELECT c.FirstName || ' ' || c.LastName, ROUND(SUM(i.Total), 2) FROM Invoice i JOIN Customer c ON c.CustomerId = i.CustomerId GROUP BY c.CustomerId ORDER BY 2 DESC LIMIT 5"
   update:
     table: Invoice
     sql_apply: "INSERT INTO Invoice (InvoiceId, CustomerId, InvoiceDate, BillingCountry, Total) VALUES (99999, 1, '2025-01-15 00:00:00', 'Germany', 100.00)"

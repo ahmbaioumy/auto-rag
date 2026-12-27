@@ -866,13 +866,6 @@ class AdminKnowledge:
             items = reader.read_items()
         opened = next((c for c in kb.confirmations_from_items(items)
                        if (c.kind, c.subject) == (am.Q_OPENED, subject) and c.choice != gm.OPENED_CLOSED), None)
-        if opened is None and found is not None and found.kind == gm.P_NAMES:  # a table's names: their stored values go too
-            table = subject.rpartition(".")[0]
-            snapshot = kb.read_structure(self.store, generation, self.source_id)
-            columns = [c for t in snapshot.tables if am.physical_name(snapshot.dialect, t.schema_name, t.name) == table
-                       for c in gm.name_columns(t.name, t, gm.Settings.read(self._svc))]
-            value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, c) for c in columns])
-            return
         if opened is None and (found is None or found.kind not in (gm.P_PERSONAL, gm.P_FEW_VALUES)):
             return
         add = [kb.confirmation_item(am.Confirmation(am.Q_OPENED, subject, gm.OPENED_CLOSED))]

@@ -16,9 +16,8 @@ from autorag.engine.config import ConfigService, get_message
 
 
 def listed(entries: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """The entries a plan may name: personal columns and columns nothing may be done with are left out. A personal column
-    that groups is one the admin OPENED (an unopened one is no group), so it is named like any other."""
-    return [e for e in entries if (e["role"] != gm.R_PERSONAL or e["group"] is True) and (e["group"] or e["operations"] or e["waiting"])]
+    """The entries a plan may name: personal columns and columns nothing may be done with are left out."""
+    return [e for e in entries if e["role"] != gm.R_PERSONAL and (e["group"] or e["operations"] or e["waiting"])]
 
 
 def list_text(entries: Sequence[Mapping[str, Any]]) -> str:

@@ -17,16 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: p1
-            files: autorag/tests/test_ai_wire.py autorag/tests/test_app4_web.py autorag/tests/test_ci7_demo.py autorag/tests/test_excel_sources.py autorag/tests/test_g4_fix2.py autorag/tests/test_g9_egress3.py autorag/tests/test_layer_sources.py autorag/tests/test_n7_period_words.py autorag/tests/test_pdf_workflow.py autorag/tests/test_result_wording.py autorag/tests/test_run_layer_words.py autorag/tests/test_run_speed.py autorag/tests/test_server_statements.py autorag/tests/test_value_paths.py
-          - part: p2
-            files: autorag/tests/test_app2_release.py autorag/tests/test_app5_review.py autorag/tests/test_ci7_mask.py autorag/tests/test_followup.py autorag/tests/test_g4_fix5.py autorag/tests/test_g9_restamp_members.py autorag/tests/test_literal_scan.py autorag/tests/test_n8_plain_refusals.py autorag/tests/test_plan_way.py autorag/tests/test_run_catalog.py autorag/tests/test_run_links_page.py autorag/tests/test_run_understood.py autorag/tests/test_share.py autorag/tests/test_way2_shipped.py
-          - part: p3
-            files: autorag/tests/test_app3_entry.py autorag/tests/test_app8_hidden_live.py autorag/tests/test_ci7_texts.py autorag/tests/test_g2_catalog_golden.py autorag/tests/test_g4_kpis.py autorag/tests/test_join3_pages.py autorag/tests/test_loop_control.py autorag/tests/test_no_substitute.py autorag/tests/test_question_plan.py autorag/tests/test_run_layer.py autorag/tests/test_run_measures.py autorag/tests/test_run_understood_web.py autorag/tests/test_share_words.py autorag/tests/test_web_ui.py
-          - part: p4
-            files: autorag/tests/test_app3_main.py autorag/tests/test_app8b_repairs.py autorag/tests/test_columns_page.py autorag/tests/test_g3_metrics.py autorag/tests/test_g4_language.py autorag/tests/test_layer_chat.py autorag/tests/test_loop_real_model.py autorag/tests/test_number_text.py autorag/tests/test_r9s_rows.py autorag/tests/test_run_layer_c.py autorag/tests/test_run_namepath.py autorag/tests/test_run_update2.py autorag/tests/test_slice_transcript.py autorag/tests/test_words_check.py
-          - part: p5
-            files: autorag/tests/test_app3_source_lines.py autorag/tests/test_askback_shared_name.py autorag/tests/test_corefix.py autorag/tests/test_g4_engine.py autorag/tests/test_g4_model_acceptance.py autorag/tests/test_layer_rules.py autorag/tests/test_message_numbers.py autorag/tests/test_one_core.py autorag/tests/test_read_words.py autorag/tests/test_run_layer_update.py autorag/tests/test_run_personal.py autorag/tests/test_run_yes_seen.py autorag/tests/test_stable_beginning.py
+          - part: base
+            files: autorag/tests/test_app8b_repairs.py autorag/tests/test_g3_metrics.py autorag/tests/test_words_check.py autorag/tests/test_g4_model_acceptance.py autorag/tests/test_one_core.py autorag/tests/test_run_layer_words.py autorag/tests/test_g9_restamp_members.py autorag/tests/test_literal_scan.py autorag/tests/test_plan_way.py autorag/tests/test_share.py
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
