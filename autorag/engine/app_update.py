@@ -657,22 +657,18 @@ def build_source_runner(source: kb.KnowledgeSource, store: KnowledgeStore, confi
     return capture
 
 
-def judge_columns(service: AppUpdateService, config_service: ConfigService,
-                  ask: Callable[..., Any]) -> bool:
-    """person7: one scan that writes nothing, asking the model as the learning does (it stops when people need it and goes on
-    later from the kept answers); when all are answered, the ordinary update publishes what they close. True = requested."""
+def collect_columns(service: AppUpdateService, config_service: ConfigService) -> tuple[str, list[dict[str, Any]]]:
+    """person9: one scan that writes nothing and notes, per table, the open columns the model may be asked about.
+    (dialect of the source, tables)."""
     source = service.source
     if source is None:
-        return False
-    try:
-        with column_model.asking(ask), source.network():
-            catalog = source.connect(list(source.catalog_tables))
-            config = config_service.load()
-            discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=config,
-                           selected_tables=config.get("sources.selected_tables") or None, write_output=False)
-    except column_model.GaveWay:
-        return False
-    return service.request_update()
+        return "", []
+    with column_model.collecting() as found, source.network():
+        catalog = source.connect(list(source.catalog_tables))
+        config = config_service.load()
+        snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=config,
+                                  selected_tables=config.get("sources.selected_tables") or None, write_output=False)
+    return snapshot.dialect, found
 
 
 def create_update_service(*, store: KnowledgeStore, source: kb.KnowledgeSource | None, pack: Mapping[str, Any] | None,

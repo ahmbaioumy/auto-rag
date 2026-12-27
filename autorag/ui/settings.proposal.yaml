@@ -691,6 +691,12 @@ generated_measures:
     recommended: 1.0
     range: [0.0, 1.0]
     topic: "Measures"
+  person_label_words:
+    name: "Words of a column that shows what a person of the table is called"
+    default: [label, caption, displayname]
+    recommended: [label, caption, displayname]
+    range: words
+    topic: "Measures"
   person_group_words:
     name: "Repeated group columns that stay open in person tables"
     default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
@@ -1127,6 +1133,13 @@ ai:
     recommended: "automatic"
     range: ["automatic", "always"]
     topic: "AI model"
+  closes_columns:
+    name: "AI closes columns by itself"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI model"
+    help: "Off: what the AI takes for personal in a column the rules left open is only listed for the admin. On: it is closed at once and listed, with a button to open it."
   learn_quiet_minutes:
     name: "Learning waits after the app was used (minutes)"
     default: 10

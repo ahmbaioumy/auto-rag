@@ -145,6 +145,37 @@ class StableBeginning(unittest.TestCase):
         self.assertEqual([text for _, text in self.ai.systems][:1], ahead)
 
 
+class TheCodeWayComesFirst(unittest.TestCase):
+    """With the AI on, a question gets what it gets with the AI off, or more."""
+
+    def setUp(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.settings.update(read_whole_sentence="off", read_words="on")
+        self.asked: list[str] = []
+
+    def answer(self, question: str, ai: Any) -> Any:
+        engine = self.world.engine(self.auth)
+        return engine.answer(question, "ann", conversation_id="c", ai=ai)
+
+    def test_the_ai_neither_replaces_a_card_nor_is_asked_for_it(self) -> None:
+        question = "How much takings came from payments?"
+        calls = []
+
+        def condition(*a: Any, **more: Any) -> Any:  # the word step: every unknown word is a condition of its own
+            calls.append(a)
+            return [], ["takings"], []
+
+        engine = self.world.engine(self.auth)
+        question = "How many orders are stored?"
+        without = engine.answer(question, "ann", conversation_id="a")
+        self.assertTrue(without.choices, without.message)
+        engine._plan_way._read_words = condition  # type: ignore[method-assign]  # noqa: SLF001
+        with_ai = engine.answer(question, "ann", conversation_id="b", ai=self.ai)
+        self.assertEqual((with_ai.message_id, [c.value for c in with_ai.choices]),
+                         (without.message_id, [c.value for c in without.choices]))
+        self.assertEqual(calls, [])
+
+
 class ANewListIsUsedWhenItIsRead(unittest.TestCase):
     """New words: the list before is used until the new one is read. Something taken away: at once."""
 
