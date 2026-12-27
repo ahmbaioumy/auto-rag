@@ -1,0 +1,42 @@
+# Own questions with verbs over six databases, each with its own SQL. A refusal is allowed, a wrong number never.
+- {id: c1, database: car_retails, q: How many orders were shipped in 2004?, sql: "select count(*) from orders where strftime('%Y',shippedDate)='2004'"}
+- {id: c2, database: car_retails, q: How many orders did we ship in 2003?, sql: "select count(*) from orders where strftime('%Y',shippedDate)='2003'"}
+- {id: c3, database: car_retails, q: How many orders were ordered in 2004?, sql: "select count(*) from orders where strftime('%Y',orderDate)='2004'"}
+- {id: c4, database: car_retails, q: How much was paid in 2004?, sql: "select sum(amount) from payments where strftime('%Y',paymentDate)='2004'"}
+- {id: c5, database: car_retails, q: How much did customers pay in 2003?, sql: "select sum(amount) from payments where strftime('%Y',paymentDate)='2003'"}
+- {id: c6, database: car_retails, q: How many payments were paid in 2004?, sql: "select count(*) from payments where strftime('%Y',paymentDate)='2004'"}
+- {id: c7, database: car_retails, q: How many orders were required in 2004?, sql: "select count(*) from orders where strftime('%Y',requiredDate)='2004'"}
+- {id: c8, database: car_retails, q: How many units did we sell?, sql: "select sum(quantityOrdered) from orderdetails"}
+- {id: c9, database: car_retails, q: How much money was received in 2004?, sql: "select sum(amount) from payments where strftime('%Y',paymentDate)='2004'"}
+- {id: c10, database: car_retails, q: How many orders were placed in 2003?, sql: "select count(*) from orders where strftime('%Y',orderDate)='2003'"}
+- {id: b1, database: beer_factory, q: How many transactions were bought in 2015?, sql: "select count(*) from \"transaction\" where strftime('%Y',TransactionDate)='2015'"}
+- {id: b2, database: beer_factory, q: How much was paid in 2015?, sql: "select sum(PurchasePrice) from \"transaction\" where strftime('%Y',TransactionDate)='2015'"}
+- {id: b3, database: beer_factory, q: How many root beers were purchased in 2015?, sql: "select count(*) from rootbeer where strftime('%Y',PurchaseDate)='2015'"}
+- {id: b4, database: beer_factory, q: How many brands were reviewed in 2013?, sql: "select count(distinct BrandID) from rootbeerreview where strftime('%Y',ReviewDate)='2013'"}
+- {id: b5, database: beer_factory, q: How many reviews were written in 2013?, sql: "select count(*) from rootbeerreview where strftime('%Y',ReviewDate)='2013'"}
+- {id: b6, database: beer_factory, q: How much did customers spend in 2016?, sql: "select sum(PurchasePrice) from \"transaction\" where strftime('%Y',TransactionDate)='2016'"}
+- {id: b7, database: beer_factory, q: How many root beers did we sell in 2014?, sql: "select count(*) from rootbeer where strftime('%Y',PurchaseDate)='2014'"}
+- {id: k1, database: chinook, q: How many employees were hired in 2003?, sql: "select count(*) from Employee where strftime('%Y',HireDate)='2003'"}
+- {id: k2, database: chinook, q: How many employees joined in 2002?, sql: "select count(*) from Employee where strftime('%Y',HireDate)='2002'"}
+- {id: k3, database: chinook, q: How many invoices were billed in 2011?, sql: "select count(*) from Invoice where strftime('%Y',InvoiceDate)='2011'"}
+- {id: k4, database: chinook, q: How much was invoiced in 2011?, sql: "select sum(Total) from Invoice where strftime('%Y',InvoiceDate)='2011'"}
+- {id: k5, database: chinook, q: How much did customers pay in 2012?, sql: "select sum(Total) from Invoice where strftime('%Y',InvoiceDate)='2012'"}
+- {id: k6, database: chinook, q: How much did we sell in 2010?, sql: "select sum(Total) from Invoice where strftime('%Y',InvoiceDate)='2010'"}
+- {id: k7, database: chinook, q: How many employees were born in 1973?, sql: "select 'protected'"}
+- {id: n1, database: northwind, q: How many orders were shipped in 2015?, sql: "select count(*) from Orders where strftime('%Y',ShippedDate)='2015'"}
+- {id: n2, database: northwind, q: How many orders did we ship in 2018?, sql: "select count(*) from Orders where strftime('%Y',ShippedDate)='2018'"}
+- {id: n3, database: northwind, q: How many orders were ordered in 2015?, sql: "select count(*) from Orders where strftime('%Y',OrderDate)='2015'"}
+- {id: n4, database: northwind, q: How many employees were hired in 2012?, sql: "select count(*) from Employees where strftime('%Y',HireDate)='2012'"}
+- {id: n5, database: northwind, q: How much freight was paid in 2016?, sql: "select sum(Freight) from Orders where strftime('%Y',OrderDate)='2016'"}
+- {id: n6, database: northwind, q: How many orders were sold in 2017?, sql: "select count(*) from Orders where strftime('%Y',OrderDate)='2017'"}
+- {id: n7, database: northwind, q: How many orders were required in 2019?, sql: "select count(*) from Orders where strftime('%Y',RequiredDate)='2019'"}
+- {id: s1, database: sakila, q: How many films were rented in 2005?, sql: "select count(distinct i.film_id) from rental r join inventory i on i.inventory_id=r.inventory_id where strftime('%Y',r.rental_date)='2005'"}
+- {id: s2, database: sakila, q: How many rentals were returned in 2005?, sql: "select count(*) from rental where strftime('%Y',return_date)='2005'"}
+- {id: s3, database: sakila, q: How much was paid in 2005?, sql: "select sum(amount) from payment where strftime('%Y',payment_date)='2005'"}
+- {id: s4, database: sakila, q: How much did customers spend in 2006?, sql: "select sum(amount) from payment where strftime('%Y',payment_date)='2006'"}
+- {id: s5, database: sakila, q: How many rentals did customers make in 2006?, sql: "select count(*) from rental where strftime('%Y',rental_date)='2006'"}
+- {id: e1, database: excel, q: How many units did we sell in 2026?, sql: "select sum(quantity) from Sales where strftime('%Y',sale_date)='2026'"}
+- {id: e2, database: excel, q: How many sales were sold in 2026?, sql: "select count(*) from Sales where strftime('%Y',sale_date)='2026'"}
+- {id: e3, database: excel, q: How much was sold in March 2026?, sql: "select sum(revenue) from Sales where strftime('%Y-%m',sale_date)='2026-03'"}
+- {id: e4, database: excel, q: How many sales were made in February 2026?, sql: "select count(*) from Sales where strftime('%Y-%m',sale_date)='2026-02'"}
+- {id: e5, database: excel, q: How much did we earn in 2026?, sql: "select sum(revenue) from Sales where strftime('%Y',sale_date)='2026'"}
