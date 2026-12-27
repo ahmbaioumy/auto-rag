@@ -59,6 +59,16 @@ def _lookup(path: Path) -> Path:
     return path
 
 
+def _repeating_sibling(path: Path) -> Path:
+    """lines.part_id is the key of parts; the numbers also all occur in parts.supp_id, which repeats."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE parts (part_id INTEGER PRIMARY KEY, part_kind TEXT NOT NULL, supp_id INTEGER NOT NULL)")
+        conn.execute("CREATE TABLE lines (line_id INTEGER PRIMARY KEY, part_id INTEGER NOT NULL, pieces INTEGER)")
+        conn.executemany("INSERT INTO parts VALUES (?,?,?)", [(i, _WORDS[i % 6], 1 + i % 60) for i in range(1, 201)])
+        conn.executemany("INSERT INTO lines VALUES (?,?,?)", [(i, 1 + (i * i + i) % 60, i % 9) for i in range(1, 401)])
+    return path
+
+
 class _Base(unittest.TestCase):
     database = staticmethod(_plural)
 
@@ -107,23 +117,53 @@ class NumberCoincidenceIsNoRival(_Base):
         self.assertFalse(self.links()[("work", "technicians")].accepted)  # not before the Yes
 
 
+class RepeatingColumnDoesNotBlockTheProvenLink(_Base):
+    database = staticmethod(_repeating_sibling)
+
+    def test_the_question_is_answered_and_no_row_counts_twice(self) -> None:
+        engine = self.world.engine(self.auth)
+        plan = {"operation": "rows", "column": "lines", "filters": [], "split": ["parts.part_kind"], "year": 0, "month": 0,
+                "top": 0, "per": ""}
+        result = engine.calculate(plan, "ann")
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        with sqlite3.connect(self.world.db) as conn:
+            own = conn.execute("SELECT p.part_kind, COUNT(*) FROM lines l JOIN parts p ON p.part_id = l.part_id GROUP BY 1").fetchall()
+        self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, dict(own))
+        for link in self.world.model().model.links:
+            self.assertFalse(link.accepted and link.parent_column == "supp_id", link)
+
+
 class DeclaredKeyOfASmallCodeTable(_Base):
     database = staticmethod(_lookup)
 
-    def test_one_common_yes_confirms_it_and_the_codes_stay_hidden(self) -> None:
+    def seen(self) -> tuple:
+        """All a user can read about the code table: its catalogue entries and what questions over it return."""
+        engine = self.world.engine(self.auth)
+        entries = sorted((e.id, e.kind, e.role) for e in engine.catalogue_now().entries)
+        results = []
+        for split, filters in ((["shifts.shift_cd"], []), (["shifts.start_hr"], []), ([], [("shifts.shift_cd", "A")]),
+                               ([], [("shifts.start_hr", "6")]), (["work.shift_cd"], [])):
+            plan = {"operation": "rows", "column": "work", "filters": filters, "split": split, "year": 0, "month": 0,
+                    "top": 0, "per": ""}
+            try:
+                result = engine.calculate(plan, "ann")
+                results.append((result.answer.message_id, sorted(map(str, result.rows))))
+            except Exception as error:  # noqa: BLE001 - a refusal by exception counts as well
+                results.append((type(error).__name__, []))
+        return entries, results
+
+    def test_one_common_yes_confirms_it_and_nothing_of_the_code_table_shows(self) -> None:
         self.assertFalse(self.links()[("work", "shifts")].accepted)
+        before = self.seen()
         chosen = am.recommended_links(self.world.model().link_states)
         self.assertEqual(len(chosen), 1, self.world.model().link_states)
         am.accept_recommended(self.world.store, self.world.model, by="ada")
         link = self.links()[("work", "shifts")]
         self.assertTrue(link.accepted and link.private, link)  # joins only: never listed, asked or shown
-        answer = self.world.engine(self.auth).answer("What is the number of works per shift cd of shifts?", "ann")
-        if answer.message_id is None:  # whatever is answered counts no row twice
-            with sqlite3.connect(self.world.db) as conn:
-                own = [Decimal(n) for (n,) in conn.execute("SELECT COUNT(*) FROM work GROUP BY shift_cd")]
-            got = [Decimal(line.split()[-1].replace(",", "")) for line in answer.text.splitlines()
-                   if line.split() and line.split()[-1].replace(",", "").isdigit()]
-            self.assertEqual(sorted(got), sorted(own), answer.text)
+        after = self.seen()
+        self.assertEqual(before, after)  # the Yes opens no column, value or count of the code table
+        for message_id, rows in after[1][:4]:  # split or filter by a column of the code table: no number, no code
+            self.assertTrue(message_id and not rows, after)
 
 
 if __name__ == "__main__":
