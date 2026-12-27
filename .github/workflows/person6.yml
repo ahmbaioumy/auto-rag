@@ -17,7 +17,6 @@ jobs:
     timeout-minutes: 90
     strategy:
       max-parallel: 2
-      max-parallel: 2
       fail-fast: false
       matrix:
         set: [own, twin, twin2]
@@ -52,7 +51,6 @@ jobs:
     timeout-minutes: 55
     strategy:
       max-parallel: 2
-      max-parallel: 2
       fail-fast: false
       matrix:
         include:
@@ -77,7 +75,6 @@ jobs:
     timeout-minutes: 120
     strategy:
       max-parallel: 2
-      max-parallel: 2
       fail-fast: false
       matrix:
         pair: ["chinook northwind", "sakila california_schools", "debit_card_specializing european_football_2"]
@@ -94,9 +91,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: bb4622feace9128dd767fc1dcf537be592e34f5c
+          ref: e768487473434c87664bacbfb7a3f11476d31122
           path: before
-      - name: before (bb4622fe) and after, same runner
+      - name: before (e7684874) and after, same runner
         shell: bash
         run: |
           for db in ${{ matrix.pair }}; do
