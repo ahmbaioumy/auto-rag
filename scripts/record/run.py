@@ -43,6 +43,11 @@ def machine() -> str:
             f"{psutil.virtual_memory().total / 2**30:.0f} GB memory, no graphics card used)")
 
 
+def stamp(commit: str) -> str:
+    """The one line that stands on every page and every picture."""
+    return f"Recorded on {time.strftime('%d %b %Y')}, {machine()}, version {commit}, practice data"
+
+
 def write_page(out: Path, commit: str, steps: list[dict], failed: str) -> None:
     """One file, no network: pictures inside it; arrows, buttons and the list on the left move through the steps."""
     slides, names = [], []
@@ -50,17 +55,16 @@ def write_page(out: Path, commit: str, steps: list[dict], failed: str) -> None:
         picture = base64.b64encode((out / step["picture"]).read_bytes()).decode("ascii")
         names.append(f'<li><a href="#s{n}">{html.escape(step["title"])}</a> <span>{step["seconds"]:.1f} s</span></li>')
         slides.append(f'<section id="s{n}"><h2>{n}. {html.escape(step["title"])} &middot; {step["seconds"]:.1f} s</h2>'
-                      f'<p>{html.escape(step["said"])}</p><img alt="" src="data:image/png;base64,{picture}"></section>')
-    where = f"recorded on {machine()}, commit {commit}, practice data ({DATABASE}, the public example database)"
+                      f'<p class="stamp">{html.escape(stamp(commit))}</p><p>{html.escape(step["said"])}</p><img alt="" src="data:image/png;base64,{picture}"></section>')
     warn = f'<p class="bad">This run did not finish as expected: {html.escape(failed)}</p>' if failed else ""
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>{TITLE}</title><style>
 body{{font:15px/1.4 system-ui,sans-serif;margin:0;display:flex}}nav{{width:300px;height:100vh;overflow:auto;position:sticky;top:0;background:#f3f4f6;padding:12px;box-sizing:border-box}}
 nav span{{color:#666}}main{{flex:1;padding:12px 24px}}section{{display:none}}section.on{{display:block}}img{{max-width:100%;border:1px solid #ccc}}
-button{{font-size:16px;padding:6px 18px;margin-right:8px}}.bad{{color:#b00020;font-weight:bold}}li{{margin:4px 0}}</style></head><body>
-<nav><ol>{''.join(names)}</ol></nav><main><h1>{TITLE}</h1><p><b>{html.escape(where)}</b></p>
-<p>Not a live app: pictures of one real run, in order. Seconds are the waiting time of each step on that machine.</p>{warn}
+button{{font-size:16px;padding:6px 18px;margin-right:8px}}.stamp{{font-weight:bold}}.bad{{color:#b00020;font-weight:bold}}li{{margin:4px 0}}</style></head><body>
+<nav><ol>{''.join(names)}</ol></nav><main><h1>{TITLE}</h1>
+<p>Practice data: {DATABASE}, the public example database. Not a live app: pictures of one real run, in order. Seconds are the waiting time of each step on that machine.</p>{warn}
 <p><button id="back">&larr; Back</button><button id="next">Next &rarr;</button></p>{''.join(slides)}</main><script>
 var all=[].slice.call(document.querySelectorAll('section')),at=0;
 function show(i){{at=Math.max(0,Math.min(all.length-1,i));all.forEach(function(s,k){{s.className=k===at?'on':''}});scrollTo(0,0)}}
@@ -101,20 +105,27 @@ def record(commit: str, out: Path) -> int:
     app = real.App(work / "server.log", url)
     steps: list[dict] = []
     wrong: list[str] = []
+    cards: list[str] = []
     failed = ""
 
-    def shot(page, title: str, seconds: float, said: str = "", element=None) -> None:
-        """One step: the seconds are written onto the picture itself, then it is taken."""
+    def shot(page, title: str, seconds: float, said: str = "", element=None, at: str = "", must: str = "") -> None:
+        """One step. element: a picture of that part only; else the screen, from the top or from `at`. must: words that
+        have to be on it, so that an empty or half-loaded page is never taken for a good one."""
         name = f"{len(steps) + 1:02d}.png"
-        label = f"Step {len(steps) + 1}: {title} - {seconds:.1f} s"
-        target = element if element is not None else page.locator("body")
-        target.evaluate("(node, label) => { const b = document.createElement('div'); b.id = 'record-label';"
-                        " b.textContent = label; b.style.cssText = 'background:#111;color:#fff;padding:8px 12px;"
-                        "font:bold 16px system-ui;margin-bottom:8px'; node.prepend(b); }", label)
+        label = f"Step {len(steps) + 1}: {title} - {seconds:.1f} s\n{stamp(commit)}"
+        page.wait_for_load_state("load")
+        target = element if element is not None else page.locator(at).first if at else page.locator("body")
+        if must and must not in target.inner_text() + (page.inner_text("body") if at else ""):
+            raise RuntimeError(f"picture '{title}': '{must}' is not on the page")
+        target.evaluate("(node, a) => { const b = document.createElement('div'); b.id = 'record-label';"
+                        " b.textContent = a[0]; b.style.cssText = 'background:#111;color:#fff;padding:8px 12px;"
+                        "white-space:pre-line;font:bold 15px system-ui;margin-bottom:8px';"
+                        " if (a[1]) node.before(b); else node.prepend(b); window.scrollTo(0, 0);"
+                        " if (a[1]) b.scrollIntoView({block: 'start'}); }", [label, bool(at) and element is None])
         if element is not None:
             element.screenshot(path=str(out / name))
         else:
-            page.screenshot(path=str(out / name), full_page=True)
+            page.screenshot(path=str(out / name))
         page.evaluate("() => document.getElementById('record-label')?.remove()")
         steps.append({"title": title, "seconds": round(seconds, 1), "said": said, "picture": name})
         real.say(f"STEP {len(steps)} {title}: {seconds:.1f} s {said[:200]}")
@@ -144,7 +155,7 @@ def record(commit: str, out: Path) -> int:
             page.goto(url + "/first-run")
             token = json.loads(token_file.read_text(encoding="utf-8"))["token"]
             real.SECRETS.append(token)
-            shot(page, "Start the app: first page", started, "The app answers on 127.0.0.1 only.")
+            shot(page, "Start the app: first page", started, "The app answers on 127.0.0.1 only.", must="Setup code")
             for field, value in (("#setup_code", token), ("#username", admin_user), ("#password", admin_pass), ("#confirm", admin_pass)):
                 page.fill(field, value)
             submit(page, "button[type=submit]")
@@ -152,7 +163,7 @@ def record(commit: str, out: Path) -> int:
 
             page.goto(url + "/admin/model")
             page.select_option("select[name=model_file]", model_file)
-            shot(page, "Choose the AI model", 0.0, f"The model file {model_file} runs inside this machine.")
+            shot(page, "Choose the AI model", 0.0, f"The model file {model_file} runs inside this machine.", must="Test and use this AI")
             began = time.monotonic()
             submit(page, "form[action='/admin/model/test'] button")
             while True:
@@ -162,16 +173,25 @@ def record(commit: str, out: Path) -> int:
                 if time.monotonic() - began > 300:
                     raise RuntimeError("the model was not ready after the test")
                 time.sleep(3)
-            shot(page, "Test and use this AI", time.monotonic() - began, "Status: Ready")
+            shot(page, "Test and use this AI", time.monotonic() - began, "Status: Ready", must="Status: Ready")
+
+            began = time.monotonic()
+            page.select_option("select[name=answers_questions]", "on")
+            submit(page, "form[action='/admin/model/settings'] button")
+            page.goto(url + "/admin/model")
+            if page.input_value("select[name=answers_questions]") != "on":
+                raise RuntimeError("AI answering did not stay on")
+            shot(page, "Switch AI answering on", time.monotonic() - began, "From here on the AI reads the questions.",
+                 at="h2#ai", must="AI answering")
 
             began = time.monotonic()
             real.fill_connection(page, url, DATABASE, sqlite_path)
-            shot(page, "Connect the database", time.monotonic() - began, "Practice data, read only.")
+            shot(page, "Connect the database", time.monotonic() - began, "Practice data, read only; all tables are chosen.",
+                 must="Connection works")
 
             page.goto(url + "/admin/sources?select=all")
             if page.locator("form[action='/admin/sources/choice'] button").count():
                 submit(page, "form[action='/admin/sources/choice'] button")
-            shot(page, "All tables chosen", 0.0)
             began = time.monotonic()
             submit(page, "form[action='/admin/sources/build'] button")
             state = core.wait_for_build(timeout=900)
@@ -179,13 +199,15 @@ def record(commit: str, out: Path) -> int:
             page.goto(url + "/admin/sources")
             if state != "ready":
                 raise RuntimeError(f"Build ended with {state}")
-            shot(page, "Build", built, "Build finished.")
+            shot(page, "Build", built, "Build finished.", at="h2:has-text('Build the knowledge layer'), h3:has-text('Build the knowledge layer')",
+                 must="The knowledge layer is ready")
 
             began = time.monotonic()
             _all, learned = core.wait_learned(page, url, learn_limit)
             page.goto(url + "/admin/understood")
             shot(page, "Layer page: what the app understood", time.monotonic() - began,
-                 f"The AI goes on learning meanings by itself. After this waiting: {learned}.")
+                 f"The page is there right after the Build. Here the recording waited while the AI learned everyday words: {learned}.",
+                 must="This is what I understood")
 
             began = time.monotonic()
             pressed: set[str] = set()
@@ -200,16 +222,17 @@ def record(commit: str, out: Path) -> int:
                 with page.expect_navigation():
                     page.locator(f'article.u-doubt[data-doubt="{key}"] .u-buttons button:not(.secondary)').click()
                 page.goto(url + "/admin/understood")
-            shot(page, "Confirm the open questions", time.monotonic() - began, f"Pressed Yes {len(pressed)} times.")
+            shot(page, "Confirm the open questions", time.monotonic() - began, f"Pressed Yes {len(pressed)} times.", must="No open question")
 
             began = time.monotonic()
             page.goto(url + "/admin/data")
-            table = page.locator("details:has(article.card)").first
+            table = page.locator("details:has(article.card)").filter(has_text="Order Details").last
             table.evaluate("e => e.open = true")
-            column = table.locator("article.card:visible").first
+            column = table.locator("article.card").filter(has=page.locator("strong", has_text="quantity")).first
             column.wait_for()
             seconds = time.monotonic() - began
-            shot(page, "Open a column", seconds, "One column of the first table, with what the app proposes for it.", element=column)
+            shot(page, "Open a column", seconds, "The column quantity of the order lines, with what the app proposes for it.",
+                 element=column, must="quantity")
 
             began = time.monotonic()
             page.goto(url + "/admin/users")
@@ -230,7 +253,7 @@ def record(commit: str, out: Path) -> int:
                 boxes.nth(i).check()
             with page.expect_navigation():
                 rights.locator("button[type=submit]").click()
-            shot(page, "Make a user and give rights", time.monotonic() - began, "The user may read every table.")
+            shot(page, "Make a user and give rights", time.monotonic() - began, "The user may read every table.", must="Role reader: sees 13 of 13 tables")
 
             reader = new_page()
             real.sign_in_on(reader, url, reader_user, temporary)
@@ -249,6 +272,7 @@ def record(commit: str, out: Path) -> int:
                 seconds = time.monotonic() - began
                 card = reader.locator("#answer article").last
                 if got == "ask-back" and expected is not None and len(core.offered(reader)) >= 1:
+                    cards.append(item["id"])
                     shot(reader, head + " (a card asks back)", seconds, "The user picks a reading.", element=card)
                     began = time.monotonic()
                     got, answer, _whole = core.press(reader, core.offered(reader)[0])
@@ -292,8 +316,8 @@ def record(commit: str, out: Path) -> int:
     if wrong:
         failed = (failed + " " if failed else "") + "wrong answers: " + ", ".join(wrong)
     write_page(out, commit, steps, failed)
-    (out / "steps.json").write_text(json.dumps({"commit": commit, "failed": failed, "steps": steps}, indent=1), encoding="utf-8")
-    real.say(f"RECORD {'RED ' + failed if failed else 'GREEN'} steps={len(steps)}")
+    (out / "steps.json").write_text(json.dumps({"commit": commit, "failed": failed, "cards": cards, "steps": steps}, indent=1), encoding="utf-8")
+    real.say(f"RECORD {'RED ' + failed if failed else 'GREEN'} steps={len(steps)} cards={len(cards)}")
     return 1 if failed else 0
 
 

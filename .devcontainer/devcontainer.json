@@ -1,0 +1,9 @@
+{
+  "name": "Auto-RAG (AI on)",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "hostRequirements": { "cpus": 4 },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "forwardPorts": [8765],
+  "portsAttributes": { "8765": { "label": "Auto-RAG (keep Private)", "onAutoForward": "notify" } },
+  "otherPortsAttributes": { "onAutoForward": "ignore" }
+}
