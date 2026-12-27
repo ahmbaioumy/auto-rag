@@ -290,12 +290,8 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
         """The table an identifying column points to by its name ("Customer ID": the customers); "" else."""
         if column.get("role") not in (gm.R_ID, gm.R_LINK, gm.R_GROUP):
             return ""
-        name = column["name"].casefold().split()
-        for table in (e for e in entries if e.get("kind") == gm.TABLE):
-            start = wording.one(table["name"], *forms).casefold().split()
-            if name[:len(start)] == start and len(name) == len(start) + 1 and len(name[-1]) <= 3:
-                return table["id"]
-        return ""
+        tables = {e["name"]: e["id"] for e in entries if e.get("kind") == gm.TABLE}
+        return tables.get(wording.pointed(column["name"], list(tables), *forms), "")
 
     def column(identifier: str) -> str:
         """A column to filter or split by; another table's column says whose it is."""
@@ -359,7 +355,7 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
 
     selected = known.get(form.get("date", ""), {})
     dated = selected.get("name") or entry.get("date", "") or home.get("date", "")
-    dated = next((e["name"] for e in entries if e["id"] == f"{table}.{dated}"), dated)
+    dated = next((e["name"] for e in entries if e["id"] == f"{table}.{dated}"), "") or gm.spoken(dated) if dated else ""
     month = language.load().months[form["month"] - 1].capitalize() if form["month"] else ""
     period = f"{month} {form['year']}".strip() if form["year"] else get_message("ASK-ALL-DATES")
     if dated and (not form["year"] or form["year"] >= _dt.date.today().year):
@@ -370,6 +366,16 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
         facts.insert(1, get_message("ASK-FILTER", filters=", ".join(
             get_message("ASK-IS", column=c, value=v) for c, v in filters)))
     return line, tuple(facts)
+
+
+def said_name(identifier: str, entries: Sequence[Mapping[str, Any]]) -> str:
+    """A column as a note on a card names it: an identifying one by the things it points to."""
+    known = _by_id(entries)
+    tables = [e["name"] for e in entries if e.get("kind") == gm.TABLE]
+    column = known[identifier]
+    pointed = column.get("role") in (gm.R_ID, gm.R_LINK, gm.R_GROUP) \
+        and wording.pointed(column["name"], tables, *wording.words(ConfigService()))
+    return _small(pointed) if pointed else column["name"]
 
 
 def two_lines(line: str, facts: Sequence[str]) -> str:

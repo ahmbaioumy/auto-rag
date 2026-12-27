@@ -49,3 +49,13 @@ def many(phrase: str, endings: Pairs, irregular: Pairs = ()) -> str:
     else:
         last += "s"
     return f"{head} {last}".strip()
+
+
+def pointed(column: str, tables: Sequence[str], endings: Pairs, irregular: Pairs = ()) -> str:
+    """The table an identifying column names ("Customer ID" -> "Customers": its words and one short word more); "" else."""
+    name = column.casefold().split()
+    for table in tables:
+        start = one(table, endings, irregular).casefold().split()
+        if name[:len(start)] == start and len(name) == len(start) + 1 and len(name[-1]) <= 3:
+            return table
+    return ""
