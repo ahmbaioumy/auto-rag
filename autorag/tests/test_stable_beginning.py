@@ -190,6 +190,21 @@ class AQuestionNeverWaitsForTheFirstReading(unittest.TestCase):
         self.assertNotIn("MSG-AI-09", [note.message_id for note in second.answer_notes])
 
 
+class WhoAsksIsReadNext(unittest.TestCase):
+    def test_a_person_with_other_rights_is_read_after_the_first_question(self) -> None:
+        StableBeginning.setUp(self)  # type: ignore[arg-type]
+        self.settings["stable_beginning_slots"] = 3  # one person's three texts fill the server
+        self.ai.reads_ahead = lambda: True  # type: ignore[attr-defined]
+        engine = self.world.engine(self.auth)
+        answers = app_main.Answers(engine, None, None, max_records=10)
+        answers.attach_ai(self.ai)
+        self.assertTrue(answers.warm_readings(["ann", "carl"], set()))
+        self.assertFalse(engine._plan_way.ready("carl", self.ai))  # noqa: SLF001
+        self.assertEqual(answers.waiting(), (1, "carl"))
+        self.assertTrue(answers.warm_readings(["ann", "carl"], set()))
+        self.assertTrue(engine._plan_way.ready("carl", self.ai))  # noqa: SLF001
+
+
 class ANewListIsUsedWhenItIsRead(unittest.TestCase):
     """New words: the list before is used until the new one is read. Something taken away: at once."""
 

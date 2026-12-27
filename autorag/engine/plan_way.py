@@ -697,6 +697,7 @@ def _named_amount(entry: Mapping[str, Any]) -> bool:
 class PlanWay:
     def __init__(self, engine: Any) -> None:
         self.engine = engine
+        self.waiting: tuple[int, str] = (0, "")  # (how often, who) a question came before the list was read
         self._kept: list[list[dict[str, Any]]] = []  # the lists offered for reading in advance, the newest last
         self._pending: collections.OrderedDict[tuple[str, str], _Pending] = collections.OrderedDict()
         self._confirmed: collections.OrderedDict[tuple[str, str], followup.Confirmed] = collections.OrderedDict()
@@ -954,7 +955,10 @@ class PlanWay:
         texts = self._texts(used, planner)
         if not texts:  # a list chosen per question is never read ahead
             return True
-        return all(map(planner.has_read, texts if used is seen else texts[:1]))  # the list before: its planning list
+        if all(map(planner.has_read, texts if used is seen else texts[:1])):  # the list before: its planning list
+            return True
+        self.waiting = (self.waiting[0] + 1, principal_id)  # the advance reading takes this person's list next
+        return False
 
     def beginnings(self, principal_id: str, planner: Any) -> list[str]:
         """The system texts this person's next questions will start with, when they do not depend on the question (the whole

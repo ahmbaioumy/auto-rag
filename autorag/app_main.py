@@ -252,7 +252,9 @@ class Answers:
             seconds, most = float(setting("answer", "stable_beginning_warm_seconds")), int(setting("answer", "stable_beginning_people"))
             lists: set[tuple[str, ...]] = set()
             slots, held = int(setting("answer", "stable_beginning_slots")), 0
-            for principal in principals:
+            asked = engine._plan_way.waiting[1]  # noqa: SLF001 - who asked before their list was read comes first
+            for principal in sorted(principals if asked in principals or not asked else (asked, *principals),
+                                    key=lambda p: p != asked):
                 if len(lists) >= most:
                     break
                 texts = engine._plan_way.beginnings(principal, ai)  # noqa: SLF001
@@ -287,6 +289,10 @@ class Answers:
     def forget_read(self) -> None:
         if self._ai is not None:
             self._ai.forget_read()
+
+    def waiting(self) -> tuple[int, str]:
+        engine = self._engine
+        return engine._plan_way.waiting if engine is not None else (0, "")  # noqa: SLF001
 
     def before_learning(self, look: Callable[[], None]) -> None:
         if self._ai is not None:
@@ -1384,7 +1390,7 @@ def start_advance_reading(answers: Answers, auth: Any, store: Any, svc: ConfigSe
                     done.clear()
                     answers.forget_read()
                     finished = None
-                state = (store.active_generation(), auth.acl_epoch(), *answers.model_state())
+                state = (store.active_generation(), auth.acl_epoch(), *answers.model_state(), answers.waiting())
                 if state != finished:
                     finished = state if answers.warm_readings(auth.one_user_per_role_set(), done) else None
             except Exception as exc:  # never stops the app
