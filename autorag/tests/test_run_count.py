@@ -69,6 +69,33 @@ class JudgeTest(unittest.TestCase):
                 self.assertTrue(_staff(200, name)[1][name][0])
         self.assertTrue(_staff(200, "region")[1]["nachname"][0])
 
+    def test_a_protected_column_stays_closed_however_often_its_values_repeat(self) -> None:
+        held = {"health_status": ("Diabetic", "Healthy"), "blood_group": ("A", "Zero"), "religion": ("Catholic", "Muslim"),
+                "salary_band": ("low", "high"), "gender_status": ("female", "male"), "region": ("North", "South")}
+        columns = {"id": ("INTEGER", list(range(200))), "birth_date": ("DATE", _cycle(trp._BIRTH, 200)),  # noqa: SLF001
+                   "vorname": ("TEXT", [_word(i) for i in range(200)]), "nachname": ("TEXT", [_word(i + 1000) for i in range(200)]),
+                   **{name: ("TEXT", _cycle(list(two), 200)) for name, two in held.items()},
+                   "religion_id": ("INTEGER", _cycle([1, 2], 200))}
+        table, values = trp._table("person", columns, "id")  # noqa: SLF001
+        pe.judge([table], values, (), ConfigService())
+        found = {c.name: c for c in table.columns}
+        settings = gm.Settings.read(ConfigService())
+        for name in (*held, "religion_id"):
+            c = found[name]
+            with self.subTest(column=name):
+                self.assertEqual(gm.is_personal(name, settings, "person", c.about_a_person, c.cleared), name != "region")
+                self.assertEqual(c.crowd, name == "region")
+
+    def test_a_table_of_things_keeps_its_groups(self) -> None:
+        for table_name, column in (("orders", "order_status"), ("product", "product_health")):
+            with self.subTest(column=column):
+                table, values = trp._table(table_name, {"id": ("INTEGER", list(range(200))),  # noqa: SLF001
+                                                        column: ("TEXT", _cycle(["good", "poor"], 200))}, "id")
+                pe.judge([table], values, (), ConfigService())
+                c = table.columns[1]
+                self.assertFalse(gm.is_personal(column, gm.Settings.read(ConfigService()), table_name,
+                                                c.about_a_person, c.cleared))
+
 
 def _db(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
