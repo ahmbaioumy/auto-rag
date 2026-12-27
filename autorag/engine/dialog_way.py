@@ -27,7 +27,6 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import metric_builder as mb
 from autorag.engine import question_plan as qp
 from autorag.engine import ranking_bindings as rb
-from autorag.engine.ai_path import admin_choice
 from autorag.engine.config import get_message
 
 _LOG = logging.getLogger("autorag.dialog_way")
@@ -77,6 +76,8 @@ class DialogWay:
 
     def profile(self) -> dict[str, Any]:
         """The preset of the admin's profile, with what the admin changed (0 = as the profile says)."""
+        from autorag.engine.ai_path import admin_choice  # it imports the engine, which imports this module
+
         service = self.engine._service  # noqa: SLF001
         out = dict(self._set("dialog_profiles")[str(admin_choice(service, "profile"))])
         for key in ("turn_seconds", "model_seconds", "out_tokens"):
