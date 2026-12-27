@@ -131,6 +131,20 @@ class DialogWay(unittest.TestCase):
                 passed.append(name)
         self.assertEqual([], passed)
 
+    def test_full_cover_another_figure_or_level_is_no_card(self) -> None:
+        amount = self.id("order_lines.amount")
+        for question, operation, word in (("What did the average order bring in?", "average", "order"),
+                                          ("What is the total shipping of all order lines?", "sum", "shipping")):
+            self.conversation = question
+            self.ai.forms = [plan(operation=operation, column=amount)] * 2
+            out = self.say(question)
+            self.assertFalse(out.choices, out.message)
+            self.assertIn(word, out.message.casefold())
+        # a reply does not make the word go: the same card is still not the thing asked
+        self.ai.forms = [plan(operation="sum", column=amount)] * 2
+        again = self.say("the total shipping")
+        self.assertFalse(again.choices, again.message)
+
     def test_z_rights_changed_in_the_dialogue(self) -> None:
         form = plan(column=self.id(".orders"))
         self.ai.forms = [form, form]
