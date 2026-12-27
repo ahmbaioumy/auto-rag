@@ -71,7 +71,7 @@ def _said_number(question: str, tokens: Sequence[tuple[str, str, int, int]], ste
     out = []
     for at, (word, _, start, end) in enumerate(tokens):
         number = word if word.isdigit() else said_as.get(word.casefold(), "")
-        if not number or question[:start].endswith((".", ",", "/")) and question[:start][-2:-1].isdigit() \
+        if not number or re.search(r"\d[.,/]$", question[:start]) \
                 or re.match(r"[.,/]\d", question[end:]):
             continue
         if compares & {t[0].casefold() for t in tokens[max(0, at - 3):at]} or question[:start].rstrip().endswith(("<", ">")):

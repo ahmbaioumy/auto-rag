@@ -894,7 +894,9 @@ class PlanWay:
     def _named_by_column(self, catalogue: Any, entries: Sequence[Mapping[str, Any]], question: str, principal_id: str,
                          words: Mapping[str, Any]) -> list[list[dict[str, Any]]]:
         """The yes/no and number columns this person may see that the question names (`open_filter`)."""
-        types = {f"{e.table}.{e.column}": e.column_type for e in catalogue.entries if e.kind == gm.COLUMN}
+        types = {f"{e.table}.{e.column}": e.column_type for e in catalogue.entries if getattr(e, "kind", "") == gm.COLUMN}
+        if not types:
+            return []
         layer = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
         stored: dict[str, list[str]] = collections.defaultdict(list)
         for dimension, value in self.engine._ask_back._members(principal_id):  # noqa: SLF001
