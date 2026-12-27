@@ -1022,7 +1022,7 @@ answer:
   dialog_small_words: ["come", "comes", "whose", "work", "works", "take", "took", "still", "among", "own", "owns", "saw",
     "see", "go", "goes", "ever", "anyone", "offer", "offers"]
   # Plain name: "Replies that say yes". Editable phrases.
-  dialog_yes_words: ["yes", "yes please", "yes i do", "that is right", "correct"]
+  dialog_yes_words: ["yes", "yes please", "yes i do", "that is right", "correct", "yes that one", "that one", "yes exactly"]
   # Plain name: "The presets of the AI profiles". The admin picks one on the AI page and may change its times and length
   # there. reads_first: code = the model only without a complete code reading; model = it reads every question. calls: 2 =
   # one repair round after a failed check. Range: seconds 5-600, out_tokens 64-512, calls 1-2.
