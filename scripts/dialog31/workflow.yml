@@ -53,7 +53,7 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
       - name: Named tests of the changed parts
-        run: python -m unittest autorag.tests.test_dialog_way autorag.tests.test_detail31 autorag.tests.test_admin_model_page autorag.tests.test_run_yes_seen autorag.tests.test_ai_wire autorag.tests.test_config autorag.tests.test_plan_way autorag.tests.test_read_words autorag.tests.test_layer_chat
+        run: python -m unittest autorag.tests.test_dialog_way autorag.tests.test_admin_model_page autorag.tests.test_run_yes_seen autorag.tests.test_ai_wire autorag.tests.test_config autorag.tests.test_plan_way autorag.tests.test_read_words autorag.tests.test_layer_chat autorag.tests.test_detail31
   report:
     needs: ask
     if: always()
