@@ -1,15 +1,20 @@
 """person6: at Build the local model reads one table's name, its column names, types and a few SHAPES of values (letters and
 digits replaced: never a value) and says per column what it is about. It may CLOSE a column the rules left open, never open one.
-Without a provider nothing happens. A column it closed once stays closed (names only, kept in a small file), so an update while
-the model is not answering opens nothing."""
+Without a provider nothing happens. Kept in one small file (names and answers, never a value): the columns it closed (an update
+while the model is not answering opens nothing), its answers by question (asked once), what the admin said about the columns it
+could not tell, and whether the last scan was judged with the model or by the rules alone."""
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import logging
+import os
 import re
+import threading
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +28,22 @@ _SECTION = "generated_measures"
 _LOG = logging.getLogger(__name__)
 _provider: Callable[[], Any] | None = None
 _memory: Path | None = None
+_here = threading.local()  # `asking`: this thread's own way to ask (the learning, which gives way to people)
+_writing = threading.RLock()
+
+
+class GaveWay(RuntimeError):
+    """People are waiting for the model: the scan stops here; what is answered is kept and not asked again."""
+
+
+@contextlib.contextmanager
+def asking(ask: Callable[[str, str, Mapping[str, Any], int], Any]) -> Iterator[None]:
+    """`ask(prompt, system, schema, max_tokens)`: the reply, or None when people need the model (raises `GaveWay`)."""
+    _here.ask = ask
+    try:
+        yield
+    finally:
+        _here.ask = None
 
 
 def set_provider(provider: Callable[[], Any] | None, memory: Path | None = None) -> None:
@@ -60,21 +81,72 @@ def _describe(table: Any, wanted: Sequence[Any], values: Mapping[tuple[str, str,
     return "\n".join(lines)
 
 
-def _ask(adapter: Any, prompt: str, names: Sequence[str], get: Callable[[str], Any]) -> dict[str, str]:
-    result = adapter.complete_json(
-        prompt, set(names), system_prompt=str(get("person_model_prompt")), schema_name="column_persons",
-        schema=_schema(names, int(get("person_model_reason_length"))), retry_limit=1,
-        max_tokens=len(names) * int(get("person_model_tokens_per_column")),
-        call_timeout_sec=float(get("person_model_timeout_seconds")), template_args={"enable_thinking": False})
-    parsed = result["parsed"]
-    return {n: str(parsed[n].get("answer")) for n in names if isinstance(parsed.get(n), Mapping)}
+def _ask(adapter: Any, prompt: str, names: Sequence[str], get: Callable[[str], Any], state: dict[str, Any]) -> dict[str, str]:
+    system, schema = str(get("person_model_prompt")), _schema(names, int(get("person_model_reason_length")))
+    mark = hashlib.sha256(json.dumps([system, prompt, schema], sort_keys=True).encode("utf-8")).hexdigest()
+    if mark in state["answers"]:
+        return state["answers"][mark]
+    tokens = len(names) * int(get("person_model_tokens_per_column"))
+    own = getattr(_here, "ask", None)
+    if own is not None:
+        parsed = own(prompt, system, schema, tokens)
+        if parsed is None:
+            raise GaveWay
+    else:
+        parsed = adapter.complete_json(
+            prompt, set(names), system_prompt=system, schema_name="column_persons", schema=schema, retry_limit=1,
+            max_tokens=tokens, call_timeout_sec=float(get("person_model_timeout_seconds")),
+            template_args={"enable_thinking": False})["parsed"]
+    found = {n: str(parsed[n].get("answer")) for n in names if isinstance(parsed.get(n), Mapping)}
+    state["answers"][mark] = found
+    _keep(state)  # at once: a scan that gives way goes on after this table
+    return found
 
 
-def _kept() -> set[str]:
+def _state() -> dict[str, Any]:
     try:
-        return set(json.loads(_memory.read_text(encoding="utf-8"))) if _memory and _memory.is_file() else set()
+        held = json.loads(_memory.read_text(encoding="utf-8")) if _memory and _memory.is_file() else {}
     except (OSError, ValueError):
-        return set()
+        held = {}
+    held = held if isinstance(held, dict) else {}
+    return {"closed": set(held.get("closed") or ()), "answers": dict(held.get("answers") or {}),
+            "admin": dict(held.get("admin") or {}), "by_model": bool(held.get("by_model"))}
+
+
+def _keep(state: Mapping[str, Any]) -> None:
+    if not _memory:
+        return
+    try:
+        with _writing:
+            part = _memory.with_suffix(".part")
+            part.write_text(json.dumps({**state, "closed": sorted(state["closed"])}), encoding="utf-8")
+            os.replace(part, _memory)
+    except OSError as error:
+        _LOG.warning("column_model_memory error_type=%s", type(error).__name__)
+
+
+def ready() -> bool:
+    return _provider is not None and _provider() is not None
+
+
+def by_rules_only(service: ConfigService) -> bool:
+    """The last scan was judged without the model although one belongs to this app."""
+    return _provider is not None and bool(service.engine_setting(_SECTION, "person_model_enabled")) and not _state()["by_model"]
+
+
+def decided(column: str) -> str:
+    """What the admin said of `schema.table.column`: "open", "closed" or "" (nothing yet)."""
+    return str(_state()["admin"].get(column, ""))
+
+
+def decide(columns: Sequence[str], one_person: bool) -> None:
+    """The admin's answer for the columns of one table the model could not tell; every later scan follows it."""
+    with _writing:
+        state = _state()
+        state["admin"].update(dict.fromkeys(columns, "closed" if one_person else "open"))
+        if not one_person:
+            state["closed"] -= set(columns)
+        _keep(state)
 
 
 def close_more(at: Mapping[tuple[str, str], Any], values: Mapping[tuple[str, str, str], Sequence[Any]],
@@ -86,7 +158,8 @@ def close_more(at: Mapping[tuple[str, str], Any], values: Mapping[tuple[str, str
     if _provider is None or not get("person_model_enabled"):
         return
     adapter = _provider()
-    memory = _kept()
+    state = _state()
+    told = True  # every column that needed the model got its answer
     settings = gm.Settings.read(service)
     repeat, batch = int(get("person_list_repeat")), int(get("person_model_columns_per_call"))
 
@@ -101,7 +174,10 @@ def close_more(at: Mapping[tuple[str, str], Any], values: Mapping[tuple[str, str
             if c.sensitive or c.unreadable or (*place, c.name) in keys or gm.is_personal(
                     c.name, settings, t.name, c.about_a_person, c.cleared):
                 continue
-            if ".".join((*place, c.name)) in memory:
+            name = ".".join((*place, c.name))
+            if state["admin"].get(name) == "open":
+                continue
+            if state["admin"].get(name) == "closed" or name in state["closed"]:
                 close(c, CLOSED)
                 continue
             said = any(isinstance(v, str) and v.strip() for v in values.get((*place, c.name), ()))
@@ -111,26 +187,25 @@ def close_more(at: Mapping[tuple[str, str], Any], values: Mapping[tuple[str, str
                 and c.distinct_count * repeat <= filled
             if said and not few:
                 wanted.append(c)
-        if adapter is None or not wanted:
+        if adapter is None:
+            told = told and not wanted
             continue
         for start in range(0, len(wanted), batch):
             part = wanted[start:start + batch]
             try:
-                answers = _ask(adapter, _describe(t, part, values, place in persons, shared, get), [c.name for c in part], get)
-            except EgressBlockedError:
+                answers = _ask(adapter, _describe(t, part, values, place in persons, shared, get), [c.name for c in part],
+                               get, state)
+            except (EgressBlockedError, GaveWay):
                 raise
             except Exception as error:  # noqa: BLE001 - no answer: what the rules said stays
                 _LOG.warning("column_model_failed error_type=%s", type(error).__name__)
-                answers = {c.name: UNSURE for c in part}
+                answers, told = {c.name: UNSURE for c in part}, False
             for c in part:
                 said_of = answers.get(c.name, UNSURE)
                 if said_of == ONE_PERSON:
                     close(c, CLOSED)
-                    memory.add(".".join((*place, c.name)))
+                    state["closed"].add(".".join((*place, c.name)))
                 elif said_of == UNSURE and points:
                     close(c, DOUBTED)
-    if _memory and memory:
-        try:
-            _memory.write_text(json.dumps(sorted(memory)), encoding="utf-8")
-        except OSError as error:
-            _LOG.warning("column_model_memory error_type=%s", type(error).__name__)
+    state["by_model"] = told
+    _keep(state)

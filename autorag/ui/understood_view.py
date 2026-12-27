@@ -57,6 +57,8 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     if data["waiting"]:
         one = "-ONE" if data["waiting"] == 1 else ""
         out.append('<p class="muted">{}</p>'.format(say("UI-UNDERSTOOD-WAITING" + one, number=data["waiting"])))
+    if data.get("rules_only"):
+        out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-RULES-ONLY")))
     meanings = data.get("meanings")
     if meanings and meanings["done"] and meanings.get("state") in (None, "done", "no_model"):
         out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
@@ -250,6 +252,10 @@ class _View:
         if cause == "links":
             parent = entry.to.rsplit(".", 1)[0]
             values.update(child=self.row_of(entry.table), parent=self.row_of(parent), column=gm.spoken(entry.column))
+        why = entry.evidence
+        if cause == "persons":
+            values["columns"] = self.joined(list(doubt["columns"]))
+            why = self.data["why_persons"]
         if doubt.get("click"):  # already in use: the Yes only takes the mark away
             after = "UI-UNDERSTOOD-AFTER-click"
         elif cause == "sums" and doubt["adding"] == gm.LAST:
@@ -261,7 +267,7 @@ class _View:
         return ('<article class="card u-doubt" data-doubt="{}"><p><span class="u-cause">{}:</span> <strong>{}</strong></p>'
                 '<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(
                     escape(doubt["key"]), self.say("UI-UNDERSTOOD-CAUSE-" + cause), self.say(ask, **values),
-                    self.say("UI-UNDERSTOOD-WHY", why=entry.evidence), self.say(after, **values), buttons, change)
+                    self.say("UI-UNDERSTOOD-WHY", why=why), self.say(after, **values), buttons, change)
 
     def change_link(self, entry: Any) -> str:
         table_entry = self.tables.get(entry.table)

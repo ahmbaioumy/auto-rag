@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping
 
+from autorag.engine import column_model
 from autorag.engine import layer_changes as lc
 from autorag.engine import answer_model as am
 from autorag.engine import discovery
@@ -654,6 +655,24 @@ def build_source_runner(source: kb.KnowledgeSource, store: KnowledgeStore, confi
         return coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                    str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
     return capture
+
+
+def judge_columns(service: AppUpdateService, config_service: ConfigService,
+                  ask: Callable[..., Any]) -> bool:
+    """person7: one scan that writes nothing, asking the model as the learning does (it stops when people need it and goes on
+    later from the kept answers); when all are answered, the ordinary update publishes what they close. True = requested."""
+    source = service.source
+    if source is None:
+        return False
+    try:
+        with column_model.asking(ask), source.network():
+            catalog = source.connect(list(source.catalog_tables))
+            config = config_service.load()
+            discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=config,
+                           selected_tables=config.get("sources.selected_tables") or None, write_output=False)
+    except column_model.GaveWay:
+        return False
+    return service.request_update()
 
 
 def create_update_service(*, store: KnowledgeStore, source: kb.KnowledgeSource | None, pack: Mapping[str, Any] | None,

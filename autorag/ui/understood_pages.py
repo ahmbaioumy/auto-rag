@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import column_model
 from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
@@ -33,7 +34,7 @@ PATH = "/admin/understood"
 _CHANGED, _REFUSED = "UI-LINKS-CHANGED", "UI-COLUMNS-REFUSED"
 _NAME_REFUSED = "UI-UNDERSTOOD-NAME-REFUSED"
 _NONE_TICKED = "UI-UNDERSTOOD-NONE-TICKED"
-_CAUSES = ("sums", "links", "dates", "tables", "kind")  # money first
+_CAUSES = ("persons", "sums", "links", "dates", "tables", "kind")  # protection first, then money
 _NAMED = ("both", "declared", "name")  # what `generated_measures.role_basis` calls a reading the column name carries
 
 
@@ -132,6 +133,16 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
         "limit": _limit(knowledge._svc), "readable": _readable(knowledge._svc),  # noqa: SLF001
         "one": functools.partial(wording.one, **dict(zip(("endings", "irregular"), wording.words(knowledge._svc))))}  # noqa: SLF001
     data["meanings"] = learner.status() if learner is not None else None  # L3: how far the local model is
+    data["rules_only"] = column_model.by_rules_only(knowledge._svc)  # noqa: SLF001
+    data["why_persons"] = message("UI-UNDERSTOOD-WHY-persons")
+    data["unsure"] = {}  # table entry id -> {"keys", "columns"}: what the model could not tell, not yet answered
+    for t in snapshot.tables:
+        held = [c.name for c in t.columns if c.person == column_model.DOUBTED and not src_review.redacted(c.name, hidden)
+                and not column_model.decided(".".join((t.schema_name, t.name, c.name)))]
+        name = am.physical_name(snapshot.dialect, t.schema_name, t.name)
+        entry = next((e for e in tables if e.table == name), None)
+        if held and entry is not None:
+            data["unsure"][entry.id] = {"columns": held, "keys": [".".join((t.schema_name, t.name, c)) for c in held]}
     data["doubts"] = _doubts(data)
     seen = lambda subject: knowledge._may_see(principal, paths.get(subject, ""))  # noqa: E731, SLF001
     data["taken"] = _taken(data, hidden, seen)
@@ -261,6 +272,9 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
                 )
         elif e.kind == gm.TABLE and e.state == kl.DOUBTFUL and e.table not in data["unique"]:
             add("tables", e, {"row": e.row} if e.row else None, None)
+    for ident, found in data.get("unsure", {}).items():
+        add("persons", data["entries"][ident], {"one_person": True}, {"one_person": False}, columns=found["columns"],
+            keys=found["keys"])
     return _ordered(data, _per_table(data, out))
 
 
@@ -345,7 +359,7 @@ def _save(knowledge: Any, records: list[Any]) -> str:
     return "saved"
 
 
-def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str) -> str:
+def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str, update: Any = None) -> str:
     """Yes or No on one question of the page: "saved" or why nothing was stored."""
     data = collect(knowledge, admin)
     if data is None or generation != str(data["generation"]):
@@ -355,6 +369,11 @@ def answer(knowledge: Any, admin: str, key: str, choice: str, generation: str) -
     if what is None:
         return _CHANGED
     subject = doubt["subject"]
+    if doubt["cause"] == "persons":  # opened or kept closed by the next update and every one after it
+        column_model.decide(doubt["keys"], what["one_person"])
+        if update is not None:
+            update.request_update()
+        return "saved"
     if doubt["cause"] == "links":
         return _link(knowledge, data["states"][subject], what["choice"])
     if doubt["cause"] == "tables":
@@ -475,7 +494,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post(PATH + "/answer")
     async def understood_answer(request: Request) -> Response:
         return await post(request, "understood_answer", lambda admin, data: answer(
-            ctx.knowledge, admin, data.get("key", ""), data.get("choice", ""), data.get("generation", "")), PATH + "?saved=1")
+            ctx.knowledge, admin, data.get("key", ""), data.get("choice", ""), data.get("generation", ""), ctx.update),
+            PATH + "?saved=1")
 
     @app.post(PATH + "/sums")
     async def understood_sums(request: Request) -> Response:

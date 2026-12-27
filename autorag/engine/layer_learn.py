@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine import answer_model as am
+from autorag.engine import column_model
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
@@ -336,6 +337,9 @@ class Learner:
         self._failed: set[str] = set()  # marks whose reply was bad; kept with the state, asked again by "Learn now"
         # kept beside the work file: paused, the failed marks, the replies of the unfinished table, seconds and number of calls
         self._memory: dict[str, Any] | None = None
+        # person7: `judge()` scans the source once with the model and asks for an update; None = no source to scan
+        self.judge: Callable[[], Any] | None = None
+        self._judged = False
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -357,9 +361,31 @@ class Learner:
             if self._stopped.is_set():
                 return
             try:
+                self.judge_columns()
                 self.step()
             except Exception:  # noqa: BLE001 - meanings are never needed to answer; the next round tries again
                 _LOG.warning("layer_learn_failed", exc_info=True)
+
+    def ask_columns(self, prompt: str, system: str, schema: Mapping[str, Any], tokens: int) -> Any:
+        """`column_model.asking`: one table's columns, asked like every other learning call. None = stop, people wait."""
+        if self._stopped.is_set() or not self._ai.idle() or not self._may():
+            return None
+        began = getattr(self._ai, "gave_way", 0)
+        reply = self._ai.learn_form(prompt, system_prompt=system, schema=schema, think=False,
+                                    seconds=float(self._setting("seconds")), max_tokens=tokens)
+        if reply is None and getattr(self._ai, "gave_way", 0) != began:
+            return None
+        return reply if isinstance(reply, Mapping) else {}
+
+    def judge_columns(self) -> None:
+        """Once per start: a scan that was judged by the rules alone is judged again now that a model is ready."""
+        knowledge = self._knowledge()
+        if (self.judge is None or self._judged or knowledge is None
+                or not column_model.by_rules_only(self._svc) or not column_model.ready()):
+            return
+        self._state(knowledge)
+        if self._ai.idle() and self._may():
+            self._judged = bool(self.judge())
 
     def learn_now(self, *, again: bool = False) -> None:
         """The page's "Learn now" / "Learn again"."""
