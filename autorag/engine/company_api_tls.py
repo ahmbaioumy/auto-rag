@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import ssl
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -14,13 +15,16 @@ import httpx
 import keyring
 import truststore
 
-from autorag.engine.audit import AuditStore
+from autorag.engine import audit as _audit_mod
+from autorag.engine.audit import AuditStore, EngineDigest
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import (
+    RELEASE_LOCK,
     EgressBlockedError,
     EgressGuard,
     build_guarded_httpx_client,
 )
+from autorag.engine.stop_errors import ModelDeadlineError
 
 C3_CLOSURE_STATUS = "PENDING_OWNER_COMPANY_ENDPOINT"
 EPHEMERAL_CA_EVIDENCE_LABEL = "injected trust, not user-store evidence"
@@ -223,10 +227,22 @@ def send_company_api_request(
     ssl_context: ssl.SSLContext | None = None,
     config_service: ConfigService | None = None,
     logger: Any | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Execute company model API call with locked gate, pre-send ACL, pinned TLS, and audit row."""
     guard.ensure_healthy()
     svc = config_service or ConfigService()
+    if deadline is not None and time.monotonic() >= deadline:
+        audit_store.record_event(
+            kind="result_discarded_on_stop",
+            rule_id="OWN-14",
+            pid=os.getpid(),
+            protocol="HTTPS",
+            remote_ip=str(svc.safety_floor("network.engine_host")),
+            remote_port=int(svc.engine_setting("audit", "sentinel_no_port")),
+            details={"reason": "deadline_exceeded"},
+        )
+        raise ModelDeadlineError(svc.get_message("MSG-OFF-05"))
     ensure_company_api_allowed(cfg, requested_source="company_model_api", config_service=svc)
 
     # Pre-send ACL check BEFORE any HTTP request is constructed or sent.
@@ -247,7 +263,7 @@ def send_company_api_request(
         raise CompanyApiVaultError(svc.get_message("MSG-ACC-04"))
 
     encoded_context = context_text.encode("utf-8")
-    context_sha256 = hashlib.sha256(encoded_context).hexdigest()
+    context_sha256 = EngineDigest(hashlib.sha256(encoded_context).hexdigest())
     context_bytes = len(encoded_context)
 
     correlation_id = uuid.uuid4().hex
@@ -297,8 +313,60 @@ def send_company_api_request(
             headers={"Authorization": f"Bearer {api_key}"},
             json={"model": model_id, "context": context_text},
         )
-        if not guard.is_healthy():
-            response.close()
+        payload = {
+            "status_code": response.status_code,
+            "destination_host": host,
+            "model_id": model_id,
+            "context_sha256": context_sha256,
+            "context_bytes": context_bytes,
+            "c3_closure_status": C3_CLOSURE_STATUS,
+        }
+        masked = _audit_mod.mask_released(
+            payload,
+            audit_store._known_sensitive,  # noqa: SLF001
+            config=cfg,
+            config_service=svc,
+        )
+        halted: EgressBlockedError | None = None
+        deadline_hit = False
+        with RELEASE_LOCK:  # ONE lock: checks -> audit (pre-commit deadline check) -> post-audit check -> return
+            if deadline is not None and time.monotonic() >= deadline:
+                deadline_hit = True
+            else:
+                try:
+                    guard.ensure_healthy()
+                except EgressBlockedError as exc:
+                    halted = exc
+            if halted is None and not deadline_hit:
+                def _check_deadline_before_commit() -> None:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise ModelDeadlineError(svc.get_message("MSG-OFF-05"))
+
+                try:
+                    audit_store.record_event(
+                        kind="company_api_call_released",
+                        rule_id="OWN-14",
+                        pid=os.getpid(),
+                        protocol="HTTPS",
+                        remote_ip=pinned_ip,
+                        remote_port=port,
+                        details={**audit_details, "status": "ok"},
+                        before_commit=_check_deadline_before_commit,
+                    )
+                except ModelDeadlineError:
+                    deadline_hit = True
+                else:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        deadline_hit = True
+                    else:
+                        try:  # post-audit check: a halt that landed during the audit write discards the answer
+                            guard.ensure_healthy()
+                        except EgressBlockedError as exc:
+                            halted = exc
+                        else:
+                            return masked
+        response.close()
+        if halted is not None:
             audit_store.record_event(
                 kind="result_discarded_on_halt",
                 rule_id="OWN-14",
@@ -308,12 +376,14 @@ def send_company_api_request(
                 remote_port=port,
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
-            guard.ensure_healthy()
-        return {
-            "status_code": response.status_code,
-            "destination_host": host,
-            "model_id": model_id,
-            "context_sha256": context_sha256,
-            "context_bytes": context_bytes,
-            "c3_closure_status": C3_CLOSURE_STATUS,
-        }
+            raise halted
+        audit_store.record_event(
+            kind="result_discarded_on_stop",
+            rule_id="OWN-14",
+            pid=os.getpid(),
+            protocol="HTTPS",
+            remote_ip=pinned_ip,
+            remote_port=port,
+            details={"correlation_id": correlation_id, "reason": "deadline_exceeded"},
+        )
+        raise ModelDeadlineError(svc.get_message("MSG-OFF-05"))
