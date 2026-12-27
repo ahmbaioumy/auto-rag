@@ -1712,14 +1712,15 @@ class PlanWay:
             return None
         thought = again or (planner is not None and self._mode() == "always")
         return self._card(key, _Pending(shown, typed, access, mark, thought, learnt=learnt), entries, sentences, resources,
-                          which, differing_readers)
+                          which, differing_readers, question)
 
     def _card(self, key: tuple[str, str], pending: _Pending, entries: Sequence[Mapping[str, Any]], sentences: Sequence[str],
-              resources: Sequence[str], which: Sequence[str] = (), differing_readers: bool = False) -> Any:
+              resources: Sequence[str], which: Sequence[str] = (), differing_readers: bool = False, question: str = "") -> Any:
         """The question for the click: the readings as buttons, and "None of these"."""
         from autorag.engine.answer_engine import Answer
 
         e, shown = self.engine, pending.shown
+        question, words = question or pending.question, qp.words_of_the_app(e._service)  # noqa: SLF001
         self._pending[key] = pending
         while len(self._pending) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._pending.popitem(last=False)

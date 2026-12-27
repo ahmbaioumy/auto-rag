@@ -226,6 +226,7 @@ def run(out: Path) -> None:
                 admin.select_option(form + "select[name=role]", role)
                 admin.fill(form + "input[name=temporary_password]", passwords["first"])
                 submit(admin, form + "button[type=submit]")
+                admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # the rights are folded per role
                 rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{role}'])")
                 pdf_box = rights.locator("input[type=checkbox][name^='r:pdf-files/']")
                 check(pdf_box.count() == 1, f"the PDF source is one line of the rights page ({role})", str(pdf_box.count()))
@@ -283,6 +284,7 @@ def run(out: Path) -> None:
                 if "/login" in admin.url:
                     rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
                     admin.goto(url + "/admin/users")
+                admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
                 rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ROLE}'])")
                 box = rights.locator("input[type=checkbox][name^='r:pdf-files/']")
                 box.check() if granted else box.uncheck()
