@@ -1,0 +1,116 @@
+name: PDF in the delivery package
+
+on:
+  push:
+    branches: ['ci/pdf-join10**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Build tools and named tests
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          
+      - name: htmx asset (pinned SHA-384)
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: Stage Python, pinned packages, model server and meaning model (all pinned by SHA-256)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Get-Pinned($url, $target, $sha) {
+            New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+            curl.exe -fsSL --retry 3 --retry-all-errors -o $target $url
+            if ($LASTEXITCODE -ne 0) { throw "download failed: $url" }
+            if ((Get-FileHash $target -Algorithm SHA256).Hash.ToLower() -ne $sha.ToLower()) { throw "SHA-256 mismatch: $url" }
+          }
+          $stage = Join-Path $env:RUNNER_TEMP "stage"
+          $dl = Join-Path $env:RUNNER_TEMP "downloads"
+          Get-Pinned "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.12.16%2B20261211-x86_64-pc-windows-msvc-install_only.tar.gz" "$dl\python.tar.gz" "f9dad5bbd14035202bf9598e2032ac15d3036b6ab3e1acaaa13d3f9986168b82"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          tar -xzf "$dl\python.tar.gz" -C $stage
+          $py = "$stage\python\python.exe"
+          & $py -m pip install --no-compile --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          & $py -m pip install --no-compile --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          Get-Pinned "https://github.com/ggml-org/llama.cpp/releases/download/b13269/llama-b13269-bin-win-cpu-x64.zip" "$dl\llama.zip" "a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a"
+          Expand-Archive "$dl\llama.zip" -DestinationPath "$dl\llama"
+          $exe = Get-ChildItem "$dl\llama" -Recurse -Filter llama-server.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force "$stage\autorag_staging" | Out-Null
+          Copy-Item $exe.DirectoryName "$stage\autorag_staging\llama_cpp" -Recurse
+          $pins = Get-Content PROJECT_HQ/WORK_ORDERS/G6-DEP-EVIDENCE/g6_wheel_manifest.json -Raw | ConvertFrom-Json
+          foreach ($f in $pins.model_files) {
+            Get-Pinned "https://huggingface.co/$($f.name)/resolve/$($f.snapshot)/$($f.file)" "$stage\models\embedding\$($f.file)" $f.sha256
+          }
+      - name: Build the zip
+        shell: pwsh
+        run: |
+          python -m autorag.proofs.prove_windows_package build --staging "$env:RUNNER_TEMP\stage" --output "$env:RUNNER_TEMP\out"
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+      - name: Unpack as delivered; test driver and browser stay outside the program's Python folder
+        shell: pwsh
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: C:\pw-browsers
+        run: |
+          $ErrorActionPreference = "Stop"
+          Expand-Archive "$env:RUNNER_TEMP\out\Auto-RAG.zip" -DestinationPath C:\pdftest\zip
+          $pkg = (Get-ChildItem C:\pdftest\zip -Directory | Select-Object -First 1).FullName
+          "PKG=$pkg" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Copy-Item scripts "$pkg\scripts" -Recurse
+          Copy-Item autorag\tests "$pkg\autorag\tests" -Recurse
+          & "$pkg\python\python.exe" -m pip install --no-compile --target C:\pdftest\tools --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "tool install failed" }
+          $env:PYTHONPATH = "C:\pdftest\tools"
+          & "$pkg\python\python.exe" -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw "browser install failed" }
+          Get-ChildItem "$pkg\python\Lib\site-packages" -Directory -Filter "pypdfium2*" | ForEach-Object { "reader library inside the program's Python folder: $($_.FullName)" }
+      - name: PDF proof with the package's own Python, as a new standard user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $password = "Aa1!" + [guid]::NewGuid().ToString("N")
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name pdfuser -Password $secure -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Users -Member pdfuser
+          foreach ($d in "C:\pdftest\out", "C:\pdftest\profile", "C:\pdftest\tmp") { New-Item -ItemType Directory -Force $d | Out-Null }
+          icacls C:\pdftest /reset /T /Q | Out-Null
+          icacls C:\pdftest /grant "pdfuser:(OI)(CI)F" /T /Q | Out-Null
+          icacls $env:PKG /setowner pdfuser /T /Q | Out-Null
+          @(
+            "@echo off",
+            "set LOCALAPPDATA=C:\pdftest\profile",
+            "set TEMP=C:\pdftest\tmp",
+            "set TMP=C:\pdftest\tmp",
+            "set PLAYWRIGHT_BROWSERS_PATH=C:\pw-browsers",
+            "set PYTHONDONTWRITEBYTECODE=1",
+            "set PYTHONUNBUFFERED=1",
+            "set PYTHONPATH=C:\pdftest\tools",
+            "cd /d `"$env:PKG`"",
+            "`"$env:PKG\python\python.exe`" -X utf8 scripts\web\pdf_real.py C:\pdftest\out > C:\pdftest\out\proof.log 2>&1",
+            "echo %ERRORLEVEL% > C:\pdftest\out\exit.txt"
+          ) | Set-Content C:\pdftest\run.cmd -Encoding ascii
+          $credential = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\pdfuser", $secure)
+          $p = Start-Process cmd.exe -ArgumentList "/c", "C:\pdftest\run.cmd" -Credential $credential -LoadUserProfile -WorkingDirectory C:\pdftest -PassThru
+          if (-not $p.WaitForExit(1800000)) { Get-Content C:\pdftest\out\proof.log -ErrorAction SilentlyContinue; throw "the proof did not end in time" }
+          Get-Content C:\pdftest\out\proof.log
+          if ((Get-Content C:\pdftest\out\exit.txt).Trim() -ne "0") { throw "PDF proof failed" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pdf-delivery
+          path: C:\pdftest\out
+          retention-days: 7
