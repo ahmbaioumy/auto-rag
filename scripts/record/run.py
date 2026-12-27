@@ -150,9 +150,10 @@ def record(commit: str, out: Path) -> int:
         return (work / "server.log").read_text(encoding="utf-8", errors="replace")
 
     def model_calls() -> int:
-        """Replies of the model, without the reading-ahead ("call=warm")."""
+        """Replies of the model to a question or to learning: the lines the app writes for them. Not the reading-ahead
+        ("call=warm") and not the app's own check every two minutes that the model still answers (it writes no such line)."""
         text = log_text()
-        return text.count('/v1/chat/completions "') - text.count("PLAN-MODEL time call=warm")
+        return text.count("PLAN-MODEL time call=") - text.count("PLAN-MODEL time call=warm")
 
     def model_tries() -> int:
         """Readings of a question the app started with the model, with or without a reply in time."""
