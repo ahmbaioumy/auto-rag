@@ -87,6 +87,26 @@ def _group_column(name: str, settings: Any, rules: _Rules) -> bool:
     return bool(words) and words[-1] in rules.groups and not gm._name_parts(name) & _protected_words(settings, rules)  # noqa: SLF001
 
 
+def _near_persons(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], links: Sequence[tuple[Any, Any]],
+                  settings: Any) -> set[tuple[str, str]]:
+    """Tables whose rows belong to a person without being one: by a declared link, also over another such table, or by a
+    column named like a key of persons ("patient_id") where no key is declared."""
+    named = {place for place, t in at.items() for c in t.columns
+             if _words(c.name)[-1:] and _words(c.name)[-1] in settings.key_words
+             and c.name not in t.primary_key and gm.about_persons(c.name, settings)}
+    reached = persons | named
+    while more := {a[:2] for a, b in links if b[:2] in reached and a[:2] in at} - reached:
+        reached |= more
+    return reached - persons
+
+
+def _sensitive(name: str, key: bool, settings: Any, rules: _Rules) -> bool:
+    """A word of health, birth, religion, origin or disability (`person_group_never_words`) or of pay (`personal_words`)."""
+    words = _words(name)
+    pointer = key or bool(words) and words[-1] in settings.key_words
+    return bool(gm._name_parts(name) & (rules.never if pointer else rules.never | settings.personal_words))  # noqa: SLF001
+
+
 def _protected(name: str, key: bool, settings: Any, rules: _Rules) -> bool:
     """Whether a word of a protected list stands in the name. A key ("user_id") only points at a row, unless its words say
     birth or health (`person_group_never_words`): then it is closed like any other column."""
@@ -283,6 +303,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
     persons = {place for place, (shape, _) in verdicts.items() if shape == "persons"}
     things = {place: set(held) for place, (shape, held) in verdicts.items() if shape == "thing"}
     homes = {b[:2] for a, b in links if a[:2] in persons}  # what a person table points to may say where persons live
+    near = _near_persons(at, {p for p, t in at.items() if p in persons or gm.about_persons(t.name, settings)}, links, settings)
     for place, t in at.items():
         rows = t.row_count or 0
         used = max((at[a[:2]].row_count or 0 for a, b in links if b[:2] == place and a[:2] in at), default=0)
@@ -379,6 +400,9 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             # count33: THE last gate, nothing that clears may come after it: in a table about people a word of any protected
             # list keeps the column closed however often its values repeat; only the admin opens it
             if (person or gm.about_persons(t.name, settings)) and _protected(c.name, (*place, c.name) in keys, settings, rules):
+                why, c.cleared, c.crowd = why or PERSON_TABLE, False, False
+            # count34: the same in a table that only links to a person, for health, birth, religion, origin and pay
+            elif place in near and _sensitive(c.name, (*place, c.name) in keys, settings, rules):
                 why, c.cleared, c.crowd = why or PERSON_TABLE, False, False
             c.person = why
     if read is not None:

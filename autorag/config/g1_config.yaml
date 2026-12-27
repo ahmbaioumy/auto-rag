@@ -1733,8 +1733,8 @@ generated_measures:
     range: words
     topic: measures
   person_group_never_words:
-    default: [birth, born, death, died, health, medical, blood, religion, religious, ethnic, ethnicity, disability, diagnosis]
-    recommended: [birth, born, death, died, health, medical, blood, religion, religious, ethnic, ethnicity, disability, diagnosis]
+    default: [birth, born, death, died, health, medical, blood, religion, religious, ethnic, ethnicity, disability, diagnosis, diagnoses, disease, illness, sick, sickness]
+    recommended: [birth, born, death, died, health, medical, blood, religion, religious, ethnic, ethnicity, disability, diagnosis, diagnoses, disease, illness, sick, sickness]
     range: words
     topic: measures
   person_role_words:

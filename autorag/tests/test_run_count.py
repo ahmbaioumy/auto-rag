@@ -96,6 +96,31 @@ class JudgeTest(unittest.TestCase):
                 self.assertFalse(gm.is_personal(column, gm.Settings.read(ConfigService()), table_name,
                                                 c.about_a_person, c.cleared))
 
+    def test_a_table_that_only_links_to_a_person_keeps_health_and_pay_closed(self) -> None:
+        def person(name: str) -> tuple[Any, dict[str, Any]]:
+            return trp._table(name, {"id": ("INTEGER", list(range(200))),  # noqa: SLF001
+                                     "birth_date": ("DATE", _cycle(trp._BIRTH, 200)),  # noqa: SLF001
+                                     "vorname": ("TEXT", [_word(i) for i in range(200)]),
+                                     "nachname": ("TEXT", [_word(i + 1000) for i in range(200)])}, "id")
+
+        for table_name, pointer, target, closed, opened in (
+                ("medical_record", "patient_id", "patient", ("diagnosis", "religion_id"), ()),
+                ("absence", "employee_id", "employee", ("reason_illness", "disability_grade"), ()),
+                ("orders", "customer_id", "customer", (), ("status", "payment_type"))):
+            for declared in (True, False):
+                columns = {"id": ("INTEGER", list(range(200))), pointer: ("INTEGER", _cycle(list(range(50)), 200)),
+                           **{name: ("TEXT", _cycle(["first", "second"], 200)) for name in (*closed, *opened)}}
+                table, values = trp._table(table_name, columns, "id")  # noqa: SLF001
+                other, more = person(target)
+                links = ((("main", table_name, pointer), ("main", target, "id")),) if declared else ()
+                pe.judge([table, other], {**values, **more}, links, ConfigService())
+                found = {c.name: c for c in table.columns}
+                settings = gm.Settings.read(ConfigService())
+                for name in (*closed, *opened):
+                    c = found[name]
+                    with self.subTest(table=table_name, column=name, declared=declared):
+                        self.assertEqual(gm.is_personal(name, settings, table_name, c.about_a_person, c.cleared), name in closed)
+
 
 def _db(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
