@@ -226,13 +226,13 @@ class FollowUpTests(unittest.TestCase):
 
     def test_the_sentence_is_whole_and_names_what_was_kept(self) -> None:
         out = read("chinook", SALES_USA, "and in 2012?")
-        self.assertEqual(out.kept, ("the sum of Total of Invoice", "USA", "March"))
+        self.assertEqual(out.kept, ("total", "USA", "March"))
         self.assertEqual(out.said, qp.sentence(out.form, CHINOOK)
-                         + " Kept from before: the sum of Total of Invoice, USA, March.")
+                         + " Kept from before: total, USA, March.")
         out = read("chinook", SALES, "only USA")
-        self.assertEqual(out.kept, ("the sum of Total of Invoice", "2013"))
+        self.assertEqual(out.kept, ("total", "2013"))
         out = read("chinook", BY_COUNTRY, "the five biggest")
-        self.assertEqual(out.kept, ("the sum of Total of Invoice", "2013", "for each Billing Country of Invoice"))
+        self.assertEqual(out.kept, ("total", "2013", "for each Billing Country of Invoice"))
 
 
 if __name__ == "__main__":
