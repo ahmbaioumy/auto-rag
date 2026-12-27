@@ -69,6 +69,7 @@ def run(k: Any) -> Any:
             sqlsrv.execute(k.database, f"UPDATE dbo.\"{rule['table']}\" SET {NEW_COLUMN} = 'online' WHERE {rule['where']}")
             sqlsrv.execute(k.database, rule["new_row"])
         done = k.update()
+        after = say(k.reader, spec["lists"][0])[0]  # recorded: what an update does to a question that was answered
         with contextlib.closing(sqlite3.connect(k.sqlite_path)) as conn:
             new_value = conn.execute(rule["count_sql"]).fetchone()[0]
         kind, answer, _whole = say(k.reader, rule["count_question"])
@@ -79,7 +80,7 @@ def run(k: Any) -> Any:
         else:
             kept = new_value
         step("extra_new_column_and_row", done and kind == "result" and real.shows(answer, new_value),
-             f"update completed={done} want={new_value} got={kind} {answer[:60]!r}")
+             f"update completed={done} want={new_value} got={kind} {answer[:60]!r}; first list question then: {after}")
         new_value = kept
 
     def row_limit() -> None:
@@ -114,6 +115,7 @@ def run(k: Any) -> Any:
         if server:
             for statement in statements:
                 sqlsrv.execute(k.database, statement)
+        uncut, _answer, _whole = say(k.reader, rule["question"])  # the control: all groups, before the limit
         svc, before = settings("sources.max_rows_per_query")
         svc.save({"sources": {"max_rows_per_query": rule["limit"]}})
         k.restart()
@@ -122,7 +124,7 @@ def run(k: Any) -> Any:
         k.restart()
         told = f"Only {rule['limit']} of {groups} groups are shown." in whole
         step("extra_more_than_100_groups", kind == "result" and told,
-             f"groups={groups} kind={kind} told={told} {whole[:200]!r}")
+             f"groups={groups} uncut={uncut} kind={kind} told={told} {whole[:200]!r}")
 
     def slow_query() -> None:
         """A table another session holds locked: the statement waits past the time limit; then it is released."""
@@ -212,11 +214,11 @@ def run(k: Any) -> Any:
         step("no_password_anywhere", not found, f"{looked} files and {len(k.seen)} pages; found in {found[:5]}")
 
     guarded("extra_lists", lists)
+    if "cut" in spec:
+        guarded("extra_more_than_100_groups", many_shops)
     guarded("extra_role_without_table", without_table)
     guarded("extra_new_column_and_row", new_column)
     guarded("extra_row_limit", row_limit)
-    if "cut" in spec:
-        guarded("extra_more_than_100_groups", many_shops)
     if server:
         if "slow" in spec:
             guarded("extra_slow_query", slow_query)
