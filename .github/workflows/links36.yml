@@ -76,7 +76,7 @@ jobs:
         run: |
           if [ "${{ matrix.side }}" = base ]; then git checkout -q 46fec729; fi
           tests=""
-          for t in links36 links1_rules nokeys_links run_links_page link_counter g2_join_evidence g2_discovery join3_pages run_measures app5_review run_catalog run_namepath meanings31 count31 core_purity literal_scan; do
+          for t in links36 app3_rights g3_import layer_sources config links1_rules nokeys_links run_links_page link_counter g2_join_evidence g2_discovery join3_pages run_measures app5_review run_catalog run_namepath meanings31 count31 core_purity literal_scan; do
             [ -f autorag/tests/test_$t.py ] && tests="$tests autorag/tests/test_$t.py"
           done
           PYTHONPATH="$PWD" python -m pytest -q -p no:cacheprovider $tests
