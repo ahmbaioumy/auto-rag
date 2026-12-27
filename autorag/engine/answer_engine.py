@@ -960,7 +960,7 @@ class AnswerEngine:
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
             if not_used and not out.choices:  # the calculated path answered: one line why, once ask back has decided
                 out = self._ai_not_used(out, not_used[-1])
-            if self._plan_way.applies(out):  # run-ask-plan: no exact answer - our own reading, for a click
+            if self._plan_way.applies(out, question, principal_id):  # run-ask-plan: no exact answer - our own reading, for a click
                 reading = self._plan_way.offer(question, principal_id, conversation_id, out.message_id)
                 if reading is not None and (reading.choices or not out.choices):  # a bare reason never takes buttons away
                     out, extra = reading, {**extra, "plan_shown": bool(reading.choices), "word_reader": out.message_id}

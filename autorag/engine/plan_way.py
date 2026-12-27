@@ -158,6 +158,7 @@ def _nothing_called(question: str, entries: Sequence[Mapping[str, Any]], words: 
         return []
     known = [w for e in entries for text in (e["name"], e["id"], e["table"], e["meaning"], *(n[0] for n in e.get("names", ())))
              for w in (*re.findall(r"[^\W_]+", text), *gm.words_of(text))]
+    known += [w for e in entries for w in e.get("verbs", ())]
     known += [w for part in ("operations", "numbers") for group in words[part].values() for w in group]
     known += [*words["split"], *words["rank"], *words["time"], *language.load().months]
     known += [w + "s" for w in known] + [w.removesuffix("s") for w in known]
@@ -618,10 +619,13 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
             mine = {_stem(w) for w in own - of_table}  # one shared word of a long name ("order") names nothing
             named_itself = len(mine & asked_stems) * 2 > len(mine)
             # "units on order", "units in stock": a state, never what a word like "sold" means by itself
-            if e["id"] not in event_keys and not named_itself and not only \
+            if e["id"] not in event_keys and not named_itself and not only and not plan_rules.learnt_said(question, e) \
                     and not taught[e["id"]] and (not explained or {"on", "in"} & own):
                 continue
         score = _score(asked_words, e, tables.get(e["table"], e["table"]), explained)
+        verbs = plan_rules.learnt_said(question, e) if e["kind"] == gm.TABLE or e["role"] != gm.R_DATE else []
+        if verbs:  # "sold", "paid": what was said to happen names the table or the amount
+            score += 3
         if taught[e["id"]]:
             score, explained = score + 3, (*explained, *taught[e["id"]])
         if score > 0:
@@ -808,8 +812,16 @@ class PlanWay:
                 return _OWN_MODE[settings.policy.effective(own)]
         return str(self._ai("plan_thinking", "question_plan_thinking"))
 
-    def applies(self, out: Any) -> bool:
-        return out.message_id is not None and out.message_id in set(self._set("question_plan_after"))
+    def applies(self, out: Any, question: str = "", principal_id: str = "") -> bool:
+        if out.message_id is None:
+            return False
+        if out.message_id in set(self._set("question_plan_after")):
+            return True
+        # "shipped in 2005": the figure of the state "Shipped" could not be checked; the date of shipping may still be offered
+        if out.message_id != "MSG-SEM-01" or not question:  # answer_verifier.MSG_REFUSED
+            return False
+        entries = self._listing(self.engine.catalogue_now(), principal_id)
+        return any(plan_rules.said_as_event(question, w, entries) for w in set(re.findall(r"[^\W\d_]+", question)))
 
     # ---- offer -------------------------------------------------------------------------------------------------------------
 
@@ -870,7 +882,8 @@ class PlanWay:
                  and _said(question, [value])]
         # a value inside a longer value said ("York" in "New York") is that longer value only
         kept = [(c, v) for c, v in found
-                if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)]
+                if not any(v.casefold() != other.casefold() and v.casefold() in other.casefold() for _, other in found)
+                and not plan_rules.said_as_event(question, v, entries)]
         for entry in entries:  # a stored value said is never taken as a word that only says where the data lies
             entry["said_values"] = tuple(v for c, v in kept if c == entry["id"])
         return kept
@@ -1408,7 +1421,7 @@ class PlanWay:
                     break
                 table = known[form["column"]]["table"]
                 dates = [e["name"] for e in entries if e["table"] == table and e["role"] == gm.R_DATE]
-                if form["year"] and not known[form["column"]]["date"] and len(dates) > 1:  # none is the usual one: ask
+                if form["year"] and not form.get("date") and not known[form["column"]]["date"] and len(dates) > 1:  # none is the usual one: ask
                     why.append(("PLAN-SAY-WHICH-DATE", {"dates": ", ".join(dates)}))
                     break
                 columns = [(table, column) for table, column in prepared.columns]
