@@ -1093,6 +1093,31 @@ class PlanWay:
 
     def offer(self, question: str, principal_id: str, conversation_id: str, after: str = "", *, again: bool = False,
               without: Sequence[str] = ()) -> Any:
+        """The code way first: what it offers is the answer and the AI is not asked. Else the AI reads the question; its
+        refusal never stands in place of what the code way said. So a question is never worse off with the AI on."""
+        e = self.engine
+        planner = getattr(e._tls, "planner", None)  # noqa: SLF001
+        e._tls.planner = None  # noqa: SLF001
+        try:
+            code = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
+        finally:
+            e._tls.planner = planner  # noqa: SLF001
+        if planner is None or code is not None and code.choices:
+            return code
+        key = (principal_id, conversation_id)
+        kept = self._refused.get(key)  # what a sentence continuing this one is told
+        read = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
+        if code is None or read is not None and read.choices:
+            return read
+        self._pending.pop(key, None)
+        if kept is None:
+            self._refused.pop(key, None)
+        else:
+            self._refused[key] = kept
+        return code
+
+    def _offer(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
+               without: Sequence[str]) -> Any:
         """The reply that offers readings of the question; else the true reason why there is none; None: nothing better than
         `after` (the message the word reader gave) can be said."""
         from autorag.engine.answer_engine import Answer
