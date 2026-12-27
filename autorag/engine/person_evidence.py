@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from autorag.engine import discovery
+from autorag.engine import column_model, discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
@@ -47,6 +47,8 @@ class _Rules:
         self.ref_words = frozenset(str(w).casefold() for w in get("person_reference_words"))
         self.span = int(get("person_birth_span_years"))
         self.part, self.compare = int(get("person_name_part_length")), int(get("person_compare_rows"))
+        self.key_rows = int(get("person_key_rows"))
+        self.periods = frozenset(str(w).casefold() for w in (*get("period_words"), *get("running_order_words"))) | self.year_words
         self.decimals, self.later = int(get("person_coordinate_decimals")), int(get("person_start_after_birth_years"))
         self.group_share, self.group_length = float(get("group_distinct_share")), int(get("group_max_length"))
         self.facts = frozenset(str(w).casefold() for w in get("person_fact_words"))
@@ -185,18 +187,20 @@ def _measure_rows(at: Mapping[tuple[str, str], Any], links: Sequence[tuple[Any, 
                        and not gm.is_coded(c.name, settings)]
             running = next((c.name for c in t.columns if c.running), "") if not dates and not via else ""
             # who a total may start again for: a link, a part of the key, or a repeating reference
-            members = [c.name for c in t.columns if c.name not in dates and c.name != via and c.distinct_count
+            periods = [c.name for c in t.columns if not (dates or via or running) and not c.sensitive and not c.unreadable
+                       and not c.person and gm._name_parts(c.name) & rules.periods]  # noqa: SLF001
+            members = [c.name for c in t.columns if c.name not in periods and c.name not in dates and c.name != via and c.distinct_count
                        and c.distinct_count * rules.repeat <= (t.row_count or 0)
                        and (c.name in linked_here or c.name in t.primary_key
                             or gm._name_parts(c.name) & rules.ref_words)]  # noqa: SLF001
             plain = [c.name for c in t.columns if not c.sensitive and not c.unreadable and not c.person
-                     and c.name not in members and c.name not in dates and c.name not in linked_here
+                     and c.name not in periods and c.name not in members and c.name not in dates and c.name not in linked_here
                      and c.name not in t.primary_key and c.name != running and mg.is_numeric_type(c.type_name)
                      and not gm.is_coded(c.name, settings)]
-            if not (dates or via or running) or not (len(dates) > 1 or plain):
+            if not (dates or via or running or periods) or not (len(dates) > 1 or plain):
                 continue
             rows = rows_of(t, [*dict.fromkeys((*things, *members, *dates, *([via] if via else []),
-                                               *([running] if running else []), *numbers, *plain))])
+                                               *([running] if running else []), *periods, *numbers, *plain))])
             if rows is None:
                 continue
             for name in dates if len(dates) > 1 else ():
@@ -205,17 +209,27 @@ def _measure_rows(at: Mapping[tuple[str, str], Any], links: Sequence[tuple[Any, 
                 cut = [(a[:len(b)], b[:len(a)]) for a, b in pairs]
                 if cut and all(a <= b for a, b in cut) and any(a < b for a, b in cut):
                     next(c for c in t.columns if c.name == name).first_date = True
-            if not via and not running and len(dates) != 1:
+            if not via and not running and not periods and len(dates) != 1:
                 continue
+            at_period = lambda r, key: None if r.get(key) is None else (  # noqa: E731
+                gm._as_number(r[key]) if mg.is_numeric_type(kinds_of[key]) else str(r[key]))  # noqa: B023, SLF001
+            kinds_of = {c.name: c.type_name for c in t.columns}
+            orders: list[tuple[Any, list[tuple[str, ...]]]] = []
             if via:
                 when = lambda r: order.get(str(r.get(via)))  # noqa: E731
             elif running:
                 when = lambda r, key=running: gm._as_number(r.get(key))  # noqa: E731, SLF001
-            else:
+            elif dates:
                 when = lambda r, day=dates[0]: None if r.get(day) is None else stamp(r[day])  # noqa: E731
             groups = [*([tuple(things)] if things and things != [running] else []), *((m,) for m in members)]
+            if via or running or dates:
+                orders = [(when, groups)]
+            else:  # one period orders the rows of a member, alone or inside another period
+                orders = [(lambda r, key=key: at_period(r, key),
+                           [*((m,) for m in members), *((m, p) for m in members for p in periods if p != key)])
+                          for key in periods]
             for number in plain:
-                for group in groups:
+                for when, group in ((when, group) for when, groups in orders for group in groups):
                     if number in group:
                         continue
                     series: dict[tuple[str, ...], list[tuple[Any, float]]] = {}
@@ -435,6 +449,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
         _stand_ins(at, [*pointing, *lying], persons, keys, rules, read)
         _copied(at, persons, things, values, keys, settings, rules, read)
         _measure_rows(at, links, settings, rules, read)
+    column_model.close_more(at, values, persons, pointing, keys, service)
     for place, t in at.items():  # judged on everything measured; it names exactly what `is_personal` refuses every reader
         t.table_facts = collect(place)
         t.table_judgment = tj.judge(t.table_facts, settings=settings, verdict=verdicts[place])
@@ -485,9 +500,15 @@ def _pointers(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], 
               settings: Any, rules: _Rules,
               read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]]) -> tuple[list, list]:
     """Columns whose values lie in the own key of a person table, declared or not: (same name as that key, other name)."""
-    def column_values(t: Any, name: str) -> set[str]:
+    def same_form(value: Any) -> str:
+        """One form of an identifier however it is stored: text or number, capitals, blanks around."""
+        text = str(value).strip().casefold()
+        head, _, tail = text.partition(".")
+        return head if head.isdigit() and tail and not tail.strip("0") else text
+
+    def column_values(t: Any, name: str, top: int = rules.compare) -> set[str]:
         try:
-            return {str(r[name]) for r in read(t, [name], rules.compare) if r.get(name) not in (None, "")}
+            return {form for r in read(t, [name], top) if r.get(name) is not None and (form := same_form(r[name]))}
         except (EgressBlockedError, discovery._BudgetExhausted):  # noqa: SLF001
             raise
         except Exception:  # noqa: BLE001
@@ -499,10 +520,15 @@ def _pointers(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], 
         t = at[place]
         single = list(t.primary_key) if len(t.primary_key) == 1 else [
             c.name for c in t.columns if c.distinct_count == t.row_count and c.fill_rate == 1
-            and gm.base_type(c.type_name) in settings.integer_discount_types]
-        for name in single:
-            if gm._name_parts(name) - settings.key_words:  # noqa: SLF001 - a bare "id" says nothing
-                own[(*place, name)] = column_values(t, name)
+            and (gm.base_type(c.type_name) in settings.integer_discount_types
+                 or gm._name_parts(c.name) & rules.ref_words)]  # noqa: SLF001 - a text identifier
+        for name in single:  # ALL identifiers: a part of them would contain no sample of a long table
+            every = min(max(t.row_count or 0, rules.compare), rules.key_rows)
+            own[(*place, name)] = column_values(t, name, every)
+    telling = {k for k in own if gm._name_parts(k[2]) - settings.key_words}  # noqa: SLF001 - a bare "id" says nothing
+
+    def names_table(column: str, table: str) -> bool:
+        return any(set(_words(form)) <= set(_words(column)) for form in gm.table_forms(table, settings) if _words(form))
     named: list = []
     other: list = []
     for place, t in at.items():
@@ -510,14 +536,15 @@ def _pointers(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]], 
             child = (*place, c.name)
             if child in declared or gm.base_type(c.type_name) in settings.time_types:
                 continue
-            same = [k for k in own if k[:2] != place and k[2].casefold() == c.name.casefold()]
-            candidates = same or ([k for k in own if k[:2] != place] if gm._name_parts(c.name) & rules.ref_words else [])  # noqa: SLF001
+            same = [k for k in telling if k[:2] != place and k[2].casefold() == c.name.casefold()]
+            refers = bool(gm._name_parts(c.name) & rules.ref_words)  # noqa: SLF001
+            candidates = same or [k for k in own if k[:2] != place and refers and (k in telling or names_table(c.name, k[1]))]
             if not candidates:
                 continue
             found = column_values(t, c.name)
             for parent in candidates:
                 if found and len(found & own[parent]) >= rules.share * len(found):
-                    (named if same else other).append((child, parent))
+                    (named if same or names_table(c.name, parent[1]) else other).append((child, parent))
                     break
     return named, other
 

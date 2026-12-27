@@ -23,6 +23,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import column_model
 from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
@@ -427,9 +428,12 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         key = ", ".join(info.primary_key)
         base = [(gm.spoken(info.name), DATABASE, SURE),
                 *((form, CODE, SURE) for form in gm.table_forms(info.name, settings))]
+        # person6: what the model could not tell is closed, with ONE question to the admin for the whole table
+        unsure = ", ".join(c.name for c in info.columns if c.person == column_model.DOUBTED)
+        evidence = say("LAYER-EV-TABLE-KEY", column=clean(key)) if key else say("LAYER-EV-NO-KEY")
         return finish(entry, meaning=meaning, row=clean(row), shape=shape, origin=DATABASE if key else CODE,
-                      state=SURE if key else DOUBTFUL, names=names_of(entry.id, base),
-                      evidence=say("LAYER-EV-TABLE-KEY", column=clean(key)) if key else say("LAYER-EV-NO-KEY"),
+                      state=SURE if key and not unsure else DOUBTFUL, names=names_of(entry.id, base),
+                      evidence=say("LAYER-EV-MODEL-UNSURE", column=clean(unsure)) if unsure else evidence,
                       fingerprint=_digest([(c.name, c.type_name) for c in info.columns], info.primary_key, info.comment),
                       date=f"{entry.table}.{date}" if date in {c.name for c in info.columns} else "")
 

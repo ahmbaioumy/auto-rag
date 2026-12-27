@@ -46,6 +46,7 @@ from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.app_update import create_update_service
+from autorag.engine import column_model
 from autorag.engine.app_model import AppModelService
 from autorag.engine import ai_reasons
 from autorag.engine.ai_path import AiRunner
@@ -1091,6 +1092,10 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path
+            # person6: the same model may close columns at every later Build and update
+            column_model.set_provider(model_service.answering_adapter,
+                                      _under(root, svc.engine_setting("generated_measures", "person_model_memory_file")))
+            stack.callback(column_model.set_provider, None)
             stack.callback(answers.close_engines)
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
                              pack, gate, entrypoint, root, update_service, model_service)
