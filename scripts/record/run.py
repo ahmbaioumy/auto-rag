@@ -39,8 +39,15 @@ def machine() -> str:
     import psutil
 
     where = "a GitHub-hosted runner" if os.environ.get("GITHUB_ACTIONS") else "a local computer"
-    return (f"{where} ({platform.system()} {platform.release()}, {os.cpu_count()} processor threads, "
+    return (f"{where} ({system()}, {os.cpu_count()} processor threads, "
             f"{psutil.virtual_memory().total / 2**30:.0f} GB memory, no graphics card used)")
+
+
+def system() -> str:
+    release = platform.release()
+    if release.endswith("Server"):
+        return f"{platform.system()} Server {release[:-len('Server')]}"
+    return f"{platform.system()} {release}"
 
 
 def stamp(commit: str) -> str:
@@ -53,9 +60,13 @@ def write_page(out: Path, commit: str, steps: list[dict], failed: str) -> None:
     slides, names = [], []
     for n, step in enumerate(steps, 1):
         picture = base64.b64encode((out / step["picture"]).read_bytes()).decode("ascii")
-        names.append(f'<li><a href="#s{n}">{html.escape(step["title"])}</a> <span>{step["seconds"]:.1f} s</span></li>')
-        slides.append(f'<section id="s{n}"><h2>{n}. {html.escape(step["title"])} &middot; {step["seconds"]:.1f} s</h2>'
+        names.append(f'<li><a href="#s{n}">{html.escape(step["title"])}</a> <span>{step["took"]}</span></li>')
+        slides.append(f'<section id="s{n}"><h2>{n}. {html.escape(step["title"])} &middot; {step["took"]}</h2>'
                       f'<p class="stamp">{html.escape(stamp(commit))}</p><p>{html.escape(step["said"])}</p><img alt="" src="data:image/png;base64,{picture}"></section>')
+    calls = [sum(s["calls"] or 0 for s in steps if s["title"].startswith(f"Question {n} of")) for n in range(1, 13)
+             if any(s["title"].startswith(f"Question {n} of") for s in steps)]
+    used = (f"AI answering is switched on. Of {len(calls)} questions the AI model was asked for {sum(map(bool, calls))}; "
+            f"the other {calls.count(0)} never needed it.")
     warn = f'<p class="bad">This run did not finish as expected: {html.escape(failed)}</p>' if failed else ""
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
@@ -64,6 +75,7 @@ body{{font:15px/1.4 system-ui,sans-serif;margin:0;display:flex}}nav{{width:300px
 nav span{{color:#666}}main{{flex:1;padding:12px 24px}}section{{display:none}}section.on{{display:block}}img{{max-width:100%;border:1px solid #ccc}}
 button{{font-size:16px;padding:6px 18px;margin-right:8px}}.stamp{{font-weight:bold}}.bad{{color:#b00020;font-weight:bold}}li{{margin:4px 0}}</style></head><body>
 <nav><ol>{''.join(names)}</ol></nav><main><h1>{TITLE}</h1>
+<p><b>{used}</b></p>
 <p>Practice data: {DATABASE}, the public example database. Not a live app: pictures of one real run, in order. Seconds are the waiting time of each step on that machine.</p>{warn}
 <p><button id="back">&larr; Back</button><button id="next">Next &rarr;</button></p>{''.join(slides)}</main><script>
 var all=[].slice.call(document.querySelectorAll('section')),at=0;
@@ -105,14 +117,17 @@ def record(commit: str, out: Path) -> int:
     app = real.App(work / "server.log", url)
     steps: list[dict] = []
     wrong: list[str] = []
-    cards: list[str] = []
+    asked_back: list[str] = []
+    asked_model: list[int] = []  # model calls of each question, from the server log
     failed = ""
 
-    def shot(page, title: str, seconds: float, said: str = "", element=None, at: str = "", must: str = "") -> None:
+    def shot(page, title: str, seconds: float, said: str = "", element=None, at: str = "", must: str = "",
+             ai: int | None = None) -> None:
         """One step. element: a picture of that part only; else the screen, from the top or from `at`. must: words that
         have to be on it, so that an empty or half-loaded page is never taken for a good one."""
         name = f"{len(steps) + 1:02d}.png"
-        label = f"Step {len(steps) + 1}: {title} - {seconds:.1f} s\n{stamp(commit)}"
+        took = f"{seconds:.1f} s" if ai is None else f"{'with AI' if ai else 'without AI'}, {seconds:.1f} s"
+        label = f"Step {len(steps) + 1}: {title} - {took}\n{stamp(commit)}"
         page.wait_for_load_state("load")
         target = element if element is not None else page.locator(at).first if at else page.locator("body")
         if must and must not in target.inner_text() + (page.inner_text("body") if at else ""):
@@ -127,8 +142,28 @@ def record(commit: str, out: Path) -> int:
         else:
             page.screenshot(path=str(out / name))
         page.evaluate("() => document.getElementById('record-label')?.remove()")
-        steps.append({"title": title, "seconds": round(seconds, 1), "said": said, "picture": name})
-        real.say(f"STEP {len(steps)} {title}: {seconds:.1f} s {said[:200]}")
+        steps.append({"title": title, "seconds": round(seconds, 1), "took": took, "calls": ai, "said": said, "picture": name})
+        real.say(f"STEP {len(steps)} {title}: {took} calls={ai} {said[:200]}")
+
+    def model_calls() -> int:
+        text = (work / "server.log").read_text(encoding="utf-8", errors="replace")
+        return text.count('/v1/chat/completions "') - text.count("PLAN-MODEL time call=warm")
+
+    def model_quiet(quiet: float = 45.0, limit: float = 600.0) -> None:
+        """The AI learns words by itself after a Build: the questions start when it has stopped, so that every call
+        counted during a question belongs to that question."""
+        began = since = time.monotonic()
+        seen = model_calls()
+        while time.monotonic() - since < quiet:
+            if time.monotonic() - began > limit:
+                raise RuntimeError("the model did not come to rest before the questions")
+            time.sleep(5)
+            if model_calls() != seen:
+                seen, since = model_calls(), time.monotonic()
+
+    def said_calls(calls: int) -> str:
+        return (f"The AI model was asked {calls} time(s) for this." if calls
+                else "This question never needed the AI model: 0 model calls.")
 
     def submit(page, selector: str) -> None:
         with page.expect_navigation(timeout=300000):
@@ -267,16 +302,23 @@ def record(commit: str, out: Path) -> int:
             def turn(kind: str, item: dict, number: int) -> None:
                 expected = None if item["expect"] == "refused" else core.query_scalar(sqlite_path, item["sql"])
                 head = f"Question {number} of 12{kind}: {item['text']}"
+                before = model_calls()
                 began = time.monotonic()
                 got, answer, _whole = core.ask_question(reader, item["text"])
                 seconds = time.monotonic() - began
+                calls = model_calls() - before
+                total = calls
                 card = reader.locator("#answer article").last
                 if got == "ask-back" and expected is not None and len(core.offered(reader)) >= 1:
-                    cards.append(item["id"])
-                    shot(reader, head + " (a card asks back)", seconds, "The user picks a reading.", element=card)
+                    asked_back.append(item["id"])
+                    shot(reader, head + " (a card asks back)", seconds, "The user picks a reading. " + said_calls(calls), element=card,
+                         ai=calls)
+                    before = model_calls()
                     began = time.monotonic()
                     got, answer, _whole = core.press(reader, core.offered(reader)[0])
                     seconds = time.monotonic() - began
+                    calls = model_calls() - before
+                    total += calls
                     card = reader.locator("#answer article").last
                     head = f"Question {number} of 12: after one click on the card"
                 if expected is None:
@@ -291,8 +333,10 @@ def record(commit: str, out: Path) -> int:
                     wrong.append(item["id"])
                 else:
                     said = f"Not answered. The database says {expected}."
-                shot(reader, head, seconds, said, element=card)
+                asked_model.append(total)
+                shot(reader, head, seconds, f"{said} {said_calls(calls)}", element=card, ai=calls)
 
+            model_quiet()
             reader.goto(url + "/chat")
             number = 0
             for name in SENTENCES:
@@ -304,6 +348,8 @@ def record(commit: str, out: Path) -> int:
                 number += 1
                 turn(" (follow-up)" if place else " (starts a conversation)", items[name], number)
             browser.close()
+            if not any(asked_model):
+                raise RuntimeError("AI answering is on, but the model was asked for no question")
     except Exception as exc:  # noqa: BLE001 - the page is written with what was reached, and says so
         traceback.print_exc()
         failed = real.redact(f"{type(exc).__name__}: {exc}")[:400]
@@ -316,8 +362,8 @@ def record(commit: str, out: Path) -> int:
     if wrong:
         failed = (failed + " " if failed else "") + "wrong answers: " + ", ".join(wrong)
     write_page(out, commit, steps, failed)
-    (out / "steps.json").write_text(json.dumps({"commit": commit, "failed": failed, "cards": cards, "steps": steps}, indent=1), encoding="utf-8")
-    real.say(f"RECORD {'RED ' + failed if failed else 'GREEN'} steps={len(steps)} cards={len(cards)}")
+    (out / "steps.json").write_text(json.dumps({"commit": commit, "failed": failed, "cards": asked_back, "model_calls": asked_model, "steps": steps}, indent=1), encoding="utf-8")
+    real.say(f"RECORD {'RED ' + failed if failed else 'GREEN'} steps={len(steps)} cards={len(asked_back)} model_calls={asked_model}")
     return 1 if failed else 0
 
 
