@@ -530,7 +530,8 @@ class DialogWay:
         for number, part in enumerate((first, *replies)):
             if number and plan_way._said(state.turns[number - 1][1], no_matter):
                 continue
-            fine = [*waived, *(resolved if not number else asked), *meant, *plan_way._related(part, form),
+            fine = [*waived, *(resolved if not number else asked), *meant, *self._set("dialog_small_words"),
+                    *plan_way._related(part, form),
                     *plan_rules.explained_verbs(part, form, entries),
                     *plan_way._said(part.casefold(), words["roles"].get(entry["role"], ())),
                     *(found for name in parts if (found := plan_list.found(part, name)))]
