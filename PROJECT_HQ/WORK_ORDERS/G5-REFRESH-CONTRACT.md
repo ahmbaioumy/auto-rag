@@ -6,12 +6,11 @@ Consumers use `autorag.engine.refresh_contract`; all user-facing failures carry 
 
 | Request/source state | Decision |
 | --- | --- |
-| `latest` with live confirmation | Allow only while live-confirmed for this request. |
-| `latest` snapshot-only, even within age limit | Refuse. |
+| `latest` (POC policy OD-05) | Always refuse with `MSG-REF-01` (live confirmation path removed for POC). |
 | Historical snapshot with known age `<= max_age_hours` | Allow and label historical with snapshot time and age. |
 | Unknown age or age `> max_age_hours` | Block all contribution from that source, including cache and mixed answers; if required, refuse the answer. |
 
-At the exact age boundary, historical is allowed; just over the boundary and unknown age are refused. Restart and warm-cache paths apply the same decisions. A blocked optional source contributes nothing; a blocked required source blocks the answer.
+At the exact age boundary, historical is allowed; just over the boundary and unknown age are refused. Restart and warm-cache paths apply the same decisions. A blocked optional source contributes nothing; a blocked required source blocks the answer; empty or all-optional-blocked source selection contributes nothing.
 
 ## Known failure classes
 
