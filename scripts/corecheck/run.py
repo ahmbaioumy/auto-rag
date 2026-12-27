@@ -334,6 +334,8 @@ def run_database(database: str, out: Path, ai: str) -> int:
             else yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))[database])
     server = DIALECT == "sql_server"
     names_spec = spec.get("names")
+    if server and names_spec:  # a server names a table with its schema, on the pages too
+        names_spec = {**names_spec, "table": "dbo." + names_spec["table"]}
     if ONLY and not names_spec:
         (out / "result.json").write_text(json.dumps({"database": database, "red": False, "red_reasons": [], "steps": []}),
                                          encoding="utf-8")

@@ -137,6 +137,15 @@ class ConditionsWithTheSwitchOnTests(_Base):
                     patch.object(sc, "get_tds_tls_protocol_version", return_value="TLSv1.2"):
                 self.assertEqual(connector.test_connection().ok, expected)
 
+    def test_the_admin_is_told_that_the_account_may_change_data(self) -> None:
+        conn = Mock()
+        conn.cursor.return_value = _Cursor([("SELECT", 1), ("UPDATE", 1)])
+        connector = self.connector()
+        with patch.object(sc.TdsReadOnlyExecutor, "_open_connection",
+                          lambda _self, _timeout: contextlib.nullcontext(conn)), \
+                patch.object(sc, "get_tds_tls_protocol_version", return_value="TLSv1.2"):
+            self.assertEqual(connector.test_connection().error_code, "WRITE_PERMISSION")
+
     def test_the_connection_is_opened_with_tls_and_the_certificate_to_check(self) -> None:
         connector = self.connector()
         with patch.object(sc, "LoopbackForwarder", MagicMock()), patch.object(sc, "connect_tds_tls") as connect:
