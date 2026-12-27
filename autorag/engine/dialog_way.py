@@ -373,7 +373,12 @@ class DialogWay:
             raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
         _LOG.warning("DIALOG action=%s shown=%d", reply["action"], len(shown))
         if reply["action"] == ASK_USER:
-            raise self._asks(reply, seen, " ".join((first, *replies)))
+            said_all = " ".join((first, *replies))
+            words = qp.words_of_the_app(e._service)  # noqa: SLF001
+            offered = {x["id"]: x for x in seen}
+            raise self._asks({**reply, "options": [i for i in reply.get("options", ()) if i not in offered
+                                                   or not plan_way.other_figure(said_all, offered[i], words)]},
+                             seen, said_all)
         reply = dict(reply)
         unresolved = [str(w) for w in reply.pop("unresolved")]
         reply.pop("action")
@@ -494,6 +499,10 @@ class DialogWay:
             raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
         elif len(readings) == 1:
             readings = spread
+        # the one rule of both ways for what may be offered (detail31)
+        readings = [r for r, _ in plan_way.fit(text, [(r, ()) for r in readings], entries, words)]
+        if not readings:
+            raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
         self._agrees(state, principal_id, catalogue, entries, readings)
         return self._buttons(state, key, principal_id, catalogue, entries, readings, meant)
 
@@ -581,6 +590,9 @@ class DialogWay:
             e._tls.trial_resources = []  # noqa: SLF001
             sentence = qp.sentence(form, entries)
             value = qp.plan_words(form, entries)
+            thing = self._detail(state, form, entries)
+            if thing:  # only detail rows fit: the difference is said first
+                sentence = get_message("PLAN-SAY-DETAIL-ROWS", thing=thing, sentence=sentence)
             refusal = way._computes(form, principal_id)  # noqa: SLF001
             e._tls.catalogue = catalogue  # noqa: SLF001
             if refusal is not None:  # rights and what can not be calculated: the calculator's own words
@@ -607,11 +619,17 @@ class DialogWay:
         self._keep(key, state)  # "None of these" or a typed correction continues the same question
         none = get_message("PLAN-SAY-NONE")
         labels, common = qp.buttons({v: form for v, (form, _) in shown.items()}, entries)
+        labels = [get_message("PLAN-SAY-DETAIL-ROWS", thing=thing, sentence=label) if thing else label for label, thing
+                  in zip(labels, (self._detail(state, form, entries) for form, _ in shown.values()))]
         buttons = tuple(map(ask_back.Choice, labels, shown)) + (ask_back.Choice(none, none),)
         message = get_message("PLAN-SAY-ONE", sentence=sentences[0]) if len(sentences) == 1 else \
             qp.two_lines(get_message(plan_way.ASK), [common] if common else [])
         return e._hidden_now_pass(Answer(  # noqa: SLF001
             ar.METRIC, message_id=plan_way.ASK, message=message, choices=buttons, resources=tuple(resources)))
+
+    def _detail(self, state: _Open, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> str:
+        said = " . ".join((state.question, *(reply for _, reply in state.turns)))
+        return plan_way.detail_rows(said, form, entries, qp.words_of_the_app(self.engine._service))  # noqa: SLF001
 
     def _pend(self, state: _Open, shown: dict[str, tuple[dict[str, Any], str]]) -> Any:
         """The card's memory. After a reply that added a condition or a period, the reading is not that of the first question
