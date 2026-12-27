@@ -270,7 +270,7 @@ class SourcesControllerTests(unittest.TestCase):
         service.load.return_value = loaded
         service.engine_setting.side_effect = lambda group, key: ConfigService().engine_setting(group, key) if group in ("sensitive_floor", "discovery_catalog") else {
             "excel_max_file_bytes": 1024 * 1024, "excel_max_rows": 1000, "excel_max_columns": 20,
-            "excel_preview_rows": 3, "excel_managed_folder": "excel_sources", "connection_limit": 1,
+            "excel_preview_rows": 3, "excel_total_words": ["total"], "excel_managed_folder": "excel_sources", "connection_limit": 1,
             "excel_picker_timeout_seconds": 2, "excel_picker_buffer_chars": 32768,
         }[key]
         service.save.side_effect = lambda updates: current.update({
@@ -327,7 +327,7 @@ class SourcesControllerTests(unittest.TestCase):
         service.load.return_value = loaded
         service.engine_setting.side_effect = lambda group, key: ConfigService().engine_setting(group, key) if group in ("sensitive_floor", "discovery_catalog") else {
             "excel_max_file_bytes": 1024 * 1024, "excel_max_rows": 1000, "excel_max_columns": 20,
-            "excel_preview_rows": 3, "excel_managed_folder": "excel_sources", "connection_limit": 1,
+            "excel_preview_rows": 3, "excel_total_words": ["total"], "excel_managed_folder": "excel_sources", "connection_limit": 1,
         }[key]
         service.save.side_effect = lambda updates: current.update({
             "sources.sql_connections": updates["sources"]["sql_connections"],
