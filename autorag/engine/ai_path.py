@@ -198,6 +198,7 @@ class AiRunner:
         self._warm_ticket: object | None = None
         self._learning: CancelToken | None = None  # the background learning's running call, stopped by a question too
         self.gave_way = 0  # how often a question stopped it: the learning asks that table again later
+        self._read: set[str] = set()  # the marks of the texts read to the end
         self.before_learning: Callable[[], None] | None = None  # set by the app: a list still to be read in advance goes first
 
     # ---- state ----------------------------------------------------------------------------------------------------------
@@ -458,10 +459,17 @@ class AiRunner:
             if mark not in self._places:
                 if not take or slots <= 0:
                     return {}
+                self._read.discard(mark)
                 self._places[mark] = (len(self._places) if len(self._places) < slots
                                       else self._places.popitem(last=False)[1])
             self._places.move_to_end(mark)
             return {"id_slot": self._places[mark]}
+
+    def has_read(self, system_prompt: str) -> bool:
+        """The server holds this text: it was read to the end and no later one took its slot."""
+        mark = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+        with self._turn:
+            return mark in self._read and mark in self._places
 
     def _spare_place(self) -> dict[str, int]:
         """The last server slot while no list is kept in it."""
@@ -512,6 +520,9 @@ class AiRunner:
                                   trace=trace, retry_limit=0, template_args={"enable_thinking": False},
                                   abandon_seconds=float(self._service.engine_setting("answer", "stable_beginning_stop_seconds")),
                                   **self._place(system_prompt, take=True))
+            if not token.is_cancelled():
+                with self._turn:
+                    self._read.add(hashlib.sha256(system_prompt.encode("utf-8")).hexdigest())
             return not token.is_cancelled()
         except EgressBlockedError:
             raise
