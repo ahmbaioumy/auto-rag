@@ -275,10 +275,15 @@ class DialogWay:
             return {"type": "object", "properties": fields, "required": [f for f in fields if f not in optional],
                     "additionalProperties": False}
 
-        known = {x["id"]: x for x in seen}
-        asked = plan_rules.asked_operations(first, seen, qp.words_of_the_app(self.engine._service))  # noqa: SLF001
-        named = any(x["kind"] == gm.TABLE and any(plan_list.found(first, n) for n, _ in plan_list.every_name(x))
-                    for x in seen)
+        lists = qp.words_of_the_app(self.engine._service)  # noqa: SLF001
+        asked: list[str] = []
+        for part in reversed(text.split(" . ")):  # the newest sentence that asks for a calculation says which
+            asked = plan_rules.asked_operations(part, seen, lists)
+            if asked:
+                break
+        if asked == [gm.ROWS] and not _tables_said(text, seen):
+            asked = []  # "how many kilometres": no table is named, so the words do not say that records are counted
+        two_steps = bool(set(asked) & {gm.OP_AVG, gm.OP_MIN, gm.OP_MAX})
         left_out = [k for k, said in (("year", _YEAR.search(text)), ("month", qp._months_named(text)))  # noqa: SLF001
                     if not said]
         out, any_operation = [], []
@@ -296,18 +301,14 @@ class DialogWay:
                      "required": ["column", "value"], "additionalProperties": False} for c, v in pairs]}}
             ordered = {"operation": fields["operation"], "column": fields["column"], "filters": filters,
                        "unresolved": {"type": "array", "maxItems": limits["most_unknown"], "items": word}}
-            ordered.update({k: fields[k] for k in _OPTIONAL if k not in left_out})
+            ordered.update({k: fields[k] for k in _OPTIONAL if k not in left_out and (k != "per" or two_steps)})
             any_operation.append(branch(QUERY, optional=_OPTIONAL, **ordered))
             if not asked:
                 continue
             operations = [o for o in fields["operation"]["enum"] if o in asked]
             columns = fields["column"]["enum"]
-            if not operations and gm.ROWS in asked and gm.OP_SUM in fields["operation"]["enum"] and not named:
-                # "number of pieces": no table is named, so pieces that are added up may be meant
-                columns = [c for c in columns if known[c]["role"] == "quantity"]
-                operations = [gm.OP_SUM] if columns else []
-            elif gm.ROWS in asked and gm.DIFFERENT in fields["operation"]["enum"]:
-                operations = [*operations, gm.DIFFERENT] if gm.DIFFERENT not in operations else operations
+            if gm.ROWS in asked and gm.DIFFERENT in fields["operation"]["enum"]:
+                operations = list(dict.fromkeys((*operations, gm.DIFFERENT)))
             if operations:
                 out.append(branch(QUERY, optional=_OPTIONAL, **{
                     **ordered, "operation": {"type": "string", "enum": operations},
@@ -460,6 +461,9 @@ class DialogWay:
         said = [v for _, v in values if v.casefold() in later and v.casefold() not in taken]
         said += [n for n in _NUMBER.findall(later) if n not in (str(form["year"]), str(form["top"]), str(form["month"]))
                  and not any(n in v for v in taken)]
+        taken_tables = {known[i]["table"] for i in (form["column"], *form["split"], form.get("per"),
+                                                    *(f["column"] for f in form["filters"])) if i in known}
+        said += [words_said for table, words_said in _tables_said(later, entries).items() if table not in taken_tables]
         left += [w for w in said if w not in left]
         left = list(dict.fromkeys(left))
         if left:
@@ -579,6 +583,19 @@ class DialogWay:
                         if plan_list.found(replies, " ".join(gm.words_of(i.split(".")[-1])))}
                 for value, (form, _) in shown.items()}
         return plan_way._Pending(shown, state.question, state.access, state.mark, True, **extra)  # noqa: SLF001
+
+
+def _tables_said(text: str, entries: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """table -> the words of `text` that name it; the longest names first, so "order lines" is not also "order"."""
+    names = sorted(((name, x["table"]) for x in entries if x["kind"] == gm.TABLE
+                    for name, _ in plan_list.every_name(x)), key=lambda pair: -len(pair[0]))
+    out: dict[str, str] = {}
+    for name, table in names:
+        said = plan_list.found(text, name)
+        if said:
+            out.setdefault(table, said)
+            text = text.replace(said, " | ")
+    return out
 
 
 def fits_form(reply: Any, schema: Mapping[str, Any]) -> bool:

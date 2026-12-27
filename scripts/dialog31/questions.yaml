@@ -61,3 +61,16 @@
 - {set: fresh, db: clinic, id: n18, q: "Number of physicians per department", sql: "SELECT department, COUNT(*) FROM doctors GROUP BY 1", replies: ["physicians are doctors, count them for each department"]}
 - {set: fresh, db: clinic, id: n19, q: "How many appointments did Dr. Brook have?", sql: "SELECT COUNT(*) FROM visits v JOIN doctors d USING(doctor_id) WHERE d.doctor_name='Dr. Brook'", replies: ["visits of the doctor named Dr. Brook"]}
 - {set: fresh, db: clinic, id: n20, q: "Earnings in 2024", sql: "SELECT SUM(charge) FROM visits WHERE visit_date LIKE '2024%'", replies: ["earnings are the total charge of the visits in 2024", "total charge"]}
+# 12 held-back questions, written before round 3 and never used for a change (set: hold)
+- {set: hold, db: bikeshop, id: h1, q: "How many buyers live in Graz?", sql: "SELECT COUNT(*) FROM customers WHERE city='Graz'", replies: ["buyers are customers, count the customers with city Graz"]}
+- {set: hold, db: bikeshop, id: h2, q: "Units shipped overall", sql: "SELECT SUM(l.quantity) FROM order_lines l JOIN orders o USING(order_id) WHERE o.status='Shipped'", replies: ["the total quantity of the order lines of orders with status Shipped"]}
+- {set: hold, db: bikeshop, id: h3, q: "Average price of the products in Clothing", sql: "SELECT AVG(list_price) FROM products WHERE category='Clothing'", replies: ["the average list price of products with category Clothing"]}
+- {set: hold, db: gym, id: h4, q: "How many sessions were missed in 2025?", sql: "SELECT COUNT(*) FROM bookings WHERE attended='no' AND booking_date LIKE '2025%'", replies: ["sessions are bookings, missed means attended no, in 2025"]}
+- {set: hold, db: gym, id: h5, q: "Income by class", sql: "SELECT c.class_name, SUM(b.fee) FROM bookings b JOIN classes c USING(class_id) GROUP BY c.class_id", replies: ["income is the total fee, for each class name"]}
+- {set: hold, db: gym, id: h6, q: "Cheapest fee anyone paid", sql: "SELECT MIN(fee) FROM bookings", replies: ["the smallest fee of a booking"]}
+- {set: hold, db: fleet, id: h7, q: "How many vans do we have?", sql: "SELECT COUNT(*) FROM vehicles WHERE vehicle_type='Van'", replies: ["count the vehicles with vehicle type Van"]}
+- {set: hold, db: fleet, id: h8, q: "Total fuel money in the South depot", sql: "SELECT SUM(t.fuel_cost) FROM trips t JOIN vehicles v USING(vehicle_id) WHERE v.depot='South'", replies: ["the total fuel cost of the trips of vehicles with depot South"]}
+- {set: hold, db: fleet, id: h9, q: "Shortest run we ever did", sql: "SELECT MIN(distance_km) FROM trips", replies: ["the smallest distance km of a trip"]}
+- {set: hold, db: clinic, id: h10, q: "How many urgent cases did we see?", sql: "SELECT COUNT(*) FROM visits WHERE visit_type='Emergency'", replies: ["urgent cases are visits with visit type Emergency"]}
+- {set: hold, db: clinic, id: h11, q: "Turnover per doctor", sql: "SELECT d.doctor_name, SUM(v.charge) FROM visits v JOIN doctors d USING(doctor_id) GROUP BY d.doctor_id", replies: ["turnover is the total charge, for each doctor name"]}
+- {set: hold, db: clinic, id: h12, q: "Mean charge in 2024", sql: "SELECT AVG(charge) FROM visits WHERE visit_date LIKE '2024%'", replies: ["the average charge of visits in 2024"]}
