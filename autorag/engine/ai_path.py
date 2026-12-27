@@ -499,7 +499,7 @@ class AiRunner:
                 if not take or slots <= 0:
                     return {}
                 self._read.discard(mark)
-                self._places[mark] = (len(self._places) if len(self._places) < slots
+                self._places[mark] = (min(set(range(slots)) - set(self._places.values())) if len(self._places) < slots
                                       else self._places.popitem(last=False)[1])
             self._places.move_to_end(mark)
             return {"id_slot": self._places[mark]}
@@ -510,11 +510,23 @@ class AiRunner:
         with self._turn:
             return mark in self._read and mark in self._places
 
+    def reads_ahead(self) -> bool:
+        """The app reads lists in advance on this model server."""
+        adapter = self.ready_adapter()
+        return (self.before_learning is not None and int(self._service.engine_setting("answer", "stable_beginning_slots")) > 0
+                and not getattr(getattr(adapter, "_slot", None), "company_endpoint", False))
+
     def _spare_place(self) -> dict[str, int]:
-        """The last server slot while no list is kept in it."""
+        """A server slot for the learning: a free one, else the one unused longest, which then counts as not read."""
         slots = int(self._service.engine_setting("answer", "stable_beginning_slots"))
         with self._turn:
-            return {"id_slot": slots - 1} if self._places and len(self._places) < slots else {}
+            if not self._places or slots <= 0:
+                return {}
+            if len(self._places) >= slots:
+                mark, place = self._places.popitem(last=False)
+                self._read.discard(mark)
+                return {"id_slot": place}
+            return {"id_slot": max(set(range(slots)) - set(self._places.values()))}
 
     def _stop_warm(self) -> None:
         """Called with the line held: a question never waits for an advance reading or for the background learning."""

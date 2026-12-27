@@ -913,6 +913,9 @@ class AnswerEngine:
             return out
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
+        getting_ready = planner is not None and not self._plan_way.ready(principal_id, planner)
+        if getting_ready:  # a question never waits for the model to read: this one goes the way with the AI off
+            planner = ai = None
         self._tls.planner = planner
         self._tls.thinking = thinking
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
@@ -964,6 +967,8 @@ class AnswerEngine:
                 except Exception as error:
                     self._record_failure(principal_id, error, call or _Call())
                     raise
+            if getting_ready:
+                out = self._ai_not_used(out, ai_reasons.WHY_GETTING_READY)
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             if conversation_id and call is not None and call.claims and not out.message_id and not out.choices:

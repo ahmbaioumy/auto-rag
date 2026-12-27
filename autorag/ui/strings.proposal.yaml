@@ -1012,6 +1012,7 @@ MSG-AI-05: "The AI was not used: it found no answer it could prove, so the app c
 MSG-AI-06: "Answered without AI, as you chose."
 MSG-AI-07: "The AI's thoughts are not shown because they named something you may not see."
 MSG-AI-08: "The AI's thoughts (not checked)"
+MSG-AI-09: "The AI is still getting ready; until then I answer without it."
 UI-AI-WORKING: "The AI is working on your question. You can keep reading."
 UI-AI-WITHOUT: "Answer without AI"
 UI-AI-STEPS: "Steps the AI took: {steps}"
