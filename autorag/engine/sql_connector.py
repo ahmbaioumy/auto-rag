@@ -77,6 +77,10 @@ class CredentialVaultError(RuntimeError):
 _FAILURE_KINDS = {"AUTHENTICATION_FAILED": "credentials", "CERTIFICATE_VERIFY_FAILED": "certificate"}
 
 
+class QueryTooSlow(TimeoutError):
+    """A statement that was stopped because it ran longer than sources.query_timeout_sec."""
+
+
 def _connection_error_code(exc: Exception, config_service: ConfigService | None = None) -> str:
     """Return a safe category for the admin source test; never return a driver message."""
     if getattr(exc, "error_code", None):  # a refusal of this app that already says which it is
@@ -242,6 +246,18 @@ class SqliteSqlAlchemyExecutor:
         max_rows: int | None = None,
     ) -> list[dict[str, Any]]:
         deadline = time.monotonic() + float(timeout)
+        sent: list[bool] = []  # filled once the database was reached: a failure before that is not a slow statement
+        try:
+            return self._run_statement(sql, params, timeout, max_rows, deadline, sent)
+        except (EgressBlockedError, ConnectorSecurityError, QueryTooSlow):
+            raise
+        except Exception as exc:  # each driver words a time-out its own way: the clock is what counts
+            if sent and time.monotonic() >= deadline and self._egress_guard.is_healthy():
+                raise QueryTooSlow(self._config_service.get_message("MSG-SQL-31")) from exc
+            raise
+
+    def _run_statement(self, sql: str, params: Mapping[str, Any] | None, timeout: float, max_rows: int | None,
+                       deadline: float, sent: list[bool]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         with self._engine.connect() as conn:
             if self._dialect != "sqlite":
@@ -256,6 +272,7 @@ class SqliteSqlAlchemyExecutor:
                     lambda: 1 if (time.monotonic() > deadline or not self._egress_guard.is_healthy()) else 0,
                     steps,
                 )
+            sent.append(True)
             try:
                 exec_conn = (
                     conn if self._dialect == "sqlite" else conn.execution_options(timeout=float(timeout))
@@ -279,7 +296,7 @@ class SqliteSqlAlchemyExecutor:
             self._egress_guard.ensure_healthy()
         if time.monotonic() > deadline:
             rows.clear()
-            raise TimeoutError(self._config_service.get_message("MSG-SQL-31"))
+            raise QueryTooSlow(self._config_service.get_message("MSG-SQL-31"))
         return rows
 
     def _execute_fixed(self, sql: str, timeout: float) -> list[dict[str, Any]]:

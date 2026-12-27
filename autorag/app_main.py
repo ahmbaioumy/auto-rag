@@ -1647,6 +1647,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             step_done(step)
         except Exception as exc:
             _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)
+            if getattr(exc, "funcname", "") == "CredWrite":  # Windows refused to store a password: plain words, no detail
+                _LOG.error("%s", get_message("UI-VAULT-START-FAILED"))
             if isinstance(exc, WatchdogFailureError):
                 _LOG.error("%s", exc)  # the network lock's own halt message (no data in it)
             return 1
