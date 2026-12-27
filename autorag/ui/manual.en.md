@@ -65,6 +65,7 @@ Open “Confirm data”. The app shows what it understood. Check it before anyon
 - Under “How your tables belong together”, select “Yes” only when the link is true. Otherwise select “No”.
 - Under “Columns: use or keep hidden”, select “Accept all recommended” for the clear ones.
 - Decide the other columns one by one, then select “Save”. “Keep hidden” means nobody can ask about that column.
+- Under “Suggested questions (optional)” you may publish a question the app wrote, with the answer it gives you. “Yes, publish” lets everyone with the right to that data get the answer to exactly this question. “No” removes the suggestion. This is optional. “Remove” takes a published question back.
 
 ## Users and rights
 
@@ -108,6 +109,8 @@ Name the figure and the period. Example: the total sales in March 2026. Use the 
 - “I did not answer” means the app could not safely give a number. It is not a zero. Read the reason below it.
 - Under an answer, open “Sources” and “How I got this”. Check the source and the period.
 
+What you say Yes to is saved for you only. The next time you are asked again with a button before a number is shown. Open “Your saved words” to see them, and select “Forget” to remove one. A saved word never gives you a right you do not have.
+
 Select “New conversation” to start again. Select “Sign out” when you finish.
 
 ## Glossary
@@ -124,6 +127,7 @@ Select “New conversation” to start again. Select “Sign out” when you fin
 - Proposal: what the app suggests and you must check.
 - Role: a group of people with the same rights.
 - Rights: what a person may ask about.
+- Saved word: what a phrase means for you, kept after your Yes.
 - Table: a list of rows in a database.
 - Update: the app reads the data again.
 

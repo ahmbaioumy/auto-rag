@@ -293,6 +293,29 @@ class Answers:
         if self._ai is not None:
             self._ai.forget_read()
 
+    def meanings_call(self, name: str, *args: Any) -> Any:
+        """One call about saved meanings (`PlanWay.saved` / `forget` / `pairs` / `decide_pair` / `unpublish`) on the engine
+        in use. None: no database."""
+        with self._lock:
+            engine = self._engine
+            if engine is None:
+                return None
+            key = id(engine)
+            self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
+        try:
+            return getattr(engine._plan_way, name)(*args)  # noqa: SLF001
+        finally:
+            engine._tls.catalogue = None  # noqa: SLF001
+            connector = None
+            with self._lock:
+                remaining = self._active_answer_uses.get(key, 0) - 1
+                if remaining > 0:
+                    self._active_answer_uses[key] = remaining
+                else:
+                    self._active_answer_uses.pop(key, None)
+                    connector = self._retired_connectors.pop(key, None)
+            self._close_connector(connector)
+
     def waiting(self) -> tuple[int, str]:
         engine = self._engine
         return engine._plan_way.waiting if engine is not None else (0, "")  # noqa: SLF001

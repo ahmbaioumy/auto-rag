@@ -765,8 +765,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             csrf, t("UI-LOGOUT"))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
                   '<script src="/static/chat.js" defer></script>' + _COPY_SCRIPT)
-        sidebar = ('<aside><a class="button-link" href="/chat">{}</a><h2>{}</h2><ul id="history-list">{}</ul>{}</aside>'.format(
-            t("UI-NEW-CONVERSATION"), t("UI-HISTORY"), "".join(chats), logout_form))
+        words_link = ('<p><a href="/words">{}</a></p>'.format(t("UI-MEAN-TITLE"))
+                      if callable(getattr(answers, "meanings_call", None)) else "")
+        sidebar = ('<aside><a class="button-link" href="/chat">{}</a><h2>{}</h2><ul id="history-list">{}</ul>{}{}</aside>'.format(
+            t("UI-NEW-CONVERSATION"), t("UI-HISTORY"), "".join(chats), words_link, logout_form))
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
         working = t("UI-WORKING")
         if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
@@ -964,6 +966,53 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         set_session_response(result, token)
         return result
 
+    def words_body(request: Request, principal_id: str) -> str:
+        def t(key: str, **values: Any) -> str:
+            return _escape(_text(config_service, key, **values))
+
+        call = getattr(answers, "meanings_call", None)
+        rows = call("saved", principal_id) if callable(call) else None
+        parts = []
+        for row in rows or ():
+            means = "<p>{}</p>".format(_escape(row["means"]).replace("\n", "<br>")) if row["means"] else ""
+            parts.append('<li class="card"><p><strong>{}</strong></p>{}<p class="muted">{}</p>'
+                         '<form method="post" action="/words/forget">{}<input type="hidden" name="id" value="{}">'
+                         '<button type="submit" class="secondary">{}</button></form></li>'.format(
+                             _escape(row["phrase"]), means, t("UI-MEAN-STATE-" + row["state"]), csrf_field(request),
+                             int(row["id"]), t("UI-MEAN-FORGET")))
+        body = "<ul>{}</ul>".format("".join(parts)) if parts else "<p>{}</p>".format(t("UI-MEAN-NONE"))
+        return '<h1>{}</h1><p>{}</p>{}<p><a href="/chat">{}</a></p>'.format(
+            t("UI-MEAN-TITLE"), t("UI-MEAN-HELP"), body, t("UI-MEAN-BACK"))
+
+    @app.get("/words")
+    async def words_page(request: Request) -> Response:
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        body = await run_in_threadpool(words_body, request, principal)
+        result = response_html(render_app_shell(shell(current="/chat"), body))
+        set_session_response(result, token)
+        return result
+
+    @app.post("/words/forget")
+    async def words_forget(request: Request) -> Response:
+        data = await _request_form(request, config_service)
+        if data is None:
+            return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        if not _post_is_same_origin(request, data, sessions):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        call = getattr(answers, "meanings_call", None)
+        if callable(call) and data.get("id", "").isdigit():
+            await run_in_threadpool(call, "forget", principal, int(data["id"]))  # only ever the person's own row
+        result = RedirectResponse("/words", status_code=303)
+        set_session_response(result, token)
+        return result
+
     @app.get("/help")
     async def help_page(request: Request) -> Response:
         try:
@@ -986,6 +1035,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         config_service, auth_store, sessions, identity, admin_page,
         set_session_response, from_this_computer, admin, sources=sources, update=update_service, model=model_service)
     app.state.admin_context = admin_context
+    app.state.meanings_call = getattr(answers, "meanings_call", None)  # the Confirm page: suggested questions
     admin_pages.register(app, admin_context)
     if model_service is not None and getattr(answers, "_ai", None) is not None:
         # run-layer L3: meanings and everyday names in the background; the layer page uses app.state.layer_learner

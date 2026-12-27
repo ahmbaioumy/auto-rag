@@ -455,6 +455,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         query = request.query_params
         if data is not None:
             data["types"] = _types(ctx)
+            call = getattr(app.state, "meanings_call", None)
+            data["pairs"] = call("pairs", principal) if call is not None else None
         return understood_view.page(data, lambda key, **values: _text(ctx.config, key, **values),
                                     request.cookies.get("csrf", ""), open_id=query.get("open", ""),
                                     saved=query.get("saved") == "1", learn=query.get("learn") == "1",
@@ -509,6 +511,25 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     async def understood_take_back(request: Request) -> Response:
         return await post(request, "understood_take_back", lambda admin, data: take_back(
             ctx.knowledge, admin, data.get("kind", ""), data.get("subject", ""), data.get("generation", "")), PATH + "?saved=1&taken=1")
+
+    def meaning(name: str, *args: Any) -> str:
+        call = getattr(app.state, "meanings_call", None)
+        return (call(name, *args) if call is not None else None) or "MEAN-GONE"
+
+    @app.post(PATH + "/pair")
+    async def understood_pair(request: Request) -> Response:
+        return await post(request, "understood_pair", lambda admin, data: meaning(
+            "decide_pair", admin, data.get("key", ""), data.get("choice", ""), data.get("wording", "")), PATH + "?saved=1")
+
+    @app.post(PATH + "/share")
+    async def understood_share(request: Request) -> Response:
+        return await post(request, "understood_share", lambda admin, data: meaning(
+            "share", admin, int(data["key"]) if data.get("key", "").isdigit() else 0), PATH + "?saved=1")
+
+    @app.post(PATH + "/unpublish")
+    async def understood_unpublish(request: Request) -> Response:
+        return await post(request, "understood_unpublish", lambda admin, data: meaning(
+            "unpublish", admin, int(data["key"]) if data.get("key", "").isdigit() else 0), PATH + "?saved=1")
 
     @app.post(PATH + "/learn")
     async def understood_learn(request: Request) -> Response:
