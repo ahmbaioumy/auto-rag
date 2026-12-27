@@ -339,19 +339,6 @@ def name_decision(subject: str, word: str, choice: str, *, by: str = "") -> Any:
     return am.Confirmation(am.Q_NAME, f"{subject}|{word.strip().casefold()}", choice, name=word.strip(), by=by)
 
 
-def verb_stem(word: str) -> str:
-    """"shipped" and "ship" in one comparison form (never shown)."""
-    for ending in ("ing", "ed"):
-        if word.endswith(ending) and len(word) > len(ending) + 2:
-            word = word[: -len(ending)]
-            if len(word) > 3 and word[-1] == word[-2] and word[-1] not in "ls":
-                word = word[:-1]
-            break
-    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
-        word = word[:-1]
-    return word[:-1] if word.endswith("e") and len(word) > 3 else word
-
-
 # ------------------------------------------------------------------------------------------------ the fields of the form
 
 def _digest(*parts: Any) -> str:
