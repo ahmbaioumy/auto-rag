@@ -1018,6 +1018,9 @@ answer:
   dialog_reply_words: ["i mean", "we mean", "means", "give", "the one with", "the one", "count them", "that is", "those with"]
   # Plain name: "Replies that say a word does not matter". Editable phrases.
   dialog_no_matter_words: ["does not matter", "doesn't matter", "ignore it", "ignore that", "never mind", "not important", "leave it out"]
+  # Plain name: "Small words the leading AI never asks back about". Verbs and pointers that add no condition. Editable words.
+  dialog_small_words: ["come", "comes", "whose", "work", "works", "take", "took", "still", "among", "own", "owns", "saw",
+    "see", "go", "goes", "ever", "anyone", "offer", "offers"]
   # Plain name: "Replies that say yes". Editable phrases.
   dialog_yes_words: ["yes", "yes please", "yes i do", "that is right", "correct"]
   # Plain name: "The presets of the AI profiles". The admin picks one on the AI page and may change its times and length
