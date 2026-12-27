@@ -17,7 +17,7 @@ KIT = ROOT.parent / "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_A
 COMING = re.compile(r"<!-- JOINER: ([\w-]+):start -->(.*?)<!-- JOINER: \1:end -->", re.S)
 # the start of a longer app text, quoted without the part that changes each time
 STARTS = {"Status: Ready": ("UI-ADMIN-MODEL-STATUS", "UI-ADMIN-MODEL-STATE-READY"), "Do you mean": ("MSG-SEM-70",),
-          "I read your question as": ("PLAN-SAY-READ",)}
+          "Do you mean": ("PLAN-SAY-ONE",)}
 
 
 def _texts(node: object, out: dict[str, str]) -> None:

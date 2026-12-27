@@ -153,6 +153,12 @@ class PeopleTest(_Case):
         self.assertIn("certified on", said.casefold())
         self.card("How many staff joined in 2006?", "SELECT COUNT(*) FROM staff WHERE strftime('%Y', hired_on) = '2006'")
 
+    def test_a_learnt_verb_is_no_spelling_mistake_of_the_name(self) -> None:
+        VERBS["staff"].append({"column": "hired_on", "words": ["hired"]})
+        self.addCleanup(VERBS["staff"].pop)
+        self.learner.step()
+        self.card("How many staff were hired in 2006?", "SELECT COUNT(*) FROM staff WHERE strftime('%Y', hired_on) = '2006'")
+
     def test_before_the_learning_the_word_stops_the_question(self) -> None:
         out = self.world.engine(self.auth).answer("How many staff passed in 1981?", "ann", conversation_id="c")
         self.assertFalse(out.choices, out.message)

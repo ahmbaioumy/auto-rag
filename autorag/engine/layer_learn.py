@@ -28,6 +28,7 @@ from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
+from autorag.engine import plan_rules
 from autorag.engine import value_store as vs
 from autorag.engine.ai_path import admin_choice
 
@@ -265,13 +266,13 @@ class Checks:
         """Column ("" = one row of the table) -> its verbs. A verb that the name of ONE date column of the table says
         ("shipped" - shipped date) belongs to that date and to nothing else; its value of a state column changes nothing."""
         allowed = [ROW, *event_columns(item)]
-        dates = {n: {kl.verb_stem(w) for w in gm.words_of(n)} for n, e in item["columns"].items() if e.role == gm.R_DATE}
+        dates = {n: {plan_rules._verb_stem(w) for w in gm.words_of(n)} for n, e in item["columns"].items() if e.role == gm.R_DATE}
         out: dict[str, list[str]] = {}
         for row in reply if isinstance(reply, list) else ():
             if not isinstance(row, Mapping) or row.get("column") not in allowed or not isinstance(row.get("words"), list):
                 continue
             for word in row["words"]:
-                named = [n for n, stems in dates.items() if isinstance(word, str) and kl.verb_stem(word.casefold()) in stems]
+                named = [n for n, stems in dates.items() if isinstance(word, str) and plan_rules._verb_stem(word.casefold()) in stems]
                 column = named[0] if len(named) == 1 else row["column"]
                 stored, self.stored = self.stored, () if len(named) == 1 else self.stored
                 clean = self.verb(word)
