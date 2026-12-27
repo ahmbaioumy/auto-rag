@@ -43,7 +43,7 @@ class Store:
 
     def _open(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, timeout=10)
+        conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
         conn.execute("CREATE TABLE IF NOT EXISTS meanings (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, "
                      "phrase TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, version TEXT NOT NULL, "
@@ -68,35 +68,36 @@ class Store:
                                                              json.dumps(dict(version), sort_keys=True), status,
                                                              by or owner)).lastrowid
 
-    def rows(self, where: str, values: Sequence[Any]) -> list[dict[str, Any]]:
+    def rows(self, query: str, values: Sequence[Any]) -> list[dict[str, Any]]:
         if not self.path.is_file():
             return []
         with closing(self._open()) as conn:
-            found = conn.execute(f"SELECT * FROM meanings WHERE {where} ORDER BY id", tuple(values)).fetchall()  # noqa: S608
+            found = conn.execute(query, tuple(values)).fetchall()
         return [{**dict(r), "target": json.loads(r["target"]), "version": json.loads(r["version"])} for r in found]
 
     def for_person(self, principal_id: str) -> list[dict[str, Any]]:
         """What counts for this person: their own and what was published."""
-        return self.rows("(owner = ? AND status = ?) OR status = ?", (principal_id, PERSONAL, PUBLISHED))
+        return self.rows("SELECT * FROM meanings WHERE (owner = ? AND status = ?) OR status = ? ORDER BY id",
+                         (principal_id, PERSONAL, PUBLISHED))
 
     def own(self, principal_id: str) -> list[dict[str, Any]]:
-        return self.rows("owner = ? AND status = ?", (principal_id, PERSONAL))
+        return self.rows("SELECT * FROM meanings WHERE owner = ? AND status = ? ORDER BY id", (principal_id, PERSONAL))
 
     def shared(self) -> list[dict[str, Any]]:
-        return self.rows("status IN (?, ?)", (PUBLISHED, REFUSED))
+        return self.rows("SELECT * FROM meanings WHERE status IN (?, ?) ORDER BY id", (PUBLISHED, REFUSED))
 
-    def _delete(self, where: str, values: Sequence[Any]) -> bool:
+    def _delete(self, query: str, values: Sequence[Any]) -> bool:
         if not self.path.is_file():
             return False
         with closing(self._open()) as conn, conn:
-            return conn.execute(f"DELETE FROM meanings WHERE {where}", tuple(values)).rowcount > 0  # noqa: S608
+            return conn.execute(query, tuple(values)).rowcount > 0
 
     def forget(self, principal_id: str, ident: int) -> bool:
         """A person's own saved word; nobody else's."""
-        return self._delete("id = ? AND owner = ? AND status = ?", (ident, principal_id, PERSONAL))
+        return self._delete("DELETE FROM meanings WHERE id = ? AND owner = ? AND status = ?", (ident, principal_id, PERSONAL))
 
     def unpublish(self, ident: int) -> bool:
-        return self._delete("id = ? AND status IN (?, ?)", (ident, PUBLISHED, REFUSED))
+        return self._delete("DELETE FROM meanings WHERE id = ? AND status IN (?, ?)", (ident, PUBLISHED, REFUSED))
 
 
 # ---- what a meaning rests on ------------------------------------------------------------------------------------------

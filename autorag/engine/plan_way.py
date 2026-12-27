@@ -1879,7 +1879,8 @@ class PlanWay:
                 drafts.append({**draft, "means": qp.two_lines(*qp.lines(draft["form"], entries)), "answer": answer.text})
         published = self.saved(admin, [r for r in decided if r["status"] == meanings.PUBLISHED])
         said = {r["phrase"] for r in decided if r["kind"] == meanings.WORD}
-        own = store.rows("status = ? AND kind = ?", (meanings.PERSONAL, meanings.WORD))  # type: ignore[union-attr]
+        own = store.rows("SELECT * FROM meanings WHERE status = ? AND kind = ?",  # type: ignore[union-attr]
+                         (meanings.PERSONAL, meanings.WORD))
         words = [w for w in self.saved(admin, own) if w["state"] == meanings.IN_USE and w["phrase"] not in said]
         self.engine._tls.catalogue = None  # noqa: SLF001
         return {"drafts": drafts, "published": published,
@@ -1926,8 +1927,9 @@ class PlanWay:
         """A person's saved word, published for everyone by an admin who may see what it points at."""
         store = self._meaning_store()
         now = self._now() if store is not None else None
-        row = None if now is None else next((r for r in store.rows("id = ? AND status = ? AND kind = ?",  # type: ignore[union-attr]
-                                                                  (ident, meanings.PERSONAL, meanings.WORD))), None)
+        row = None if now is None else next((r for r in store.rows(  # type: ignore[union-attr]
+            "SELECT * FROM meanings WHERE id = ? AND status = ? AND kind = ?",
+            (ident, meanings.PERSONAL, meanings.WORD))), None)
         if row is None:
             return "MEAN-GONE"
         ok = meanings.fits(row, now[1]) and meanings.open_to(row, self._listing(now[0], admin))  # type: ignore[index]

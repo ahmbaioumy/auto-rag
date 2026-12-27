@@ -504,13 +504,15 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/first-run"), ("POST", "/first-run"), ("GET", "/login"), ("POST", "/login"),
             ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
             ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"), ("GET", "/help"), ("GET", "/wording"),
+            ("GET", "/words"), ("POST", "/words/forget"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
                        "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/data/complete", "/admin/update/run",
                        "/admin/update/schedule", "/admin/update/changes", "/admin/model/test", "/admin/model/settings",
                        "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/pause", "/admin/understood/sums", "/admin/understood/names",
-                       "/admin/understood/take-back")
+                       "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",
+                       "/admin/understood/unpublish")
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
                       "/admin/understood")
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
@@ -523,7 +525,7 @@ class WebUiTests(unittest.TestCase):
         client.post("/logout", data={"csrf_token": saved_csrf}, headers=self.headers())
         routes = (
             ("GET", "/chat", None), ("GET", "/status", None), ("GET", "/wording", None),
-            ("GET", "/password-change", None),
+            ("GET", "/password-change", None), ("GET", "/words", None), ("POST", "/words/forget", {"id": "1"}),
             ("POST", "/ask", {"question": "x"}), ("POST", "/ai/without", {}),
             ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),
             ("POST", "/logout", {}),
