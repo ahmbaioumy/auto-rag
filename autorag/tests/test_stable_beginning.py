@@ -29,6 +29,9 @@ from autorag.tests import test_run_measures as trm
 setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the engine tests
 tearDownModule = tr.tearDownModule  # noqa: N816
 
+# a question the code alone can not read, without an unknown word: only such a one reaches the model (stop11)
+_QUESTION = "How much is in orders?"
+
 
 class _Ai:
     """Records what would be sent; answers no question."""
@@ -84,8 +87,8 @@ class StableBeginning(unittest.TestCase):
         engine = self.world.engine(self.auth)
         ahead = engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
         self.assertEqual(len(ahead), 3)  # direct, rewrite, and the way-1 plan
-        engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
-        engine.answer("How much takings came from payments?", "ann", conversation_id="b", ai=self.ai)
+        engine.answer(_QUESTION, "ann", conversation_id="a", ai=self.ai)
+        engine.answer("What is the total amount in orders with customers?", "ann", conversation_id="b", ai=self.ai)
         direct = [text for which, text in self.ai.systems if which == "direct"]
         rewrite = [text for which, text in self.ai.systems if which == "rewrite"]
         self.assertEqual(direct, ahead[:1] * 2)
@@ -130,7 +133,7 @@ class StableBeginning(unittest.TestCase):
         self.settings["read_stable_beginning"] = "off"
         engine = self.world.engine(self.auth)
         self.assertEqual(engine._plan_way.beginnings("ann", self.ai), [])  # noqa: SLF001
-        engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
+        engine.answer(_QUESTION, "ann", conversation_id="a", ai=self.ai)
         self.assertTrue(self.ai.systems)
         for which, text in self.ai.systems:
             key = "read_whole_prompt" if which == "direct" else "read_rewrite_prompt"
@@ -141,7 +144,7 @@ class StableBeginning(unittest.TestCase):
         self.settings["read_words"] = "off"
         engine = self.world.engine(self.auth)
         ahead = engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
-        engine.answer("What is the total takings in orders?", "ann", conversation_id="a", ai=self.ai)
+        engine.answer(_QUESTION, "ann", conversation_id="a", ai=self.ai)
         self.assertEqual([text for _, text in self.ai.systems][:1], ahead)
 
 
@@ -181,11 +184,11 @@ class AQuestionNeverWaitsForTheFirstReading(unittest.TestCase):
         StableBeginning.setUp(self)  # type: ignore[arg-type]
         self.ai.reads_ahead = lambda: True  # type: ignore[attr-defined]
         engine = self.world.engine(self.auth)
-        first = engine.answer("How much takings came from payments?", "ann", conversation_id="a", ai=self.ai)
+        first = engine.answer(_QUESTION, "ann", conversation_id="a", ai=self.ai)
         self.assertEqual(self.ai.systems, [])  # the model is not asked, so the reading goes on
         self.assertIn("MSG-AI-09", [note.message_id for note in first.answer_notes])
         self.ai.warmed += engine._plan_way.beginnings("ann", self.ai)  # noqa: SLF001
-        second = engine.answer("How much takings came from payments?", "ann", conversation_id="b", ai=self.ai)
+        second = engine.answer(_QUESTION, "ann", conversation_id="b", ai=self.ai)
         self.assertTrue(self.ai.systems)
         self.assertNotIn("MSG-AI-09", [note.message_id for note in second.answer_notes])
 
@@ -224,7 +227,7 @@ class ANewListIsUsedWhenItIsRead(unittest.TestCase):
 
     def asked(self, conversation: str) -> str:
         self.ai.systems.clear()
-        self.engine.answer("What is the total takings in orders?", "ann", conversation_id=conversation, ai=self.ai)
+        self.engine.answer(_QUESTION, "ann", conversation_id=conversation, ai=self.ai)
         return next(text for which, text in self.ai.systems if which == "direct")
 
     def test_new_words_wait_until_the_new_list_is_read(self) -> None:
@@ -242,7 +245,7 @@ class ANewListIsUsedWhenItIsRead(unittest.TestCase):
         self.auth.create_user("eve", ta._PW, roles=("analyst", "closed"), must_change=False)  # noqa: SLF001
         self.assertIn("payments", self.old[0])
         self.ai.systems.clear()
-        self.engine.answer("What is the total takings in orders?", "eve", conversation_id="c", ai=self.ai)
+        self.engine.answer(_QUESTION, "eve", conversation_id="c", ai=self.ai)
         self.assertNotIn("payments", next(text for which, text in self.ai.systems if which == "direct"))
 
     def test_only_more_words_wait(self) -> None:
@@ -434,7 +437,7 @@ class ARestartedServerHasReadNothing(unittest.TestCase):
         adapter = SimpleNamespace()
         service = AppModelService(config_service=mock.Mock(), egress_guard=mock.Mock(), audit_store=None, vault=None,
                                   data_dir=Path(self.world.root), local_candidate_factory=lambda **_kw: (mock.Mock(), adapter))
-        service._test_adapter = lambda *_a, **_k: None  # type: ignore[method-assign]
+        service._test_adapter = lambda *_a, **_k: (1, 1.0)  # type: ignore[method-assign]  # words, seconds
         service._start_monitor = lambda: None  # type: ignore[method-assign]
         service.config_service.load.return_value.get.return_value = 2048
         runner = AiRunner(service, self.world.svc)
