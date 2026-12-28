@@ -141,7 +141,7 @@ class RepeatingSiblingGoesIntoTheCommonYes(_Base):
         link = self.links()[("lines", "parts")]
         self.assertFalse(link.accepted or link.proven, link)
         self.assertIsNotNone(self._ask().answer.message_id)
-        self.assertTrue(self.states()[("lines", "part_id", "parts")].clear, self.states())
+        self.assertTrue(next(s for s in self.world.model().link_states if (s.child_column, s.parent_column) == ("part_id", "part_id")).clear)
         am.accept_recommended(self.world.store, self.world.model, by="ada")
         result = self._ask()
         self.assertIsNone(result.answer.message_id, result.answer.message)

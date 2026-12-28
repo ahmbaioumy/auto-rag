@@ -38,12 +38,6 @@ jobs:
       - name: tree
         shell: bash
         run: python -u scripts/links/causes.py links-output/tree ${{ matrix.databases }}
-      - name: base
-        shell: bash
-        run: |
-          git diff --quiet "$BASE" -- autorag && exit 0
-          git worktree add --detach base "$BASE"
-          cd base && python -u ../scripts/links/causes.py ../links-output/base ${{ matrix.databases }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

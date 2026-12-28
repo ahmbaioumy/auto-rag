@@ -49,6 +49,7 @@ _KEY_SUFFIXES = ("_id", "_key")
 _OWN_KEY = re.compile(r"^(.+?)_(?:id|key|code|no)$")  # a key that carries the name of its thing
 _TOLERATED = "orphans_tolerated"
 DENSE_OVERLAP = "dense_key_overlap"  # unnamed, unconfirmed and explainable by running numbers in one range
+OTHER_FITS = "other_column_fits"  # links38: another column holds every value too: not used without a Yes
 _NOT_ASKED = "not_asked_no_name_evidence"
 NOT_ASKED = _NOT_ASKED  # read by the answer model: such a pair is listed on the link page for the administrator's yes
 _HOME_TABLE = "same_key_home_table"  # left out because the same key has a home table: not used, but still offered
@@ -1374,6 +1375,7 @@ class _Joiner:
                     edge for edge in keep_as_question
                     if not any(ev.kind == "name_match" and ev.ok for ev in edge.evidence)
                     and "view_sql" not in edge.sources
+                    and (edge.chance_p is None or edge.chance_p > self.alpha)  # links38: a fit beyond chance stays a question
                 ]
                 if unnamed_alternatives:
                     self._count("resolve_columns", "strong_parent_dropped_unnamed", len(unnamed_alternatives))
@@ -1469,6 +1471,49 @@ class _Joiner:
             self.key_names[name] = sum(any(_norm(k) == name for k in self.single_keys(t)) for t in self.tables.values())
         setting = self.j("generic_key_tables")
         return self.key_names[name] >= int(setting["default"] if isinstance(setting, dict) else setting)
+
+    def only_fit(self, edges: list[JoinEdge]) -> None:
+        """links38: a link the search would use by itself needs a Yes as soon as ANY other column also holds every value of its
+        column, a repeating one included, by chance or not. What can not be checked counts as fitting."""
+        for edge in edges:
+            if not edge.accepted or "declared_fk" in edge.sources or len(edge.from_cols) != 1:
+                continue
+            try:
+                fits = self.fits_elsewhere(edge)
+            except EgressBlockedError:
+                raise
+            except Exception:  # noqa: BLE001 - out of time or failed: unknown is never "no other column"
+                fits = True
+            if fits:
+                self.demote(edge, OTHER_FITS)
+
+    def fits_elsewhere(self, edge: JoinEdge) -> bool:
+        cs, ct, cc = edge.from_schema, edge.from_table, edge.from_cols[0]
+        child = self.stats[(cs, ct, cc)]
+        pairs: list[_Pair] = []
+        for (schema, table), info in self.tables.items():
+            for column in info.columns:
+                if (schema, table, column.name) in ((cs, ct, cc), (edge.to_schema, edge.to_table, edge.to_cols[0])):
+                    continue
+                if not (self.candidate_usable(column, info) or self.countable_hidden(column)):
+                    continue  # kept private: it can never be a link
+                pair = _Pair(cs, ct, (cc,), schema, table, (column.name,))
+                family = self.family(column.type_name)
+                own = self.col_info(cs, ct, cc)
+                if family is None or (family != self.family(own.type_name)  # type: ignore[union-attr]
+                                      and self.numeric_text_child_side(pair) is None):
+                    continue
+                other = self.stats.get((schema, table, column.name))
+                if other is not None:  # what the column counts already rule out
+                    if other.distinct < child.distinct:
+                        continue
+                    if None not in (child.low, child.high, other.low, other.high) and (
+                            int(child.low) < int(other.low) or int(child.high) > int(other.high)):
+                        continue
+                pairs.append(pair)
+        size = int(self.j("pairs_per_statement"))
+        return any(0 == orphans for k in range(0, len(pairs), size)
+                   for orphans, _, _ in self.measure((cs, ct), pairs[k:k + size]).values())
 
     def may_point_upwards(self, child: tuple[str, str, str], parent: tuple[str, str, str]) -> bool:
         """Before measuring, from the column counts alone: an empty "top" row, several repeated values, all inside the key's range."""
@@ -1665,6 +1710,7 @@ class _Joiner:
                 self.spot("route_search_stopped", count=affected)
             self.finish_edges(edges, competing)
             self.mark_chance(edges)
+            self.only_fit(edges)
         undecided = self.undecided_pointers(edges)
         hidden = {edge.rel_id for edge in edges if self.touches_hidden(edge)}
         for edge in [*edges, *undecided]:
@@ -1916,8 +1962,10 @@ class _Joiner:
         for e in edges:
             if e.accepted or len(e.from_cols) != 1 or {"declared_fk", "view_sql"} & set(e.sources):
                 continue
-            if name_score(e.from_cols[0], e.to_table, e.to_cols[0]) is not None:
+            if e.unique_parent_key and name_score(e.from_cols[0], e.to_table, e.to_cols[0]) is not None:
                 continue
+            if e.chance_p is not None and e.chance_p <= self.alpha:
+                continue  # beyond chance: a real rival
             child = self.stats.get((e.from_schema, e.from_table, e.from_cols[0]))
             key = self.stats.get((e.to_schema, e.to_table, e.to_cols[0]))
             if child is None or key is None or None in (child.low, child.high, key.low, key.high):

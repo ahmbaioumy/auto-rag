@@ -21,7 +21,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine import wording
 from autorag.engine.config import ConfigService
-from autorag.engine.join_evidence import DENSE_OVERLAP, NOT_ASKED, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
+from autorag.engine.join_evidence import DENSE_OVERLAP, NOT_ASKED, OTHER_FITS, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
 from autorag.engine.join_evidence import name_score as link_name_score
 
 if TYPE_CHECKING:
@@ -571,7 +571,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             link = open_links[-1]
             liftable = reason == R_NOT_PROVEN
             clear = (liftable and link.evidenced and not link.chance and edge is not None and not edge.orphan_rows
-                     and (declared_key or edge.accepted) and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
+                     and (declared_key or edge.accepted or OTHER_FITS in edge.corroboration_flags) and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"} and not item.admin_conflict)
             why = W_CHANCE if liftable and not link.evidenced else reason  # found by numbers only: folded, not asked
             if liftable and "not_checked" in edge.corroboration_flags:
                 why, clear = W_NOT_CHECKED, False
@@ -582,14 +582,19 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     out, states[:] = _proven(out, states, edges, items, names, service)
     used = {(k.child_table, k.child_column) for k in out}
     states.extend(state for column, state in values_only if column not in used)
-    still = _still_open(open_links, out, keys)
+    still = _still_open(open_links, out)
     out.extend(still)
     kept_open = {id(link) for link in still}
-    # a target only equal numbers point to (folded, never asked) is no doubt about one the names point to
-    rivals = Counter((k.child_table, k.child_column) for k in still if k.evidenced and not k.chance)
+    # links38: only a target that running numbers explain is no doubt; one that fits beyond chance is, named or not, and then
+    # the admin is asked about both
+    rivals = Counter((k.child_table, k.child_column) for k in still if not k.chance)
+    named = {(k.child_table, k.child_column) for k in still if k.evidenced}
     for link, state in asked:
         if id(link) in kept_open:  # a second target for the same column is a doubt: never confirmed with the clear ones
-            states.append(dataclasses.replace(state, clear=state.clear and rivals[(link.child_table, link.child_column)] <= 1))
+            column = (link.child_table, link.child_column)
+            if state.why == W_CHANCE and not link.chance and column in named:
+                state = dataclasses.replace(state, why=R_NOT_PROVEN)  # a rival beyond chance is asked, not folded away
+            states.append(dataclasses.replace(state, clear=state.clear and rivals[column] <= 1))
     return out, joined
 
 
@@ -707,19 +712,14 @@ def _one_state_each(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
     return tuple(sorted(best.values(), key=lambda s: (s.child, s.child_column, s.parent, s.parent_column, s.subject)))
 
 
-def _still_open(open_links: Sequence[mg.Link], live: Sequence[mg.Link],
-                keys: Mapping[str, Sequence[tuple[str, ...]]] | None = None) -> list[mg.Link]:
+def _still_open(open_links: Sequence[mg.Link], live: Sequence[mg.Link]) -> list[mg.Link]:
     """The open links that are still a question: not already in use, and not another target for a column whose link to that very
     table is DECIDED (declared by the database or confirmed by the administrator). A link the search found by itself decides
-    nothing: its siblings stay open. links36: except one the data PROVES, against a column of that very table that is no key
-    (it repeats, so it could only multiply rows): left open it takes the proven link away from every question."""
+    nothing: its siblings stay open."""
     used = {(k.child_table, k.child_column, k.parent_table, k.parent_column) for k in live}
     decided = {(k.child_table, k.child_column, k.parent_table) for k in live if not k.found}
-    proven = {(k.child_table, k.child_column, k.parent_table) for k in live if k.proven} if keys is not None else set()
     return [k for k in open_links if (k.child_table, k.child_column, k.parent_table, k.parent_column) not in used
-            and (k.child_table, k.child_column, k.parent_table) not in decided
-            and not ((k.child_table, k.child_column, k.parent_table) in proven
-                     and (k.parent_column,) not in keys.get(k.parent_table, ()))]
+            and (k.child_table, k.child_column, k.parent_table) not in decided]
 
 
 def _hidden_link(item: km.KnowledgeItem, names: Mapping[str, tuple[str, discovery.TableInfo]],
