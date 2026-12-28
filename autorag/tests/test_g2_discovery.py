@@ -423,6 +423,9 @@ class FakeTsql:
         if self.fail_when is not None and self.fail_when(sql):
             raise RuntimeError(f"driver failure with value {_SECRET_EMAIL}")
         low = sql.lower()
+        for topic, found in (("sys.synonyms", "synonym_rows"), ("sys.computed_columns", "computed_rows"), ("sys.tables", "external_rows")):
+            if topic in low:
+                return self._page(getattr(self, found, []), sql, "oid")
         if "sys.foreign_keys" in low:
             return self._page(self.fk_rows, sql, "oid")
         if "sys.index_columns" in low:
@@ -1304,6 +1307,56 @@ class SnapshotIntegrityTests(unittest.TestCase):
         self.assertEqual(snap.content_sha256, self._third_party_hash(raw))
         self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
 
+    def test_binary_samples_are_not_stored_and_column_is_not_usable(self) -> None:
+        sql = ["CREATE TABLE files (id INTEGER PRIMARY KEY, payload BLOB)"]
+        sql.extend(f"INSERT INTO files VALUES ({i}, X'{(bytes([i % 256, 255, 0, 1, 2]) if i == 11 else bytes([i % 256, 255, 0])).hex()}')" for i in range(1, 12))
+        snap, raw = self._written(sql)
+        col = next(c for c in snap.tables[0].columns if c.name == "payload")
+        self.assertTrue(col.sensitive or col.unreadable or col.not_comparable)
+        self.assertEqual(col.max_length, 5)
+        self.assertTrue(all("payload" not in row for row in snap.tables[0].samples))
+        self.assertNotIn(b"\xff", raw)
+        self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
+        self.assertTrue(any("binary" in b.reason_id for b in snap.blind_spots))
+
+    def test_one_picture_or_unreadable_column_never_stops_the_others(self) -> None:
+        sql = ["CREATE TABLE gear (id INTEGER PRIMARY KEY, label TEXT, photo BLOB, sketch TEXT, torn TEXT, "
+               "nul TEXT, bought DATE, weight INTEGER)"]
+        sql.extend(
+            f"INSERT INTO gear VALUES ({i}, 'kind {i % 4}', X'FFD8FF00{i:02x}', X'FFD8{i:02x}', "
+            f"CAST(X'FFD8{i:02x}41' AS TEXT), 'a' || char(0) || 'b{i}', '2026-11-{i % 28 + 1:02d}', {i % 7})"
+            for i in range(1, 31)
+        )
+        snap, raw = self._written(sql)
+        cols = {c.name: c for c in snap.tables[0].columns}
+        for name in ("photo", "sketch", "torn", "nul"):
+            self.assertTrue(cols[name].sensitive, name)
+            self.assertEqual(cols[name].sensitive_reason, "binary_value", name)
+            self.assertTrue(all(name not in row for row in snap.tables[0].samples), name)
+        for name in ("label", "bought", "weight"):
+            self.assertFalse(cols[name].sensitive or cols[name].unreadable, name)
+        self.assertTrue(snap.tables[0].samples)
+        spots = [b.column for b in snap.blind_spots if b.reason_id == "binary_value_not_usable"]
+        self.assertEqual(sorted(spots), ["nul", "photo", "sketch", "torn"])
+        self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
+
+    def test_sqlite_timestamp_text_stays_usable(self) -> None:
+        sql = ["CREATE TABLE events (id INTEGER PRIMARY KEY, occurred_at TIMESTAMP)"]
+        sql.extend(f"INSERT INTO events VALUES ({i}, '2026-12-{i:02d} 12:00:00')" for i in range(1, 12))
+        snap, _ = self._written(sql)
+        col = next(c for c in snap.tables[0].columns if c.name == "occurred_at")
+        self.assertFalse(col.sensitive)
+        self.assertNotEqual(col.sensitive_reason, "binary_value")
+        self.assertTrue(col.checked)
+        self.assertTrue(any("occurred_at" in sample for sample in snap.tables[0].samples))
+
+    def test_hash_handles_lone_surrogates_nul_and_very_long_text(self) -> None:
+        snap = self._snap()
+        snap.tables[0].samples = [{"v": "nul\x00" + ("x" * 200_000) + "\ud800"}]
+        first = discovery.snapshot_content_sha256(snap)
+        self.assertRegex(first, r"^[0-9a-f]{64}$")
+        self.assertEqual(first, discovery.snapshot_content_sha256(snap))
+
     def test_snapshot_with_an_unknown_field_is_refused_not_silently_dropped(self) -> None:
         doc = self._snap().model_dump(mode="json")
         doc["tables"][0]["surprise"] = 1
@@ -1334,6 +1387,34 @@ class EngineBoundaryTests(unittest.TestCase):
             text = py.read_text(encoding="utf-8")
             self.assertNotIn("g2_answer_key", text, py.name)
             self.assertNotIn("fixtures", text, py.name)
+
+
+class NothingLeavesTheComputerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True)
+
+    def test_external_table_and_function_column_are_never_selected_and_are_named(self) -> None:
+        fake = _tsql_world()
+        fake.external_rows = [{"oid": 20, "external_name": "cust"}]
+        fake.computed_rows = [{"oid": 10, "computed_name": "amount", "def": "([dbo].[f_rate]([order_id]))"}]
+        fake.synonym_rows = [{"oid": 60, "synonym_schema": "dbo", "synonym_name": "far", "base": "[srv].[db].[dbo].[t]"}]
+        fake.defs[40] = "CREATE VIEW dbo.v_readable AS SELECT a FROM OPENQUERY(srv, 'select 1')"
+        snap = _tsql_scan(fake, self.cfg)
+        self.assertEqual({t.name for t in snap.tables}, {"orders"})
+        self.assertNotIn("amount", [c.name for c in snap.tables[0].columns])
+        reads = [q for q in fake.statements if "FROM [dbo]." in q]
+        self.assertFalse([q for q in reads if "[cust]" in q or "[amount]" in q], reads)
+        found = {(b.reason_id, b.table, b.column) for b in snap.blind_spots}
+        self.assertLessEqual({("external_table_not_read", "cust", None), ("computed_column_calls_function", "orders", "amount"),
+                              ("remote_object_not_read", "far", None), ("remote_object_not_read", "v_readable", None)}, found)
+
+    def test_a_catalogue_that_cannot_be_read_closes_the_scan(self) -> None:
+        for topic in ("sys.tables t", "sys.synonyms", "sys.computed_columns"):
+            fake = _tsql_world()
+            fake.fail_when = lambda sql, topic=topic: topic in sql
+            with self.assertRaises(ConfigError, msg=topic):
+                _tsql_scan(fake, self.cfg)
+            self.assertFalse([q for q in fake.statements if "FROM [dbo]." in q])
 
 
 if __name__ == "__main__":
