@@ -321,8 +321,11 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
     verdicts = tj.linked(verdicts, facts, {place: t.primary_key for place, t in at.items()}, links, settings=settings)
     persons = {place for place, (shape, _) in verdicts.items() if shape == "persons"}
     things = {place: set(held) for place, (shape, held) in verdicts.items() if shape == "thing"}
+    # privacy36: a table named after persons, unless it is a short list of things that only has such a word in its name
+    named_after = {p for p, t in at.items() if gm.about_persons(t.name, settings)
+                   and not tj.list_of_things(facts[p], settings=settings)}
     homes = {b[:2] for a, b in links if a[:2] in persons}  # what a person table points to may say where persons live
-    near = _near_persons(at, {p for p, t in at.items() if p in persons or gm.about_persons(t.name, settings)},
+    near = _near_persons(at, persons | named_after,
                          [(a[:2], b[:2]) for a, b in links] + list(declared), told or {}, settings)
     for place, t in at.items():
         rows = t.row_count or 0
@@ -419,7 +422,7 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                 why, c.cleared, c.crowd = "", True, True
             # count33: THE last gate, nothing that clears may come after it: in a table about people a word of any protected
             # list keeps the column closed however often its values repeat; only the admin opens it
-            if (person or gm.about_persons(t.name, settings)) and _protected(c.name, (*place, c.name) in keys, settings, rules):
+            if (person or place in named_after) and _protected(c.name, (*place, c.name) in keys, settings, rules):
                 why, c.cleared, c.crowd = why or PERSON_TABLE, False, False
             # count34: the same in a table that only links to a person, for health, birth, religion, origin and pay
             elif place in near and _sensitive(c.name, (*place, c.name) in keys, settings, rules):
