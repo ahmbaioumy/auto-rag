@@ -274,7 +274,7 @@ class IntegratedApp(unittest.TestCase):
                 began = time.perf_counter()
                 waiting = asyncio.create_task(browser.get("/chat", params={"conversation_id": ident}))
                 await asyncio.sleep(0.05)
-                other = await browser.get("/login", headers={"Host": "127.0.0.1:8000"})
+                other = await browser.get("/logout", headers={"Host": "127.0.0.1:8000"})  # a user's own cheap page (the frame closes /login to a signed-in user)
                 quick = time.perf_counter() - began  # from before the waiting page: a frozen server must count
                 self.assertEqual(other.status_code, 200)
                 page = await waiting
