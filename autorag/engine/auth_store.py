@@ -1030,6 +1030,15 @@ class AuthStore:
             ).fetchone()[0]
         )
 
+    def first_admin(self) -> str:
+        """One active administrator ("" = none): work in the background reads with these rights."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT u.principal_id FROM users u JOIN user_roles ur ON ur.principal_id = u.principal_id "
+                "JOIN roles r ON r.name = ur.role_name WHERE u.active = 1 AND r.can_admin = 1 AND ur.untrusted = 0 "
+                "ORDER BY u.principal_id LIMIT 1").fetchone()
+        return str(row[0]) if row else ""
+
     def active_admin_count(self) -> int:
         with closing(self._connect()) as conn:
             return self._admin_count(conn)
