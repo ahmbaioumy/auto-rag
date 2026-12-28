@@ -1634,12 +1634,24 @@ app_main:
   audit_file: audit.sqlite
   egress_block_file: last_egress_block.json
   auth_file: auth_acl.sqlite
+  publish_state_file:
+    default: publish_state.json
+    recommended: publish_state.json
+    range: local_filename
+    topic: publication
   first_admin_token_file: first_admin.token
   build_shutdown_wait_seconds:
     default: 10
     recommended: 10
     range: [0, 60]
     topic: source_admin
+
+flow_checks:
+  benchmark_question_count:
+    default: 3
+    recommended: 3
+    range: [3, 3]
+    topic: benchmark
 
 # run-measures (CARD 2): the Build makes measures itself from the discovered model. Topic: Measures.
 # Names and ranges: autorag/ui/settings.proposal.yaml. Word lists match whole words of a column name (snake and camel split).

@@ -21,6 +21,7 @@ from autorag import app_main
 from autorag.engine import catalogue as cg
 from autorag.engine import excel_source as xs
 from autorag.engine import generated_measures as gm
+from autorag.engine import answer_model as am
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import pdf_library as pl
@@ -89,6 +90,14 @@ class _Case(unittest.TestCase):
 
 
 class ExcelSheetsTest(_Case):
+    def test_table_sizes_for_open_table_questions_come_from_discovered_structure(self) -> None:
+        columns = self.admin.columns("admin")
+        structure = kb.read_structure(self.world.store, self.world.store.active_generation(), trm.SRC)
+        self.assertIsNotNone(structure)
+        expected = {am.physical_name(structure.dialect, table.schema_name, table.name): table.row_count
+                    for table in structure.tables}
+        self.assertEqual(dict(columns["table_sizes"]), expected)
+
     def test_a_sheet_is_a_table_with_its_file_sheet_title_and_reading_time(self) -> None:
         build = self.world.model()
         tables = {e.table.split(".")[-1]: e for e in build.entries if e.kind == gm.TABLE}
@@ -144,7 +153,7 @@ class ReplacedDatabaseTest(unittest.TestCase):
         sources.test_and_save({"id": "", "name": "shop", "dialect": "sqlite", "database": str(world.db)})
         self.assertEqual(tick_all_and_build(), ["customers", "orders", "payments", "stock"])
         proposal = sources.preview_excel_path("admin", str(_workbook(world.root / "orchard.xlsx")))
-        data = {"pending_id": proposal["pending_id"]}
+        data = {"pending_id": proposal["pending_id"], "replace_source": "1"}
         for number, table in enumerate(proposal["tables"]):
             data.update({f"include_{number}": "1", f"table_name_{number}": table["name"]})
         sources.confirm_excel("admin", data)

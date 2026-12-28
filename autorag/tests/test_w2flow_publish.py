@@ -1,0 +1,151 @@
+"""Stored publish-state and request-boundary checks for the FLOW lane."""
+
+from pathlib import Path
+
+from autorag.engine.publish_state import PublishState
+
+
+def test_new_publish_state_is_closed_and_reopens_only_the_named_step(tmp_path: Path) -> None:
+    state = PublishState(tmp_path / "publish-state.json")
+    assert not state.is_open()
+    assert not state.publish({"ai_tested": True})
+    assert state.snapshot()["reason"]
+    assert state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                          "update_succeeded": True, "user_with_rights": True})
+    assert state.is_open()
+    state.reopen("UI-PUBLISH-STEP-4")
+    assert state.is_open()
+    assert state.snapshot()["reopen_step"] == "UI-PUBLISH-STEP-4"
+    assert not state.step_passed("step_4a")
+
+
+def test_publish_state_survives_restart_and_corrupt_state_fails_closed(tmp_path: Path) -> None:
+    path = tmp_path / "publish-state.json"
+    state = PublishState(path)
+    state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                   "update_succeeded": True, "user_with_rights": True})
+    assert PublishState(path).is_open()
+    path.write_text("{bad", encoding="utf-8")
+    assert not PublishState(path).is_open()
+
+
+def test_step_check_remains_valid_across_data_only_refresh(tmp_path: Path) -> None:
+    state = PublishState(tmp_path / "publish-state.json")
+    state.record_step("step_4a", True)
+    assert state.step_passed("step_4a")
+
+
+def test_published_user_can_still_ask_after_data_generation_changes(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from autorag.tests.test_web_ui import Answers, Auth, Config, Sessions
+    from autorag.ui.server import create_app
+
+    auth, sessions, answers = Auth(), Sessions(), Answers()
+    state = PublishState(tmp_path / "publish-state.json")
+    state.record_step("step_4a", True)
+    assert state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                          "update_succeeded": True, "user_with_rights": True})
+    state.record_step("data_generation", True, "new generation")
+    app = create_app(Config(), auth, sessions, answers, publish_state=state)
+    app.state.bound_port = 8000
+    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
+    client.get("/login", headers=headers)
+    client.post("/login", data={"username": "alice", "password": "correct password",
+                                "csrf_token": client.cookies["csrf"]}, headers=headers)
+    response = client.post("/ask", data={"csrf_token": client.cookies["csrf"], "question": "a figure"}, headers=headers)
+    assert response.status_code == 200 and "<script>" not in response.text
+    assert answers.principal_ids == ["alice"]
+
+
+def test_already_open_publish_reports_missing_step_and_write_failure_stays_closed(tmp_path: Path) -> None:
+    state = PublishState(tmp_path / "publish-state.json", initial_open=True)
+    assert state.publish({"ai_tested": True})
+    assert state.snapshot()["reason"] == "UI-PUBLISH-NEEDS-DATA_BUILT_READ"
+    assert state.snapshot()["reopen_step"] == "UI-PUBLISH-NEEDS-DATA_BUILT_READ"
+    assert state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                          "update_succeeded": True, "user_with_rights": True})
+    assert not state.snapshot()["reason"]
+    assert state.is_open()
+    closed = PublishState(tmp_path / "other-publish-state.json")
+    closed._write = lambda: (_ for _ in ()).throw(OSError("disk full"))
+    assert not closed.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                               "update_succeeded": True, "user_with_rights": True})
+    assert not closed.is_open()
+    opened = PublishState(tmp_path / "third-publish-state.json", initial_open=True)
+    opened._write = lambda: (_ for _ in ()).throw(OSError("disk full"))
+    assert not opened.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                               "update_succeeded": True, "user_with_rights": True})
+    assert opened.is_open()
+
+
+def test_server_checks_publish_state_for_chat_own_history_and_files(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from autorag.tests.test_web_ui import Answers, Auth, Config, Sessions
+    from autorag.ui.server import create_app
+
+    auth, sessions, answers = Auth(), Sessions(), Answers()
+    state = PublishState(tmp_path / "publish-state.json")
+    app = create_app(Config(), auth, sessions, answers, publish_state=state)
+    app.state.bound_port = 8000
+    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    headers = {"Host": "127.0.0.1:8000"}
+    for path in ("/chat", "/wording", "/words", "/files"):
+        assert client.get(path, headers=headers).status_code == 503
+    client.cookies.set("session", "old-session")
+    assert client.get("/chat", headers=headers).status_code == 503
+    client.cookies.clear()
+    second = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    second.cookies.set("session", "second-user")
+    assert second.get("/chat", headers=headers).status_code == 503
+    assert client.get("/admin/users", headers=headers).status_code != 503
+    assert client.get("/admin/publish/state", headers=headers).status_code != 503
+    assert client.get("/login", headers=headers).status_code == 200
+    assert client.get("/password-change", headers=headers).status_code != 503
+    assert client.post("/logout", headers=headers).status_code != 503
+    state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                   "update_succeeded": True, "user_with_rights": True})
+    assert client.get("/chat", headers=headers).status_code != 503
+
+
+def test_admin_can_open_chat_before_publish(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from autorag.tests.test_web_ui import Answers, Auth, Config, Sessions
+    from autorag.ui.server import create_app
+
+    auth, sessions = Auth(), Sessions()
+    auth.is_admin = lambda _principal: True
+    state = PublishState(tmp_path / "publish-state.json")
+    app = create_app(Config(), auth, sessions, Answers(), publish_state=state)
+    app.state.bound_port = 8000
+    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    client.cookies.set("session", "valid-token-admin")
+    assert client.get("/chat", headers={"Host": "127.0.0.1:8000"}).status_code != 503
+
+
+def test_own_number_exception_logs_only_kind_and_returns_reason(tmp_path: Path) -> None:
+    import unittest
+    from fastapi.testclient import TestClient
+    from unittest.mock import Mock
+    from autorag.tests.test_web_ui import Answers, Auth, Config, Sessions
+    from autorag.ui.server import create_app
+
+    auth, sessions, answers = Auth(), Sessions(), Answers()
+    auth.is_admin = lambda _principal: True
+    answers.ask = Mock(side_effect=ValueError("private number and question"))
+    state = PublishState(tmp_path / "publish-state.json")
+    app = create_app(Config(), auth, sessions, answers, publish_state=state)
+    app.state.bound_port = 8000
+    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
+    client.get("/login", headers=headers)
+    client.post("/login", data={"username": "alice", "password": "correct password",
+                                "csrf_token": client.cookies["csrf"]}, headers=headers)
+    with unittest.TestCase().assertLogs("autorag.ui.server", level="ERROR") as captured:
+        response = client.post("/admin/publish/own-number", data={"csrf_token": client.cookies["csrf"],
+                                  "question": "private question", "known_number": "987654321.0123", "unit": "items"},
+                               headers=headers)
+    assert response.status_code == 200 and response.json()["reason"] == "ValueError"
+    assert "ValueError" in response.json()["message"]
+    assert "ValueError" in captured.output[0]
+    assert "987654321.0123" not in captured.output[0] and "private question" not in captured.output[0]
