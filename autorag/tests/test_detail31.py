@@ -117,6 +117,10 @@ class Detail31(unittest.TestCase):
         for table in (spec[2], spec[3]):
             up.open_names(admin, "admin", f"{table}.*names")
         engine = world.engine(auth)
+        # PM ruling join11c: a name said exactly among the values this person may see wins alone. A group table whose names are
+        # closed to him (no name card to open them) holds no such value: the nearest item name is then offered, shown in full
+        unseen = f"{_one(spec[3])}_name" in engine.catalogue_now().hidden_names
+        self.assertFalse(unseen and only == "shop")
         wrong, lost = [], []
         for place, (question, query, wanted) in enumerate(_sql(spec)):
             conversation = f"c{place}"
@@ -129,8 +133,9 @@ class Detail31(unittest.TestCase):
                     released.append((card.choices[button].label, out))
             right = s11._expected(world.db, query)  # noqa: SLF001
             got = [(how, s11._shown(out.text)) for how, out in released]  # noqa: SLF001
+            near = f"{_one(spec[2])} name Alp" if unseen and question.rstrip("?").endswith(_GROUPS) else None
             wrong += [f"{question} | {how} | {value[:4]} != {right}" for how, value in got
-                      if value != right and not how.startswith("Lines of")]
+                      if value != right and not how.startswith("Lines of") and not (near and near in how)]
             if question.startswith("What is the total quantity"):  # only detail rows fit: the difference is said first
                 self.assertTrue(got, f"{first.message_id} {first.message}")
                 self.assertTrue(all(how.startswith("Lines of") for how, _ in got), got)
