@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - part: 1
-            files: autorag/tests/test_zz_dbg.py::Dbg -s
+            files: autorag/tests/test_zz_dbg.py::Dbg::test_alpha -s
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"

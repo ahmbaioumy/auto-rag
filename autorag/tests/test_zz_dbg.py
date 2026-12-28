@@ -43,6 +43,15 @@ class Dbg(d.unittest.TestCase):
         print("PROPS", [(p.subject, p.kind, p.proposal, bool(p.decision)) for p in gm.list_proposals(world.model()) if "menu" in p.subject or "name" in p.subject])
         with mock.patch.object(trm, "_db", lambda path: d._make(path, spec, seed)):
             pass
+        print("CLOSED", cat.closed_columns, "PROTECTED", cat.protected, "HIDDEN", cat.hidden_names)
+        build = world.build()
+        for name in dir(build):
+            v = getattr(build, name)
+            if name == "snapshot":
+                for t in v.tables:
+                    if t.name == "menus":
+                        print("SNAP", t.name, t.row_count, getattr(t, "persons", None), [(c.name, c.sensitive_reason, getattr(c, "person", None), c.distinct_count, getattr(c, "crowd", None), getattr(c, "looks", None)) for c in t.columns])
+        print("BUILD", type(build), [n for n in dir(build) if not n.startswith("_")])
         real, unk = loose_values.find, read_words.unknown
 
         def find(question, unknown, values, *a):
@@ -52,19 +61,6 @@ class Dbg(d.unittest.TestCase):
 
         with mock.patch.object(loose_values, "find", find):
             show("ALPHA", engine.answer("What is the average unit price of our Alpha?", "ann"))
-
-    def test_orphan(self):
-        world = trm._World(self)
-        with d.sqlite3.connect(world.db) as conn:
-            conn.executescript("ALTER TABLE orders RENAME TO declared; CREATE TABLE orders AS SELECT * FROM declared; "
-                               "DROP TABLE declared; CREATE UNIQUE INDEX orders_key ON orders (id);"
-                               "UPDATE orders SET customer_id = 999 WHERE id = 1;")
-        auth = tr._auth(self)
-        auth.grant_resource("analyst", [trm.SRC])
-        world.build()
-        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin")
-        for q in ("What is the total amount in orders per region?", "What is the total amount in orders by customer region?"):
-            show("ORPHAN " + q, world.engine(auth).answer(q, "ann"))
 
     def test_names(self):
         world, auth = sp.TheLastUpdateIsNamed._world(self)
