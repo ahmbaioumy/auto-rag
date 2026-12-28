@@ -315,6 +315,13 @@ def _message(message_id: str, **fields: str) -> str:
         return " ".join([message_id, *(f"{k}={v}" for k, v in fields.items())])
 
 
+def _says_one_of(text: str, values: Sequence[str]) -> bool:
+    """One of `values` stands in `text`, however it is spaced, broken over lines or written with capitals."""
+    folded = text.casefold()
+    return any(re.search(r"(?<![^\W_])" + r"\s*".join(map(re.escape, "".join(value.casefold().split()))) + r"(?![^\W_])",
+                         folded) for value in values if value.strip())
+
+
 def _has(words: Sequence[str], text: str) -> list[tuple[int, int]]:
     return language.phrase_spans(text, words)
 
@@ -407,10 +414,11 @@ class AnswerLoop:
         if stale is not None:
             raise ae._Stop(ae.Answer(KIND, message_id=stale))  # noqa: SLF001
         members = tuple(cat.member_reader(principal_id)) if cat.member_reader is not None else tuple(cat.members)
+        members, few_values = engine.members_for_model(members, question, principal_id)  # refuse37: the one source
         session = lt.ToolSession(engine=engine, principal_id=principal_id, handoff=handoff, today=session_today,
                                  week_start=lt.session_week_start(engine),
                                  max_queries=LoopSettings.from_config(engine._config, engine._service).max_queries,  # noqa: SLF001
-                                 members=members, question=question)
+                                 members=members, few_values=few_values, question=question)
         box = lt.Toolbox(session)
         session.restricted_names = self._restricted_names(box)
         if call is not None:
@@ -627,9 +635,7 @@ class AnswerLoop:
                     box._dimension(dimension.id)  # noqa: SLF001
                 except lt.ToolError:
                     continue
-                available.extend((dimension, member) for dim_id, member in box.s.members if dim_id == dimension.id
-                                 and (language.phrase_spans(question, [member]) or not box.e.few_persons(
-                                     f"{dimension.table}.{dimension.column}", member, box.s.principal_id)))
+                available.extend((dimension, member) for dim_id, member in box.s.members if dim_id == dimension.id)
             matched = [(dimension, member) for dimension, member in available
                        if language.phrase_spans(question, [dimension.id, *box.cat.dimension_aliases.get(dimension.id, ())])]
             fallback = not bool(matched)
@@ -1277,6 +1283,8 @@ class AnswerLoop:
                 continue
             known_values.update((dimension.id, *box.cat.dimension_aliases.get(dimension.id, ())))
         known = tuple(known_values)
+        if _says_one_of(remark, box.s.few_values):
+            return False
         check = av.verify(remark, [], settings=self._settings, sensitive=self.e._sensitive,  # noqa: SLF001
                           restricted_values=box.s.restricted_names, known_values=known, clock=self.e._clock)  # noqa: SLF001
         words = language.loop_words()
@@ -1380,11 +1388,7 @@ class AnswerLoop:
         hidden = box.s.restricted_names
         if km.find_restricted(text, hidden) or self.e._gate.mask_output(text, hidden_names=hidden) != text:  # noqa: SLF001
             return ""
-        dimensions = {d.id: d for d in box.cat.model.dimensions}
-        if any(language.phrase_spans(text, [member]) and not box._may_name(dimensions[d], member)  # noqa: SLF001
-               for d, member in box.s.members if d in dimensions):
-            return ""  # refuse36: a note of the model never names a value too few persons hold
-        return text
+        return "" if _says_one_of(text, box.s.few_values) else text  # second line: the model was never given them
 
     def _restricted_names(self, box: lt.Toolbox) -> tuple[str, ...]:
         restricted = set(box.cat.hidden_names)
