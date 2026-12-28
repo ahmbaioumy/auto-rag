@@ -164,11 +164,14 @@ def compile_rate(definition: Definition, rows: str, types: Mapping[str, str]) ->
             return f"({name} IS NULL OR {name} = '')" if text else f"{name} IS NULL"
         return f"(NOT {name} IS NULL AND {name} <> '')" if text else f"NOT {name} IS NULL"
 
+    def together(where: Sequence[tuple[str, str, str]]) -> str:
+        return " AND ".join(condition(*w) for w in where)
+
+    def only(conditions: str, value: str) -> str:
+        return f"CASE WHEN {conditions} THEN {value} END" if conditions else value
+
     def picked(where: Sequence[tuple[str, str, str]], value: str) -> str:
-        if not where:
-            return value
-        conditions = " AND ".join(condition(*w) for w in where)
-        return f"CASE WHEN {conditions} THEN {value} END"
+        return only(together(where), value)
 
     def part(p: Part) -> str:
         if not p.column:
@@ -195,10 +198,8 @@ def compile_rate(definition: Definition, rows: str, types: Mapping[str, str]) ->
     once = []
     for column in dict.fromkeys(column for column, _, _ in empty):
         wheres = dict.fromkeys(tuple(p.where) for p in (*definition.top, *definition.bottom) if p.column == column)
-        either = "" if () in wheres else " OR ".join(
-            "(" + " AND ".join(condition(*w) for w in where) + ")" for where in wheres)
-        rows_of, values = (f"CASE WHEN {either} THEN {name} END" if either else name
-                           for name in (ref(rows, True), ref(column)))
+        either = "" if () in wheres else " OR ".join(f"({together(where)})" for where in wheres)
+        rows_of, values = (only(either, name) for name in (ref(rows, True), ref(column)))
         once.append((column, f"COUNT({rows_of}) - COUNT({values})"))
     formula = f"({top}) / ({bottom})"
     if definition.unit == POINTS:

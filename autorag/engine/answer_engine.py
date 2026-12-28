@@ -3570,14 +3570,14 @@ class AnswerEngine:
         """One query per part of a rate that has a condition: the rows of that part, as if asked alone."""
         out = []
         for place, expression in enumerate(plan.expressions[width:]):
-            for case in expression.find_all(exp.Case):
-                total = case.find_ancestor(exp.AggFunc)
+            for branch in expression.find_all(exp.If):  # one per condition of a part
+                total = branch.find_ancestor(exp.AggFunc)
                 if total is None:
                     continue
                 alone = plan.copy()
                 alone.set("expressions", [*(e.copy() for e in plan.expressions[:width]),
                                           exp.alias_(total.copy(), f"part_{place}")])
-                out.append(alone.where(case.args["ifs"][0].this.copy(), copy=False))
+                out.append(alone.where(branch.this.copy(), copy=False))
         return out
 
     @staticmethod
