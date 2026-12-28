@@ -527,8 +527,14 @@ class TheLastUpdateIsNamed(unittest.TestCase):
 
     def test_an_unknown_name_gets_the_time_of_the_last_update_and_no_similar_match(self) -> None:
         world, auth = self._world()
-        for name in (_INVENTED, "Wesst"):
-            self._says_when(world.engine(auth).answer(f"What is the total amount in orders for {name}?", "ann"))
+        self._says_when(world.engine(auth).answer(f"What is the total amount in orders for {_INVENTED}?", "ann"))
+
+    def test_a_name_one_slip_from_a_stored_one_is_offered_in_full_and_no_number(self) -> None:
+        world, auth = self._world()  # PM ruling join11c: near spellings only when no exact value exists, always for a click
+        out = world.engine(auth).answer("What is the total amount in orders for Wesst?", "ann")
+        self.assertEqual(out.message_id, "PLAN-SAY-WHICH", out)
+        self.assertFalse(out.text, out)
+        self.assertIn("West?", out.choices[0].label)
 
     def test_past_the_look_up_limit_the_name_is_not_known(self) -> None:
         world, auth = self._world()
