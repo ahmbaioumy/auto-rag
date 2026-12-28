@@ -1,0 +1,470 @@
+name: prove-w2screen (named tests, real start, pictures)
+
+on:
+  push:
+    branches: ['ci/prove-w2screen']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prove-w2screen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      PIP_NO_INDEX: "1"
+      NO_PROXY: "*"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          $env:PIP_NO_INDEX = ""
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run web UI tests
+        shell: pwsh
+        run: |
+          python -m unittest -v autorag.tests.test_web_ui
+          exit $LASTEXITCODE
+
+  model:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      PIP_NO_INDEX: "1"
+      NO_PROXY: "*"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          $env:PIP_NO_INDEX = ""
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run model and w2ai tests
+        shell: pwsh
+        run: |
+          python -m unittest -v `
+            autorag.tests.test_admin_model_page `
+            autorag.tests.test_w2ai `
+            autorag.tests.test_app_model `
+            autorag.tests.test_model_adapter
+          exit $LASTEXITCODE
+
+  admin-pages:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      PIP_NO_INDEX: "1"
+      NO_PROXY: "*"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          $env:PIP_NO_INDEX = ""
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run admin page tests
+        shell: pwsh
+        run: |
+          python -m unittest -v `
+            autorag.tests.test_app8_admin_users `
+            autorag.tests.test_admin_update_page `
+            autorag.tests.test_app8_admin_data
+          exit $LASTEXITCODE
+
+  other-pages:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      PIP_NO_INDEX: "1"
+      NO_PROXY: "*"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          $env:PIP_NO_INDEX = ""
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run other page tests
+        shell: pwsh
+        run: |
+          python -m unittest -v `
+            autorag.tests.test_sources_page `
+            autorag.tests.test_columns_page `
+            autorag.tests.test_manual_page `
+            autorag.tests.test_run_links_page `
+            autorag.tests.test_run_understood_web `
+            autorag.tests.test_askback_pages
+          exit $LASTEXITCODE
+
+  real-start:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      LLAMA_TAG: b13269
+      LLAMA_ZIP: llama-b13269-bin-win-cpu-x64.zip
+      LLAMA_SHA256: a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch pinned llama-server and small model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $d = Join-Path $env:RUNNER_TEMP "llama"; New-Item -ItemType Directory -Force $d | Out-Null
+          curl.exe -fsSL --retry 3 -o "$d\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_TAG/$env:LLAMA_ZIP"
+          $h = (Get-FileHash "$d\llama.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:LLAMA_SHA256) { throw "llama.cpp SHA-256 mismatch: $h" }
+          Expand-Archive "$d\llama.zip" -DestinationPath "$d\bin"
+          $exe = Get-ChildItem "$d\bin" -Recurse -Filter llama-server.exe | Select-Object -First 1
+          if (-not $exe) { throw "llama-server.exe not found" }
+          "LLAMA_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $m = Join-Path $env:RUNNER_TEMP "model"; New-Item -ItemType Directory -Force $m | Out-Null
+          $url = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          curl.exe -fsSL --retry 3 -o "$m\model.gguf" $url
+          $size = (Get-Item "$m\model.gguf").Length
+          $mh = (Get-FileHash "$m\model.gguf" -Algorithm SHA256).Hash.ToLower()
+          if ($mh -ne "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db" -or "$size" -ne "491400032") {
+            throw "model mismatch: $mh $size"
+          }
+          "MODEL_PATH=$($m)\model.gguf" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Real start with small model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force w2screen-real | Out-Null
+          @'
+          import json, os, pathlib, time
+          from autorag.engine.config import ConfigService
+          from autorag.engine.model_adapter import LlamaServerProcess, LocalModelAdapter, ModelSlotConfig
+          from autorag.engine.egress_guard import EgressGuard
+          from autorag.tools.manifest import sha256_file
+
+          exe = pathlib.Path(os.environ["LLAMA_EXE"])
+          model = pathlib.Path(os.environ["MODEL_PATH"])
+          svc = ConfigService()
+          log_path = pathlib.Path("w2screen-real/server.log")
+          guard = EgressGuard.from_config(
+              svc.load(), config_service=svc,
+              audit_db_path=pathlib.Path("w2screen-real/audit.sqlite"),
+              last_block_path=pathlib.Path("w2screen-real/block.json"),
+          )
+          srv = LlamaServerProcess(
+              llama_exe=exe, expected_llama_sha256=sha256_file(exe), gguf_path=model,
+              expected_gguf_sha256=sha256_file(model), host="127.0.0.1",
+              ctx_size=8192, parallel=2, threads=4, cors_origins="localhost",
+              health_timeout_sec=90, health_poll_sec=0.5, shutdown_timeout_sec=10,
+              kill_wait_sec=5, config_service=svc, egress_guard=guard, log_path=log_path,
+          )
+          rec = {}
+          try:
+              url = srv.start()
+              rec["server_slots"] = srv.server_slots
+              rec["server_ctx_per_slot"] = srv.server_ctx_per_slot
+              rec["server_notice"] = srv.server_notice
+              slot_cfg = ModelSlotConfig.from_engine_config(
+                  svc.load(), slot_name="small", endpoint_url=url,
+                  model_id="qwen2.5-0.5b", ctx_size=4096,
+              )
+              adapter = LocalModelAdapter(slot_cfg, guard, config_service=svc)
+              sentence = svc.get_message("UI-ADMIN-MODEL-TEST-SENTENCE")
+              prompt = svc.get_message("UI-ADMIN-MODEL-TEST-PROMPT") + "\n" + sentence
+              t0 = time.monotonic()
+              out = adapter.complete_json(
+                  prompt, {"status"}, schema_name="connection_test",
+                  schema={"type": "object", "properties": {
+                      "status": {"type": "string", "enum": ["ready"]},
+                      "text": {"type": "string", "enum": [sentence]},
+                  }, "required": ["status", "text"], "additionalProperties": False},
+                  template_args={"enable_thinking": False},
+              )
+              rec["real_test_seconds"] = round(time.monotonic() - t0, 2)
+              rec["real_test_parsed"] = out.get("parsed")
+          finally:
+              srv.stop()
+          pathlib.Path("w2screen-real/result.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
+          print(json.dumps(rec, indent=2))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: w2screen-real-start
+          path: w2screen-real/*
+          retention-days: 7
+
+  pictures:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned dependencies and Chromium
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: Take pictures of every page (admin, user, step 1 states)
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          @'
+          import json, os, secrets, socket, tempfile, threading, time
+          from pathlib import Path
+          import uvicorn
+          from playwright.sync_api import sync_playwright
+          from autorag.engine.audit import AuditStore
+          from autorag.engine.auth_session import SessionTokenCodec
+          from autorag.engine.auth_store import AuthStore
+          from autorag.engine.config import ConfigService
+          from autorag.ui.server import create_app
+
+          out = Path("shots")
+          out.mkdir(parents=True, exist_ok=True)
+          tmp = tempfile.TemporaryDirectory()
+          root = Path(tmp.name)
+          model_dir = root / "models"
+          sub_dir = model_dir / "qwen-folder"
+          sub_dir.mkdir(parents=True)
+          (model_dir / "demo-model.gguf").write_bytes(b"0" * (256 * 1024))
+          (sub_dir / "nested-model.gguf").write_bytes(b"0" * (128 * 1024))
+
+          svc = ConfigService()
+          cfg = svc.load()
+          audit = AuditStore(root / "audit.sqlite")
+          codec = SessionTokenCodec(secrets.token_bytes(32), cfg, config_service=svc)
+          store = AuthStore(root / "auth_acl.sqlite", cfg, config_service=svc, codec=codec, audit_store=audit,
+                            ledger_path=root / "revocation_ledger.jsonl")
+          pw_admin = "AdminPass12345!"
+          pw_user = "UserPass12345!"
+          store.create_user("admin_demo", pw_admin, roles=("admin",), must_change=False)
+          store.create_user("user_demo", pw_user, roles=("user",), must_change=False)
+
+          class _FakeAnswer:
+              def ask(self, principal_id, conversation_id, question):
+                  return {"text": "Demo answer: there were 215 orders.", "sources": [], "period": "", "reading_time": "", "steps": ""}
+              def can_release(self, principal_id, answer):
+                  return True
+
+          class _FakeModel:
+              def __init__(self):
+                  self.mode = "folder"
+                  self.folder = str(model_dir)
+              def company_allowed(self):
+                  return False
+              def model_file_path(self, name):
+                  return Path(self.folder) / name
+              def list_folder(self, folder=None):
+                  target = Path(folder) if folder else Path(self.folder)
+                  if not target.exists():
+                      return {"path": str(target), "folders": (), "files": (), "error": "Folder does not exist."}
+                  folders = tuple(sorted(p.name for p in target.iterdir() if p.is_dir()))
+                  files = tuple({"name": p.name, "size": p.stat().st_size, "fits": "yes", "broken": False}
+                                for p in sorted(target.iterdir()) if p.is_file() and p.suffix.lower() == ".gguf")
+                  return {"path": str(target), "folders": folders, "files": files, "error": None}
+              def set_model_folder(self, folder):
+                  self.folder = str(folder)
+                  return True, None
+              def snapshot(self):
+                  listing = self.list_folder(self.folder)
+                  if self.mode == "working":
+                      res = {"status": "working", "text": "Works: demo-model (2.1 s, 14.3 words/s)."}
+                      st, notice = "ready", None
+                  elif self.mode == "failed":
+                      res = {"status": "failed", "text": "Could not start model: file is broken. Choose another model file."}
+                      st, notice = "failed", "Server started with 1 slot instead of 2."
+                  else:
+                      res = {"status": "untested", "text": "Choose a model and test it."}
+                      st, notice = "untested", None
+                  return {
+                      "state": st, "reason_id": None, "reason_values": {},
+                      "selected": {"source": "local", "model_file": "demo-model.gguf"},
+                      "files": listing["files"], "free_memory": 8 * 1024**3,
+                      "total_memory": 16 * 1024**3, "processors": 8,
+                      "model_folder": self.folder, "model_folder_name": "models",
+                      "test_seconds": 2.1 if self.mode == "working" else None,
+                      "test_words_per_second": 14.3 if self.mode == "working" else None,
+                      "test_result": res, "server_notice": notice,
+                      "parallel_slots": 2, "context_per_request": 4096, "total_context": 8192,
+                  }
+
+          fake_model = _FakeModel()
+          app = create_app(svc, store, codec, _FakeAnswer(), None, model_service=fake_model)
+          with socket.socket() as s:
+              s.bind(("127.0.0.1", 0))
+              port = s.getsockname()[1]
+          server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False))
+          threading.Thread(target=server.run, daemon=True).start()
+          for _ in range(100):
+              if server.started:
+                  break
+              time.sleep(0.1)
+          base = f"http://127.0.0.1:{port}"
+          results = []
+
+          def shot(page, name):
+              for w, h in ((1100, 800), (360, 760)):
+                  page.set_viewport_size({"width": w, "height": h})
+                  page.wait_for_timeout(100)
+                  tall = page.evaluate("document.documentElement.scrollHeight")
+                  page.set_viewport_size({"width": w, "height": max(h, tall)})
+                  page.wait_for_timeout(100)
+                  page.screenshot(path=str(out / f"{name}-{w}.png"))
+              results.append({"name": name, "url": page.url, "status": "ok"})
+
+          def login(page, user, pw):
+              page.goto(base + "/login")
+              page.fill("#username", user)
+              page.fill("#password", pw)
+              with page.expect_navigation():
+                  page.click("button[type=submit]")
+
+          with sync_playwright() as pw:
+              browser = pw.chromium.launch()
+              # User pages
+              ctx_u = browser.new_context(viewport={"width": 1100, "height": 800})
+              page = ctx_u.new_page()
+              page.goto(base + "/login")
+              shot(page, "user-01-login")
+              login(page, "user_demo", pw_user)
+              shot(page, "user-02-chat")
+              page.goto(base + "/password-change")
+              shot(page, "user-03-password-change")
+              page.goto(base + "/logout")
+              shot(page, "user-04-logout")
+              page.goto(base + "/does-not-exist")
+              shot(page, "user-05-404")
+              ctx_u.close()
+
+              # Admin pages
+              ctx_a = browser.new_context(viewport={"width": 1100, "height": 800})
+              page = ctx_a.new_page()
+              login(page, "admin_demo", pw_admin)
+              shot(page, "admin-01-home")
+              fake_model.mode = "folder"
+              page.goto(base + "/admin/model")
+              shot(page, "admin-02-model-folder-drives-up")
+              fake_model.mode = "working"
+              page.goto(base + "/admin/model")
+              shot(page, "admin-03-model-test-working")
+              fake_model.mode = "failed"
+              page.goto(base + "/admin/model")
+              shot(page, "admin-04-model-test-failed")
+              page.goto(base + "/admin/sources")
+              shot(page, "admin-05-sources")
+              page.goto(base + "/admin/data")
+              shot(page, "admin-06-data")
+              page.goto(base + "/admin/update")
+              shot(page, "admin-07-update")
+              page.goto(base + "/admin/users")
+              shot(page, "admin-08-users")
+              page.goto(base + "/chat")
+              shot(page, "admin-09-chat")
+              page.goto(base + "/help")
+              shot(page, "admin-10-help")
+              page.goto(base + "/admin/does-not-exist")
+              shot(page, "admin-11-404")
+              ctx_a.close()
+              browser.close()
+
+          (out / "summary.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+          print("SHOTS_COUNT", len(results))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: prove-w2screen-pictures
+          path: shots/*
+          retention-days: 7
