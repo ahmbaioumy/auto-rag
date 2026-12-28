@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -13,6 +14,8 @@ from autorag.engine import answer_model as am
 from autorag.engine import join_evidence as je
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
+from autorag.tests.test_g2_discovery import _cfg, _mini_world
+from autorag.tests.test_g2_join_evidence import _inserts, _propose
 
 setUpModule = tr.setUpModule  # noqa: N816
 tearDownModule = tr.tearDownModule  # noqa: N816
@@ -148,6 +151,19 @@ class RowNumbersAreNoConnection(_Base):
     def test_equal_running_numbers_make_no_link_and_no_question(self) -> None:
         self.assertEqual(self.world.model().model.links, ())
         self.assertEqual(self.world.model().link_states, ())
+
+
+class RowNumbersBeyondTheCandidateLimit(unittest.TestCase):
+    """A database with more pairs than are measured: the unmeasured ones are not one question each either."""
+
+    def test_unmeasured_row_number_pairs_are_not_offered(self) -> None:
+        cfg = _cfg()
+        cfg = cfg.model_copy(update={"auto_build": cfg.auto_build.model_copy(update={"max_candidate_pairs": 3})})
+        ddl = [f"CREATE TABLE book{n} (row_key INTEGER PRIMARY KEY, kind TEXT)" for n in range(8)]
+        rows = [sql for n in range(8) for sql in _inserts(f"book{n}", [(i, _WORDS[i % 4]) for i in range(1, 30)])]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _, ev = _propose(_mini_world(tmp, ddl + rows), cfg)
+        self.assertEqual([(e.from_table, e.to_table) for e in ev.undecided()], [])
 
 
 class DeclaredKeyOfASmallCodeTable(_Base):

@@ -1258,7 +1258,8 @@ class _Joiner:
                 child_family = self.family(child.type_name) if child is not None else None
                 parent_family = self.family(parent.type_name) if parent is not None else None
                 type_ok = child_family is not None and child_family == parent_family
-                running = self.row_number_key(edge)
+                running = self.row_number_key((edge.from_schema, edge.from_table), edge.from_cols[0],
+                                              (edge.to_schema, edge.to_table), edge.to_cols[0])
                 score = None if running else name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0])
                 view_match = "view_sql" in edge.sources
                 named = score is not None or view_match
@@ -1456,13 +1457,12 @@ class _Joiner:
             self.spot("not_asked", count=not_asked_count)
         return kept, dropped
 
-    def row_number_key(self, edge: JoinEdge) -> bool:
+    def row_number_key(self, child_at: tuple[str, str], column: str, parent_at: tuple[str, str], target: str) -> bool:
         """links36: the child's own key, carried as the key of many tables and naming none of them: a running number. Its equal
         values are no connection (300 such tables would otherwise make 90,000 pairs, more than a Build may publish)."""
-        column = edge.from_cols[0]
-        child = self.tables.get((edge.from_schema, edge.from_table))
-        if (child is None or column not in self.single_keys(child) or _norm(column) != _norm(edge.to_cols[0])
-                or table_name_score(column, edge.to_table) is not None or table_name_score(column, edge.from_table) is not None):
+        child = self.tables.get(child_at)
+        if (child is None or column not in self.single_keys(child) or _norm(column) != _norm(target)
+                or table_name_score(column, parent_at[1]) is not None or table_name_score(column, child_at[1]) is not None):
             return False
         name = _norm(column)
         if name not in self.key_names:
@@ -1725,7 +1725,8 @@ class _Joiner:
                     for column in child.columns:
                         key = (cs, ct, (column.name,), ps, pt, (target.name,))
                         if (key in known or (cs, ct, (column.name,), ps, pt) in have or not open_column(column)
-                                or not points_at(column.name, pt, target.name, keys)):
+                                or not points_at(column.name, pt, target.name, keys)
+                                or self.row_number_key((cs, ct), column.name, (ps, pt), target.name)):
                             continue
                         out.append(self.undecided_edge(key, column, target, keys))
         return out
