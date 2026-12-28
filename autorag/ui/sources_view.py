@@ -47,7 +47,9 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str],
     parts = ['<section aria-labelledby="excel-confirm-heading"><h3 id="excel-confirm-heading">{}</h3>'.format(
         t("UI-SOURCE-EXCEL-CONFIRM")), '<p>{}</p>'.format(escape(str(proposal.get("file_name") or ""))),
         '<form method="post" action="/admin/sources/excel/confirm">{}<input type="hidden" name="pending_id" value="{}">'.format(
-            csrf, escape(str(proposal.get("pending_id") or "")))]
+            csrf, escape(str(proposal.get("pending_id") or ""))),
+        '<p>{}</p><label><input type="checkbox" name="replace_source" value="1" required>{}</label>'.format(
+            t("UI-SOURCE-EXCEL-REPLACE-HELP"), t("UI-SOURCE-EXCEL-REPLACE-ACK"))]
     for table_index, table in enumerate(proposal.get("tables", ())):
         parts.append('<fieldset><legend>{}</legend>'.format(escape(str(table.get("sheet") or table.get("name") or ""))))
         parts.append('<label for="excel-table-name-{}">{}</label><input id="excel-table-name-{}" name="table_name_{}" value="{}">'.format(

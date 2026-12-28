@@ -274,6 +274,15 @@ class AnswerNote:
 
 
 @dataclass(frozen=True)
+class CheckedFigure:
+    """The calculator's released display and unit, for an admin's private known-number check."""
+
+    label: str
+    displayed: str
+    unit: str
+
+
+@dataclass(frozen=True)
 class _Newest:
     """The newest day the asked measures have data for (n9 points 2 and 4), with the notes the answer has to show."""
     status: str
@@ -324,6 +333,7 @@ class Answer:
     worded_text: str = field(default="", compare=False, repr=False)
     # the text that may follow: (the released figures, the settings, the question); the app words it after the answer is shown
     wording: Any = field(default=None, compare=False, repr=False)
+    checked_figures: tuple[CheckedFigure, ...] = field(default=(), compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -3641,7 +3651,10 @@ class AnswerEngine:
         exact = tuple(kept for claim in claims if (kept := _exact(
             claim.label or claim.metric_id, av._shown(claim, settings) or "0", claim.raw_value,  # noqa: SLF001
             claim.unit in av._PERCENT_UNITS)))  # noqa: SLF001
-        return replace(Answer(route.kind), text=text, evidence=evidence, labels=labels, exact_values=exact)
+        checked = tuple(CheckedFigure(claim.label or claim.metric_id, av._shown(claim, settings) or "0", claim.unit)
+                        for claim in claims if claim.raw_value is not None)
+        return replace(Answer(route.kind), text=text, evidence=evidence, labels=labels, exact_values=exact,
+                       checked_figures=checked)
 
     def _record(self, principal_id: str, out: Answer, call: _Call, extra: Mapping[str, object] | None = None) -> None:
         """An audit failure raises, so nothing is returned unrecorded. Names typed by the user were cleaned before they got here."""

@@ -50,6 +50,7 @@ class AdminContext:
     sources: Any = None  # sources_pages.SourcesController
     model: Any = None  # app_model.AppModelService
     step_state_provider: Callable[[], list[dict[str, Any]]] | None = None
+    publish_state: Any = None
 
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:
@@ -570,6 +571,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if outcome != "confirmed":  # the proposal changed or is gone (MSG-SEC-13 / no review): nothing confirmed, read again
             return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED", 409)
         ctx.auth.audit_admin_action(admin, "data_confirm", str(ctx.knowledge.source_id))
+        if ctx.publish_state is not None:
+            ctx.publish_state.reopen("UI-PUBLISH-STEP-3")
         return done(ctx, token, "/admin/data")
 
     async def column_change(request: Request, change: Callable[[str, dict[str, str]], Any]) -> Response:
@@ -585,6 +588,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED" if outcome.startswith("MSG-") else outcome, 409)
         target = target or str(ctx.knowledge.source_id)
         ctx.auth.audit_admin_action(admin, action, target)
+        if ctx.publish_state is not None:
+            ctx.publish_state.reopen("UI-PUBLISH-STEP-3")
         return done(ctx, token, back)
 
     def one_column(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:

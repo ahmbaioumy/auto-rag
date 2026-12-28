@@ -111,6 +111,26 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn(self.model.server_notice, page)
         self.assertNotIn("12288", page)
 
+    def test_testing_same_ai_does_not_reopen_publish_step(self):
+        from autorag.engine.publish_state import PublishState
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        state = PublishState(Path(folder.name) / "publish.json")
+        _gate, _entry, answers = self.world.app.parts()
+        app = create_app(self.world.app.svc, self.world.app.auth, self.world.app.auth.codec, answers,
+                         admin=self.world.knowledge, model_service=self.model, publish_state=state)
+        app.state.bound_port = 8000
+        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                            client=("127.0.0.1", 50301))
+        client.get("/login", headers=_HOST)
+        client.post("/login", data={"username": "ada", "password": _PASSWORD,
+                                   "csrf_token": client.cookies["csrf"]}, headers=_POST)
+        response = client.post("/admin/model/test", data={"source": "local", "model_file": "model.gguf",
+                                                           "csrf_token": client.cookies["csrf"]}, headers=_POST)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(state.snapshot()["reopen_step"], "")
+
     def test_ai_settings_are_saved_on_the_page_and_read_back(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

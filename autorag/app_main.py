@@ -856,7 +856,7 @@ class AdminKnowledge:
     def columns(self, principal_id: str) -> dict[str, Any]:
         """The "Columns" list of the Confirm data page: {"tables": [(table, [column entry])], "protected": [name or ""],
         "pack_dropped": bool}. Names, types and words only, never a value; hidden names are in no entry."""
-        out: dict[str, Any] = {"tables": [], "protected": [], "pack_dropped": False}
+        out: dict[str, Any] = {"tables": [], "table_sizes": [], "protected": [], "pack_dropped": False}
         generation = self.store.active_generation()
         snapshot = kb.read_structure(self.store, generation, self.source_id) if generation is not None else None
         if snapshot is None:
@@ -873,6 +873,7 @@ class AdminKnowledge:
             plan = am.physical_name(snapshot.dialect, table.schema_name, table.name)
             if plan not in visible:  # allowed_tables names the tables as plans spell them, hidden ones out
                 continue
+            out["table_sizes"].append((plan, table.row_count))
             entries = []
             for column in table.columns:
                 subject = f"{plan}.{column.name}"
@@ -1274,6 +1275,8 @@ class WebServer:
             parts.answers.replace_engine(engine, entrypoint)
             parts.entrypoint, parts.source = entrypoint, source
             parts.admin = admin
+            if publish_state is not None:
+                publish_state.reopen("UI-PUBLISH-STEP-2")
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = parts.admin
                 self.app.state.status_provider.set_source(source)
@@ -1283,6 +1286,8 @@ class WebServer:
         def source_unavailable() -> None:
             parts.answers.disconnect("UI-SOURCE-NOT-CONNECTED")
             parts.entrypoint, parts.source, parts.admin = None, None, None
+            if publish_state is not None:
+                publish_state.reopen("UI-PUBLISH-STEP-2")
             status.set_source(None)
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = None
@@ -1301,10 +1306,35 @@ class WebServer:
                                               on_unavailable=source_unavailable, auth_store=parts.auth,
                                               data_root=data_root, protected_roots=protected_roots)
         self._source_controller = source_controller
+        from autorag.engine.publish_state import PublishState
+
+        active_users = any(active for _principal, active, _roles in parts.auth.policy_snapshot()[1])
+        publish_name = Path(str(parts.config_service.engine_setting("app_main", "publish_state_file")))
+        if publish_name.name != str(publish_name) or publish_name.is_absolute():
+            raise ValueError("publish_state_file_must_be_local_name")
+        publish_path = data_root / publish_name
+        publish_state = PublishState(publish_path, initial_open=active_users and parts.store.active_generation() is not None)
+
+        def publish_readiness() -> dict[str, bool]:
+            model_state = parts.model_service.state()[0] if parts.model_service is not None else ""
+            generation = parts.store.active_generation()
+            source_id = str(getattr(parts.source, "source_id", ""))
+            update = parts.update_service.snapshot() if parts.update_service is not None else {}
+            successful_update = any(getattr(run, "source_id", "") == source_id and getattr(run, "result", "") == "ok"
+                                    for run in update.get("runs", ())) if source_id else False
+            users = parts.auth.policy_snapshot()[1]
+            resources = parts.admin.resources() if parts.admin is not None else []
+            user_has_right = bool(resources) and any(active and parts.admin.may_see_any(principal, resources)
+                                                     for principal, active, _roles in users)
+            return {"ai_tested": model_state == "ready", "data_built_read": generation is not None and parts.answers.connected,
+                    "step_4a": publish_state.step_passed("step_4a"), "update_succeeded": successful_update,
+                    "user_with_rights": user_has_right}
+
         self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
                                   bootstrap=parts.bootstrap if parts.first_run else None, admin=parts.admin,
                                    sources=source_controller, update_service=parts.update_service,
-                                  model_service=parts.model_service)
+                                  model_service=parts.model_service, publish_state=publish_state,
+                                  publish_readiness=publish_readiness)
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)
 

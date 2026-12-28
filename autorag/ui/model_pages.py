@@ -416,8 +416,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             choices["users_may_change"] = users == "on"
         profile, wrong = _profile_choices(data, entries)
         choices.update(profile)
+        unchanged = all(admin_choice(ctx.config, key) == value for key, value in choices.items())
         if not wrong and complete and await run_in_threadpool(save_choices, ctx.config, choices):
             ctx.auth.audit_admin_action(admin, "ai_settings", "configured_model")
+            if ctx.publish_state is not None and not unchanged:
+                ctx.publish_state.reopen("UI-PUBLISH-STEP-1")
             return done(ctx, token, "/admin/model?saved=1#ai")
         low, high = entries[_WAITS[0]]["range"]
         notice = '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-NOT-SAVED", low=low, high=high))
@@ -441,15 +444,20 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if service is None:
             return done(ctx, token, "/admin/model")
         source = data.get("source", "")
+        selected = service.snapshot().get("selected", {})
         if source == "local":
             model_file = service.model_file_path(data.get("model_file", ""))
+            unchanged = selected.get("source") == source and Path(str(selected.get("model_file", ""))).name == model_file.name
             accepted = await run_in_threadpool(service.test_choice, source=source, model_file=model_file)
         else:
+            unchanged = selected.get("source") == source and selected.get("endpoint") == data.get("endpoint", "")
             accepted = await run_in_threadpool(service.test_choice, source=source,
                                                endpoint=data.get("endpoint", ""),
                                                api_key=data.get("api_key") or None)
         if accepted:
             ctx.auth.audit_admin_action(admin, "model_test", "configured_model")
+            if ctx.publish_state is not None and not unchanged:
+                ctx.publish_state.reopen("UI-PUBLISH-STEP-1")
             return done(ctx, token, "/admin/model")
         ctx.auth.audit_admin_action(admin, "model_test_failed", "configured_model")
         result = ctx.page(await model_body(ctx, request), 400)

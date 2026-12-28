@@ -43,6 +43,8 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn("UI-SOURCE-EXCEL-MIXED-TYPES", html)
         self.assertIn("UI-SOURCE-EXCEL-EXCLUDE-TOTAL", html)
         self.assertIn('class="excel-preview"', html)
+        self.assertIn("UI-SOURCE-EXCEL-REPLACE-HELP", html)
+        self.assertIn('name="replace_source" value="1" required', html)
         upload = build_page([], [], (), {}, lambda key, **values: key)
         self.assertIn('enctype="application/x-www-form-urlencoded"', upload)
         self.assertIn('name="workbook_data"', upload)
@@ -260,7 +262,7 @@ class SourcesControllerTests(unittest.TestCase):
         import sqlite3
         import tempfile
         from pathlib import Path
-        from autorag.ui.sources_pages import SourcesController
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
 
         current = {"sources.sql_connections": [], "sources.selected_tables": []}
         service = Mock()
@@ -291,17 +293,19 @@ class SourcesControllerTests(unittest.TestCase):
             controller.open_file_dialog = Mock(return_value=None)
             self.assertIsNone(controller.choose_excel_file("admin"))
             self.assertEqual(controller.state(), before)
-            saved = controller.confirm_excel("admin", {"pending_id": preview["pending_id"], "include_0": "1",
+            with self.assertRaisesRegex(SourceOperationError, "UI-SOURCE-EXCEL-REPLACE-REQUIRED"):
+                controller.confirm_excel("admin", {"pending_id": preview["pending_id"], "include_0": "1",
+                    "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
+            saved = controller.confirm_excel("admin", {"pending_id": preview["pending_id"], "replace_source": "1", "include_0": "1",
                 "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
             from autorag.engine.app_sources import managed_workbook_status
-            from autorag.ui.sources_pages import SourceOperationError
             metadata = managed_workbook_status(Path(saved["database"]))
             self.assertEqual(metadata["original_path"], str(source.resolve()))
             self.assertNotIn(str(source), str(controller.state()))
             source.write_text("name,amount\nA,18\n", encoding="utf-8")
             changed = controller.preview_excel_path("admin", str(source))
             refreshed = controller.confirm_excel("admin", {"pending_id": changed["pending_id"], "include_0": "1",
-                "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
+                "replace_source": "1", "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
             self.assertEqual(refreshed["database"], saved["database"])
             with contextlib.closing(sqlite3.connect(refreshed["database"])) as db:
                 self.assertEqual(db.execute('SELECT SUM("amount") FROM "selected"').fetchone()[0], 18.0)
@@ -338,13 +342,43 @@ class SourcesControllerTests(unittest.TestCase):
             controller = SourcesController(service, probe=Mock(return_value={"ok": True, "error_code": ""}),
                                            data_root=root)
             proposal = controller.preview_excel("admin", "sales.csv", b"name,amount\nA,12\n")
-            saved = controller.confirm_excel("admin", {"pending_id": proposal["pending_id"], "include_0": "1",
+            saved = controller.confirm_excel("admin", {"pending_id": proposal["pending_id"], "replace_source": "1", "include_0": "1",
                 "header_0": "1", "table_name_0": "sales", "type_0_0": "text", "type_0_1": "number"})
             database = Path(saved["database"])
             self.assertTrue(database.is_file())
             self.assertNotIn(str(root), str(controller.state()))
             with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute('SELECT "amount" FROM "sales"').fetchone()[0], 12.0)
+
+    def test_failed_excel_replacement_keeps_sql_settings_and_saved_password(self) -> None:
+        from pathlib import Path
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
+
+        old = {"id": "sales", "name": "Sales", "dialect": "sql_server", "server": "db", "database": "sales",
+               "username": "reader", "credential_id": "saved-sales"}
+        current = {"sources.sql_connections": [old], "sources.selected_tables": ["sales/orders"]}
+        service, vault, probe = Mock(), Mock(), Mock(return_value={"ok": False, "error_code": "CONNECT"})
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: current.get(key, [])
+        service.load.return_value = loaded
+        service._path_allow_rules = None
+        service.engine_setting.side_effect = lambda group, key: ConfigService().engine_setting(group, key) if group in (
+            "sensitive_floor", "discovery_catalog") else {
+                "excel_max_file_bytes": 1024 * 1024, "excel_max_rows": 1000, "excel_max_columns": 20,
+                "excel_preview_rows": 3, "excel_total_words": ["total"], "excel_managed_folder": "excel_sources",
+                "connection_limit": 1,
+            }[key]
+        with tempfile.TemporaryDirectory() as folder:
+            controller = SourcesController(service, vault=vault, probe=probe, data_root=Path(folder))
+            proposal = controller.preview_excel("admin", "sales.csv", b"name,amount\nA,12\n")
+            with self.assertRaises(SourceOperationError):
+                controller.confirm_excel("admin", {"pending_id": proposal["pending_id"], "replace_source": "1",
+                    "include_0": "1", "header_0": "1", "table_name_0": "sales",
+                    "type_0_0": "text", "type_0_1": "number"})
+        self.assertEqual(current["sources.sql_connections"], [old])
+        self.assertEqual(current["sources.selected_tables"], ["sales/orders"])
+        service.save.assert_not_called()
+        vault.delete_password.assert_not_called()
 
     def test_refusal_codes_are_specific_and_failure_logging_has_no_connection_values(self) -> None:
         from autorag.ui.sources_pages import SourceOperationError, safe_failure_log_record
@@ -658,9 +692,16 @@ class SourcesAdminRouteTests(unittest.TestCase):
         self.assertIn("sales.csv", preview.text)
         self.assertNotIn(str(self.controller.data_root), preview.text)
         pending_id = self.controller.state()["excel_preview"]["pending_id"]
-        saved = self.world.post(admin, "/admin/sources/excel/confirm", {"pending_id": pending_id,
+        before = self.world.app.svc.load().get("sources.sql_connections")
+        refused = self.world.post(admin, "/admin/sources/excel/confirm", {"pending_id": pending_id,
             "include_0": "1", "header_0": "1", "table_name_0": "sales",
             "type_0_0": "text", "type_0_1": "number"}, _POST)
+        self.assertEqual(refused.status_code, 200)
+        self.assertIn(self._shown("UI-SOURCE-EXCEL-REPLACE-REQUIRED"), refused.text)
+        self.assertEqual(self.world.app.svc.load().get("sources.sql_connections"), before)
+        saved = self.world.post(admin, "/admin/sources/excel/confirm", {"pending_id": pending_id,
+            "include_0": "1", "header_0": "1", "table_name_0": "sales",
+            "type_0_0": "text", "type_0_1": "number", "replace_source": "1"}, _POST)
         self.assertEqual(saved.status_code, 303)
         page = admin.get("/admin/sources", headers=_POST)
         self.assertNotIn(str(self.controller.data_root), page.text)
@@ -682,6 +723,31 @@ class SourcesAdminRouteTests(unittest.TestCase):
                                                                        "username": "reader", "password": UNSHOWN_WORD},
                                          _EVIL).status_code, 403)
         self.assertNotIn("never-render-me", page.text)
+
+    def test_publish_route_checks_prerequisites_and_persists_only_success(self) -> None:
+        from autorag.engine.publish_state import PublishState
+        from autorag.tests.test_app8_admin_users import _POST
+        from autorag.ui.server import create_app
+
+        state = PublishState(self.world.app.root / "publish.json")
+        facts = {"ai_tested": True, "data_built_read": True, "step_4a": False,
+                 "update_succeeded": True, "user_with_rights": True}
+        _gate, _entry, answers = self.world.app.parts()
+        self.world.web = create_app(self.world.app.svc, self.world.app.auth, self.world.app.auth.codec, answers,
+                                    admin=self.world.knowledge, publish_state=state,
+                                    publish_readiness=lambda: facts)
+        self.world.web.state.bound_port = 8000
+        admin = self.world.signed_in("ada")
+        status = admin.get("/admin/publish/state", headers=_POST)
+        self.assertEqual(status.status_code, 200)
+        self.assertFalse(status.json()["published"])
+        refused = self.world.post(admin, "/admin/publish", {}, _POST)
+        self.assertEqual(refused.status_code, 409)
+        self.assertFalse(state.is_open())
+        facts["step_4a"] = True
+        accepted = self.world.post(admin, "/admin/publish", {}, _POST)
+        self.assertEqual(accepted.status_code, 303)
+        self.assertTrue(state.is_open())
 
     def test_password_is_neither_rendered_nor_audited(self) -> None:
         from autorag.tests.test_app8_admin_users import _HOST, _POST

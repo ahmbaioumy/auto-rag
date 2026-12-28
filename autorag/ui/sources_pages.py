@@ -217,6 +217,8 @@ class SourcesController:
             pending = self._excel_pending.get(pending_id)
         if pending is None or pending["admin"] != admin_id:
             raise SourceOperationError("UI-SOURCE-EXCEL-REVIEW-EXPIRED")
+        if data.get("replace_source") != "1":
+            raise SourceOperationError("UI-SOURCE-EXCEL-REPLACE-REQUIRED")
         proposal = pending["proposal"]
         choices: dict[str, dict[str, Any]] = {}
         for table_index, table in enumerate(proposal["tables"]):

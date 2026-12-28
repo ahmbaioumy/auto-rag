@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import yaml
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 from starlette.concurrency import run_in_threadpool
@@ -193,7 +193,6 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
         publication = None
     ready = readiness if isinstance(readiness, dict) else {}
     published = publication if isinstance(publication, dict) else {}
-    update_ok = any(getattr(run, "source_id", "") == source_id and getattr(run, "result", "") == "ok" for run in update.snapshot().get("runs", ())) if source_id and update is not None else ready.get("update_succeeded") is True
     check_reason = (published.get("checks") or {}).get("step_4a", {}).get("reason", "")
     publish_reason = published.get("reason", "") or ("w2.screen.reason.publish_missing" if publish_state is not None and publish_readiness is not None else "UI-SETUP-NOT-READY")
     return {
@@ -201,7 +200,7 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
         "data": {"done": selected, "reason": "UI-SETUP-DATA-TABLES" if source_id else "UI-SETUP-DATA-HELP"},
         "build": {"done": build_ok, "reason": "UI-SETUP-CONFIRM-HELP" if built else "UI-SETUP-BUILD-HELP"},
         "check": {"done": publish_readiness is not None and ready.get("step_4a") is True, "reason": check_reason or ("w2.screen.reason.check_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY")},
-        "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True and update_ok, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
+        "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
         "publish": {"done": publish_state is not None and publish_readiness is not None and published.get("published") is True and ready.get("user_with_rights") is True, "reason": "w2.screen.reason.no_user_rights" if ready.get("user_with_rights") is False else publish_reason},
     }
 
@@ -515,16 +514,14 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         port_ok = app.state.bound_port is None or (separator and host_port == str(app.state.bound_port))
         if host_name.lower() not in {expected_host, "localhost"} or not port_ok:
             response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
+        elif authenticated and request.state.role == "user" and matched_route is not None \
+                and getattr(matched_route, "name", "") != "static" and not getattr(endpoint, "user_access", False):
+            response = _error_response(config_service, request, "UI-ADMIN-ONLY", 403)
+        elif publish_state is not None and request.state.role != "admin" and request.url.path not in {
+                "/", "/login", "/first-run", "/password-change", "/logout"} \
+                and not request.url.path.startswith(("/admin", "/static")) and not publish_state.is_open():
+            response = _error_response(config_service, request, "UI-PUBLISH-CLOSED", 503)
         else:
-            if authenticated and request.state.role == "user" and matched_route is not None \
-                    and getattr(matched_route, "name", "") != "static" and not getattr(endpoint, "user_access", False):
-                response = _error_response(config_service, request, "UI-ADMIN-ONLY", 403)
-                response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
-                response.headers.setdefault("X-Content-Type-Options", "nosniff")
-                response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
-                response.headers.setdefault("X-Frame-Options", "DENY")
-                response.headers.setdefault("Cache-Control", "no-store")
-                return response
             help_path.set(help_section(request.url.path))
             principal_token = principal_context.set(principal)
             states_token = states_context.set(request.state.step_states)
@@ -1159,10 +1156,93 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     admin_context = admin_pages.AdminContext(
         config_service, auth_store, sessions, identity, admin_page,
         set_session_response, from_this_computer, admin, sources=sources, update=update_service,
-        model=model_service, step_state_provider=lambda: current_steps(principal_context.get()))
+        model=model_service, step_state_provider=lambda: current_steps(principal_context.get()),
+        publish_state=publish_state)
     app.state.admin_context = admin_context
     app.state.meanings_call = getattr(answers, "meanings_call", None)  # the Confirm page: suggested questions
     admin_pages.register(app, admin_context)
+    if publish_state is not None:
+        from autorag.engine.flow_checks import FlowChecks
+
+        checks = FlowChecks(config_service, answers, lambda: app.state.admin_context.knowledge, publish_state, model_service)
+        app.state.flow_checks = checks
+
+        async def checked_admin(request: Request) -> tuple[str, str, dict[str, str]] | Response:
+            return await admin_pages.guard(admin_context, request, post=True)
+
+        @app.post("/admin/publish/check")
+        async def publish_check(request: Request) -> Response:
+            checked = await checked_admin(request)
+            if isinstance(checked, Response):
+                return checked
+            principal, token, _data = checked
+            result = await run_in_threadpool(checks.benchmark, principal)
+            response = JSONResponse(result)
+            admin_context.keep_session(response, token)
+            return response
+
+        @app.get("/admin/publish/state")
+        async def publish_status(request: Request) -> Response:
+            checked = await admin_pages.guard(admin_context, request, post=False)
+            if isinstance(checked, Response):
+                return checked
+            _principal, token, _data = checked
+            response = JSONResponse(publish_state.snapshot())
+            admin_context.keep_session(response, token)
+            return response
+
+        @app.post("/admin/publish/own-number")
+        async def publish_own_number(request: Request) -> Response:
+            checked = await checked_admin(request)
+            if isinstance(checked, Response):
+                return checked
+            principal, token, data = checked
+            try:
+                expected: str | None = data.get("known_number") or None
+                result = await run_in_threadpool(checks.own_number, principal, data.get("question", ""), expected,
+                                                 data.get("unit", ""))
+            except Exception as error:
+                logging.getLogger(__name__).error("publish_own_number_failed error_type=%s", type(error).__name__)
+                reason = str(getattr(error, "message_id", type(error).__name__))
+                result = {"status": "not_checked", "message_id": "UI-FLOW-CALC-NOT-CHECKED",
+                          "reason": reason,
+                          "message": _text(config_service, "UI-FLOW-OWN-NUMBER-ERROR",
+                                            reason=_text(config_service, reason) if reason.startswith("UI-") else reason)}
+            response = JSONResponse(result)
+            admin_context.keep_session(response, token)
+            return response
+
+
+    if publish_state is not None and publish_readiness is not None:
+        @app.post("/admin/publish")
+        async def publish_now(request: Request) -> Response:
+            checked = await admin_pages.guard(admin_context, request, post=True)
+            if isinstance(checked, Response):
+                return checked
+            _principal, token, _data = checked
+            try:
+                facts = await run_in_threadpool(publish_readiness)
+                opened = await run_in_threadpool(publish_state.publish, facts)
+            except Exception as error:
+                return admin_pages.refused(admin_context, request, token, "UI-PUBLISH-CHECK-FAILED", 503)
+            if not opened:
+                state = publish_state.snapshot()
+                if state.get("published"):
+                    response = JSONResponse({"published": True,
+                                             "message": _text(config_service, "UI-PUBLISH-OPEN-WRITE-FAILED")})
+                    admin_context.keep_session(response, token)
+                    return response
+                reason = str(state.get("reason") or "UI-PUBLISH-STATE-WRITE-FAILED")
+                return admin_pages.refused(admin_context, request, token, reason, 409)
+            state = publish_state.snapshot()
+            if state.get("reason"):
+                reason = _text(config_service, str(state["reason"]))
+                response = JSONResponse({"published": True,
+                                         "message": _text(config_service, "UI-PUBLISH-ALREADY-OPEN-RECHECK", step=reason)})
+                admin_context.keep_session(response, token)
+                return response
+            return admin_pages.done(admin_context, token, "/admin/users")
+
     if model_service is not None and getattr(answers, "_ai", None) is not None:
         # run-layer L3: meanings and everyday names in the background; the layer page uses app.state.layer_learner
         app.state.layer_learner = layer_learn.Learner(lambda: admin_context.knowledge, answers._ai, config_service)  # noqa: SLF001
