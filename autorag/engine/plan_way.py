@@ -1101,6 +1101,14 @@ class PlanWay:
             values = [(c, v) for c, v in values if v not in done or not self.engine.few_persons(c, v, principal_id)]
         return question, values
 
+    def _sayable(self, target: Mapping[str, Any], said: str, principal_id: str) -> bool:
+        """refuse37: a saved meaning names no value the person did not type in full (`said`) and that too few people hold;
+        a value that does not exist is judged the same way."""
+        named = list(target.get("form", {}).get("filters", ()))
+        if "value" in target:
+            named.append({"column": target["entry"], "value": target["value"]})
+        return not self._few({"filters": named}, said, principal_id)
+
     def _few(self, form: Mapping[str, Any], typed: str, principal_id: str) -> bool:
         """A value of the reading that the person did not type in full and that too few people hold."""
         return any(not f.get("kind") and not language.phrase_spans(typed, [f["value"]])
@@ -1917,6 +1925,8 @@ class PlanWay:
             if not meanings.open_to(row, entries):
                 continue
             target = row["target"]
+            if not self._sayable(target, question, principal_id):  # at use: as a value that does not exist
+                continue
             said = [(f["column"], f["value"]) for f in target.get("form", {}).get("filters", ())] \
                 or ([(target["entry"], target["value"])] if "value" in target else [])
             if all((column, value.casefold()) in {(c, v.casefold()) for c, v in
@@ -2057,7 +2067,10 @@ class PlanWay:
             state = meanings.UNFIT if now is None or not meanings.fits(row, now[1]) else meanings.IN_USE
             if not meanings.open_to(row, entries):
                 state = meanings.CLOSED if state == meanings.IN_USE else state
-            means = self._said_as(row, entries) if meanings.open_to(row, entries) else ""
+            sayable = now is not None and self._sayable(row["target"], row["phrase"], principal_id)  # at showing
+            if not sayable and state == meanings.IN_USE:
+                state = meanings.UNFIT
+            means = self._said_as(row, entries) if meanings.open_to(row, entries) and sayable else ""
             out.append({"id": row["id"], "phrase": row["phrase"], "means": means, "state": state, "status": row["status"]})
         self.engine._tls.catalogue = None  # noqa: SLF001
         return out
@@ -2140,7 +2153,8 @@ class PlanWay:
             (ident, meanings.PERSONAL, meanings.WORD))), None)
         if row is None:
             return "MEAN-GONE"
-        ok = meanings.fits(row, now[1]) and meanings.open_to(row, self._listing(now[0], admin))  # type: ignore[index]
+        ok = meanings.fits(row, now[1]) and meanings.open_to(row, self._listing(now[0], admin)) \
+            and self._sayable(row["target"], row["phrase"], admin)  # type: ignore[index]
         self.engine._tls.catalogue = None  # noqa: SLF001
         if not ok:
             return "MEAN-GONE"
@@ -2347,6 +2361,8 @@ class PlanWay:
         if refusal is not None:
             return said(refusal.message_id, refusal.message)
         value, none = qp.plan_words(form, entries), get_message("PLAN-SAY-NONE")
+        if self._few(form, question, principal_id):  # a value carried on that too few people hold now: no card names it
+            return None
         if e._click_refuses(value, principal_id):  # noqa: SLF001 - no such button: read as an ordinary sentence
             return None
         self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,
