@@ -6,8 +6,11 @@ test_followup.py
 test_g4_engine.py
 test_layer_rules.py
 test_literal_scan.py
+test_loop_control.py
+test_loop_model_call.py
 test_named_columns.py
 test_no_substitute.py
+test_one_core.py
 test_plan_way.py
 test_question_plan.py
 test_read_words.py
