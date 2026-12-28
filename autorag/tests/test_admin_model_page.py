@@ -223,6 +223,16 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn('<option value="off" selected>', page)
         self.assertFalse(self.model.ai_answers_changed)
 
+    def test_folder_browser_shows_drives_and_up_button(self):
+        self.sign_in("ada")
+        nested = Path.cwd() / "sub"
+        self.model.listing = {"path": str(nested), "folders": ("child",), "files": (), "error": None}
+        page = self.client.get("/admin/model", headers=_HOST).text
+        self.assertIn('class="folder-nav"', page)
+        self.assertIn(">Up</button>", page)
+        self.assertIn(f'value="{Path.cwd()}"', page)
+        self.assertIn('aria-label="Drives"', page)
+
 
 class _ModelService:
     def __init__(self):

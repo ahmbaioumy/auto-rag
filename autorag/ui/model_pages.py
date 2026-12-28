@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +231,16 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str, snapshot: dict[str
         notice, _t(ctx, "w2.screen.more_settings"), form)
 
 
+def _list_drives() -> tuple[str, ...]:
+    if hasattr(os, "listdrives"):
+        drives = tuple(d for d in os.listdrives() if d)
+        if drives:
+            return drives
+    if os.name == "nt":
+        return tuple(f"{letter}:\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{letter}:\\"))
+    return ("/",)
+
+
 async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> str:
     if ctx.model is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-UNAVAILABLE"))
@@ -238,6 +249,18 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
     listing = await run_in_threadpool(ctx.model.list_folder, folder_path or None)
     folder_path = str(listing.get("path") or folder_path)
     csrf = _escape(request.cookies.get("csrf", ""))
+    drives = await run_in_threadpool(_list_drives)
+    drive_buttons = "".join('<form method="get" action="/admin/model"><input type="hidden" name="folder" value="{}">'
+                            '<button class="secondary" type="submit">{}</button></form>'.format(
+                                _escape(drive), _escape(drive))
+                            for drive in drives)
+    parent = Path(folder_path).parent if folder_path else None
+    up_button = ('<form method="get" action="/admin/model"><input type="hidden" name="folder" value="{}">'
+                 '<button class="secondary" type="submit">{}</button></form>'.format(
+                     _escape(str(parent)), _t(ctx, "w2.screen.model.up"))
+                 if parent is not None and str(parent) != str(Path(folder_path)) else "")
+    folder_nav = '<div class="folder-nav" aria-label="{}">{}{}</div>'.format(
+        _t(ctx, "w2.screen.model.drives"), drive_buttons, up_button)
     fits_keys = {"yes": "UI-ADMIN-MODEL-FITS-YES", "tight": "UI-ADMIN-MODEL-FITS-TIGHT", "no": "UI-ADMIN-MODEL-FITS-NO"}
     folder_links = "".join('<li><form method="get" action="/admin/model"><input type="hidden" name="folder" value="{}">'
                            '<button class="secondary" type="submit">{} {}</button></form></li>'.format(
@@ -253,9 +276,9 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
                      '<input type="hidden" name="folder" value="{}"><button>{}</button></form>'.format(
                          csrf, _escape(folder_path), _t(ctx, "w2.screen.model.use_folder"))) if not listing.get("error") else ""
     browse_error = '<p class="error-card">{}</p>'.format(_escape(str(listing["error"]))) if listing.get("error") else ""
-    browse = ('<section class="card"><h2>{}</h2><form method="get" action="/admin/model"><label for="model-folder">{}</label>'
+    browse = ('<section class="card"><h2>{}</h2>{}<form method="get" action="/admin/model"><label for="model-folder">{}</label>'
               '<input id="model-folder" name="folder" value="{}"><button>{}</button></form>{}<ul>{}{}</ul>{}</section>').format(
-        _t(ctx, "w2.screen.model.browse"), _t(ctx, "w2.screen.model.folder"), _escape(folder_path),
+        _t(ctx, "w2.screen.model.browse"), folder_nav, _t(ctx, "w2.screen.model.folder"), _escape(folder_path),
         _t(ctx, "w2.screen.model.browse"), browse_error, folder_links, browse_files, choose_folder)
     state = _escape(_text(ctx.config, "UI-ADMIN-MODEL-STATUS", state=_text(
         ctx.config, "UI-ADMIN-MODEL-STATE-" + str(snapshot["state"]).upper())))
