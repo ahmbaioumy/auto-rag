@@ -104,6 +104,58 @@ class AOnePersonValue(unittest.TestCase):
         self.assertIn("Kerman", choices("how many customers by city"))
         self.assertIn("Qazvin", choices("customers from Qazvin by city"))
 
+    def _box(self, question: str, notes: tuple[Any, ...]) -> Any:
+        """A toolbox whose grouped read gives no line for any city (`notes`: what the core said about it)."""
+        engine = self.with_one
+        dimension = next(d for d in engine.catalogue_now().model.dimensions if d.column == "city")
+        box = object.__new__(lt.Toolbox)
+        box.e = SimpleNamespace(few_persons=engine.few_persons, _clean=lambda w: w, _catalogue=SimpleNamespace(
+            metrics=(SimpleNamespace(metric_id="m"),), model=SimpleNamespace(dimensions=(dimension,), measures=())),
+            thinking=None)
+        box.s = SimpleNamespace(principal_id="ann", question=question, result_kinds={}, result_complete={}, result_groups={},
+                                result_group_totals={}, result_notes={}, restricted_names=(),
+                                members=((dimension.id, "Qazvin"), (dimension.id, "Kerman")))
+        read = (SimpleNamespace(answer_notes=notes), [], None, lt.VALUE)
+        box._dimension = lambda raw: dimension  # noqa: SLF001
+        box._spec = lambda args: box.cat.metrics[0]  # noqa: SLF001
+        box._filters = lambda raw: ()  # noqa: SLF001
+        box._period = lambda *a: lt.Period(None, None, "all")  # noqa: SLF001
+        box._figures = lambda *a, **k: read  # noqa: SLF001
+        box._quietly = lambda call: read  # noqa: SLF001
+        box._row_filter = lambda table: None  # noqa: SLF001
+        box._tables = lambda spec: ()  # noqa: SLF001
+        box._cell = lambda ref, spec, filters, *a, **k: SimpleNamespace(ref=ref, state=lt.NO_DATA, filters=filters)  # noqa: SLF001
+        box._out = lambda cells, **k: [f.value for cell in cells for f in cell.filters]  # noqa: SLF001
+        def no_total(*a: Any) -> Any:
+            from autorag.engine.answer_engine import MSG_MEMBER_NOT_PLANNED
+            raise lt.ToolError(MSG_MEMBER_NOT_PLANNED)
+        box._value_cell = no_total  # noqa: SLF001
+        return box
+
+    def test_a_breakdown_and_its_notes_never_name_it(self) -> None:
+        hidden = (SimpleNamespace(kind="persons_too_few"),)
+        for question, notes, named in (("customers by city", (), ["Kerman"]),
+                                       ("customers from Qazvin by city", (), ["Qazvin", "Kerman"]),
+                                       ("customers by city", hidden, [])):
+            with self.subTest(question=question, hidden=bool(notes)):
+                box = self._box(question, notes)
+                with mock.patch.object(lt, "spec_additive", return_value=False):
+                    self.assertEqual(box.breakdown({"dimension": "city"}, "r"), named)
+                self.assertFalse(box.s.result_complete["r"])
+                cell = SimpleNamespace(measure_id="m", tables=(), filters=(),
+                                       period=SimpleNamespace(bounds=1, start=None, end=None, unit="all"))
+                self.assertEqual([m for _, empty, _ in box.members_without_data(cell) for m in empty], named)
+
+    def test_the_model_s_shown_thoughts_never_name_it(self) -> None:
+        loop = SimpleNamespace(thinking=SimpleNamespace(show_thoughts=True), e=SimpleNamespace(
+            _gate=SimpleNamespace(mask_output=lambda text, hidden_names: text)))
+        for question, thought, shown in (("customers from qazv", "they mean Qazvin", False),
+                                         ("customers from kerm", "they mean Kerman", True),
+                                         ("customers from Qazvin", "they mean Qazvin", True)):
+            with self.subTest(question=question):
+                self.assertEqual(al.AnswerLoop._thoughts(loop, [thought], self._box(question, ())),  # noqa: SLF001
+                                 thought if shown else "")
+
     def test_a_list_of_places_and_a_model_reading(self) -> None:
         engine = self.with_one
         way, catalogue = engine._plan_way, engine.catalogue_now()  # noqa: SLF001
