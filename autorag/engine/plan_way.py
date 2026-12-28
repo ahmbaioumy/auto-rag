@@ -1206,6 +1206,14 @@ class PlanWay:
             values = [(c, v) for c, v in values if v not in done or not self.engine.few_persons(c, v, principal_id)]
         return question, values
 
+    def _sayable(self, target: Mapping[str, Any], said: str, principal_id: str) -> bool:
+        """refuse37: a saved meaning names no value the person did not type in full (`said`) and that too few people hold;
+        a value that does not exist is judged the same way."""
+        named = list(target.get("form", {}).get("filters", ()))
+        if "value" in target:
+            named.append({"column": target["entry"], "value": target["value"]})
+        return not self._few({"filters": named}, said, principal_id)
+
     def _few(self, form: Mapping[str, Any], typed: str, principal_id: str) -> bool:
         """A value of the reading that the person did not type in full and that too few people hold."""
         return any(not f.get("kind") and not language.phrase_spans(typed, [f["value"]])
@@ -2032,6 +2040,8 @@ class PlanWay:
             if not row["rights"] or own and row["rights"] != mark or not meanings.open_to(row, entries):
                 continue
             target = row["target"]
+            if not self._sayable(target, row["phrase"], principal_id):  # refuse37: a value too few hold is never named
+                continue
             try:
                 if "form" in target:
                     e._plan_rights(catalogue, cg.read_plan(target["form"]), principal_id)  # noqa: SLF001
@@ -2503,6 +2513,8 @@ class PlanWay:
         if refusal is not None:
             return said(refusal.message_id, refusal.message)
         value, none = qp.plan_words(form, entries), get_message("PLAN-SAY-NONE")
+        if self._few(form, question, principal_id):  # a value carried on that too few people hold now: no card names it
+            return None
         if e._click_refuses(value, principal_id):  # noqa: SLF001 - no such button: read as an ordinary sentence
             return None
         self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,

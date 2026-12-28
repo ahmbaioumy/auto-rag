@@ -30,6 +30,7 @@ from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import plan_rules
+from autorag.engine import rates
 from autorag.engine import value_store as vs
 from autorag.engine.ai_path import admin_choice
 
@@ -157,6 +158,21 @@ def thing_schema(figures: Sequence[str], limits: Mapping[str, Any], events: Sequ
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
+def rate_schema(limits: Mapping[str, Any]) -> dict[str, Any]:
+    phrase = {"type": "string", "minLength": 2, "maxLength": int(limits["max_rate_length"])}
+    return {"type": "object", "properties": {"asked_as": {"type": "array", "maxItems": int(limits["max_rate_phrases"]),
+                                                          "items": phrase}},
+            "required": ["asked_as"], "additionalProperties": False}
+
+
+def rate_mark(entry: Any) -> str:
+    return km.sha256_hex(km.canonical_json([entry.name, entry.rule]))[:16]
+
+
+def rate_entries(build: Any) -> list[Any]:
+    return [e for e in build.entries if e.kind == gm.RATE]
+
+
 def choice_schema(count: int) -> dict[str, Any]:
     number = {"type": "integer", "enum": list(range(1, count + 1))}
     return {"type": "object", "properties": {"numbers": {"type": "array", "maxItems": count, "items": number}},
@@ -176,7 +192,7 @@ class Checks:
                  stored: Sequence[str] = ()) -> None:
         self.limits = {k: config_service.engine_setting(_SECTION, k) for k in (
             "max_words", "max_length", "max_meaning", "max_table_names", "max_column_names", "max_verbs", "filler_words",
-            "role_choices", "money_words")}
+            "role_choices", "money_words", "max_rate_phrases", "max_rate_words", "max_rate_length")}
         settings = gm.Settings.read(config_service)
         words = config_service.engine_setting("answer", "question_plan_words")
         descriptive = {w.casefold() for w in words.get("figure_words", ())}  # "value", "amount": they name a figure
@@ -244,6 +260,22 @@ class Checks:
                 or (drop_filler and {w for w in self._ones(clean) if w in self.money} - self.kinds.get(subject, frozenset()))
                 or any(_contains(clean, bad) for bad in (*self.blocked, *self.personal))
                 or any(value in folded and _contains(folded, value) for value in self.stored)
+                or (self.hidden and km.redact_hidden(clean, self.hidden) != clean)):
+            return ""
+        return clean
+
+    def rate_phrase(self, entry: Any, word: Any) -> str:
+        """A way to ask for a typed rate, or "". The target is exact (the card shows the whole definition), so words of a
+        condition may stand in it; a period, a value the definition does not name, a number it does not have, a personal
+        or hidden word may not."""
+        clean = " ".join(word.split()).strip(_AROUND) if isinstance(word, str) else ""
+        tokens = _WORD.findall(clean.casefold())
+        rule = f"{entry.rule} {entry.name} {entry.meaning}".casefold()
+        if (not tokens or len(tokens) > int(self.limits["max_rate_words"]) or len(clean) > int(self.limits["max_rate_length"])
+                or any(t not in _WORD.findall(rule) for t in tokens if t.isdigit())
+                or any(_contains(clean, m) for m in language.load().months)
+                or any(_contains(clean, bad) for bad in self.personal)
+                or any(_contains(clean, v) and v not in rule for v in self.stored)
                 or (self.hidden and km.redact_hidden(clean, self.hidden) != clean)):
             return ""
         return clean
@@ -651,6 +683,9 @@ class Learner:
                     and (learned.get(i["id"]) != i["mark"] or i["table"] in self._again)]
             checks = Checks(build, config_service=self._svc, hidden=hidden,
                             stored=stored_values(knowledge.store, generation, knowledge.source_id))
+            if self._setting("meanings") and self._may() and self._ready() is not None:
+                self._rates(knowledge, checks, generation, build, learned)
+                generation = knowledge.store.active_generation()
             if (todo or any(v.get("figures") for v in pending.values())) and self._may() and self._ready() is not None:
                 going = all(self._table(knowledge, checks, item, pending, shared) for item in todo)
                 for item in items if going else ():
@@ -661,6 +696,32 @@ class Learner:
                     and sum(bool(v.get("items")) for v in pending.values()) < int(self._setting("publish_tables")):
                 return 0  # a question came: a few words would change the list every time; kept for a whole batch
             return self._publish(knowledge, checks, pending, shared)
+
+    def _rates(self, knowledge: Any, checks: Checks, generation: int, build: Any, learned: Mapping[str, str]) -> None:
+        """Every typed rate not asked about yet: the ways people ask for it, kept as AI names of that rate (doubtful until
+        the admin's Yes). Two rates may get the same phrase: then both are offered."""
+        for entry in rate_entries(build):
+            mark = rate_mark(entry)
+            if learned.get(entry.id) == mark or mark in self._failed:
+                continue
+            sent = {"name": entry.name, "also_called": [w for w, _, _ in entry.names if w != entry.name],
+                    "definition": entry.meaning}
+            going, reply = self._call(json.dumps(sent, ensure_ascii=False), self._svc.load_prompt("layer_rate_prompt"),
+                                      rate_schema(checks.limits), int(self._setting("rate_tokens")))
+            if not going:
+                return
+            found = reply.get("asked_as") if isinstance(reply, Mapping) else None
+            if not isinstance(found, list):
+                self._failed.add(mark)
+                self._save(knowledge)
+                continue
+            typed = {w.casefold() for w, _, _ in entry.names}
+            names = list(dict.fromkeys(p for p in (checks.rate_phrase(entry, w) for w in found)
+                                       if p and p.casefold() not in typed))
+            item = kl.suggestion_item(entry.id, names=names, meaning="", learned_from=mark)
+            made = kb.republish(knowledge.store, generation, add_items=[item])
+            knowledge.store.note_words_only(generation, made.gen_id)
+            generation = made.gen_id
 
     def _unfinished(self, items: Sequence[Mapping[str, Any]], learned: Mapping[str, str],
                     pending: Mapping[str, Any]) -> bool:
@@ -788,6 +849,7 @@ class Learner:
         def keeps(subject: str, word: str) -> bool:
             return owner.get(checks.one(word), subject) == subject
 
+        published = {s: c for s, c in published.items() if not s.startswith(rates.PREFIX)}  # a rate keeps every phrase
         for subject, content in published.items():
             if subject not in fresh and not all(keeps(subject, w) for w in content.get("names") or ()):
                 fresh[subject] = {"subject": subject, "names": content["names"], "meaning": content.get("meaning", ""),
