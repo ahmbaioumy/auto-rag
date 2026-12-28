@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import dataclasses
 import unittest
+from types import SimpleNamespace
 
 from sqlglot import exp
 
 from autorag.engine import answer_factory as fa
+from autorag.engine import answer_model as am
 from autorag.engine import metric_guards as mg
 from autorag.engine import sql_guard
 
@@ -66,6 +68,14 @@ class TextMeansItsBytesTest(unittest.TestCase):
             plain = _plan(_model(), **request)
             self.assertNotIn(BYTES, plain.sql("tsql"))
             self.assertEqual(plain.checks, ())
+
+    def test_the_model_learns_the_text_columns_of_a_server_snapshot(self) -> None:
+        column = lambda name, kind: SimpleNamespace(name=name, type_name=kind)  # noqa: E731
+        table = SimpleNamespace(schema_name="dbo", name="items", columns=[column("item", "nvarchar"), column("mark", "char"),
+                                                                        column("amount", "int")])
+        server = SimpleNamespace(dialect="tsql", tables=[table])
+        self.assertEqual(am._server_texts(server, ()), (("dbo.items", "item", "var"), ("dbo.items", "mark", "fixed")))  # noqa: SLF001
+        self.assertEqual(am._server_texts(SimpleNamespace(dialect="sqlite", tables=[table]), ()), ())  # noqa: SLF001
 
     def test_the_guard_lets_every_server_statement_through(self) -> None:
         requests = ({"filters": (mg.Filter("item", "cafe", ("cafe", "café")),)}, {"group_by": ("city",)},

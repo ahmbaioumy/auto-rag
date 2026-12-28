@@ -47,6 +47,8 @@ class _GoldenExecutor(FakeTsql):
 
     def _execute(self, sql: str, params: Any, timeout: float, *, max_rows: int | None = None) -> list[dict[str, Any]]:
         self.statements.append(sql)
+        if re.search(r"FROM sys\.(tables|synonyms|computed_columns)\b", sql):
+            return []  # the golden database has no external table, synonym or computed column
         topic = topic_of(sql)
         assert topic is not None, "only catalog statements are expected"
         return self._page(sorted(self.rows.get(topic, []), key=lambda r: r["oid"]), sql, "oid")
