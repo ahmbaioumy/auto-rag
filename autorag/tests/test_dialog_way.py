@@ -18,6 +18,8 @@ import world as cat_world  # noqa: E402
 
 from autorag.engine import metric_builder as mb  # noqa: E402
 from autorag.engine import plan_list  # noqa: E402
+from autorag.engine.dialog_way import _Stop  # noqa: E402
+from autorag.engine.config import get_message  # noqa: E402
 
 
 class Scripted:
@@ -26,6 +28,7 @@ class Scripted:
     def __init__(self) -> None:
         self.forms: list = []
         self.asked: list = []
+        self.schemas: list = []
 
     def enabled(self):
         return True
@@ -44,7 +47,20 @@ class Scripted:
 
     def plan_form(self, question, principal_id, **_more):
         self.asked.append(question)
+        self.schemas.append(_more.get("schema"))
         form = self.forms.pop(0)
+        if callable(form):
+            form = form(_more.get("schema"))
+        if isinstance(form, dict) and form.get("action") == "plan" and "read" not in form:
+            branch = next((item for item in (_more.get("schema") or {}).get("anyOf", ())
+                           if item.get("properties", {}).get("action", {}).get("enum") == ["plan"]), {})
+            read_field = branch.get("properties", {}).get("read", {})
+            unread = read_field.get("items", {}).get("properties", {}).get("word", {}).get("enum", ())
+            used = [form.get("column"), form.get("operation"), *form.get("split", ()),
+                    *(item.get("column") for item in form.get("filters", ()))]
+            allowed = read_field.get("items", {}).get("properties", {}).get("as", {}).get("enum", ())
+            target = next((identifier for identifier in used if identifier in allowed), "adds_nothing")
+            form = {**form, "read": [{"word": word, "as": target} for word in unread]}
         return None if form is None else dict(form)
 
 
@@ -93,10 +109,34 @@ class DialogWay(unittest.TestCase):
         self.assertIn("120", self.say(out.choices[0].value).text)
         self.assertFalse(self.ai.asked)
 
+    def test_a_checked_code_card_wins_without_calling_the_model(self) -> None:
+        # The fixture produces orders and order lines; the real planner must create each checked card.
+        for question in ("How many orders are there?", "How many order lines are there?"):
+            with self.subTest(question=question):
+                self.ai.forms = [{"action": "ask_user", "words": "unread", "options": []}]
+                out = self.say(question)
+                self.assertTrue(out.choices, out.message)
+                self.assertFalse(self.ai.asked)
+
     def test_unproved_direct_refusals_remain_code_owned(self) -> None:
         for message_id in ("PLAN-SAY-NO-BOTTOM", "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE",
                            "MSG-SEM-115"):
             self.assertIn(message_id, self.engine._dialog_way._set("dialog_code_final"))  # noqa: SLF001
+
+    def test_stop_fields_render_even_when_the_stop_has_raw_template_text(self) -> None:
+        dialog = self.engine._dialog_way  # noqa: SLF001
+        stop = _Stop("PLAN-SAY-NOT-CONFIRMED", text="{word} is not confirmed yet.", word="Unlisted")
+        events = []
+        self.engine._tls.bench_trace = events  # noqa: SLF001
+        try:
+            with mock.patch.object(dialog, "_turn", side_effect=stop):  # noqa: SLF001
+                out = dialog._turn_of(None, "How many shoppers are there?", cat_world.USER, self.conversation,
+                                      self.ai, {"reads_first": "code"}, None, 0)  # noqa: SLF001
+        finally:
+            del self.engine._tls.bench_trace  # noqa: SLF001
+        self.assertIn("Unlisted is not confirmed yet", out.message)
+        self.assertNotIn("{word}", out.message)
+        self.assertEqual([{"stage": "post_check", "check": "PLAN-SAY-NOT-CONFIRMED"}], events)
 
     def test_slow_ai_keeps_a_certain_code_answer(self) -> None:
         profile = {"reads_first": "model", "turn_seconds": 30, "model_seconds": 25,
@@ -132,6 +172,15 @@ class DialogWay(unittest.TestCase):
         self.assertIsNone(out.message_id, out.message)
         self.assertFalse(out.choices, out.message)
         self.assertIn("40", out.text)
+
+    def test_a_complete_new_request_without_a_question_mark_starts_fresh(self) -> None:
+        self.ai.forms = [plan(column=self.id(".customers"))]
+        first = self.say("How many shoppers are there?")
+        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+        out = self.say("Count orders")
+        self.assertIsNone(out.message_id, out.message)
+        self.assertIn("120", out.text)
+        self.assertEqual(1, len(self.ai.asked))
 
     def test_a_whole_sentence_answer_is_kept_as_the_answer_to_the_open_word(self) -> None:
         form = plan(column=self.id(".customers"))
@@ -177,6 +226,19 @@ class DialogWay(unittest.TestCase):
         self.assertTrue(card.choices, card.message)
         self.assertIn("shoppers = customers", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
+
+    def test_an_unread_word_can_be_left_out_with_a_note_on_the_calculation_card(self) -> None:
+        self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
+        question = self.say("How many customers are there, shoppers?")
+        button = next(choice for choice in question.choices if "calculate without" in choice.label.casefold())
+        self.ai.asked.clear()
+        card = self.say(button.value)
+        self.assertTrue(card.choices, card.message)
+        self.assertIn("shoppers", card.choices[0].label.casefold())
+        answer = self.say(card.choices[0].value)
+        self.assertTrue(any("shoppers" in note.casefold() and "not used" in note.casefold()
+                            for note in answer.note_texts), answer.note_texts)
+        self.assertFalse(self.ai.asked)
 
     def test_the_model_question_is_written_by_code(self) -> None:
         self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
@@ -335,7 +397,207 @@ class AmbiguousDateDialog(unittest.TestCase):
         out = self.say("What is the total payment amount?")
         self.assertTrue(out.choices, out.message)
         self.assertNotIn("Hello", out.message or "")
-        self.assertTrue(self.ai.asked)
+        self.assertFalse(self.ai.asked)
+
+    def test_unclassified_data_question_uses_one_model_call(self) -> None:
+        self.ai.forms = [plan(column=self.id(".customers"))]
+        out = self.say("Who shops here?")
+        self.assertTrue(out.choices, out.message)
+        self.assertNotIn("40", out.text + out.message)
+        self.assertEqual(1, len(self.ai.asked))
+
+    def test_unread_word_is_read_in_the_same_call_and_click_uses_held_form(self) -> None:
+        target = self.id(".customers")
+        self.ai.forms = [lambda schema: plan(column=target, read=[
+            {"word": word, "as": target} for word in schema["anyOf"][0]["properties"]["read"]["items"]
+            ["properties"]["word"]["enum"]])]
+        card = self.say("How many riders are there?")
+        self.assertEqual(1, len(self.ai.asked))
+        self.assertTrue(card.choices, card.message)
+        self.assertNotIn("40", card.text + card.message)
+        self.assertIn("riders", card.message.casefold())
+        self.assertIn("customers", card.message.casefold())
+        self.assertIn("riders", self.ai.schemas[0]["anyOf"][0]["properties"]["read"]["items"]
+                      ["properties"]["word"]["enum"])
+        self.assertIn("adds_nothing", self.world.svc.load_prompt("dialog_way_prompt"))
+        answer = self.say(card.choices[0].value)
+        self.assertIn("40", answer.text + (answer.message or ""))
+        self.assertEqual(1, len(self.ai.asked))
+        self.assertTrue(any(row["phrase"] == "riders" for row in self.engine._meanings.own(cat_world.USER)))  # noqa: SLF001
+
+    def test_silent_read_form_shows_no_number(self) -> None:
+        self.ai.forms = [None]
+        out = self.say("How many riders are there?")
+        self.assertFalse(out.choices)
+        self.assertNotIn("40", out.text + (out.message or ""))
+        self.assertEqual(1, len(self.ai.asked))
+
+    def test_near_name_value_is_corrected_before_model_and_named_on_card(self) -> None:
+        orders, city = self.id(".orders"), self.id("customers.city")
+        self.ai.forms = [lambda schema: plan(column=orders,
+                                              filters=[{"column": city, "value": "Porto"}],
+                                              read=[{"word": word, "as": city}
+                                                    for word in schema["anyOf"][0]["properties"]["read"]["items"]
+                                                    ["properties"]["word"]["enum"]])]
+        card = self.say("How many orders are there from Portu?")
+        self.assertTrue(card.choices, card.message)
+        self.assertNotIn("120", card.text + card.message)
+        self.assertIn("Portu", card.message)
+        self.assertIn("Porto", card.message)
+        answer = self.say(card.choices[0].value)
+        self.assertTrue(answer.text or answer.message)
+        self.assertEqual(1, len(self.ai.asked))
+
+    def test_unread_number_negation_and_comparison_cannot_be_dropped(self) -> None:
+        target = self.id(".customers")
+        for index, (word, question) in enumerate((("seven", "How many seven riders are there?"),
+                                                   ("never", "How many riders never came?"),
+                                                   ("above", "How many riders are above target?"),
+                                                   ("Ravel", "How many Ravel customers are there?"))):
+            with self.subTest(word=word):
+                self.conversation = f"unread-protected-{index}"
+
+                def form_for(schema, word=word):
+                    unread = schema["anyOf"][0]["properties"]["read"]["items"]["properties"]["word"]["enum"]
+                    self.assertIn(word, unread)
+                    return plan(column=target, read=[{"word": item,
+                                                      "as": "adds_nothing" if item == word else target}
+                                                     for item in unread])
+
+                self.ai.forms = [form_for]
+                out = self.say(question)
+                self.assertFalse(out.choices)
+                self.assertNotIn("40", out.text + (out.message or ""))
+                self.assertEqual(1, len(self.ai.asked))
+
+    def test_unread_mapping_must_cover_each_word_and_use_a_form_id(self) -> None:
+        target = self.id(".customers")
+        self.ai.forms = [plan(column=target, read=[])]
+        missing = self.say("How many riders are there?")
+        self.assertFalse(missing.choices)
+        self.assertNotIn("40", missing.text + (missing.message or ""))
+        self.assertEqual(1, len(self.ai.asked))
+        self.conversation = "unread-unused-id"
+        def unused_id(schema):
+            props = schema["anyOf"][0]["properties"]
+            ids = props["read"]["items"]["properties"]["as"]["enum"]
+            other = next(identifier for identifier in ids if identifier not in (target, "rows", "adds_nothing"))
+            return plan(column=target, read=[{"word": word, "as": other}
+                                             for word in props["read"]["items"]["properties"]["word"]["enum"]])
+
+        self.ai.forms = [unused_id]
+        out = self.say("How many riders are there?")
+        self.assertTrue(out.choices, out.message)
+        self.assertNotIn("40", out.text + (out.message or ""))
+        self.assertNotIn("40", out.text + (out.message or ""))
+        self.assertEqual(1, len(self.ai.asked))
+
+    def test_unclassified_data_question_cannot_plan_a_closed_column(self) -> None:
+        self.ai.forms = [plan(column=self.id("customers.email"))]
+        out = self.say("Who shops here?")
+        self.assertFalse(out.choices, out.message)
+        self.assertNotIn("@example.invalid", out.text + out.message)
+        self.assertNotIn("email", out.text.casefold() + out.message.casefold())
+        self.assertEqual(1, len(self.ai.asked))
+
+    def test_closed_person_fields_cannot_be_shown_grouped_or_filtered(self) -> None:
+        orders, email = self.id(".orders"), self.id("customers.email")
+        for form in (plan(column=email), plan(column=orders, split=[email]),
+                     plan(column=orders, filters=[{"column": email, "value": "Ada@example.invalid"}])):
+            with self.subTest(form=form):
+                self.conversation = f"closed-field-{len(self.ai.asked)}"
+                self.ai.forms = [form]
+                out = self.say("How many orders are there?")
+                shown = out.text + (out.message or "")
+                self.assertFalse(out.choices, shown)
+                self.assertNotIn("email", shown.casefold())
+                self.assertNotIn("@example.invalid", shown)
+
+    def test_unread_books_word_reaches_the_layer_list_and_gets_a_choice(self) -> None:
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        world, auth = cat_world.start(databases.make("library", Path(folder.name)))
+        self.addCleanup(world.close)
+        cat_world.confirm(world, everything=True)
+        original = world.svc.engine_setting
+        world.svc.engine_setting = lambda section, key: ("on" if (section, key) == ("answer", "dialog_way")
+                                                         else "off" if (section, key) ==
+                                                         ("answer", "dialog_friendly_replies")
+                                                         else original(section, key))
+        engine = world.engine(auth)
+        entries = engine._plan_way._everything(engine.catalogue_now())  # noqa: SLF001
+        book = next(row["id"] for row in entries if row["id"].casefold().endswith(".books")
+                    and row["kind"] == "table")
+        ai = Scripted()
+        ai.forms = [{"action": "ask_user", "words": "volumes", "options": [book]}, plan(column=book)]
+        question = engine.answer("How many volumes are listed?", cat_world.USER,
+                                 conversation_id="book-layer", ai=ai)
+        self.assertEqual("DIALOG-SAY-OPTIONS", question.message_id, question.message)
+        self.assertEqual(1, len(ai.asked))
+        self.assertNotIn("10", question.text + question.message)
+        self.assertTrue(question.choices, question.message)
+
+    def test_thirty_contact_centre_wordings_are_held_for_a_visible_meaning(self) -> None:
+        from collections import Counter
+
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        world, auth = cat_world.start(databases.make("contact_centre", Path(folder.name)))
+        self.addCleanup(world.close)
+        cat_world.confirm(world, everything=True)
+        original = world.svc.engine_setting
+        world.svc.engine_setting = lambda section, key: ("on" if (section, key) == ("answer", "dialog_way")
+                                                         else "off" if (section, key) ==
+                                                         ("answer", "dialog_friendly_replies")
+                                                         else original(section, key))
+        engine = world.engine(auth)
+        entries = engine._plan_way._everything(engine.catalogue_now())  # noqa: SLF001
+        table = next(row["id"] for row in entries if row["id"].casefold().endswith(".interactions")
+                     and row["kind"] == "table")
+        wordings = ("service interactions", "support tickets", "help requests", "phone enquiries",
+                    "chat conversations", "call records", "customer queries", "issues reported",
+                    "follow-up contacts", "agent handoffs", "escalated matters", "answered calls",
+                    "open cases", "closed cases", "queue arrivals", "callback requests", "complaints",
+                    "technical problems", "assistance needs", "voice sessions", "web chats",
+                    "incoming contacts", "resolved requests", "service cases", "customer incidents",
+                    "repeat callers", "waiting callers", "reopened tickets", "transfer events",
+                    "customer questions")
+        causes: Counter[str] = Counter()
+        for index, wording in enumerate(wordings):
+            ai = Scripted()
+            ai.forms = [{"action": "ask_user", "words": wording, "options": [table]}]
+            out = engine.answer(f"How many {wording} came in?", cat_world.USER,
+                                conversation_id=f"contact-centre-{index}", ai=ai)
+            causes[out.message_id or "released"] += 1
+            self.assertTrue(out.choices, (wording, out.message_id, out.message))
+            self.assertNotIn("30", out.text + out.message)
+            self.assertEqual(1, len(ai.asked), wording)
+        self.assertEqual({"DIALOG-SAY-OPTIONS": len(wordings)}, dict(causes))
+
+    def test_mistaken_talk_on_a_question_keeps_the_data_reason_and_examples(self) -> None:
+        self.ai.forms = [{"action": "talk", "text": "Hello. I can help."}]
+        out = self.say("Who shops here?")
+        self.assertIn("If you meant your data:", out.message)
+        self.assertIn("How many", out.message)
+
+    def test_access_is_rechecked_after_the_model_before_capabilities(self) -> None:
+        original = self.engine._ask_back._access  # noqa: SLF001
+        revoked = [False]
+
+        def current_access(principal_id):
+            return "changed" if revoked[0] else original(principal_id)
+
+        class Revoking(Scripted):
+            def plan_form(inner_self, question, principal_id, **more):
+                inner_self.asked.append(question)
+                revoked[0] = True
+                return {"action": "capabilities"}
+
+        self.ai = Revoking()
+        with mock.patch.object(self.engine._ask_back, "_access", side_effect=current_access):  # noqa: SLF001
+            out = self.say("What can you do?")
+        self.assertEqual("PLAN-SAY-CHANGED", out.message_id, out.message)
+        self.assertNotIn("payments", out.message.casefold())
 
     def test_a_broken_talk_model_returns_the_friendly_fallback(self) -> None:
         self.ai.forms = [None]
@@ -409,6 +671,29 @@ class AmbiguousDateDialog(unittest.TestCase):
                 out = self.say(card.choices[0].value)
                 self.assertIsNone(out.message_id, out.message)
                 self.assertFalse(out.choices, out.message)
+
+    def test_every_w2_chat_text_formats_with_its_fields(self) -> None:
+        examples = "How many payments are there?"
+        fields = {
+            "w2.chat.app_name": {}, "w2.chat.classifier": {},
+            "w2.chat.prompt": {"app": "AutoRAG", "question": "Hi"},
+            "w2.chat.mean_question": {"options": "payments", "words": "transactions"},
+            "w2.chat.calculate_without": {"words": "transactions"},
+            "w2.chat.meaning_reply": {"words": "transactions", "name": "payments"},
+            "w2.chat.talk_fallback": {"examples": examples},
+            "w2.chat.talk_guard": {"examples": examples},
+            "w2.chat.capabilities": {"topics": "payments", "examples": examples},
+            "w2.chat.examples": {"table": "payments"},
+            "w2.chat.example_total": {"column": "amount"},
+            "w2.chat.example_group": {"table": "payments", "column": "channel"},
+            "w2.chat.date_time": {"date": "today", "time": "now"},
+            "w2.chat.model": {"model": "stub-model"},
+            "w2.chat.model_unknown": {}, "w2.chat.no_examples": {},
+            "w2.chat.if_data": {"reason": "No matching rows.", "examples": examples},
+        }
+        for key, values in fields.items():
+            with self.subTest(key=key):
+                self.assertTrue(get_message(key, **values))
                 with sqlite3.connect(self.db) as connection:
                     column = "settled_date" if date_name == self.date_names[1] else "opened_date"
                     expected = connection.execute(

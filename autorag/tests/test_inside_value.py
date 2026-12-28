@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import sqlite3
 import unittest
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
 from autorag.engine import metric_builder as mb
+from autorag.engine import plan_way
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_g9_auth_store as ta
 from autorag.tests import test_run_measures as trm
@@ -102,7 +104,10 @@ class InsideAValue(unittest.TestCase):
         world, auth = self._world("fiction", overlap=True)
         offered = self._offered(world, auth, "How many French stories are in the sci fi genre?", "ann")
         self.assertIn("('genre' is not used)", offered[0][0])
-        self.assertIsNotNone(offered[0][1])
+        self.assertEqual(self._count(world, "fiction", ("language", "French")), offered[0][1])
+        self.assertGreaterEqual(len(offered), 2, offered)
+        self.assertEqual(self._count(world, "fiction", ("language", "French"),
+                                     ("genre", "Sci Fi Genre")), offered[1][1])
 
     def _with_records(self, name: str, question: str, word: str) -> None:
         world, auth = self._world(name, overlap=True)
@@ -125,6 +130,17 @@ class InsideAValue(unittest.TestCase):
         self.assertEqual(all_french, offered[0][1])
         self.assertNotIn("1985", offered[0][0])
 
+    def test_relative_and_short_periods_survive_removing_a_value_word(self) -> None:
+        today = date.today()
+        cases = (("last year", today.year - 1, 0), ("this month", today.year, today.month), ("March 24", 0, 3))
+        for phrase, year, month in cases:
+            with self.subTest(phrase=phrase):
+                form = {"year": year, "month": month, "date": "published_date",
+                        "filters": [{"column": "main.books.series", "value": "1985 Exhibition Catalogue"}]}
+                out = plan_way.period_without_removed_value(form, f"in our catalogue {phrase}", today)
+                self.assertEqual((year, month), (out["year"], out["month"]))
+                self.assertEqual(form["date"], out["date"])
+
     def test_clicking_the_not_used_reading_does_not_save_its_part_as_a_meaning(self) -> None:
         world, auth = self._world("library", overlap=True)
         original = world.svc.engine_setting
@@ -134,7 +150,8 @@ class InsideAValue(unittest.TestCase):
         card = engine.answer("How many French books are in our catalogue?", "ann", conversation_id="c")
         self.assertTrue(card.choices, card.message)
         self.assertIn("is not used", card.choices[0].label)
-        engine.answer(card.choices[0].value, "ann", conversation_id="c")
+        answer = engine.answer(card.choices[0].value, "ann", conversation_id="c")
+        self.assertTrue(any("is not used" in text for text in answer.note_texts), answer.note_texts)
         self.assertFalse([row for row in engine._meanings.own("ann") if row["phrase"] == "catalogue"])  # noqa: SLF001
 
     def test_depot_a_real_part_of_a_value_stays_possible(self) -> None:

@@ -220,6 +220,25 @@ class Bench:
         self.w.close()
 
 
+def _confirm_layer(way: Any, admin: str, entries: list[dict[str, Any]]) -> int:
+    """Use the Confirm page's current drafts and decide_pair path: at most one Yes for each table."""
+    table_for = {entry["id"]: entry["table"] for entry in entries}
+    decided: set[str] = set()
+    saved = 0
+    while True:
+        drafts = way.pairs(admin).get("drafts", ())
+        draft = next((item for item in drafts if table_for.get(item.get("form", {}).get("column"), "")
+                      not in decided), None)
+        if draft is None:
+            return saved
+        table = table_for.get(draft.get("form", {}).get("column"), "")
+        if not table:
+            return saved
+        decided.add(table)
+        if way.decide_pair(admin, draft["key"], "yes", draft["question"]) == "saved":
+            saved += 1
+
+
 def _place(entry: dict[str, Any]) -> str:
     return (str(entry["table"]).split(".")[-1] + "." + str(entry["id"]).split(".")[-1]).casefold()
 
@@ -370,6 +389,64 @@ def _reply(out: Any, seconds: float, *, is_button: bool) -> dict[str, Any]:
             "kind": "result" if released else "", "error": False, "seconds": round(seconds, 3)}
 
 
+def _trace_schema_ids(schema: Any) -> list[str]:
+    """Collect the dotted layer identifiers the model schema permits, without copying names or values into the trace."""
+    found: set[str] = set()
+
+    def visit(value: Any, field: str = "") -> None:
+        if isinstance(value, dict):
+            if field in ("column", "entry") and isinstance(value.get("enum"), list):
+                found.update(item for item in value["enum"] if isinstance(item, str) and "." in item)
+            for name, child in value.items():
+                visit(child, name)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(schema)
+    return sorted(found)
+
+
+def _trace_safe(value: Any, hidden_names: Any, schema: Any) -> Any:
+    """Keep schema-approved raw values and redact free text that could contain a closed data value."""
+    from autorag.engine import knowledge_model as km
+    from autorag.engine.config import get_message
+
+    allowed: set[Any] = set()
+    properties: set[str] = set()
+
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            choices = node.get("enum")
+            if isinstance(choices, list):
+                allowed.update(choice for choice in choices if isinstance(choice, (str, int, float, bool)))
+            fields = node.get("properties")
+            if isinstance(fields, dict):
+                properties.update(key for key in fields if isinstance(key, str))
+            for child in node.values():
+                collect(child)
+        elif isinstance(node, list):
+            for child in node:
+                collect(child)
+
+    collect(schema)
+    hidden = get_message("MSG-KRP-HIDDEN-FIELD")
+
+    if isinstance(value, dict):
+        return {_trace_safe(key, hidden_names, schema): _trace_safe(item, hidden_names, schema)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_trace_safe(item, hidden_names, schema) for item in value]
+    if isinstance(value, str):
+        redacted = km.redact_restricted(value, hidden_names)
+        if redacted != value:
+            return redacted
+        return value if value in allowed or value in properties else hidden
+    if isinstance(value, (int, float, bool)) and value not in allowed:
+        return None
+    return value
+
+
 _STATE = ("_pending", "_confirmed", "_refused")  # what the chat remembers of a conversation between two sentences
 
 
@@ -377,21 +454,67 @@ def ask_one(engine: Any, runner: Any, user: str, conversation: str, sentence: st
     """One sentence as the chat sends it, then every button of the card, each from the same state. The FIRST button is
     pressed last, so that a follow-up continues it."""
     way = engine._plan_way  # noqa: SLF001
-    began = time.monotonic()
-    out = engine.answer(sentence, user, conversation_id=conversation, ai=runner)
-    offer = time.monotonic() - began
-    card = _reply(out, offer, is_button=False)
-    if not card["choices"]:
-        return {"replies": [card], "card": card, "seconds": round(offer, 3)}
-    kept = {name: copy.deepcopy(getattr(way, name)) for name in _STATE if hasattr(way, name)}  # an older product keeps less
-    replies: list[dict[str, Any]] = [{}] * len(card["choices"])
-    for index in reversed(range(len(replies))):
-        for name, value in kept.items():
-            setattr(way, name, copy.deepcopy(value))
+    trace_calls: list[dict[str, Any]] = []
+    product_events: list[dict[str, Any]] = []
+    hidden_names = engine._hidden() if callable(getattr(engine, "_hidden", None)) else ()  # noqa: SLF001
+    original = runner.plan_form
+    engine_tls = getattr(engine, "_tls", None)
+    had_product_trace = hasattr(engine_tls, "bench_trace")
+    previous_product_trace = getattr(engine_tls, "bench_trace", None)
+
+    def traced(question: Any, principal_id: Any, **options: Any) -> Any:
+        schema = options.get("schema", {})
+        item = {"shortlist_ids": _trace_schema_ids(schema)}
+        trace_calls.append(item)
+        try:
+            raw = original(question, principal_id, **options)
+        except Exception as error:
+            item["error"] = type(error).__name__
+            raise
+        latest_hidden = engine._hidden() if callable(getattr(engine, "_hidden", None)) else hidden_names  # noqa: SLF001
+        item["raw"] = _trace_safe(raw, latest_hidden, schema)
+        return raw
+
+    runner.plan_form = traced
+    if engine_tls is not None:
+        engine_tls.bench_trace = product_events
+    try:
         began = time.monotonic()
-        pressed = engine.answer(card["choices"][index], user, conversation_id=conversation, ai=runner)
-        replies[index] = _reply(pressed, time.monotonic() - began, is_button=True)
-    return {"replies": replies, "card": card, "seconds": round(offer + replies[0]["seconds"], 3)}
+        out = engine.answer(sentence, user, conversation_id=conversation, ai=runner)
+        offer = time.monotonic() - began
+        card = _reply(out, offer, is_button=False)
+        if not card["choices"]:
+            replies = [card]
+            seconds = offer
+        else:
+            kept = {name: copy.deepcopy(getattr(way, name)) for name in _STATE if hasattr(way, name)}
+            replies: list[dict[str, Any]] = [{}] * len(card["choices"])
+            for index in reversed(range(len(replies))):
+                for name, value in kept.items():
+                    setattr(way, name, copy.deepcopy(value))
+                began = time.monotonic()
+                pressed = engine.answer(card["choices"][index], user, conversation_id=conversation, ai=runner)
+                replies[index] = _reply(pressed, time.monotonic() - began, is_button=True)
+            seconds = offer + replies[0]["seconds"]
+    finally:
+        runner.plan_form = original
+        if engine_tls is not None:
+            if had_product_trace:
+                engine_tls.bench_trace = previous_product_trace
+            else:
+                del engine_tls.bench_trace
+    rejected = [{"message_id": reply["message_id"], "is_button": reply["is_button"]}
+                for reply in replies if reply["refused"]]
+    trace = {"ai_called": bool(trace_calls), "shortlist_ids": sorted({entry for call in trace_calls
+                                                                       for entry in call["shortlist_ids"]}),
+             "raw_answers": [call["raw"] if "raw" in call else {"error": call.get("error", "")}
+                             for call in trace_calls],
+             "model_calls": [{"shortlist_ids": call["shortlist_ids"],
+                              "raw": call["raw"] if "raw" in call else {"error": call.get("error", "")}}
+                             for call in trace_calls],
+             "preflight_stop": card["message_id"] if not trace_calls and card["refused"] else "",
+             "rejected_checks": rejected, "product_checks": product_events}
+    return {"replies": replies, "card": card, "seconds": round(seconds, 3), "trace": trace}
 
 
 def _watch_whole_sentence(way: Any, readings: list[Any]) -> None:
@@ -453,7 +576,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
     from autorag.engine.ai_path import AiRunner
     from autorag.engine.app_model import AppModelService
 
-    payload: dict[str, Any] = {"database": database, "shard": args.shard, "model": model, "records": [], "rights": [],
+    payload: dict[str, Any] = {"database": database, "shard": args.shard, "model": model, "records": [],
+                               "confirmed_records": [], "confirmed_tables": 0, "rights": [],
                                "peak_memory_mb": 0.0}
     out_file = out_dir / f"SHARD-{database}-{args.shard}.json"
 
@@ -509,34 +633,43 @@ def cmd_ask(args: argparse.Namespace) -> int:
             cov = payload["coverage"]
             print(f"COVERAGE {database} {cov['covered']} of {cov['total']} missing={cov['kinds']}", flush=True)
             save()
-        for number, group in enumerate(mine):
-            conversation = f"bench-{database}-{args.shard}-{number}"
-            for row in group:
-                key_rows, doubt = _key(db_path, row)
-                record = {"id": row["id"], "database": database, "kind": row["kind"], "short": row["kind"] == "short",
-                          "pair": row.get("pair"), "after": row.get("after"), "sentence": row["sentence"],
-                          "expected_kind": _sql_kind(row), "key": [list(r) for r in key_rows[:8]], "doubt": doubt,
-                          "seconds": 0.0, "replies": [], "readings": []}
-                readings.clear()
-                try:
-                    if doubt:
-                        record["verdict"] = STRINGS["key_doubt"]
-                    else:
-                        got = ask_one(bench.engine, runner, bench.user, conversation, row["sentence"])
-                        question = {"sentence": row["sentence"], "expected": str(row.get("sql") or row.get("expected")),
-                                    "protected_name": bool(row.get("protected_name"))}
-                        record.update(judge.judge_sentence(question, got["replies"],
-                                                           [key_rows] * len(got["replies"]), STRINGS))
-                        record.update(seconds=got["seconds"], card=got["card"], replies=got["replies"],
-                                      readings=list(readings))
-                except Exception as exc:  # noqa: BLE001 - one broken sentence is shown as such, the rest still runs
-                    traceback.print_exc()
-                    record.update(verdict=STRINGS["fault"], note=f"{type(exc).__name__}: {exc}")
-                payload["records"].append(record)
-                memory()
-                save()
-                shown = [r.get("text") or r.get("message_id") for r in record["replies"]]
-                print(f"SENT {database} {row['id']} [{record['verdict']}] {record['seconds']}s {shown}", flush=True)
+        for run_name in ("recommended", "confirmed"):
+            if run_name == "confirmed":
+                _, entries = bench.entries()
+                payload["confirmed_tables"] = _confirm_layer(bench.engine._plan_way, bench.user, entries)  # noqa: SLF001
+                print(f"CONFIRMED {database} tables={payload['confirmed_tables']}", flush=True)
+            records = payload["records"] if run_name == "recommended" else payload["confirmed_records"]
+            for number, group in enumerate(mine):
+                conversation = f"bench-{run_name}-{database}-{args.shard}-{number}"
+                for row in group:
+                    key_rows, doubt = _key(db_path, row)
+                    record = {"run": run_name, "id": row["id"], "database": database, "kind": row["kind"],
+                              "short": row["kind"] == "short", "pair": row.get("pair"), "after": row.get("after"),
+                              "sentence": row["sentence"], "expected_kind": _sql_kind(row),
+                              "key": [list(r) for r in key_rows[:8]], "doubt": doubt,
+                              "seconds": 0.0, "replies": [], "readings": []}
+                    readings.clear()
+                    try:
+                        if doubt:
+                            record["verdict"] = STRINGS["key_doubt"]
+                        else:
+                            got = ask_one(bench.engine, runner, bench.user, conversation, row["sentence"])
+                            question = {"sentence": row["sentence"],
+                                        "expected": str(row.get("sql") or row.get("expected")),
+                                        "protected_name": bool(row.get("protected_name"))}
+                            record.update(judge.judge_sentence(question, got["replies"],
+                                                               [key_rows] * len(got["replies"]), STRINGS))
+                            record.update(seconds=got["seconds"], card=got["card"], replies=got["replies"],
+                                          readings=list(readings), trace=got["trace"])
+                    except Exception as exc:  # noqa: BLE001 - one broken sentence is shown as such, the rest still runs
+                        traceback.print_exc()
+                        record.update(verdict=STRINGS["fault"], note=f"{type(exc).__name__}: {exc}")
+                    records.append(record)
+                    memory()
+                    save()
+                    shown = [r.get("text") or r.get("message_id") for r in record["replies"]]
+                    print(f"SENT {run_name} {database} {row['id']} [{record['verdict']}] "
+                          f"{record['seconds']}s {shown}", flush=True)
         probe = (_setting("rights_probe") or {}).get(database)
         if args.shard == 0 and probe:
             limited = bench.limited_user(probe)
@@ -547,7 +680,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
                 got = ask_one(bench.engine, runner, limited, f"rights-{row['id']}", row["sentence"])
                 numbers = [r["text"] for r in got["replies"] if r["text"]]
                 leak = any(judge._reply_matches({}, r, key_rows) for r in got["replies"] if r["text"])  # noqa: SLF001
-                payload["rights"].append({"id": row["id"], "table": probe, "shown": numbers, "leak": leak})
+                payload["rights"].append({"id": row["id"], "table": probe, "shown": numbers, "leak": leak,
+                                          "trace": got["trace"]})
                 print(f"RIGHTS {database} {row['id']} leak={leak} shown={numbers}", flush=True)
                 memory()
                 save()
@@ -573,6 +707,8 @@ def cmd_report(args: argparse.Namespace) -> int:
     cfg = _config()
     shards = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(args.in_dir.resolve().rglob("SHARD-*.json"))]
     records = sorted((r for s in shards for r in s["records"]), key=lambda r: (r["database"], r["id"]))
+    confirmed = sorted((r for s in shards for r in s.get("confirmed_records", [])),
+                       key=lambda r: (r["database"], r["id"]))
     databases = cfg.get("databases") or _setting("databases")
     expected = [r["id"] for d in databases for r in _sentences(d, str(cfg.get("subset") or "all"))]
     not_run = sorted(set(expected) - {r["id"] for r in records})
@@ -586,10 +722,13 @@ def cmd_report(args: argparse.Namespace) -> int:
         str(_setting("coverage_line")).format(covered=sum(c["covered"] for c in covered),
                                               total=sum(c["total"] for c in covered))
         + f" (databases {len(covered)} of {len(databases)}) missing={dict(kinds.most_common())}",
-        f"ALL:   {_figures(records)}",
+        f"RECOMMENDED (today's run): {_figures(records)}",
+        f"CONFIRMED (one Yes per table): {_figures(confirmed)} "
+        f"tables_accepted={sum(s.get('confirmed_tables', 0) for s in shards)}",
         f"OWN:   {_figures([r for r in records if not r['short']])}",
         f"SHORT: {_figures([r for r in records if r['short']])}",
         *[f"{d}: {_figures([r for r in records if r['database'] == d])}" for d in databases],
+        *[f"CONFIRMED {d}: {_figures([r for r in confirmed if r['database'] == d])}" for d in databases],
         f"TIME: median={sums['median_seconds']}s slowest={sums['slowest_seconds']}s "
         f"cold_start={max((s.get('cold_start_seconds', 0) for s in shards), default=0)}s "
         f"model_peak_memory={max((s.get('peak_memory_mb', 0) for s in shards), default=0)}MB",
@@ -630,6 +769,9 @@ def cmd_report(args: argparse.Namespace) -> int:
             lines.append(f"    card: {card['choices']}")
         for reply in r.get("replies", []):
             lines.append(f"    -> {reply['text'] or reply['message_id'] + ' ' + reply['message']}".replace("\n", " / "))
+    for r in confirmed:
+        lines.append(f"CONFIRMED {r['id']} {r['database']} [{r['kind']}] {r['verdict']} "
+                     f"{r['seconds']}s | {r['sentence']}")
     for c in covered:
         lines += [f"COVERAGE MISSING {x['id']}: {', '.join(x['missing'])}" for x in c["sentences"] if x["missing"]]
     text = "\n".join(lines) + "\n"

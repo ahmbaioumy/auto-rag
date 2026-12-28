@@ -893,7 +893,6 @@ class AnswerEngine:
         known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
         known = {w for text in (*known, *cat.dimension_values) for w in split(text)}
         said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
-        named = self._open_name_places(said, open_, cat, principal_id) if built else set()
         least = float(self._service.engine_setting("generated_measures", "protected_word_similarity"))
         source = cat.source_id
 
@@ -904,6 +903,7 @@ class AnswerEngine:
             return word == target or (len(target) >= 5 and word == target + "s")
 
         for table, column, everyday in cat.protected:
+            named = self._open_name_places(said, open_, cat, principal_id, table=table)
             words = split(column)
             things = set(split(table.split(".")[-1]))
             things |= {w.rstrip("s") for w in things}
@@ -933,12 +933,15 @@ class AnswerEngine:
                 return True
         return False
 
-    def _open_name_places(self, said: list[str], open_: list[Any], cat: Any, principal_id: str) -> set[int]:
+    def _open_name_places(self, said: list[str], open_: list[Any], cat: Any, principal_id: str,
+                          table: str = "") -> set[int]:
         """The places in `said` covered by the exact name of an open column or table this person may see (singular or plural
         of its last word)."""
         closed = {(table.casefold(), column.casefold()) for table, column, _ in cat.protected}
         names: set[tuple[str, ...]] = set()
         for entry in open_:
+            if table and entry.table.casefold() != table.casefold():
+                continue
             if entry.kind == gm.TABLE:
                 seen = self._gate.check(principal_id, mb.table_paths((entry.table,), cat.source_id),
                                         surface=pg.Surface.RESULT_TABLE).allowed
