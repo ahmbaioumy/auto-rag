@@ -10,6 +10,7 @@ import unittest
 from typing import Any
 
 from autorag.engine import answer_verifier as av
+from autorag.engine import generated_measures as gm
 from autorag.engine.config import get_message
 from autorag.engine.result_wording import ResultInput, facts_of
 from autorag.tests import test_app3_rights as tr
@@ -38,6 +39,9 @@ class ShareTest(unittest.TestCase):
         auth = tr._auth(self)  # noqa: SLF001
         auth.grant_resource("analyst", [trm.SRC])
         world.build()
+        # L2c rule (508e10a7): a sum that only the column name supports (the same value in every row, negative values) waits
+        # for the admin's Yes. These tests are about shares, so the admin has said yes.
+        gm.confirm_one(world.store, world.model(), "sales.amount", "sum", by="ada", config_service=world.svc)
         plan.setdefault("split", [] if plan.get("filters") else ["sales.region"])
         return world.engine(auth).calculate(rc._plan("share", "sales.amount", **plan), "ann").answer  # noqa: SLF001
 

@@ -19,6 +19,7 @@ from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
+from autorag.engine import wording
 from autorag.engine.config import ConfigService
 from autorag.engine.join_evidence import DENSE_OVERLAP, NOT_ASKED, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
 from autorag.engine.join_evidence import name_score as link_name_score
@@ -118,6 +119,7 @@ class LinkState:
     share: float | None = None  # share of the child rows that have a parent row, as measured
     can_accept: bool = False  # an admin "yes" would put it in use
     clear: bool = False  # waiting, and nothing speaks against it: one click may confirm it with the others
+    proven: bool = False  # count31: the data itself proves it (`_proven`): in use for every figure, no Yes is asked
 
 
 @dataclass(frozen=True)
@@ -369,10 +371,10 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     taken = {_norm(str(f)) for f in pack.get("standard_fields") or {}}
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
-    dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
+    confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
+    dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items, measure_settings, links)
     # A group or filter column answers at once (it makes no number); a personal or doubtful one waits for the admin's "use", and
     # with `confirm_groups` every one does. "Keep hidden" removed its columns above, whatever this says.
-    confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
     waiting = tuple(d for d in dimensions if (d.table, d.column) not in confirmed
                     and (confirm_groups or gm.is_personal(d.column, measure_settings, d.table,
                                                          usable[(d.table, d.column)].about_a_person,
@@ -573,6 +575,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         elif reason == R_NOT_PROVEN and not item.admin_conflict and _only_values_point_there(edge):
             why = W_CHANCE if DENSE_OVERLAP in edge.corroboration_flags else reason
             values_only.append(((child, child_cols[0]), LinkState(item.item_id, *ends, L_WAITING, why, share, can_accept=True)))
+    out, states[:] = _proven(out, states, edges, items, names, service)
     used = {(k.child_table, k.child_column) for k in out}
     states.extend(state for column, state in values_only if column not in used)
     still = _still_open(open_links, out)
@@ -583,6 +586,46 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         if id(link) in kept_open:  # a second target for the same column is a doubt: never confirmed with the clear ones
             states.append(dataclasses.replace(state, clear=state.clear and rivals[(link.child_table, link.child_column)] == 1))
     return out, joined
+
+
+def _names_it(column: str, table: str, key: str, forms: tuple[Any, Any]) -> int:
+    """How exactly a column name names a target: 2 = the table (alone, or with its key), 1 = only a key of several words,
+    0 = neither. Whole words only: "item ref" or "old product id" name no "product"."""
+    split = lambda name: [w.casefold() for w in gm.words_of(name)]  # noqa: E731
+    child, target, own = split(column), split(table.split(".")[-1]), split(key)
+    if not child or not target:
+        return 0
+    one = [*target[:-1], wording.one(target[-1], *forms).casefold()]
+    for said in (target, one):
+        if child in (said, [*said, *own]) or child == own and own[:len(said)] == said:
+            return 2
+    return 1 if child == own and len(own) > 1 else 0
+
+
+def _proven(links: list[mg.Link], states: list[LinkState], edges: Mapping[str, JoinEdge], items: Sequence[km.KnowledgeItem],
+            names: Mapping[str, tuple[str, discovery.TableInfo]], service: ConfigService
+            ) -> tuple[list[mg.Link], list[LinkState]]:
+    """count31: a link the search found needs no Yes only when the column names the target table or its key, every value
+    exists there, the key never repeats, and no other table is named as well."""
+    forms = wording.words(service)
+    unique = [(plan, c.name) for plan, info in names.values() for c in info.columns
+              if tuple(info.primary_key) == (c.name,) or info.row_count and c.distinct_count == info.row_count]
+    sure = set()
+    for s in states:
+        if s.state != L_UNCONFIRMED or s.why != W_FOUND or s.share != 1:
+            continue
+        item = next((i for i in items if i.item_id == s.subject), None)
+        edge = None if item is None else edges.get(str(item.content.get("rel_id"))) or _published_edge(item.content)
+        named = _names_it(s.child_column, s.parent, s.parent_column, forms)
+        if (named and edge is not None and edge.accepted and edge.unique_parent_key and edge.orphan_rows == 0
+                and edge.cardinality in _ONE_PARENT
+                and not any(_names_it(s.child_column, plan, key, forms) >= named
+                            for plan, key in unique if plan not in (s.child, s.parent))):
+            sure.add((s.child, s.child_column, s.parent, s.parent_column))
+    return ([dataclasses.replace(k, proven=True) if k.found and (k.child_table, k.child_column, k.parent_table, k.parent_column)
+             in sure else k for k in links],
+            [dataclasses.replace(s, proven=True) if (s.child, s.child_column, s.parent, s.parent_column) in sure else s
+             for s in states])
 
 
 def _through_link_tables(links: Sequence[mg.Link], names: Mapping[str, tuple[str, discovery.TableInfo]],
@@ -608,12 +651,12 @@ def _through_link_tables(links: Sequence[mg.Link], names: Mapping[str, tuple[str
 def is_asked(state: LinkState) -> bool:
     """A Yes is asked for only where it can be given and something beside the values points there: without it the link is
     simply not used, which is safe."""
-    return state.can_accept and state.state in (L_WAITING, L_UNCONFIRMED) and state.why not in WEAK
+    return state.can_accept and state.state in (L_WAITING, L_UNCONFIRMED) and state.why not in WEAK and not state.proven
 
 
 def recommended_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
     """The links one click may confirm: those nothing speaks against, and every declared one whose values all have a parent."""
-    return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))
+    return tuple(s for s in states if s.clear or (s.state == L_UNCONFIRMED and s.why == W_DECLARED and s.share == 1))  # never a proven one: in use already
 
 
 def listed_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
@@ -625,7 +668,7 @@ def listed_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
         return column == s.parent_column.casefold() and s.parent.split(".")[-1].casefold().rstrip("s") in column
 
     return tuple(s for s in states if (s.clear and s.state == L_WAITING)
-                 or (s.state == L_UNCONFIRMED and s.can_accept and s.share == 1 and fits(s)))
+                 or (s.state == L_UNCONFIRMED and s.can_accept and not s.proven and s.share == 1 and fits(s)))
 
 
 def accept_recommended(store: Any, build: Any, *, by: str) -> int:
@@ -819,12 +862,28 @@ def _proposals(spelled: set[str], meta: Mapping[str, Any], usable: Mapping[tuple
 
 
 def _dimensions(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mapping[tuple[str, str], discovery.ColumnInfo],
-                keyed: set[tuple[str, str]], taken: set[str], settings: _Settings, admin_items: list[AdminRecord]) -> tuple[mg.Dimension, ...]:
+                keyed: set[tuple[str, str]], taken: set[str], settings: _Settings, admin_items: list[AdminRecord],
+                measure_settings: gm.Settings, links: Sequence[mg.Link]) -> tuple[mg.Dimension, ...]:
     """Text columns that are no key, link or measure column. Id = the column name; a name two tables share gets the table name in
     front; a clash that is left (or with a measure or KPI id) is dropped and named to the admin."""
     bare = {name: info.name for name, info in names.values()}
+    from autorag.engine import table_judgment as tj
+
+    readable_keys, rating_groups = set(), set()
+    for table, info in names.values():
+        judgment = getattr(info, "table_judgment", None) or {}
+        facts = getattr(info, "table_facts", None) or {}
+        if judgment and facts:
+            projection = tj.derive_columns(judgment, facts, settings=measure_settings)
+            readable_keys.update((table, column) for column, item in projection.items() if item.get("readable_key"))
+            rating_groups.update((table, column) for column, item in projection.items() if item.get("rating_group"))
+    # a key that a readable column of another table points at says the same: one group, not two the user has to choose between
+    readable_keys -= {(k.parent_table, k.parent_column) for k in links if k.accepted and not k.private
+                      and (k.child_table, k.child_column) in readable_keys and k.child_table != k.parent_table}
     found = [(t, c, i) for (t, c), i in usable.items() if mg._base_type(i.type_name) in settings.dimension_types  # noqa: SLF001
-             and not i.not_comparable and (t, c) not in keyed]
+             and not i.not_comparable and ((t, c) not in keyed or (t, c) in readable_keys)]
+    found += [(t, c, i) for (t, c), i in usable.items() if (t, c) in rating_groups and not i.not_comparable
+              and (t, c) not in keyed and not any((t, c) == (row[0], row[1]) for row in found)]
     shared = Counter(_norm(c) for _, c, _ in found)
     ids = [(_norm(c) if shared[_norm(c)] == 1 else _norm(f"{bare[t]}_{c}"), t, c, i) for t, c, i in found]
     clash = Counter(ident for ident, *_ in ids)

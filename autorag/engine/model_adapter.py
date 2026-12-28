@@ -821,7 +821,8 @@ class LocalModelAdapter:
                     "reason": type(last_error).__name__ if last_error else "unknown",
                 },
             )
-            gave_up = ModelEmptyAnswerError if isinstance(last_error, ModelEmptyAnswerError) else ModelAdapterError
+            gave_up = (ModelEmptyAnswerError if isinstance(last_error, ModelEmptyAnswerError) else
+                       ModelDeadlineError if isinstance(last_error, httpx.TimeoutException) else ModelAdapterError)
             raise gave_up(f"MSG-OFF-05: {msg_off_05} ({self._scrub(str(last_error))})")
         finally:
             if not slot_release_deferred[0]:
@@ -1040,7 +1041,7 @@ class LlamaServerProcess:
                 time.sleep(self.health_poll_sec)
 
         self.stop()
-        raise ModelAdapterError(
+        raise ModelDeadlineError(  # nothing answered in time: the model page says so, not "a broken file"
             self.config_service.get_message("MSG-MOD-10", health_url=self.base_url)
         )
 

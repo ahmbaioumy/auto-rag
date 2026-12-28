@@ -223,7 +223,7 @@ class ThreeStatesTest(unittest.TestCase):
     def test_protected_is_not_asked(self) -> None:
         proposals = gm.list_proposals(self.world.model())
         asked = [p.subject for p in proposals if p.kind in (gm.P_PERSONAL, gm.P_NAMES) and p.certainty == gm.DOUBTFUL]
-        self.assertEqual(asked, [])
+        self.assertEqual(asked, ["tenant.*persons"])  # one card for the whole table: what waits there blocks a grouping
         self.assertIn("tenant.*names", [p.subject for p in proposals])  # still one click away
 
     def test_a_whole_amount_with_the_name_and_the_facts_is_offered_with_a_click(self) -> None:

@@ -40,6 +40,29 @@ def name_column(entries: Sequence[Mapping[str, Any]], table: str) -> str:
     return found[0] if len(found) == 1 else ""
 
 
+def ranked_number(question: str, words: Mapping[str, Any]) -> int:
+    """The number bound to a rank word ("top 5", "best five", "the 3 most ..."); 0 when the question has none. A number
+    anywhere else ("last 30 days", "over 3") is not one."""
+    spelled = {w.casefold(): int(n) for n, group in words["numbers"].items() for w in group}
+    number = rf"(\d{{1,4}}|{'|'.join(map(re.escape, spelled))})"
+    either = lambda group: "|".join(map(re.escape, group))  # noqa: E731
+    text = " ".join(question.casefold().split())
+    found = re.search(rf"(?<![\w-])(?:{either(words['rank_before_number'])})[ -]{number}(?![\w.,:/%-]*\d)(?![\w%])", text) \
+        or re.search(rf"(?:^|(?<![\w-])(?:{either(words['number_openers'])}) ){number} "
+                     rf"(?:{either(words['rank_after_number'])})(?![\w-])", text)
+    if not found:
+        return 0
+    value = spelled.get(found[1]) or int(found[1])
+    return 0 if _YEAR.fullmatch(found[1]) else value
+
+
+def only_ranked_numbers(question: str, words: Mapping[str, Any]) -> bool:
+    """Whether every written number of the question, years aside, is the one bound to a rank word."""
+    top = ranked_number(question, words)
+    written = [n for n in re.findall(r"\d+", question) if not _YEAR.fullmatch(n)]
+    return bool(top and written) and written == [str(top)]
+
+
 def completed(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
               words: Mapping[str, Any]) -> dict[str, Any]:
     """What the question says and a plan may not lose, written by code: the year and month, "the most" without a number is
@@ -74,6 +97,7 @@ def undefined(question: str, entries: Sequence[Mapping[str, Any]], values: Seque
     with the plan instead (`unexplained_verbs`)."""
     said = _said(question, get_engine_setting("answer", "state_words"))
     known = [name for e in entries for name, _ in plan_list.every_name(e)] + list(values)
+    known += [w for e in entries for w in e.get("verbs", ())]
     present = {word for family in verb_families().values() if any(_of_family(name, family) for name in known)
                or any(_table_of(e, family) for e in entries) for word in family["verbs"]}
     return [w for w in said if not any(plan_list.found(name, w) for name in known) and w not in present]
@@ -109,6 +133,58 @@ def _verb_stem(word: str) -> str:
     return word[:-1] if word.endswith("e") and len(word) > 3 else word
 
 
+def learnt_said(question: str, entry: Mapping[str, Any]) -> list[str]:
+    """The learned verbs of an entry that the question says, word for word."""
+    return _said(question, entry.get("verbs", ()))
+
+
+def learnt_verbs(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Learned verbs the plan stands for: of the table whose figure is counted, of the figure itself, and of the date that a
+    period of the plan reads. A verb of another table, amount or date stays a word nobody has explained."""
+    known = {entry["id"]: entry for entry in entries}
+    counted = known.get(form.get("column", ""))
+    if counted is None:
+        return []
+    mine = [counted, known.get(counted["table"], {})]
+    if _dated_period(form):
+        usual = counted.get("date", "")
+        date = known.get(form.get("date") or (usual if "." in usual else f"{counted['table']}.{usual}"))
+        if date is not None:
+            mine.append(date)
+    return list(dict.fromkeys(w for entry in mine for w in learnt_said(question, entry)))
+
+
+def said_as_event(question: str, value: str, entries: Sequence[Mapping[str, Any]]) -> bool:
+    """"shipped in 2005": a word that names a date column and stands right before a period is what happened on that day,
+    never also the stored value of a state ("Shipped")."""
+    stem = _verb_stem(value.casefold())
+    if not any(e["role"] == gm.R_DATE and (stem in {_verb_stem(w.casefold()) for w in gm.words_of(e["id"].rsplit(".", 1)[-1])}
+                                           or value.casefold() in e.get("verbs", ())) for e in entries):
+        return False
+    words = get_engine_setting("answer", "event_period_words")
+    period = language.load().alternatives([*language.load().months])
+    return bool(re.search(rf"(?<![\w-]){re.escape(value)}\s+(?:{'|'.join(map(re.escape, words))})\s+"
+                          rf"(?:(?:{period})\s+(?:of\s+)?)?(?:19|20)\d\d(?!\d)", question, re.IGNORECASE))
+
+
+def undated_state(question: str, value: str, table: str, entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """"expired in 2025" where the table has two dates or more and neither its name nor its learned verbs say the word:
+    the names of those dates (which one the period means is not known). Empty: nothing to ask."""
+    stem = _verb_stem(value.casefold())
+    dates = [e for e in entries if e["role"] == gm.R_DATE and e["table"] == table]
+    if len(dates) < 2 or not value.casefold().endswith("ed"):
+        return []
+    if any(stem in {_verb_stem(w.casefold()) for w in gm.words_of(e["id"].rsplit(".", 1)[-1])}
+           or value.casefold() in e.get("verbs", ()) for e in dates):
+        return []
+    words = get_engine_setting("answer", "event_period_words")
+    period = language.load().alternatives([*language.load().months])
+    if not re.search(rf"(?<![\w-]){re.escape(value)}\s+(?:{'|'.join(map(re.escape, words))})\s+"
+                     rf"(?:(?:{period})\s+(?:of\s+)?)?(?:19|20)\d\d(?!\d)", question, re.IGNORECASE):
+        return []
+    return [e["name"] for e in dates]
+
+
 def date_choice(question: str, entries: Sequence[Mapping[str, Any]], column: str) -> tuple[str, bool]:
     """(the date column a verb of the question names, two fit): only dates of the counted table or its parent, and every word
     of the column's name must be said ("first purchase date" is not chosen by "purchased")."""
@@ -131,6 +207,8 @@ def date_choice(question: str, entries: Sequence[Mapping[str, Any]], column: str
         roots = {_verb_stem(t) for t in plan_list.stems(" ".join(gm.words_of(entry["id"].rsplit(".", 1)[-1])))} - filler
         if roots and roots <= asked:
             fit.append(entry["id"])
+    if not fit:  # no column name says it: a learned verb of a date does
+        fit = [e["id"] for e in entries if e["role"] == gm.R_DATE and e["table"] in tables and learnt_said(question, e)]
     own = [i for i in fit if i.rsplit(".", 1)[0] == counted["table"]]
     fit = own or fit
     return (fit[0], False) if len(fit) == 1 else ("", len(fit) > 1)
@@ -143,6 +221,9 @@ def _dated_period(form: Mapping[str, Any]) -> bool:
 
 def date_problem(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> bool:
     """The date of the plan is not the one the question names, two fit, or another than the usual one with no period."""
+    if _dated_period(form) and any(undated_state(question, f["value"], f["column"].rsplit(".", 1)[0], entries)
+                                   for f in form.get("filters", ())):
+        return True
     chosen, two = date_choice(question, entries, form.get("column", ""))
     if two or form.get("date", "") != chosen:
         return True
@@ -161,8 +242,9 @@ def _verbs(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
     dated = form.get("date", "").rsplit(".", 1)[-1] if _dated_period(form) else ""
     good: list[str] = []
     bad: list[str] = []
+    joining = {w.casefold() for item in form.get("filters", ()) for w in item.get("said", ())}  # "brands that contain honey"
     for family in verb_families().values():
-        said = _said(question, family["verbs"])
+        said = [w for w in _said(question, family["verbs"]) if w.casefold() not in joining]
         if not said:
             continue
         tables = {e["table"]: e for e in entries if _table_of(e, family)}
@@ -174,7 +256,10 @@ def _verbs(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
             good.extend(said)
         else:
             bad.extend(said)
-    pure = _said(question, pure_relationship_verbs())
+    learnt = learnt_verbs(question, form, entries)
+    good += learnt
+    bad = [w for w in bad if w.casefold() not in learnt]
+    pure = [w for w in _said(question, pure_relationship_verbs()) if w.casefold() not in joining]
     if pure:
         linked = any(parent in used_tables and entry["table"] in used_tables
                      for entry in entries for parent in entry.get("parents", ()))
@@ -232,6 +317,8 @@ def validate_reading(original: str, form: Mapping[str, Any], entries: Sequence[M
     inherited = {(item.get("column", ""), str(item.get("value", "")).casefold())
                  for item in inherited_form.get("filters", ())}
     for item in form.get("filters", ()):
+        if item.get("kind") and item.get("column") in known:  # a condition named by its column, written by code
+            continue
         pair = (item.get("column", ""), str(item.get("value", "")).casefold())
         if (pair not in authorised and pair not in inherited) or pair[0] not in known:
             reasons.append("filter")
@@ -321,6 +408,8 @@ def _own_name(question: str, entry: Mapping[str, Any], words: Mapping[str, Any],
     names = [entry.get("name", ""), *(" ".join(gm.words_of(p)) for p in entry["id"].split(".")[-1].split("*"))]
     names += [w for w, origin, state in entry.get("names", ()) if state == "confirmed" or origin in ("learned", "admin")]
     held = {s for name in names for s in plan_list.stems(name)} - plain
+    if entry.get("role") == gm.R_PRICE:  # a word that counts pieces ("units") never names a price
+        held -= set(plan_list.stems(" ".join(words["roles"].get(gm.R_QUANTITY, ()))))
     return next((w for w in re.findall(r"[^\W\d_]+", question) if set(plan_list.stems(w)) <= held), "")
 
 
@@ -468,6 +557,22 @@ def meant_columns(question: str, columns: Sequence[str], entries: Sequence[Mappi
         return False
 
     return [c for c in columns if beside(c)] or [c for c in columns if c.rpartition(".")[0] == figure_table] or columns
+
+
+def own_column(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Of two columns of one name, a group stands on the one in the figure's own table ("sales per product": the product
+    written on the sale), unless the question names the other one's table beside it."""
+    table = str(form.get("column", "")).rpartition(".")[0] or str(form.get("column", ""))
+    groups = [e["id"] for e in entries if e.get("group") and e["kind"] == gm.COLUMN]
+    split = []
+    for column in form.get("split", ()):
+        name = _column_words(column)[1].casefold() if column in groups else ""
+        twin = [c for c in groups if c.rpartition(".")[0] == table and _column_words(c)[1].casefold() == name]
+        if name and name not in ("name", "title", "id") and column.rpartition(".")[0] != table and len(twin) == 1 \
+                and meant_columns(question, [column, twin[0]], entries, table) != [column]:
+            column = twin[0]
+        split.append(column)
+    return {**form, "split": split}
 
 
 def misplaced(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],

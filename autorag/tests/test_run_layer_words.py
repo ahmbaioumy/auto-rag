@@ -118,7 +118,7 @@ class LearnTest(_Case):
         self.assertNotIn("shared word", price)
         self.assertNotIn("trips freight fee", freight)  # another kind of money
         self.assertIn("trips unit price", price)
-        self.assertEqual(self.entries()["trips"].row, "one journey")
+        self.assertEqual(self.entries()["trips"].row, "journey")  # L4e (4672000a): a learned row name loses its article
         self.assertEqual(self.entries()["trips.freight"].meaning, "What freight holds.")
         # tables first; then the figures, those of the most linked tables first
         kinds = [kind for kind, _ in self.model.calls]
@@ -192,7 +192,8 @@ class ClickTest(_Case):
     def test_the_question_and_a_follow_up_only_offer_a_reading(self) -> None:
         self.learner().step()
         engine = self.world.engine(self.auth)
-        asked = engine.answer("What is the total carriage?", "ann", conversation_id="c")
+        # wrong04 rule (ef296cca): "total" with a learnt word means price times quantity, so the column is asked as a "sum"
+        asked = engine.answer("What is the sum of carriage?", "ann", conversation_id="c")
         self.assertIsNotNone(asked.message_id, asked.text)
         self.assertTrue(asked.choices, asked.message)
         confirmed = engine.answer(asked.choices[0].value, "ann", conversation_id="c")

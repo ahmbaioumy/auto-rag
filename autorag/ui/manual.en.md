@@ -25,9 +25,13 @@ Open “AI model”.
 
 - Ask your IT person to put a model file into the folder the page names.
 - Under “Local model file”, pick the file.
-- Select “Test and use this AI”. Wait until the page says “Status: Ready”.
+- Select “Test and use this AI”. Wait until the page says “Status: Ready”. The page shows how long the test took and how many words a second the model wrote. If it says this PC is slow for this model, leave AI answering switched off.
 
 AI answering is switched off at first. Answers are then calculated without AI, even with a model chosen. The page tells your IT person how to switch it on. A company AI server is switched off for security.
+
+### AI profile
+
+On the same page, “AI profile” says how much the app asks of the AI model: Weak, Middle or Strong. The page recommends one and says why. “Show details” lists every value, what it means and who uses it. “Back to recommended” fills in the recommended values; press “Save” to keep them.
 
 ## Connect data
 
@@ -65,6 +69,7 @@ Open “Confirm data”. The app shows what it understood. Check it before anyon
 - Under “How your tables belong together”, select “Yes” only when the link is true. Otherwise select “No”.
 - Under “Columns: use or keep hidden”, select “Accept all recommended” for the clear ones.
 - Decide the other columns one by one, then select “Save”. “Keep hidden” means nobody can ask about that column.
+- Under “Suggested questions (optional)” you may publish a question the app wrote, with the answer it gives you. “Yes, publish” lets everyone with the right to that data get the answer to exactly this question. “No” removes the suggestion. This is optional. “Remove” takes a published question back.
 
 ## Users and rights
 
@@ -108,11 +113,15 @@ Name the figure and the period. Example: the total sales in March 2026. Use the 
 - “I did not answer” means the app could not safely give a number. It is not a zero. Read the reason below it.
 - Under an answer, open “Sources” and “How I got this”. Check the source and the period.
 
+What you say Yes to is saved for you only. The next time you are asked again with a button before a number is shown. Open “Your saved words” to see them, and select “Forget” to remove one. A saved word never gives you a right you do not have. After your rights change, what you saved is not shown and not used until you ask and confirm again. The page then shows only how many entries you can no longer see, and lets you forget them.
+
 Select “New conversation” to start again. Select “Sign out” when you finish.
 
 ## Glossary
 
 - AI model: the part of the app that can help read a question.
+- AI profile: how much the app asks of the AI model, chosen to fit this PC.
+- Token: a piece of a word; the length of what an AI reads or writes is counted in tokens.
 - Build: the app reads the chosen tables and gets ready for questions.
 - Column: one kind of information in a table, such as a date or an amount.
 - Confirm: you check what the app proposes and agree to it.
@@ -124,6 +133,7 @@ Select “New conversation” to start again. Select “Sign out” when you fin
 - Proposal: what the app suggests and you must check.
 - Role: a group of people with the same rights.
 - Rights: what a person may ask about.
+- Saved word: what a phrase means for you, kept after your Yes.
 - Table: a list of rows in a database.
 - Update: the app reads the data again.
 
