@@ -397,6 +397,7 @@ class _Scanner:
         self.hidden_leaves = {_leaf(h) for h in self.hidden}
         self.hidden_count = 0
         self.short_lists: set[tuple[str, str]] = set()
+        self.doubtful: set[tuple[str, str, str]] = set()  # columns of a short list that wait for the admin's Yes
 
     # ---- helpers -----------------------------------------------------------------------------
     def _check_catalog_allowlist(self, catalog: ReadOnlySqlConnector) -> None:
@@ -913,11 +914,14 @@ class _Scanner:
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
                     continue
             sample, lost = self._readable(sample)
-            if (t.schema_name, t.name) in self.short_lists and int(aggregate["n"]) < int(
-                    self.cfg.get("auto_build.min_value_check_rows")) and self._reads_like_a_person(sample):
+            short = (t.schema_name, t.name) in self.short_lists and int(aggregate["n"]) < int(
+                self.cfg.get("auto_build.min_value_check_rows"))
+            if short and self._reads_like(sample, "full_name", "mail", "phone"):
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                 values[(t.schema_name, t.name, c.name)] = sample  # memory only, as above
                 continue
+            if short and self._reads_like(sample, "name_like"):
+                self.doubtful.add((t.schema_name, t.name, c.name))  # single words that could be first names: the admin's Yes
             if lost and not sample:  # nothing of it is text: a picture or a file
                 self._unusable(t, c)
                 continue
@@ -1330,6 +1334,10 @@ class _Scanner:
                               declared=[((fk.schema_name, fk.table), (fk.ref_schema, fk.ref_table)) for fk in raw.fks]
                               + [(place, ("", "")) for place in raw.unseen_target],
                               told={place: [c.name for c in cols] for place, cols in raw.columns.items()})
+        for t in tables:
+            for c in t.columns:
+                if (t.schema_name, t.name, c.name) in self.doubtful and not c.person:
+                    c.person, c.cleared, c.crowd = person_evidence.NAME_LIKE, False, False
         self.drop_personal_values(tables)
         self._report_bad_values(tables)
         return exempt
@@ -1368,12 +1376,14 @@ class _Scanner:
                 for side in (folded(f.schema_name, f.table), folded(f.ref_schema, f.ref_table))}
         return {(t.schema_name, t.name) for t in tables
                 if len(t.primary_key) == 1 and folded(t.schema_name, t.name) in pointed - tied
-                and not any(gm.about_persons(n, settings) for n in (t.name, *(c.name for c in t.columns)))}
+                and not any(gm.about_persons(n, settings) for n in (t.name, *(c.name for c in t.columns)))
+                # a list of places or branches is read as before, by `_min_rows`
+                and not any(gm.names_one_of(n, settings.lookup_words, settings) for n in (t.name, *(c.name for c in t.columns)))}
 
-    def _reads_like_a_person(self, sample: list[Any]) -> bool:
+    def _reads_like(self, sample: list[Any], *kinds: str) -> bool:
         from autorag.engine import person_evidence as pe  # late: it imports generated_measures, which imports this module
 
-        return bool(pe._kinds(sample, pe._Rules(self.svc)) & {pe.FULL_NAME, pe.MAIL, pe.PHONE})  # noqa: SLF001
+        return bool(pe._kinds(sample, pe._Rules(self.svc)) & set(kinds))  # noqa: SLF001
 
     def _report_bad_values(self, tables: list[TableInfo]) -> None:
         """One line per column with values that could not be read; of a protected column only the count, never its name."""
