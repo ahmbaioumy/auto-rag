@@ -49,6 +49,7 @@ def _calculated(operation, lines, values, *, per="", formula="SUM(x)", shown_ope
     prepared = SimpleNamespace(
         plan=SimpleNamespace(operation=operation, split=("country",), time_split="", top=0, per=per, year=0, filters=()),
         edge="", text=False, overlap=overlap, operation=inner, name="invoice total", spec=SimpleNamespace(formula=formula),
+        shown_filters=(),
         measures=tuple(SimpleNamespace(additivity=kind, column_type="REAL") for kind in additivity))
     return _engine()._calculated_input(ae.Answer("data", text=lines), prepared, tuple(((), v) for v in values), False)
 
@@ -215,7 +216,7 @@ class ReviewOneTests(unittest.TestCase):
             prepared = SimpleNamespace(
                 plan=SimpleNamespace(operation=operation, split=("country",), time_split="", top=0, per="", year=0, filters=()),
                 edge="", text=False, overlap=False, operation=operation, name=name,
-                spec=SimpleNamespace(formula="AVG(x)" if operation == "average" else "COUNT(x)"),
+                spec=SimpleNamespace(formula="AVG(x)" if operation == "average" else "COUNT(x)"), shown_filters=(),
                 measures=(SimpleNamespace(additivity="additive"),))
             out = ae.Answer("data", text=lines)
             item = engine._calculated_input(out, prepared, tuple(((), v) for v in values), False)
