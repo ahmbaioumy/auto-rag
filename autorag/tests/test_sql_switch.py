@@ -341,5 +341,52 @@ class SchemaNameTests(unittest.TestCase):
         self.assertEqual(plan_list.table_of(entries, "dbo.orders.ship_country"), "dbo.orders")
 
 
+class _ObjectRights(_Cursor):
+    """A login with no right on the database as a whole, but with one on a schema or a table."""
+    def __init__(self, given: str) -> None:
+        super().__init__([("SELECT", 1)])
+        self.given = given
+
+    def execute(self, sql: str, *_args: object) -> None:
+        if sql == sc.OBJECT_PERMS_SQL:
+            self.rows = [(self.given, 1)]
+        else:
+            super().execute(sql)
+
+
+class RightsBelowTheDatabaseTests(_Base):
+    def test_a_right_on_a_schema_or_table_is_refused_like_one_on_the_database(self) -> None:
+        self.switch(True)
+        for given in ("INSERT", "UPDATE", "DELETE", "ALTER", "EXECUTE"):
+            connector = self.connector()
+            conn = MagicMock()
+            conn.cursor.return_value = _ObjectRights(given)
+            with self.assertRaises(sc.ConnectorSecurityError) as caught:
+                connector._executor._verify_connection(conn)  # noqa: SLF001
+            self.assertEqual(getattr(caught.exception, "error_code", ""), "WRITE_PERMISSION")
+
+
+class PasswordNotHeldTests(_Base):
+    def test_the_connector_holds_the_way_to_the_password_not_the_password(self) -> None:
+        self.switch(True)
+        word = secrets.token_hex(12)
+        reads: list[int] = []
+
+        def vault(*_args: object) -> str:
+            reads.append(1)
+            return word
+
+        entry = {"id": "s", "dialect": "tsql", "server": "127.0.0.1", "database": "d", "username": "reader",
+                 "port": 1433, "tls_cafile": "ca.pem", "expected_hostname": "localhost"}
+        egress = EgressGuard.from_config(self.svc.load(), config_service=self.svc)
+        with patch("keyring.get_password", side_effect=vault):
+            source = src.knowledge_source(self.svc.load(), self.svc, audit=MagicMock(), egress=egress, entry=entry)
+            connector = source.connect(["dbo.t"])
+            self.assertNotIn(word, repr(vars(connector._executor)))  # noqa: SLF001
+            self.assertNotIn(word, [cell.cell_contents for cell in source.connect.__closure__ or ()
+                                    if isinstance(cell.cell_contents, str)])
+            self.assertEqual(connector._executor._password(), word)  # noqa: SLF001
+
+
 if __name__ == "__main__":
     unittest.main()

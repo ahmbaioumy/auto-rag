@@ -83,7 +83,8 @@ MSG_COMPARE_PERIODS = "MSG-SEM-27"
 MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
 MSG_NOT_UNDERSTOOD = "MSG-SEM-66"  # {words}: a wording that is not read yet (a part of a month, a left-out member)
 MSG_NO_YEAR = "MSG-SEM-67"  # {words}: a day written without its year
-MSG_QUERY_TOO_SLOW = "MSG-SQL-SLOW"  # the database took longer than the set limit: the true reason, no number
+MSG_QUERY_TOO_SLOW = "MSG-SQL-SLOW"
+MSG_KEY_SPELLING = "MSG-SQL-SPELLING"  # the database took longer than the set limit: the true reason, no number
 MSG_DB_UNREACHABLE = "MSG-SEM-64"  # the database can not be reached: the true reason, no number, path or name
 # answer notes (n9); texts the kit does not carry are in the app's own strings file
 MSG_LATEST_AVAILABLE = "MSG-SEM-26"  # {requested_day} {latest_day}
@@ -3360,7 +3361,7 @@ class AnswerEngine:
                 child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
                 missing = "" if link.private else f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
                 # a key that was unique when measured and repeats now says exactly that; "not confirmed" would be untrue
-                stopped = MSG_KEY_REPEATS if failed.kind == mg.CHECK_DUPLICATE else mg.MSG_LINK_UNCONFIRMED
+                stopped = {mg.CHECK_DUPLICATE: MSG_KEY_REPEATS, mg.CHECK_SPELLING: MSG_KEY_SPELLING}.get(failed.kind, mg.MSG_LINK_UNCONFIRMED)
                 text = get_message(
                     stopped, metric=spec.name or spec.metric_id, other=parent_table,
                     table_a=child_table, table_b=parent_table,

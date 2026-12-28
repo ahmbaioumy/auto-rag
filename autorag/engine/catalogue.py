@@ -237,7 +237,8 @@ class Prepared:
         inner.set("limit", None)
         *groups, _, value = built.decision.columns
         checks = [check.column for check in built.decision.checks]
-        picked = [exp.column(name, quoted=True) for name in groups]
+        texts = mg.text_outputs(inner)
+        picked = [mg.marked_text(exp.column(name, quoted=True), texts.get(name)) for name in groups]
         outer = exp.select(*picked, _SECOND_STEPS[self.plan.operation](this=exp.column(value, quoted=True)).as_(value, quoted=True),
                            *(exp.Max(this=exp.column(name, quoted=True)).as_(name, quoted=True) for name in checks))
         outer = outer.from_(inner.subquery("_PER_ROWS"))
