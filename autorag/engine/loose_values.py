@@ -51,6 +51,11 @@ def _level(span: tuple[str, ...], value: tuple[str, ...], all_unknown: bool, sli
     return 0
 
 
+def inside(said: str, value: str) -> bool:
+    """The words said are only a part of a longer value."""
+    return len(_words(said)) < len(_words(value))
+
+
 def find(question: str, unknown: Collection[str], values: Sequence[str], never: Collection[str], slip_letters: int,
          part_letters: int) -> tuple[int, int, list[str]] | None:
     """(start, end, stored values) of the first piece of the question that loosely names a stored value: the nearest kind of
