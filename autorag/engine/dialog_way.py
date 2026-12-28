@@ -19,7 +19,6 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
-from autorag.engine.ai_path import AiStopped
 from autorag.engine import ask_back, plan_list, plan_rules, plan_way
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
@@ -132,6 +131,8 @@ class DialogWay:
             if today.message_id in set(self._set("dialog_code_final")):
                 way._pending.pop(key, None)  # noqa: SLF001
                 return today, "code"
+            if today.choices:
+                return today, "code"
             if profile["reads_first"] == "code" and self._complete(today, question, principal_id, key):
                 return today, "code"
         try:
@@ -199,7 +200,7 @@ class DialogWay:
                                     message=get_message("PLAN-SAY-CHANGED")))
         if state is None and str(self._set("dialog_friendly_replies")) == "on" and today is not None \
                 and today.kind == ar.REFUSAL and not today.choices:
-            talk = self._talk(question, principal_id, planner, profile, began, catalogue,
+            talk = self._talk(question, principal_id, conversation_id, planner, profile, began, catalogue,
                               way._listing(catalogue, principal_id), today.message)
             if talk is not None:
                 return talk
@@ -226,6 +227,26 @@ class DialogWay:
                 state.offered = ""
                 self._keep(key, state)
                 return self._said(state.asked, "DIALOG-SAY-OTHER")
+            without = get_message("w2.chat.calculate_without", words=", ".join(state.word))
+            if state.word and question.strip() == without:
+                cut = state.question
+                for word in state.word:
+                    cut = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " ", cut, flags=re.IGNORECASE)
+                cut = re.sub(r"\s+(?=[?.!,]|$)", "", re.sub(r"\s{2,}", " ", cut)).strip()
+                self._open.pop(key, None)
+                card = way.offer(cut, principal_id, conversation_id, state.asked)
+                pending = way._pending.get(key)  # noqa: SLF001
+                if card is not None and card.choices and pending is not None:
+                    note = get_message("PLAN-SAY-NOT-USED", words=e._clean(", ".join(state.word)))  # noqa: SLF001
+                    pending = replace(pending, notes={value: note for value in pending.shown})
+                    entries = way._listing(e.catalogue_now(), principal_id)  # noqa: SLF001
+                    sentences = [f"{sentence} {note}" for _, sentence in pending.shown.values()]
+                    return way._card(key, pending, entries, sentences, card.resources, question=cut)
+                if card is not None:
+                    return card
+                catalogue = e.catalogue_now()
+                return self._talk_fallback(principal_id, catalogue, way._listing(catalogue, principal_id),
+                                           guarded=True)
             answer = question
             selected = question.strip() if question.strip() in state.options else ""
             affirmative = question.strip().casefold().rstrip(".!?") in self._set("dialog_yes_words")
@@ -258,15 +279,18 @@ class DialogWay:
                 entries = way._listing(catalogue, principal_id)  # noqa: SLF001
                 return self._date_question(state, key, principal_id, entries)
             if stop.message_id == "DIALOG-SAY-OPTIONS" and stop.choices:
-                message = get_message("w2.chat.mean_question", options=stop.fields.get("options", ""))
-                state.asked, state.word, state.options = message, stop.word, stop.choices
-                state.offered = stop.choices[0] if len(stop.choices) == 1 else ""
+                names = stop.choices[:int(way._set("question_plan_choices"))]
+                message = get_message("w2.chat.mean_question", options=", ".join(names),
+                                      words=", ".join(stop.word))
+                state.asked, state.word, state.options = message, stop.word, names
+                state.offered = names[0] if len(names) == 1 else ""
                 self._keep(key, state)
                 way._direct.pop(key, None)  # noqa: SLF001
                 way._confirmed.pop(key, None)  # noqa: SLF001
                 none = get_message("PLAN-SAY-NONE")
-                buttons = tuple(ask_back.Choice(name, name) for name in stop.choices) + (
-                    ask_back.Choice(none, none),)
+                without = get_message("w2.chat.calculate_without", words=", ".join(stop.word))
+                buttons = (*tuple(ask_back.Choice(name, name) for name in names),
+                           ask_back.Choice(without, without), ask_back.Choice(none, none))
                 return e._hidden_now_pass(Answer(ar.REFUSAL, message_id=stop.message_id, message=message,
                                                  choices=buttons))  # noqa: SLF001
             message = stop.text or get_message(stop.message_id,
@@ -286,8 +310,6 @@ class DialogWay:
 
     def _fresh_question(self, question: str, principal_id: str) -> bool:
         """A new complete calculation question starts a fresh reading instead of filling the open slot."""
-        if "?" not in question:
-            return False
         e = self.engine
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
@@ -295,7 +317,8 @@ class DialogWay:
         e._tls.catalogue = None  # noqa: SLF001
         return bool(plan_rules.asked_operations(question, entries, qp.words_of_the_app(e._service)))  # noqa: SLF001
 
-    def _talk(self, question: str, principal_id: str, planner: Any, profile: Mapping[str, Any], began: float,
+    def _talk(self, question: str, principal_id: str, conversation_id: str, planner: Any,
+              profile: Mapping[str, Any], began: float,
               catalogue: Any, entries: Sequence[Mapping[str, Any]], reason: str = "") -> Any:
         """Classify data-free talk without sending a layer, then answer only with checked text or app-owned facts."""
         e = self.engine
@@ -319,6 +342,9 @@ class DialogWay:
         seconds = min(float(profile["model_seconds"]), deadline - time.monotonic())
         if seconds <= 0:
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
+        access, mark = e._ask_back._access(principal_id), plan_way._mark(catalogue)  # noqa: SLF001
+        from autorag.engine.ai_path import AiStopped  # local import breaks the engine/AI-path import cycle
+
         try:
             reply = planner.plan_form(get_message("w2.chat.prompt", app=app, question=question), principal_id,
                                       system_prompt=get_message("w2.chat.classifier"), schema=schema, think=False,
@@ -328,14 +354,24 @@ class DialogWay:
             raise
         except Exception as error:
             _LOG.warning("DIALOG chat classifier failed=%s", type(error).__name__)
-            return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
+            reply = None
+        e._tls.catalogue = None  # noqa: SLF001
+        catalogue = e.catalogue_now()
+        e._tls.catalogue = None  # noqa: SLF001
+        if access != e._ask_back._access(principal_id) or mark != plan_way._mark(catalogue):  # noqa: SLF001
+            return self._said(get_message("PLAN-SAY-CHANGED"), "PLAN-SAY-CHANGED")
+        entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
+        values = self.way._values(catalogue, entries, question, principal_id)  # noqa: SLF001
         if reply is None or time.monotonic() > deadline or not isinstance(reply, Mapping):
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
         if set(reply) - {"action", "text"}:
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
         action = reply.get("action")
         if action == "data":
-            return None
+            state = _Open(question, e._ask_back._access(principal_id), plan_way._mark(catalogue), began=began)  # noqa: SLF001
+            state.asked = get_message("DIALOG-SAY-UNCLEAR")
+            self._keep((principal_id, conversation_id), state)
+            return self._said(state.asked, "DIALOG-SAY-UNCLEAR")
         if action == "capabilities":
             return self._talk_fallback(principal_id, catalogue, entries, capabilities=True)
         if action == "date_time":
@@ -354,6 +390,9 @@ class DialogWay:
         if not text or len(sentences) > int(self._set("w2_chat_sentences")) or \
                 self._talk_leaks(text, entries, visible_values, words):
             return self._talk_fallback(principal_id, catalogue, entries, guarded=True, reason=reason)
+        if "?" in question:
+            followup = self._talk_fallback(principal_id, catalogue, entries, reason=reason, followup=True)
+            return self._said(f"{text} {followup.message}", "W2-CHAT-TALK")
         return self._said(text, "W2-CHAT-TALK")
 
     def _talk_leaks(self, text: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
@@ -372,7 +411,8 @@ class DialogWay:
         return bool(km.find_restricted(text, hidden))
 
     def _talk_fallback(self, principal_id: str, catalogue: Any, entries: Sequence[Mapping[str, Any]], *,
-                       capabilities: bool = False, guarded: bool = False, reason: str = "") -> Any:
+                       capabilities: bool = False, guarded: bool = False, reason: str = "",
+                       followup: bool = False) -> Any:
         from autorag.engine.answer_engine import Answer
 
         e, way = self.engine, self.way
@@ -402,10 +442,10 @@ class DialogWay:
                                                                                            examples="")
         else:
             shown = "; ".join(examples)
-            message = (get_message("w2.chat.capabilities", topics=", ".join(topics), examples=shown)
-                       if capabilities else
+            message = (get_message("w2.chat.if_data", reason=reason, examples=shown) if followup else
+                       get_message("w2.chat.capabilities", topics=", ".join(topics), examples=shown) if capabilities else
                        get_message("w2.chat.talk_guard" if guarded else "w2.chat.talk_fallback", examples=shown))
-        if reason:
+        if reason and not followup:
             message = f"{reason} {message}"
         return e._hidden_now_pass(Answer(ar.REFUSAL, message_id="W2-CHAT-TALK", message=message))  # noqa: SLF001
 
@@ -573,6 +613,11 @@ class DialogWay:
         reply = planner.plan_form("\n".join(said), principal_id, system_prompt=prompt + "\n" + listed, schema=schema,
                                   think=False, seconds=seconds, max_tokens=int(profile["out_tokens"]),
                                   schema_name="dialog", deadline=deadline)
+        e._tls.catalogue = None  # noqa: SLF001
+        current = e.catalogue_now()
+        e._tls.catalogue = None  # noqa: SLF001
+        if state.access != e._ask_back._access(principal_id) or state.mark != plan_way._mark(current):  # noqa: SLF001
+            raise _Stop("PLAN-SAY-CHANGED")
         if reply is None or time.monotonic() > deadline:  # a late reply is thrown away
             raise _Stop(_LATE, ask=True)
         if not fits_form(reply, schema):  # a missing field, a wrong type, a column not listed: nothing is filled in
@@ -760,8 +805,7 @@ class DialogWay:
                     *plan_rules.explained_verbs(part, form, entries),
                     *plan_way._said(part.casefold(), words["roles"].get(entry["role"], ())),
                     *(found for name in parts if (found := plan_list.found(part, name)))]
-            out += [w for w in qp.unused(part, form, entries, words, fine) if w != qp.TWO_QUESTIONS]
-            out += [w for w in plan_rules.unexplained_verbs(part, form, entries) if w not in fine]
+            out += plan_way.uncovered_words(part, form, entries, words, fine)
         return list(dict.fromkeys(out))
 
     def _agrees(self, state: _Open, principal_id: str, catalogue: Any, entries: Sequence[Mapping[str, Any]],

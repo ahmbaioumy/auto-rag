@@ -18,6 +18,7 @@ import world as cat_world  # noqa: E402
 
 from autorag.engine import metric_builder as mb  # noqa: E402
 from autorag.engine import plan_list  # noqa: E402
+from autorag.engine.config import get_message  # noqa: E402
 
 
 class Scripted:
@@ -93,6 +94,15 @@ class DialogWay(unittest.TestCase):
         self.assertIn("120", self.say(out.choices[0].value).text)
         self.assertFalse(self.ai.asked)
 
+    def test_a_checked_code_card_wins_without_calling_the_model(self) -> None:
+        # The fixture produces orders and order lines; the real planner must create each checked card.
+        for question in ("How many orders are there?", "How many order lines are there?"):
+            with self.subTest(question=question):
+                self.ai.forms = [{"action": "ask_user", "words": "unread", "options": []}]
+                out = self.say(question)
+                self.assertTrue(out.choices, out.message)
+                self.assertFalse(self.ai.asked)
+
     def test_unproved_direct_refusals_remain_code_owned(self) -> None:
         for message_id in ("PLAN-SAY-NO-BOTTOM", "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE",
                            "MSG-SEM-115"):
@@ -132,6 +142,15 @@ class DialogWay(unittest.TestCase):
         self.assertIsNone(out.message_id, out.message)
         self.assertFalse(out.choices, out.message)
         self.assertIn("40", out.text)
+
+    def test_a_complete_new_request_without_a_question_mark_starts_fresh(self) -> None:
+        self.ai.forms = [plan(column=self.id(".customers"))]
+        first = self.say("How many shoppers are there?")
+        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+        out = self.say("Count orders")
+        self.assertIsNone(out.message_id, out.message)
+        self.assertIn("120", out.text)
+        self.assertEqual(1, len(self.ai.asked))
 
     def test_a_whole_sentence_answer_is_kept_as_the_answer_to_the_open_word(self) -> None:
         form = plan(column=self.id(".customers"))
@@ -177,6 +196,19 @@ class DialogWay(unittest.TestCase):
         self.assertTrue(card.choices, card.message)
         self.assertIn("shoppers = customers", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
+
+    def test_an_unread_word_can_be_left_out_with_a_note_on_the_calculation_card(self) -> None:
+        self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
+        question = self.say("How many customers are there, shoppers?")
+        button = next(choice for choice in question.choices if "calculate without" in choice.label.casefold())
+        self.ai.asked.clear()
+        card = self.say(button.value)
+        self.assertTrue(card.choices, card.message)
+        self.assertIn("shoppers", card.choices[0].label.casefold())
+        answer = self.say(card.choices[0].value)
+        self.assertTrue(any("shoppers" in note.casefold() and "not used" in note.casefold()
+                            for note in answer.note_texts), answer.note_texts)
+        self.assertFalse(self.ai.asked)
 
     def test_the_model_question_is_written_by_code(self) -> None:
         self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
@@ -335,7 +367,39 @@ class AmbiguousDateDialog(unittest.TestCase):
         out = self.say("What is the total payment amount?")
         self.assertTrue(out.choices, out.message)
         self.assertNotIn("Hello", out.message or "")
-        self.assertTrue(self.ai.asked)
+        self.assertFalse(self.ai.asked)
+
+    def test_unclassified_data_question_uses_one_model_call(self) -> None:
+        self.ai.forms = [{"action": "data"}]
+        out = self.say("Who shops here?")
+        self.assertEqual("DIALOG-SAY-UNCLEAR", out.message_id, out.message)
+        self.assertIn("Which figure", out.message)
+        self.assertEqual(1, len(self.ai.asked))
+
+    def test_mistaken_talk_on_a_question_keeps_the_data_reason_and_examples(self) -> None:
+        self.ai.forms = [{"action": "talk", "text": "Hello. I can help."}]
+        out = self.say("Who shops here?")
+        self.assertIn("If you meant your data:", out.message)
+        self.assertIn("How many", out.message)
+
+    def test_access_is_rechecked_after_the_model_before_capabilities(self) -> None:
+        original = self.engine._ask_back._access  # noqa: SLF001
+        revoked = [False]
+
+        def current_access(principal_id):
+            return "changed" if revoked[0] else original(principal_id)
+
+        class Revoking(Scripted):
+            def plan_form(inner_self, question, principal_id, **more):
+                inner_self.asked.append(question)
+                revoked[0] = True
+                return {"action": "capabilities"}
+
+        self.ai = Revoking()
+        with mock.patch.object(self.engine._ask_back, "_access", side_effect=current_access):  # noqa: SLF001
+            out = self.say("What can you do?")
+        self.assertEqual("PLAN-SAY-CHANGED", out.message_id, out.message)
+        self.assertNotIn("payments", out.message.casefold())
 
     def test_a_broken_talk_model_returns_the_friendly_fallback(self) -> None:
         self.ai.forms = [None]
@@ -414,7 +478,30 @@ class AmbiguousDateDialog(unittest.TestCase):
                     expected = connection.execute(
                         f"SELECT SUM(amount) FROM payments WHERE {column} >= ? AND {column} < ?",
                         ("2024-01-01", "2025-01-01")).fetchone()[0]
-                self.assertIn(f"{expected:,.2f}", out.text)
+                self.assertIn(f"{expected:.2f}", out.text)
+
+    def test_every_w2_chat_text_formats_with_its_fields(self) -> None:
+        examples = "How many payments are there?"
+        fields = {
+            "w2.chat.app_name": {}, "w2.chat.classifier": {},
+            "w2.chat.prompt": {"app": "AutoRAG", "question": "Hi"},
+            "w2.chat.mean_question": {"options": "payments", "words": "transactions"},
+            "w2.chat.calculate_without": {"words": "transactions"},
+            "w2.chat.meaning_reply": {"words": "transactions", "name": "payments"},
+            "w2.chat.talk_fallback": {"examples": examples},
+            "w2.chat.talk_guard": {"examples": examples},
+            "w2.chat.capabilities": {"topics": "payments", "examples": examples},
+            "w2.chat.examples": {"table": "payments"},
+            "w2.chat.example_total": {"column": "amount"},
+            "w2.chat.example_group": {"table": "payments", "column": "channel"},
+            "w2.chat.date_time": {"date": "today", "time": "now"},
+            "w2.chat.model": {"model": "stub-model"},
+            "w2.chat.model_unknown": {}, "w2.chat.no_examples": {},
+            "w2.chat.if_data": {"reason": "No matching rows.", "examples": examples},
+        }
+        for key, values in fields.items():
+            with self.subTest(key=key):
+                self.assertTrue(get_message(key, **values))
 
     def test_a_near_stored_value_is_shown_on_a_card_before_it_is_used(self) -> None:
         form = plan(operation="sum", column=self.amount,
@@ -429,11 +516,11 @@ class AmbiguousDateDialog(unittest.TestCase):
                 card = self.say(f"What is the total payment amount for {typed}?")
                 self.assertTrue(card.choices, card.message)
                 self.assertIn("Wire Transfer", card.message)
-                self.assertNotIn(f"{expected:,.2f}", card.text)
+                self.assertNotIn(f"{expected:.2f}", card.text)
                 out = self.say(card.choices[0].value)
                 self.assertIsNone(out.message_id, out.message)
                 self.assertFalse(out.choices, out.message)
-                self.assertIn(f"{expected:,.2f}", out.text)
+                self.assertIn(f"{expected:.2f}", out.text)
 
 
 class BigList(unittest.TestCase):
@@ -457,6 +544,82 @@ class BigList(unittest.TestCase):
         self.assertLess(len(ids), len(entries))
         self.assertLessEqual(len(listed) // 4, 5000)
         self.assertTrue(all(any(line.startswith(i + " |") for line in listed.splitlines()) for i in ids))
+
+
+class SevenLostShapes(unittest.TestCase):
+    """w2chat1d: invented equivalents of the seven lost question shapes keep their checked code card with no model call."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(folder.cleanup)
+        db = Path(folder.name) / "invented.db"
+        with sqlite3.connect(db) as con:
+            con.executescript(
+                """
+                CREATE TABLE agents (id INTEGER PRIMARY KEY, office TEXT NOT NULL, role TEXT NOT NULL);
+                CREATE TABLE labels (id INTEGER PRIMARY KEY, style TEXT NOT NULL, pack TEXT NOT NULL,
+                                     sweetener TEXT NOT NULL, sparkling TEXT NOT NULL);
+                CREATE TABLE dispatches (id INTEGER PRIMARY KEY, dispatch_date DATE NOT NULL, status TEXT NOT NULL);
+                CREATE TABLE dispatch_lines (id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL,
+                                             kind TEXT NOT NULL, line_date DATE NOT NULL);
+                CREATE TABLE deals (id INTEGER PRIMARY KEY, city TEXT NOT NULL, deal_date DATE NOT NULL);
+                """
+            )
+            con.executemany("INSERT INTO agents VALUES (?,?,?)", [
+                (i, "Lyon" if i <= 4 else "Bremen", "clerk") for i in range(1, 13)])
+            con.executemany("INSERT INTO labels VALUES (?,?,?,?,?)", [
+                (i, "cola" if i % 2 == 0 else "ginger",
+                 "jars" if i % 3 == 0 else "tins",
+                 "honey" if i % 4 == 0 else "cane",
+                 "yes" if i % 5 == 0 else "no") for i in range(1, 25)])
+            con.executemany("INSERT INTO dispatches VALUES (?,?,?)", [
+                (i, f"{2022 if i <= 8 else 2023}-05-10", "sent") for i in range(1, 17)])
+            con.executemany("INSERT INTO dispatch_lines VALUES (?,?,?,?)", [
+                (i, (i % 16) + 1, "Gliders" if i % 2 == 0 else "Kites",
+                 f"{2023 if i <= 12 else 2022}-06-01") for i in range(1, 25)])
+            con.executemany("INSERT INTO deals VALUES (?,?,?)", [
+                (i, "Toledo" if i <= 5 else "Porto", "2023-03-01") for i in range(1, 13)])
+        cls.world, cls.auth = cat_world.start(db)
+        cls.addClassCleanup(cls.world.close)
+        cat_world.confirm(cls.world, everything=True)
+        original = cls.world.svc.engine_setting
+        cls.world.svc.engine_setting = lambda section, key: ("on" if (section, key) == ("answer", "dialog_way")
+                                                             else "off" if (section, key) ==
+                                                             ("answer", "dialog_friendly_replies")
+                                                             else original(section, key))
+        cls.engine = cls.world.engine(cls.auth)
+        cls.turn = 0
+
+    def _ask(self, question: str, reply: Any):
+        type(self).turn += 1
+        ai = Scripted()
+        ai.forms = [reply]
+        out = self.engine.answer(question, cat_world.USER, conversation_id=f"s{self.turn}", ai=ai)
+        return out, ai.asked
+
+    def test_seven_shapes_keep_code_card_without_model_call(self) -> None:
+        questions = (
+            "How many agents work in the Lyon office?",
+            "How many cola labels are available in jars?",
+            "How many cola labels contain honey and are available in tins?",
+            "How many dispatch lines were for Gliders in 2023?",
+            "How many deals were made in Toledo?",
+            "Sparkling labels?",
+            "Dispatches placed in 2022?",
+        )
+        replies = (
+            {"action": "ask_user", "words": "unread", "options": []},
+            {"action": "refuse"},
+            None,
+        )
+        for question in questions:
+            for reply in replies:
+                with self.subTest(question=question, reply=reply):
+                    out, asked = self._ask(question, reply)
+                    self.assertTrue(out.choices or (out.text and not out.message_id),
+                                    f"{question} | {out.message_id} {out.message} {out.text}")
+                    self.assertFalse(asked, question)
 
 
 if __name__ == "__main__":

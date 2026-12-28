@@ -251,6 +251,22 @@ def dated(question: str, today: Any, *, first: bool) -> str:
     return question
 
 
+def period_without_removed_value(form: Mapping[str, Any], question: str, today: Any) -> dict[str, Any]:
+    """Drop only a period introduced by a removed stored value; relative dates are expanded before comparison."""
+    period = dated(question, today, first=True)
+    year, month = form.get("year", 0), form.get("month", 0)
+    if year and str(year) not in period:
+        return {**form, "year": 0, "month": 0, "date": ""}
+    if month:
+        month_num = int(month) if isinstance(month, str) and month.isdigit() else (
+            month if isinstance(month, int) and not isinstance(month, bool) else 0)
+        if month_num and month_num not in qp._months_named(period):
+            return {**form, "year": 0, "month": 0, "date": ""}
+        if not month_num and str(month).casefold() not in period.casefold():
+            return {**form, "year": 0, "month": 0, "date": ""}
+    return dict(form)
+
+
 def _cannot(question: str, words: Mapping[str, Any]) -> str:
     """What no reading can express, said as it is: leaving values out, the smallest groups."""
     if _said(question, get_engine_setting("answer", "leave_out_words")):
@@ -453,8 +469,7 @@ def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
     said_so = list(events.get(form["column"], ()))
     if form["operation"] == gm.ROWS and form["column"] == _distinct_table(question, entries, words):
         said_so += _said(question, words["operations"][gm.DIFFERENT])
-    if qp.unused(question, form, entries, words,
-                 (*explained, *bound, *said_so, *event_words, *rule_words, *_related(question, form))):
+    if uncovered_words(question, form, entries, words, (*explained, *bound, *said_so, *event_words, *rule_words)):
         return None
     if _dropped_verbs(question, form, entries, said_so) or plan_rules.date_problem(question, form, entries):
         return None
@@ -468,6 +483,16 @@ def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
             and not (form["operation"] == gm.DIFFERENT and event_words):
         return None
     return explained
+
+
+def uncovered_words(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                    words: Mapping[str, Any], explained: Sequence[str] = ()) -> tuple[str, ...]:
+    """The shared word accounting for code and dialogue: names, synonyms, operations, periods, and explained words."""
+    entry = next((item for item in entries if item["id"] == form.get("column")), {})
+    accounted = (*explained, *words["roles"].get(entry.get("role", ""), ()),
+                 *_event_keys(question, entries, words).get(form.get("column", ""), ()),
+                 *plan_rules.explained_verbs(question, form, entries), *_related(question, form))
+    return tuple(word for word in qp.unused(question, form, entries, words, accounted) if word != qp.TWO_QUESTIONS)
 
 
 def _named_groups(question: str, entries: Sequence[Mapping[str, Any]], usable: Sequence[Mapping[str, Any]],
@@ -1440,10 +1465,7 @@ class PlanWay:
                     explained = accepted(question, form, shown, words, bound.words)
                 if explained is None and form.get("column") != cg.NONE:
                     declared = plan_rules.unaccounted_words(question, form, shown, words)
-                    left = tuple(dict.fromkeys((*(
-                        w for w in qp.unused(question, form, shown, words,
-                                             (*bound.words, *_related(question, form))) if w != qp.TWO_QUESTIONS
-                    ), *declared)))
+                    left = tuple(dict.fromkeys((*uncovered_words(question, form, shown, words, bound.words), *declared)))
             _LOG.warning("PLAN-MODEL think=%s seconds=%.1f result=%s", think, time.monotonic() - began,  # no words, no names
                          "none" if form is None else "rejected" if explained is None else "reading")
             if form is None:
@@ -1562,6 +1584,8 @@ class PlanWay:
     def _beside_parts(self, narrowed: Any, question: str, principal_id: str, conversation_id: str, after: str,
                       parts: Sequence[tuple[str, tuple[str, ...]]], *, again: bool, without: Sequence[str]) -> Any:
         """Offer the reading without each part-of-value match beside any supported narrowing."""
+        from autorag.engine.answer_engine import Answer
+
         e, key = self.engine, (principal_id, conversation_id)
         held = self._pending.pop(key)
         cut = question
@@ -1569,25 +1593,31 @@ class PlanWay:
         for word, _ in parts:
             cut = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " ", cut, flags=re.IGNORECASE)
         cut = re.sub(r"\s+(?=[?.!,]|$)", "", re.sub(r"\s{2,}", " ", cut)).strip()
-        plain = self._offer(cut, principal_id, conversation_id, after, again=again, without=without)
-        other = self._pending.pop(key, None)
         said = e._clean(", ".join(dict.fromkeys(word for word, _ in parts)))  # noqa: SLF001
-        if other is None or plain is None or not plain.choices or not other.shown:
-            note = get_message("PLAN-SAY-NOT-USED", words=said)
-            held = replace(held, notes={value: note for value in held.shown})
-            self._pending[key] = held
-            choices = tuple(ask_back.Choice(f"{choice.label} {note}", choice.value) for choice in narrowed.choices)
-            return replace(narrowed, choices=choices)
-        kept = [(value, pair) for value, pair in held.shown.items()
-                if any(item["value"] in values for item in pair[0]["filters"]) and not e.no_record(pair[0], principal_id)]
         most = int(self._set("question_plan_choices"))
-        shown = dict([*other.shown.items(), *kept][:most])
-        if not shown:
-            return plain
-        note = get_message("PLAN-SAY-NOT-USED", words=said)
-        pending = replace(held, shown=shown, notes={value: note for value in other.shown})
-        resources = [*plain.resources, *(narrowed.resources if kept else ())]
         entries = self._listing(e.catalogue_now(), principal_id)
+        plain: dict[str, tuple[dict[str, Any], str]] = {}
+        kept = []
+        for value, pair in held.shown.items():
+            form, sentence = pair
+            filters = [item for item in form["filters"] if item["value"] not in values]
+            unfiltered = period_without_removed_value({**form, "filters": filters}, cut, e._wall().date())  # noqa: SLF001
+            if filters != form["filters"] or unfiltered.get("year") != form.get("year", 0) \
+                    or unfiltered.get("month") != form.get("month", 0):
+                if self._computes(unfiltered, principal_id) is None:
+                    key_text = qp.plan_words(unfiltered, entries)
+                    plain.setdefault(key_text, (unfiltered, qp.sentence(unfiltered, entries)))
+            if any(item["value"] in values for item in form["filters"]) \
+                    and self._computes(form, principal_id) is None:
+                kept.append((value, pair))
+        shown = dict([*plain.items(), *kept][:most])
+        if not shown:
+            self._refused.pop(key, None)
+            return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-WORD-LEFT",
+                                    message=get_message("PLAN-SAY-WORD-LEFT", words=said)))
+        note = get_message("PLAN-SAY-NOT-USED", words=said)
+        pending = replace(held, shown=shown, notes={value: note for value in plain})
+        resources = [*narrowed.resources]
         sentences = [f"{sentence} {pending.notes.get(value, '')}".strip()
                      for value, (_, sentence) in shown.items()]
         return self._card(key, pending, entries, sentences, resources)
@@ -2051,7 +2081,8 @@ class PlanWay:
         read_as = qp.two_lines(*qp.lines(form, entries, told=True, tied=_tied(out)))
         if pending.follow:
             return replace(out, read_note=_told(form, entries, sentence, _tied(out)))
-        return replace(out, note_texts=(read_as, *out.note_texts))
+        note = (pending.notes[word],) if word in pending.notes else ()
+        return replace(out, note_texts=(*note, read_as, *out.note_texts))
 
     # ---- saved meanings ------------------------------------------------------------------------------------------------------
 
