@@ -696,7 +696,8 @@ class SourcesAdminRouteTests(unittest.TestCase):
         refused = self.world.post(admin, "/admin/sources/excel/confirm", {"pending_id": pending_id,
             "include_0": "1", "header_0": "1", "table_name_0": "sales",
             "type_0_0": "text", "type_0_1": "number"}, _POST)
-        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(refused.status_code, 200)
+        self.assertIn(self._text("UI-SOURCE-EXCEL-REPLACE-REQUIRED"), refused.text)
         self.assertEqual(self.world.app.svc.load().get("sources.sql_connections"), before)
         saved = self.world.post(admin, "/admin/sources/excel/confirm", {"pending_id": pending_id,
             "include_0": "1", "header_0": "1", "table_name_0": "sales",
