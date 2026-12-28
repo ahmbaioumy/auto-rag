@@ -1176,8 +1176,8 @@ class PlanWay:
             if found is None:
                 break
             start, end, fits = found
-            few = {v for v in fits if all(self.engine.few_persons(layer.get(d, d), v, principal_id)
-                                          for d, held in members if held == v)}
+            few = {v for v in fits if not language.phrase_spans(question, [v])  # typed in full: never swapped for a near one
+                   and all(self.engine.few_persons(layer.get(d, d), v, principal_id) for d, held in members if held == v)}
             if few:  # read as if the data did not hold it
                 stored = [v for v in stored if v not in few]
                 continue
