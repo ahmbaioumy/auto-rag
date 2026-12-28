@@ -70,8 +70,45 @@ def _physical_memory_bytes(total: bool) -> int:
     return pages * page_size
 
 
-def memory_fit(file_size: int, free_bytes: int, reserve_bytes: int, tight_ratio: float) -> str:
-    needed = int(file_size) + int(reserve_bytes)
+_ACTION_FOR_REASON = {
+    _TEST_TIMEOUT: "w2.ai.test.action.timeout",
+    _MISSING_FILE: "w2.ai.test.action.missing",
+    _MEMORY_LOW: "w2.ai.test.action.memory",
+    _BROKEN_FILE: "w2.ai.test.action.broken",
+    _CHANGED_FILE: "w2.ai.test.action.changed",
+}
+
+
+def validate_model_folder(raw: str | Path) -> tuple[Path | None, str | None]:
+    """Validate an administrator-chosen local model folder; returns (path, None) or (None, reason_id)."""
+    text = str(raw or "").strip()
+    if not text:
+        return None, "w2.ai.folder.empty"
+    if text.startswith(("\\\\", "//")) or text.casefold().startswith("\\\\?\\unc\\"):
+        return None, "w2.ai.folder.network"
+    path = Path(text)
+    if not path.is_absolute() or (os.name == "nt" and not path.drive):
+        return None, "w2.ai.folder.not_absolute"
+    if not path.exists():
+        return None, "w2.ai.folder.missing"
+    if not path.is_dir():
+        return None, "w2.ai.folder.not_dir"
+    try:
+        with os.scandir(path) as entries:
+            next(iter(entries), None)
+    except OSError:
+        return None, "w2.ai.folder.unreadable"
+    return path, None
+
+
+def context_memory_bytes(total_context: int, bytes_per_token: int) -> int:
+    """Estimated KV-cache memory bytes for the total server context window."""
+    return max(0, int(total_context)) * max(0, int(bytes_per_token))
+
+
+def memory_fit(file_size: int, free_bytes: int, reserve_bytes: int, tight_ratio: float,
+               extra_bytes: int = 0) -> str:
+    needed = int(file_size) + int(reserve_bytes) + int(extra_bytes)
     if needed > free_bytes:
         return "no"
     if needed >= int(free_bytes * tight_ratio):
@@ -111,9 +148,71 @@ class AppModelService:
         self._unanswered = 0  # health checks in a row without an answer
         self._test_seconds: float | None = None
         self._test_words_per_second: float | None = None
+        self._server_slots: int | None = None
+        self._server_ctx_per_slot: int | None = None
+        self._server_notice: str | None = None
+        self._model_folder: Path | None = self._load_model_folder()
 
     def _setting(self, key: str) -> Any:
         return self.config_service.engine_setting("app_model", key)
+
+    def _w2_setting(self, key: str, default: Any = None) -> Any:
+        value = self.config_service.engine_setting("w2.ai", key)
+        return default if value is None else value
+
+    def _parallel_slots(self) -> int:
+        raw = int(self._w2_setting("parallel_slots", 2))
+        return max(1, min(4, raw))
+
+    def _folder_store_path(self) -> Path:
+        name = str(self._w2_setting("folder_file_name", "model-folder.json"))
+        reader = getattr(self.config_service, "settings_file", None)
+        settings = reader() if callable(reader) else None
+        return Path(settings).with_name(name) if settings is not None else self.data_dir / name
+
+    def _default_model_folder(self) -> Path:
+        return self.data_dir / str(self._setting("model_folder"))
+
+    def _load_model_folder(self) -> Path | None:
+        try:
+            data = json.loads(self._folder_store_path().read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        folder, reason = validate_model_folder(data.get("model_folder", "") if isinstance(data, dict) else "")
+        return folder if reason is None else None
+
+    def model_folder(self) -> Path:
+        return self._model_folder if self._model_folder is not None else self._default_model_folder()
+
+    def set_model_folder(self, folder: str | Path) -> tuple[bool, str | None]:
+        """Validate and persist an administrator-chosen local model folder without copying files."""
+        valid, reason = validate_model_folder(folder)
+        if reason is not None or valid is None:
+            return False, reason
+        target = self._folder_store_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False)
+        temporary = Path(handle.name)
+        try:
+            with handle:
+                json.dump({"model_folder": str(valid)}, handle, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
+        with self._lock:
+            self._model_folder = valid
+        return True, None
+
+    def _context_memory_need(self) -> tuple[int, int, int]:
+        cfg = self.config_service.load()
+        parallel = self._parallel_slots()
+        per_req = int(cfg.get("model.context_tokens") or 0)
+        total_ctx = per_req * parallel
+        bytes_per_tok = int(self._w2_setting("memory_bytes_per_ctx_token", 0))
+        return per_req, total_ctx, context_memory_bytes(total_ctx, bytes_per_tok)
 
     @property
     def api_key_slot(self) -> str:
@@ -166,6 +265,9 @@ class AppModelService:
         context = int(cfg.get("model.context_tokens"))
         if context <= 0:
             raise ValueError(_CONTEXT_INVALID)
+        parallel = self._parallel_slots()
+        total_context = context * parallel
+        ctx_bytes = context_memory_bytes(total_context, int(self._w2_setting("memory_bytes_per_ctx_token", 0)))
         if self.local_candidate_factory is not None:
             return (*self.local_candidate_factory(config=cfg, model_file=model_file, service=self), None)
         stat = model_file.stat()
@@ -174,9 +276,9 @@ class AppModelService:
             raise ValueError(_BROKEN_FILE)
         free = self.memory_probe()
         reserve = int(self._setting("memory_reserve_bytes"))
-        if size + reserve > free:
-            error = MemoryError(self._message(_MEMORY_LOW, required=size + reserve, available=free))
-            error.required, error.available = size + reserve, free
+        if size + reserve + ctx_bytes > free:
+            error = MemoryError(self._message(_MEMORY_LOW, required=size + reserve + ctx_bytes, available=free))
+            error.required, error.available = size + reserve + ctx_bytes, free
             raise error
         fingerprint = {"model_sha256": sha256_file(model_file), "model_size_bytes": size,
                        "model_modified_ns": stat.st_mtime_ns}
@@ -194,7 +296,7 @@ class AppModelService:
         server = self.server_factory(
             llama_exe=exe, expected_llama_sha256=str(asset["sha256"]), gguf_path=model_file,
             expected_gguf_sha256=fingerprint["model_sha256"], host=str(self.config_service.safety_floor("network.engine_host")),
-            ctx_size=context, threads=int(self._setting("cpu_threads")), cors_origins=str(self._setting("cors_origins")),
+            ctx_size=total_context, parallel=parallel, threads=int(self._setting("cpu_threads")), cors_origins=str(self._setting("cors_origins")),
             health_timeout_sec=float(self._setting("health_timeout_sec")),
             health_poll_sec=float(self._setting("health_poll_sec")),
             shutdown_timeout_sec=float(self._setting("shutdown_timeout_sec")),
@@ -205,6 +307,10 @@ class AppModelService:
         try:
             self.egress_guard.ensure_healthy()
             endpoint = server.start()
+            with self._lock:
+                self._server_slots = getattr(server, "server_slots", None)
+                self._server_ctx_per_slot = getattr(server, "server_ctx_per_slot", None)
+                self._server_notice = getattr(server, "server_notice", None)
             slot = ModelSlotConfig.from_engine_config(cfg, slot_name=model_file.stem, endpoint_url=endpoint,
                                                       model_id=model_file.stem, ctx_size=context)
             return server, self.adapter_factory(slot, self.egress_guard, audit_store=self.audit_store,
@@ -527,27 +633,77 @@ class AppModelService:
 
     def model_file_path(self, name: str) -> Path:
         clean_name = Path(name).name
-        return self.data_dir / str(self._setting("model_folder")) / clean_name
+        return self.model_folder() / clean_name
+
+    def list_folder(self, folder: str | Path | None = None) -> dict[str, Any]:
+        """List subfolders and *.gguf files of one folder with names, sizes, memory fit, and broken flag."""
+        target = self.model_folder() if folder is None else Path(str(folder))
+        if folder is not None:
+            valid, reason = validate_model_folder(target)
+            if reason is not None or valid is None:
+                return {"path": str(folder), "folders": (), "files": (),
+                        "error_id": reason, "error": self._message(reason)}
+            target = valid
+        folders: list[str] = []
+        files: list[dict[str, Any]] = []
+        free = self.memory_probe()
+        reserve = int(self._setting("memory_reserve_bytes"))
+        smallest = int(self._setting("min_model_bytes"))
+        tight = float(self._setting("tight_memory_ratio"))
+        _per_req, _total_ctx, ctx_bytes = self._context_memory_need()
+        if target.is_dir():
+            for entry in sorted(os.scandir(target), key=lambda item: item.name.casefold()):
+                if entry.is_dir():
+                    folders.append(entry.name)
+                elif entry.is_file() and entry.name.casefold().endswith(".gguf"):
+                    size = entry.stat().st_size
+                    files.append({"name": entry.name, "size": size,
+                                  "fits": memory_fit(size, free, reserve, tight, extra_bytes=ctx_bytes),
+                                  "broken": size < smallest})
+        return {"path": str(target), "folders": tuple(folders), "files": tuple(files),
+                "error_id": None, "error": None}
+
+    def _test_result_view(self, state: str, reason: str | None, reason_values: dict[str, Any],
+                          selected: dict[str, Any], seconds: float | None,
+                          words_per_second: float | None) -> dict[str, Any]:
+        chosen = str(selected.get("model_file") or "")
+        model_name = Path(chosen).stem if chosen else ("company" if selected.get("source") == "company" else "")
+        if state == "ready" and seconds is not None:
+            wps = round(words_per_second or 0.0, 2)
+            return {"status": "working", "model_name": model_name, "seconds": seconds, "words_per_second": wps,
+                    "reason_id": None, "reason": None, "action": None,
+                    "text": self._message("w2.ai.test.working", model=model_name, seconds=round(seconds, 2),
+                                          words_per_second=wps)}
+        if state == "failed":
+            msg = self._message(reason, **reason_values) if reason else self._message(_START_FAILED)
+            action = self._message(_ACTION_FOR_REASON.get(reason or "", "w2.ai.test.action.default"))
+            return {"status": "failed", "model_name": model_name, "seconds": None, "words_per_second": None,
+                    "reason_id": reason, "reason": msg, "action": action,
+                    "text": self._message("w2.ai.test.failed", reason=msg, action=action)}
+        return {"status": "untested", "model_name": model_name, "seconds": None, "words_per_second": None,
+                "reason_id": None, "reason": None, "action": None,
+                "text": self._message("w2.ai.test.untested")}
 
     def snapshot(self) -> dict[str, Any]:
         self.answering_adapter()
         with self._lock:
             selected = dict(self._choice)
             state, reason = self._state, self._reason_id
+            reason_values = dict(self._reason_values)
             test_seconds, test_words_per_second = self._test_seconds, self._test_words_per_second
-        folder = self.data_dir / str(self._setting("model_folder"))
-        files = []
-        free = self.memory_probe()
-        reserve = int(self._setting("memory_reserve_bytes"))
-        smallest = int(self._setting("min_model_bytes"))
-        if folder.is_dir():
-            for path in sorted(folder.glob("*.gguf"), key=lambda item: item.name.casefold()):
-                size = path.stat().st_size
-                files.append({"name": path.name, "size": size,
-                              "fits": memory_fit(size, free, reserve, float(self._setting("tight_memory_ratio"))),
-                              "broken": size < smallest})
-        return {"state": state, "reason_id": reason, "reason_values": dict(self._reason_values),
+            server_slots, server_ctx, server_notice = (
+                self._server_slots, self._server_ctx_per_slot, self._server_notice)
+        folder = self.model_folder()
+        listing = self.list_folder(folder if folder.is_dir() else None)
+        per_req, total_ctx, _ctx_bytes = self._context_memory_need()
+        return {"state": state, "reason_id": reason, "reason_values": reason_values,
                 "test_seconds": test_seconds, "test_words_per_second": test_words_per_second,
-                "selected": selected, "files": tuple(files),
-                "free_memory": free, "total_memory": total_memory_bytes(), "processors": os.cpu_count() or 1,
-                "model_folder_name": str(self._setting("model_folder"))}
+                "test_result": self._test_result_view(state, reason, reason_values, selected,
+                                                      test_seconds, test_words_per_second),
+                "selected": selected, "files": listing["files"],
+                "free_memory": self.memory_probe(), "total_memory": total_memory_bytes(),
+                "processors": os.cpu_count() or 1,
+                "model_folder": str(folder), "model_folder_name": str(self._setting("model_folder")),
+                "parallel_slots": self._parallel_slots(), "context_per_request": per_req,
+                "total_context": total_ctx, "server_slots": server_slots,
+                "server_ctx_per_slot": server_ctx, "server_notice": server_notice}

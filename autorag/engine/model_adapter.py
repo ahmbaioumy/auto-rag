@@ -162,6 +162,7 @@ def build_llama_command(
     ctx_size: int,
     threads: int,
     cors_origins: str,
+    parallel: int | None = None,
     config_service: ConfigService | None = None,
 ) -> list[str]:
     """llama-server command: offline option on, only the hash-pinned model file, no download arguments.
@@ -191,6 +192,8 @@ def build_llama_command(
         str(threads),
         str(svc.engine_setting("g9_security", "llama_offline_flag")),
     ]
+    if parallel is not None:
+        cmd.extend(["--parallel", str(int(parallel))])
     return sanitize_llama_args(cmd, svc)
 
 
@@ -533,6 +536,15 @@ class LocalModelAdapter:
         port = int(parsed_url.port or 80)
         base_url = f"{parsed_url.scheme}://{parsed_url.hostname}:{port}"
         sys_text = self._resolve_system_prompt(system_prompt)
+        chars_per_tok = int(self.config_service.engine_setting("w2.ai", "chars_per_token_estimate") or 3)
+        prompt_est = (len(sys_text) + len(user_prompt) + max(1, chars_per_tok) - 1) // max(1, chars_per_tok)
+        answer_budget = int(max_tokens) if max_tokens is not None else (
+            active.max_tokens if active.max_tokens < active.ctx_size else 0)
+        if active.ctx_size > 0 and (prompt_est + answer_budget > active.ctx_size):
+            needed = prompt_est + answer_budget
+            logging.getLogger(__name__).warning("model_context_overflow needed=%s slot_ctx=%s", needed, active.ctx_size)
+            raise ModelAdapterError(self.config_service.get_message(
+                "w2.ai.context.overflow", needed=needed, slot_ctx=active.ctx_size))
 
         if schema is None:
             schema = {
@@ -856,6 +868,7 @@ class LlamaServerProcess:
         shutdown_timeout_sec: float,
         kill_wait_sec: float,
         port: int | None = None,
+        parallel: int | None = None,
         config_service: ConfigService | None = None,
         egress_guard: EgressGuard | None = None,
         log_path: Path | None = None,
@@ -868,6 +881,10 @@ class LlamaServerProcess:
         self.host = str(host)
         self.ctx_size = int(ctx_size)
         self.threads = int(threads)
+        self.parallel: int | None = None if parallel is None else int(parallel)
+        self.server_slots: int | None = None
+        self.server_ctx_per_slot: int | None = None
+        self.server_notice: str | None = None
         self.cors_origins = str(cors_origins)
         self.health_timeout_sec = float(health_timeout_sec)
         self.health_poll_sec = float(health_poll_sec)
@@ -976,6 +993,7 @@ class LlamaServerProcess:
             ctx_size=self.ctx_size,
             threads=self.threads,
             cors_origins=self.cors_origins,
+            parallel=self.parallel,
             config_service=self.config_service,
         )
         if self.egress_guard is not None:
@@ -1035,6 +1053,8 @@ class LlamaServerProcess:
                         if not self.listener_is_ours():
                             self.stop()
                             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-10", health_url=self.base_url))
+                        if self.parallel is not None:
+                            self._probe_server_slots(client)
                         return self.base_url
                 except httpx.HTTPError:
                     pass
@@ -1044,6 +1064,51 @@ class LlamaServerProcess:
         raise ModelDeadlineError(  # nothing answered in time: the model page says so, not "a broken file"
             self.config_service.get_message("MSG-MOD-10", health_url=self.base_url)
         )
+
+    def _probe_server_slots(self, client: httpx.Client) -> None:
+        """Read the started server's reported slots and context per slot and flag when below need."""
+        w2 = self.config_service.engine_setting
+        slots_path = str(w2("w2.ai", "slots_path") or "/slots")
+        props_path = str(w2("w2.ai", "props_path") or "/props")
+        timeout = float(w2("w2.ai", "probe_timeout_sec") or 5)
+        actual_slots: int | None = None
+        actual_ctx: int | None = None
+        try:
+            r = client.get(f"{self.base_url}{slots_path}", timeout=timeout)
+            if r.status_code == HTTPStatus.OK:
+                data = r.json()
+                if isinstance(data, list) and data:
+                    actual_slots = len(data)
+                    if isinstance(data[0], dict) and isinstance(data[0].get("n_ctx"), int):
+                        actual_ctx = int(data[0]["n_ctx"])
+        except (httpx.HTTPError, ValueError):
+            pass
+        if actual_slots is None or actual_ctx is None:
+            try:
+                r = client.get(f"{self.base_url}{props_path}", timeout=timeout)
+                if r.status_code == HTTPStatus.OK:
+                    props = r.json()
+                    if isinstance(props, dict):
+                        if actual_slots is None and isinstance(props.get("total_slots"), int):
+                            actual_slots = int(props["total_slots"])
+                        dgs = props.get("default_generation_settings")
+                        if actual_ctx is None and isinstance(dgs, dict) and isinstance(dgs.get("n_ctx"), int):
+                            actual_ctx = int(dgs["n_ctx"])
+            except (httpx.HTTPError, ValueError):
+                pass
+        self.server_slots, self.server_ctx_per_slot = actual_slots, actual_ctx
+        wanted_slots = max(1, int(self.parallel or 1))
+        wanted_ctx = max(1, self.ctx_size // wanted_slots)
+        if actual_slots is not None and actual_ctx is not None:
+            if actual_slots < wanted_slots or actual_ctx < wanted_ctx:
+                self.server_notice = self.config_service.get_message(
+                    "w2.ai.slots.below_need", actual_slots=actual_slots, actual_ctx=actual_ctx,
+                    wanted_slots=wanted_slots, wanted_ctx=wanted_ctx)
+                logging.getLogger(__name__).warning(
+                    "model_slots_below_need wanted_slots=%s actual_slots=%s wanted_ctx=%s actual_ctx=%s",
+                    wanted_slots, actual_slots, wanted_ctx, actual_ctx)
+            else:
+                self.server_notice = None
 
     def stop(self) -> bool:
         """Terminate llama-server cleanly, falling back to kill."""
