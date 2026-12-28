@@ -235,6 +235,9 @@ def judge(result, truth: dict) -> dict:
     if truth["keyed"] and not masked:  # equal names kept apart by their key
         mine = sorted(v for v in truth["keyed"] if not near(v, 0))
         theirs = sorted(v for v in lines if not near(v, 0))
+        blank = next((v for v in theirs if "" in got and near(v, got[""]) and near(v, truth["unmatched"])), None)
+        if blank is not None and len(theirs) == len(mine) + 1:  # the row of its own for empty keys
+            theirs.remove(blank)
         if len(mine) == len(theirs) and all(near(a, b) for a, b in zip(mine, theirs)):
             return {**out, "outcome": "right", "apart_by_key": True}
     out.update(detail)
