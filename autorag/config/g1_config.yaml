@@ -258,42 +258,6 @@ app_model:
     recommended: 10
     range: [1, 60]
     topic: "model"
-"w2.ai":
-  parallel_slots:
-    default: 2
-    recommended: 2
-    range: [1, 4]
-    topic: "model"
-  folder_file_name:
-    default: "model-folder.json"
-    recommended: "model-folder.json"
-    range: "one local file name next to the settings file"
-    topic: "model"
-  slots_path:
-    default: "/slots"
-    recommended: "/slots"
-    range: "the local model server's slots endpoint"
-    topic: "model"
-  props_path:
-    default: "/props"
-    recommended: "/props"
-    range: "the local model server's props endpoint"
-    topic: "model"
-  probe_timeout_sec:
-    default: 5
-    recommended: 5
-    range: [1, 30]
-    topic: "model"
-  chars_per_token_estimate:
-    default: 3
-    recommended: 3
-    range: [1, 10]
-    topic: "model"
-  memory_bytes_per_ctx_token:
-    default: 131072
-    recommended: 131072
-    range: [1024, 1048576]
-    topic: "model"
   completion_path:
     default: "/v1/chat/completions"
     recommended: "/v1/chat/completions"
@@ -2329,3 +2293,39 @@ numbers:
     recommended: 4
     range: "0-10: how many decimals more than the column a list may use so that different values look different"
     topic: Numbers
+"w2.ai":
+  parallel_slots:
+    default: 2
+    recommended: 2
+    range: [1, 4]
+    topic: "model"
+  folder_file_name:
+    default: "model-folder.json"
+    recommended: "model-folder.json"
+    range: "one local file name next to the settings file"
+    topic: "model"
+  slots_path:
+    default: "/slots"
+    recommended: "/slots"
+    range: "the local model server's slots endpoint"
+    topic: "model"
+  props_path:
+    default: "/props"
+    recommended: "/props"
+    range: "the local model server's props endpoint"
+    topic: "model"
+  probe_timeout_sec:
+    default: 5
+    recommended: 5
+    range: [1, 30]
+    topic: "model"
+  chars_per_token_estimate:
+    default: 3
+    recommended: 3
+    range: [1, 10]
+    topic: "model"
+  memory_bytes_per_ctx_token:
+    default: 131072
+    recommended: 131072
+    range: [1024, 1048576]
+    topic: "model"
