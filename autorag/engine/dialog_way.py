@@ -72,7 +72,7 @@ class DialogWay:
         self._open: collections.OrderedDict[tuple[str, str], _Open] = collections.OrderedDict()
 
     def on(self) -> bool:
-        return str(self._set("dialog_way")) == "on"
+        return str(self.way._ai("dialog_way", "dialog_way")) == "on"  # noqa: SLF001 - the admin's choice on the AI page
 
     def _set(self, key: str) -> Any:
         return self.engine._service.engine_setting("answer", key)  # noqa: SLF001
