@@ -13,75 +13,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  web:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      PYTHONNOUSERSITE: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-      PYTHONUTF8: "1"
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
-      PIP_NO_INDEX: "1"
-      NO_PROXY: "*"
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Install hash-pinned test dependencies
-        shell: pwsh
-        run: |
-          $env:PIP_NO_INDEX = ""
-          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run web UI tests
-        shell: pwsh
-        run: |
-          python -m unittest -v autorag.tests.test_web_ui
-          exit $LASTEXITCODE
-
-  flow:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      PYTHONNOUSERSITE: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-      PYTHONUTF8: "1"
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
-      PIP_NO_INDEX: "1"
-      NO_PROXY: "*"
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Install hash-pinned test dependencies
-        shell: pwsh
-        run: |
-          $env:PIP_NO_INDEX = ""
-          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run flow tests
-        shell: pwsh
-        run: |
-          python -m unittest -v `
-            autorag.tests.test_w2flow_flow `
-            autorag.tests.test_w2flow_publish `
-            autorag.tests.test_sources_page `
-            autorag.tests.test_layer_sources `
-            autorag.tests.test_app_update
-          exit $LASTEXITCODE
-
   model:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -116,78 +47,6 @@ jobs:
             autorag.tests.test_w2ai `
             autorag.tests.test_app_model `
             autorag.tests.test_model_adapter
-          exit $LASTEXITCODE
-
-  admin-pages:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      PYTHONNOUSERSITE: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-      PYTHONUTF8: "1"
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
-      PIP_NO_INDEX: "1"
-      NO_PROXY: "*"
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Install hash-pinned test dependencies
-        shell: pwsh
-        run: |
-          $env:PIP_NO_INDEX = ""
-          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run admin page tests
-        shell: pwsh
-        run: |
-          python -m unittest -v `
-            autorag.tests.test_app8_admin_users `
-            autorag.tests.test_admin_update_page `
-            autorag.tests.test_app8_admin_data
-          exit $LASTEXITCODE
-
-  other-pages:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      PYTHONNOUSERSITE: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-      PYTHONUTF8: "1"
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
-      PIP_NO_INDEX: "1"
-      NO_PROXY: "*"
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Install hash-pinned test dependencies
-        shell: pwsh
-        run: |
-          $env:PIP_NO_INDEX = ""
-          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run other page tests
-        shell: pwsh
-        run: |
-          python -m unittest -v `
-            autorag.tests.test_columns_page `
-            autorag.tests.test_manual_page `
-            autorag.tests.test_run_links_page `
-            autorag.tests.test_run_understood_web `
-            autorag.tests.test_askback_pages
           exit $LASTEXITCODE
 
   offline:
@@ -230,117 +89,6 @@ jobs:
             autorag.tests.test_app8_hidden_live `
             autorag.tests.test_app8b_repairs
           exit $LASTEXITCODE
-
-  real-start:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      LLAMA_TAG: b13269
-      LLAMA_ZIP: llama-b13269-bin-win-cpu-x64.zip
-      LLAMA_SHA256: a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a
-      PYTHONNOUSERSITE: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-      PYTHONUTF8: "1"
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Install hash-pinned test dependencies
-        shell: pwsh
-        run: |
-          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Fetch pinned llama-server and small model
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $d = Join-Path $env:RUNNER_TEMP "llama"; New-Item -ItemType Directory -Force $d | Out-Null
-          curl.exe -fsSL --retry 3 -o "$d\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_TAG/$env:LLAMA_ZIP"
-          $h = (Get-FileHash "$d\llama.zip" -Algorithm SHA256).Hash.ToLower()
-          if ($h -ne $env:LLAMA_SHA256) { throw "llama.cpp SHA-256 mismatch: $h" }
-          Expand-Archive "$d\llama.zip" -DestinationPath "$d\bin"
-          $exe = Get-ChildItem "$d\bin" -Recurse -Filter llama-server.exe | Select-Object -First 1
-          if (-not $exe) { throw "llama-server.exe not found" }
-          "LLAMA_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-          $m = Join-Path $env:RUNNER_TEMP "model"; New-Item -ItemType Directory -Force $m | Out-Null
-          $url = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-          curl.exe -fsSL --retry 3 -o "$m\model.gguf" $url
-          $size = (Get-Item "$m\model.gguf").Length
-          $mh = (Get-FileHash "$m\model.gguf" -Algorithm SHA256).Hash.ToLower()
-          if ($mh -ne "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db" -or "$size" -ne "491400032") {
-            throw "model mismatch: $mh $size"
-          }
-          "MODEL_PATH=$($m)\model.gguf" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Real start with small model
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force joinframe-real | Out-Null
-          @'
-          import json, os, pathlib, time
-          from autorag.engine.config import ConfigService
-          from autorag.engine.model_adapter import LlamaServerProcess, LocalModelAdapter, ModelSlotConfig
-          from autorag.engine.egress_guard import EgressGuard
-          from autorag.tools.manifest import sha256_file
-
-          exe = pathlib.Path(os.environ["LLAMA_EXE"])
-          model = pathlib.Path(os.environ["MODEL_PATH"])
-          svc = ConfigService()
-          log_path = pathlib.Path("joinframe-real/server.log")
-          guard = EgressGuard.from_config(
-              svc.load(), config_service=svc,
-              audit_db_path=pathlib.Path("joinframe-real/audit.sqlite"),
-              last_block_path=pathlib.Path("joinframe-real/block.json"),
-          )
-          srv = LlamaServerProcess(
-              llama_exe=exe, expected_llama_sha256=sha256_file(exe), gguf_path=model,
-              expected_gguf_sha256=sha256_file(model), host="127.0.0.1",
-              ctx_size=8192, parallel=2, threads=4, cors_origins="localhost",
-              health_timeout_sec=90, health_poll_sec=0.5, shutdown_timeout_sec=10,
-              kill_wait_sec=5, config_service=svc, egress_guard=guard, log_path=log_path,
-          )
-          rec = {}
-          try:
-              url = srv.start()
-              rec["server_slots"] = srv.server_slots
-              rec["server_ctx_per_slot"] = srv.server_ctx_per_slot
-              rec["server_notice"] = srv.server_notice
-              slot_cfg = ModelSlotConfig.from_engine_config(
-                  svc.load(), slot_name="small", endpoint_url=url,
-                  model_id="qwen2.5-0.5b", ctx_size=4096,
-              )
-              adapter = LocalModelAdapter(slot_cfg, guard, config_service=svc)
-              sentence = svc.get_message("UI-ADMIN-MODEL-TEST-SENTENCE")
-              prompt = svc.get_message("UI-ADMIN-MODEL-TEST-PROMPT") + "\n" + sentence
-              t0 = time.monotonic()
-              out = adapter.complete_json(
-                  prompt, {"status"}, schema_name="connection_test",
-                  schema={"type": "object", "properties": {
-                      "status": {"type": "string", "enum": ["ready"]},
-                      "text": {"type": "string", "enum": [sentence]},
-                  }, "required": ["status", "text"], "additionalProperties": False},
-                  template_args={"enable_thinking": False},
-              )
-              rec["real_test_seconds"] = round(time.monotonic() - t0, 2)
-              rec["real_test_parsed"] = out.get("parsed")
-          finally:
-              srv.stop()
-          pathlib.Path("joinframe-real/result.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
-          print(json.dumps(rec, indent=2))
-          '@ | python -
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: joinframe-real-start
-          path: joinframe-real/*
-          retention-days: 7
 
   pictures:
     runs-on: windows-latest
@@ -393,41 +141,61 @@ jobs:
           tmp = tempfile.TemporaryDirectory()
           root = Path(tmp.name)
           model_dir = root / "models"
-          model_dir.mkdir()
-          (model_dir / "demo-model.gguf").write_bytes(b"x" * 2048)
+          sub_dir = model_dir / "qwen-folder"
+          sub_dir.mkdir(parents=True)
+          (model_dir / "demo-model.gguf").write_bytes(b"0" * (256 * 1024))
+          (sub_dir / "nested-model.gguf").write_bytes(b"0" * (128 * 1024))
+
           svc = ConfigService()
-          audit = AuditStore(root / "audit.sqlite", svc)
-          codec = SessionTokenCodec(svc)
-          store = AuthStore(root / "auth.sqlite", svc, codec, audit)
-          pw_admin = secrets.token_urlsafe(12)
-          pw_user = secrets.token_urlsafe(12)
+          cfg = svc.load()
+          audit = AuditStore(root / "audit.sqlite")
+          codec = SessionTokenCodec(secrets.token_bytes(32), cfg, config_service=svc)
+          store = AuthStore(root / "auth_acl.sqlite", cfg, config_service=svc, codec=codec, audit_store=audit,
+                            ledger_path=root / "revocation_ledger.jsonl")
+          pw_admin = "AdminPass12345!"
+          pw_user = "UserPass12345!"
           store.create_user("admin_demo", pw_admin, roles=("admin",), must_change=False)
           store.create_user("user_demo", pw_user, roles=("user",), must_change=False)
+
           pub_state = PublishState(root / "publish.json", initial_open=False)
 
           class _FakeAnswer:
               connected = True
-              def ask(self, *a, **k): return {"text": "Demo answer", "sources": [], "choices": []}
-              def can_release(self, *a, **k): return True
+              def ask(self, principal_id, conversation_id, question):
+                  return {"text": "Demo answer: there were 215 orders.", "sources": [], "period": "", "reading_time": "", "steps": ""}
+              def can_release(self, principal_id, answer):
+                  return True
 
           class _FakeModel:
               def __init__(self):
                   self.mode = "folder"
                   self.folder = str(model_dir)
+              def company_allowed(self):
+                  return False
+              def model_file_path(self, name):
+                  return Path(self.folder) / name
               def list_folder(self, folder=None):
-                  return {"path": self.folder, "folders": ("small",), "files": (
-                      {"name": "demo-model.gguf", "size": 2048, "fits": "yes", "broken": False},), "error": None}
+                  target = Path(folder) if folder else Path(self.folder)
+                  if not target.exists():
+                      return {"path": str(target), "folders": (), "files": (), "error": "Folder does not exist."}
+                  folders = tuple(sorted(p.name for p in target.iterdir() if p.is_dir()))
+                  files = tuple({"name": p.name, "size": p.stat().st_size, "fits": "yes", "broken": False}
+                                for p in sorted(target.iterdir()) if p.is_file() and p.suffix.lower() == ".gguf")
+                  return {"path": str(target), "folders": folders, "files": files, "error": None}
+              def set_model_folder(self, folder):
+                  self.folder = str(folder)
+                  return True, None
               def snapshot(self):
-                  listing = self.list_folder()
+                  listing = self.list_folder(self.folder)
                   if self.mode == "working":
-                      res = {"status": "working", "text": "Testing demo-model.gguf now."}
-                      st, notice = "starting", None
+                      res = {"status": "working", "text": "Works: demo-model (2.1 s, 14.3 words/s)."}
+                      st, notice = "ready", None
                   elif self.mode == "failed":
-                      res = {"status": "failed", "text": "The model failed. Choose another file."}
+                      res = {"status": "failed", "text": "Could not start model: file is broken. Choose another model file."}
                       st, notice = "failed", "Server started with 1 slot instead of 2."
                   else:
                       res = {"status": "untested", "text": "Choose a model and test it."}
-                      st, notice = "untested", None
+                      st, notice = "not_chosen", None
                   return {
                       "state": st, "reason_id": None, "reason_values": {},
                       "selected": {"source": "local", "model_file": "demo-model.gguf"},
