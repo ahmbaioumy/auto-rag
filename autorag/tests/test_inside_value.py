@@ -112,6 +112,15 @@ class InsideAValue(unittest.TestCase):
     def test_depot_a_real_part_of_a_value_stays_possible(self) -> None:
         self._with_records("depot", "How many retired parts are there for care?", "care")
 
+    def test_depot_the_column_named_beside_the_part_still_has_both(self) -> None:
+        """"the care family": nothing can be read without the word but the same count without that filter."""
+        world, auth = self._world("depot", overlap=True)
+        offered = self._offered(world, auth, "How many parts are in the care family?")
+        self.assertEqual(offered[0][1], int(world.sql("SELECT COUNT(*) FROM parts")))
+        self.assertIn("('care' is not used)", offered[0][0])
+        self.assertIn(self._count(world, "depot", ("family", "Garden Care Supplies")),
+                      [figure for label, figure in offered if "Garden Care Supplies" in label])
+
     def test_a_value_said_in_full_or_in_quotes_is_as_before(self) -> None:
         world, auth = self._world("library", overlap=True)
         for question in ("How many French books are in the Exhibition Catalogue?",
