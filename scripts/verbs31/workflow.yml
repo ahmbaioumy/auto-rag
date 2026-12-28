@@ -1,0 +1,50 @@
+# Own verb questions with the real model. push.sh puts this file, as the only workflow, on ci/verbs31-own.
+name: Verbs own questions
+on:
+  push:
+    branches: ['ci/verbs31-own*']
+permissions:
+  contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+  BEFORE: e7684874
+jobs:
+  ask:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [beer_factory, car_retails, chinook, excel, northwind, sakila]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned requirements
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .bench-models
+          key: bench-model-b13269-4b
+      - run: python -u scripts/verbs31/own.py --database ${{ matrix.database }} --out verbs31-out --model-cache .bench-models
+      - name: Before (same learnt names, no verbs)
+        shell: bash
+        run: |
+          git worktree add -q ../before "$BEFORE"
+          rm -rf ../before/scripts/bench ../before/scripts/verbs31
+          cp -r scripts/bench scripts/verbs31 ../before/scripts/
+          python -u ../before/scripts/verbs31/own.py --database ${{ matrix.database }} --out before-out --model-cache .bench-models --apply verbs31-out
+          mkdir -p verbs31-out/before && cp before-out/${{ matrix.database }}.json verbs31-out/before/
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verbs31-${{ matrix.database }}
+          path: verbs31-out/
+          retention-days: 7
