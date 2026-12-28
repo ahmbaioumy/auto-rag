@@ -82,6 +82,7 @@ class _Pending:
     thought: bool = False  # the model has already thought about this question
     follow: bool = False  # the reading continues the last confirmed one: its sentence stands above the number
     learnt: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # button value -> word -> entry
+    notes: Mapping[str, str] = field(default_factory=dict)  # button value -> what its button says besides the reading
 
 
 @dataclass(frozen=True)
@@ -324,6 +325,11 @@ def _related(question: str, form: Mapping[str, Any]) -> list[str]:
 
 def _said(text: str, words: Sequence[str]) -> list[str]:
     return [w for w in words if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text, re.IGNORECASE)]
+
+
+def _quoted(question: str, start: int, end: int) -> bool:
+    """The person wrote these words as a text of their own: between quotation marks."""
+    return question[:start].rstrip()[-1:] in tuple("\"'“‘„«") and question[end:].lstrip()[:1] in tuple("\"'”’“»")
 
 
 def _personal(question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any], forms: tuple[Any, Any]) -> list[str]:
@@ -1190,6 +1196,8 @@ class PlanWay:
             typed = question[start:end]
             if typed == value:  # it stands as stored already and nothing reads it
                 break
+            if loose_values.inside(typed, value) and not _quoted(question, start, end):  # only a part of a longer value
+                self.engine._tls.parts = [*getattr(self.engine._tls, "parts", []), (typed, tuple(fits))]  # noqa: SLF001
             spelling[typed] = value
             done.append(value)
             question = question[:start] + value + question[end:]
@@ -1501,7 +1509,7 @@ class PlanWay:
             return code
         key = (principal_id, conversation_id)
         kept = self._refused.get(key)  # what a sentence continuing this one is told
-        read = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
+        read = self._offer_values(question, principal_id, conversation_id, after, again=again, without=without)
         if code is None or read is not None and read.choices:
             return read
         self._pending.pop(key, None)
@@ -1513,13 +1521,23 @@ class PlanWay:
 
     def _offer_values(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
                       without: Sequence[str]) -> Any:
-        """`_offer`; where two stored values fit what was said, the readings of both stand on one card."""
+        """`_offer`; where two stored values fit what was said, the readings of both stand on one card. Where words were
+        taken as a part of a longer value, the reading without them stands first (`_beside_parts`)."""
         key = (principal_id, conversation_id)
-        self.engine._tls.fits = []  # noqa: SLF001
+        self.engine._tls.fits, self.engine._tls.parts = [], []  # noqa: SLF001
         first = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
-        fits = self.engine._tls.fits  # noqa: SLF001
-        if len(fits) < 2:
+        fits, parts = self.engine._tls.fits, list(dict.fromkeys(self.engine._tls.parts))  # noqa: SLF001
+        if len(fits) >= 2:
+            first = self._both(question, principal_id, conversation_id, after, fits, again=again, without=without)
+        if not parts or first is None or first.message_id != ASK or key not in self._pending:
             return first
+        return self._beside_parts(first, question, principal_id, conversation_id, after, parts, again=again,
+                                  without=without)
+
+    def _both(self, question: str, principal_id: str, conversation_id: str, after: str, fits: Sequence[str], *,
+              again: bool, without: Sequence[str]) -> Any:
+        """The readings of every stored value that fits, on one card."""
+        key = (principal_id, conversation_id)
         cards = []
         for value in fits:
             if cards:
@@ -1541,6 +1559,48 @@ class PlanWay:
         resources = [r for _, card in cards for r in card.resources]
         entries = self._listing(self.engine.catalogue_now(), principal_id)
         return self._card(key, merged, entries, [s for _, s in shown.values()], resources)
+
+    def _beside_parts(self, narrowed: Any, question: str, principal_id: str, conversation_id: str, after: str,
+                      parts: Sequence[tuple[str, tuple[str, ...]]], *, again: bool, without: Sequence[str]) -> Any:
+        """A word that only stands inside a longer value may be an ordinary word ("in our catalogue"), so the narrowing it
+        brings is never the only way: the reading without the word comes first and says that the word is not used. A
+        narrowed reading that finds no record is no button. No reading without the word: none at all, the word is named."""
+        from autorag.engine.answer_engine import Answer
+
+        e, key = self.engine, (principal_id, conversation_id)
+        held = self._pending.pop(key)
+        cut, typed, values, planner = question, [], set(), getattr(e._tls, "planner", None)  # noqa: SLF001
+        e._tls.planner = None  # noqa: SLF001 - the reading without is written by code only
+        try:
+            while parts:  # a shorter question may bring up the next such word
+                for word, fits in parts:
+                    values.update(fits)
+                    cut = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " ", cut, flags=re.IGNORECASE)
+                    typed.append(word)
+                cut = re.sub(r"\s+(?=[?.!,]|$)", "", re.sub(r"\s{2,}", " ", cut)).strip()
+                e._tls.fits, e._tls.parts = [], []  # noqa: SLF001
+                plain = self._offer(cut, principal_id, conversation_id, after, again=again, without=without)
+                parts = [p for p in dict.fromkeys(e._tls.parts) if p[0].casefold() not in {w.casefold() for w in typed}]  # noqa: SLF001
+        finally:
+            e._tls.planner = planner  # noqa: SLF001
+        other = self._pending.pop(key, None)
+        said = e._clean(", ".join(dict.fromkeys(typed)))  # noqa: SLF001
+        if other is None or plain is None or not plain.choices:
+            self._refused.pop(key, None)
+            return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-WORD-LEFT",  # noqa: SLF001
+                                    message=get_message("PLAN-SAY-WORD-LEFT", words=said)))
+        kept = [(value, pair) for value, pair in held.shown.items() if value not in other.shown and not (
+            any(f["value"] in values for f in pair[0]["filters"]) and e.no_record(pair[0], principal_id))]
+        most = int(self._set("question_plan_choices"))
+        first = list(other.shown.items())[:max(1, most - len(kept))]
+        note = get_message("PLAN-SAY-NOT-USED", words=said)
+        shown = dict([*first, *kept][:most])
+        pending = replace(held, shown=shown, notes={value: note for value, _ in first},
+                          learnt={**held.learnt, **other.learnt})
+        sentences = [f"{sentence} {pending.notes.get(value, '')}".strip() for value, (_, sentence) in shown.items()]
+        resources = [*plain.resources, *(narrowed.resources if kept else ())]
+        entries = self._listing(e.catalogue_now(), principal_id)
+        return self._card(key, pending, entries, sentences, resources)
 
     def _offer(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
                without: Sequence[str], taken: str = "") -> Any:
@@ -1854,6 +1914,7 @@ class PlanWay:
         labels, common = qp.buttons({v: form for v, (form, _) in shown.items()}, entries)
         labels = [get_message("PLAN-SAY-DETAIL-ROWS", thing=thing, sentence=label) if thing else label
                   for label, thing in zip(labels, (detail_rows(question, f, entries, words) for f, _ in shown.values()))]
+        labels = [f"{label} {pending.notes[v]}" if v in pending.notes else label for label, v in zip(labels, shown)]
         buttons = tuple(map(ask_back.Choice, labels, shown)) + (ask_back.Choice(none, none),)
         text = (get_message("PLAN-SAY-READER-CHOICES", first=sentences[0], second=sentences[1])
                 if differing_readers and len(sentences) > 1 else

@@ -3,8 +3,10 @@ asked, a list where one average is asked. Four invented databases; every release
 from __future__ import annotations
 
 import random
+import re
 import sqlite3
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -27,6 +29,7 @@ _WORLDS = {
     "wholesale": ("invoices", "invoice_lines", "goods", "ranges", "postage"),
 }
 _GROUPS = ("Alpha", "Beta", "Gamma")
+_NEAR = ("AlpA", "AlpH")  # the item names one slip from the group name "Alpha"
 
 
 def _one(table: str) -> str:
@@ -134,8 +137,21 @@ class Detail31(unittest.TestCase):
             right = s11._expected(world.db, query)  # noqa: SLF001
             got = [(how, s11._shown(out.text)) for how, out in released]  # noqa: SLF001
             near = f"{_one(spec[2])} name Alp" if unseen and question.rstrip("?").endswith(_GROUPS) else None
-            wrong += [f"{question} | {how} | {value[:4]} != {right}" for how, value in got
-                      if value != right and not how.startswith("Lines of") and not (near and near in how)]
+            for (how, value), (_, out) in zip(got, released):
+                if how.startswith("Lines of"):
+                    continue
+                if near and near in how:  # a near name: its figure is the database's for exactly the name on the button
+                    name = re.search(rf"{near}\w*", how).group(0).rsplit(" ", 1)[1]
+                    self.assertIn(name, _NEAR, how)
+                    with sqlite3.connect(world.db) as db:
+                        stored = db.execute(f"SELECT AVG(unit_price) FROM {spec[2]} WHERE {_one(spec[2])}_name = ?",
+                                            (name,)).fetchone()[0]
+                    figure = Decimal(out.text.splitlines()[0].rpartition(": ")[2].replace(",", ""))
+                    print(only, "NEAR", how, figure, stored)
+                    if figure != Decimal(str(stored)).quantize(Decimal("0.01")):
+                        wrong.append(f"{question} | {how} | {figure} != {stored}")
+                elif value != right:
+                    wrong.append(f"{question} | {how} | {value[:4]} != {right}")
             if question.startswith("What is the total quantity"):  # only detail rows fit: the difference is said first
                 self.assertTrue(got, f"{first.message_id} {first.message}")
                 self.assertTrue(all(how.startswith("Lines of") for how, _ in got), got)
