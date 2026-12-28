@@ -384,6 +384,7 @@ class ToolSession:
     question: str = ""
     core_notes: list[Any] = field(default_factory=list)  # onecore O1: the core's notes of every figure read (stand at the answer)
     day_notices: list[str] = field(default_factory=list)  # onecore O1: the core's "not today's figure" sentences
+    few_values: tuple[str, ...] = ()  # refuse37: values too few persons hold, kept out of `members` (`members_for_model`)
 
 
 def session_today(engine: "AnswerEngine") -> _dt.date:
@@ -518,8 +519,8 @@ class Toolbox:
             if not isinstance(item, Mapping) or set(item) != {"dimension", "member"}:
                 raise ToolError(WHY_BAD_FILTERS)
             dimension, member = item["dimension"], item["member"]
-            found = self._dimension(dimension)
-            if (dimension, member) not in self.s.members or not self._may_name(found, member):
+            self._dimension(dimension)
+            if (dimension, member) not in self.s.members:
                 raise ToolError(WHY_UNKNOWN_MEMBER)  # only members this principal may see (row rule applied, hidden never listed)
             if dimension in out and out[dimension] != member:
                 from autorag.engine.answer_engine import MSG_SEVERAL_MEMBERS  # late: the core's own reason
@@ -527,11 +528,6 @@ class Toolbox:
                 raise ToolError(WHY_TWO_MEMBERS_ONE_DIMENSION, get_message(MSG_SEVERAL_MEMBERS))
             out[dimension] = member
         return tuple(mg.Filter(d, v) for d, v in out.items())
-
-    def _may_name(self, dimension: mg.Dimension, member: str) -> bool:
-        """refuse36: typed in full by the person, or held by enough persons (`AnswerEngine.few_persons`)."""
-        return bool(language.phrase_spans(self.s.question, [member])) or not self.e.few_persons(
-            f"{dimension.table}.{dimension.column}", member, self.s.principal_id)
 
     def _period(self, raw: Any, spec: mb.MetricSpec | None = None,
                 filters: tuple[mg.Filter, ...] = ()) -> Period:
@@ -736,8 +732,6 @@ class Toolbox:
                 one = self._quietly(lambda: self._figures(spec, period, (*filters, mg.Filter(dimension.id, member))))[3]
                 if one != VALUE:
                     (undefined if one == NOT_DEFINED else empty).append(member)
-            empty = [member for member in empty if self._may_name(dimension, member)]
-            undefined = [member for member in undefined if self._may_name(dimension, member)]
             if empty or undefined:
                 found.append((dimension.id, empty, undefined))
         return found
@@ -893,7 +887,7 @@ class Toolbox:
         for dim_id, member in self.s.members:  # a visible member without a released figure is NO DATA, never 0 (condition a)
             if dim_id == dimension.id and member not in seen:
                 synthesized_members.append(member)  # the result stays "not complete" also when no line is made
-                if few_hidden or not self._may_name(dimension, member):
+                if few_hidden:
                     continue
                 member_filters = (*filters, mg.Filter(dimension.id, member))
                 if state == VALUE:
@@ -902,7 +896,7 @@ class Toolbox:
                     cells.append(self._value_cell(ref, spec, period, member_filters, group=ref))
         limited = any(note.kind == "group_rows_limited" for note in out.answer_notes) or state != VALUE
         row_limited = any(not pg.lets_every_row(self._row_filter(t)) for t in self._tables(spec))
-        self.s.result_complete[ref] = not (row_limited or limited or synthesized_members or
+        self.s.result_complete[ref] = not (row_limited or limited or few_hidden or synthesized_members or
                                            any(cell.state != VALUE for cell in cells))
         self.s.result_groups[ref] = tuple(cell.ref for cell in cells)
         self.s.result_group_totals[ref] = None if limited else len(cells)
