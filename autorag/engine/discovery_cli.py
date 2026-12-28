@@ -15,6 +15,7 @@ Results folder rule: --output-dir, else the setting `discovery.output_dir`, else
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import sys
 from collections.abc import Sequence
@@ -72,6 +73,9 @@ def _say(out: TextIO, text: str) -> None:
 
 
 def _done(out: TextIO, svc: ConfigService, files: ReportFiles) -> int:
+    if files.outside_protected_folder:  # the app's own text file: the kit has no such text
+        texts = ConfigService(strings_path=str(svc.engine_setting("discovery_report", "app_strings_file")))
+        _say(sys.stderr, texts.get_message("MSG-SEM-106", folder=files.json_path.parent))  # a warning: never in the result
     _say(
         out,
         svc.get_message(
@@ -121,12 +125,14 @@ def _run_connection(ns: argparse.Namespace, svc: ConfigService, cfg: EngineConfi
     audit = AuditStore(_audit_path(ns.audit_db, svc))
     username = str(item.get("username") or "")
     try:
-        secret = ReadOnlySqlConnector.fetch_vault_secret(
+        secret = functools.partial(  # read again for every connection, never held
+            ReadOnlySqlConnector.fetch_vault_secret,
             service_name=str(svc.engine_setting("discovery_report", "keyring_service")),
             username=username,
             config_service=svc,
             audit_store=audit,
         )
+        secret()
     except CredentialVaultError as exc:
         _say(out, str(exc))
         return 2
