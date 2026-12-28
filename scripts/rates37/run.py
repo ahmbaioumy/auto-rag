@@ -106,6 +106,13 @@ QUESTIONS += [
     ("W06-filter", "What was the abandoned share for Billing in March 2025?", queue(AB, "2025-03", "Billing"), "%", ""),
     ("W07-followup", "and for Retention?", queue(AB, "2025-03", "Retention"), "%", "W06-filter"),
     ("W08-followup", "and in April 2025?", queue(AB, "2025-04", "Retention"), "%", "W07-followup"),
+    # per group and a follow-up without the queue (queue questions depend on the names of a linked table)
+    ("W13-group-channel", "Abandoned share by channel in March 2025",
+     f"SELECT q.channel, {AB} FROM {QUEUE} WHERE {MONTH}='2025-03' GROUP BY q.channel", "%", ""),
+    ("W14-month", "What was the abandoned share in March 2025?", one(AB, "calls c", "2025-03"), "%", ""),
+    ("W15-followup", "and in April 2025?", one(AB, "calls c", "2025-04"), "%", "W14-month"),
+    ("W16-this-last", "Service level this month and last month", one(SL, QUEUE, "2026-11", "2026-12"), "%", ""),
+    ("W17-against", "Service level this month against last month", one(SL, QUEUE, "2026-11", "2026-12"), "%", ""),
     ("W09-nps-month", "NPS by month in 2025",
      f"SELECT {MONTH}, {NPS} FROM {SURVEY} WHERE substr(c.occurred_at,1,4)='2025' GROUP BY 1", "points", ""),
     ("W10-fcr", "How many contacts were resolved on the first contact, as a share, in June 2025?",

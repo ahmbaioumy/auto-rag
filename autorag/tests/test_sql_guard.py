@@ -400,6 +400,16 @@ class TestSqlGuard(unittest.TestCase):
                 res = validate_and_bound_sql(sql, allowed_tables=("dbo.shops",), config=self.config, dialect="tsql")
                 self.assertIn("COLLATE Latin1_General_100_BIN2", res.sql)
 
+    def test_a_number_or_date_column_is_read_without_a_collation(self) -> None:
+        # rates37: SQL Server refuses "COLLATE" on an int column, so one number column among the values stopped every question
+        from autorag.engine import answer_factory as af
+
+        for kind in ("int", "BIGINT", "bit", "date", "datetime2(3)", "decimal(19,4)"):
+            for make in (af._member_query, af._member_count_query):
+                self.assertNotIn("COLLATE", make("dbo.calls", "offered", "tsql", column_type=kind).sql(dialect="tsql"), kind)
+        for kind in ("", "nvarchar(100)", "varchar", "text"):
+            self.assertIn("COLLATE", af._member_query("dbo.calls", "outcome", "tsql", column_type=kind).sql(dialect="tsql"), kind)
+
     def test_every_other_form_of_collate_is_refused(self) -> None:
         name = "Latin1_General_100_BIN2"
         refused = (

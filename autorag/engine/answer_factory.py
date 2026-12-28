@@ -58,10 +58,17 @@ _HIDDEN_UNREADABLE = "hidden_names_unreadable"  # internal reason code, never sh
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def _member_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None) -> exp.Select:
-    """Select distinct raw member spellings; SQL Server compares them under a binary collation."""
+def _has_collation(column_type: str | None) -> bool:
+    """Only text has a collation: SQL Server refuses the statement when a number, yes/no or date column is given one."""
+    kind = str(column_type or "").split("(")[0].strip().lower()
+    return not (kind and (mg.is_numeric_type(kind) or kind in ("bit", "bool", "boolean") or kind.startswith(("date", "time", "smalldate"))))
+
+
+def _member_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None,
+                  column_type: str | None = None) -> exp.Select:
+    """Select distinct raw member spellings; SQL Server compares text under a binary collation."""
     member = exp.column(exp.to_identifier(column))
-    if dialect in {"tsql", "mssql"}:
+    if dialect in {"tsql", "mssql"} and _has_collation(column_type):
         member = exp.Collate(this=member, expression=exp.Var(this=SERVER_MEMBER_COLLATION))
     query = exp.select(exp.alias_(member, _MEMBER_ALIAS)).distinct().from_(mg._table_node(table))
     if row_filter is not None:
@@ -69,9 +76,10 @@ def _member_query(table: str, column: str, dialect: str, row_filter: exp.Express
     return query
 
 
-def _member_count_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None) -> exp.Select:
+def _member_count_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None,
+                        column_type: str | None = None) -> exp.Select:
     member = exp.column(exp.to_identifier(column))
-    if dialect in {"tsql", "mssql"}:
+    if dialect in {"tsql", "mssql"} and _has_collation(column_type):
         member = exp.Collate(this=member, expression=exp.Var(this=SERVER_MEMBER_COLLATION))
     distinct = exp.Distinct(expressions=[member])
     query = exp.select(exp.alias_(exp.Count(this=distinct), _MEMBER_COUNT_ALIAS)).from_(mg._table_node(table))
@@ -195,7 +203,7 @@ def _lookup(connector: ReadOnlySqlConnector, dim: mg.Dimension, terms: Sequence[
     member = _normal_column(dim.column, params)
     words = _normal_words(terms)
     params.update({f"w{index}": word for index, word in enumerate(words)})
-    query = _member_query(dim.table, dim.column, connector.dialect, rows).where(
+    query = _member_query(dim.table, dim.column, connector.dialect, rows, dim.column_type).where(
         exp.In(this=member, expressions=[exp.Placeholder(this=f"w{index}") for index in range(len(words))]))
     plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
     return connector.execute_query(plan.sql(connector.dialect), params)
@@ -274,7 +282,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
             over_ids.add(dim.id)
             prepared.append((dim, rows, ()))
             continue
-        count_query = _member_count_query(dim.table, dim.column, connector.dialect, rows)
+        count_query = _member_count_query(dim.table, dim.column, connector.dialect, rows, dim.column_type)
         count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
         count_rows = connector.execute_query(count_plan.sql(connector.dialect))
         member_count = int(count_rows[0][_MEMBER_COUNT_ALIAS]) if count_rows else 0
@@ -286,7 +294,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
             over_ids.add(dim.id)
             prepared.append((dim, rows, ()))
             continue
-        query = _member_query(dim.table, dim.column, connector.dialect, rows)
+        query = _member_query(dim.table, dim.column, connector.dialect, rows, dim.column_type)
         plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
         raw = connector.execute_query(plan.sql(connector.dialect))
         found += [(dim.id, value) for value in _visible_members(dim.column, raw, release, redact)]

@@ -656,6 +656,12 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     usable = qp.listed(entries)
     tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
     text = question.casefold()
+    # a value that stands only inside the name of a rate the question says ("missed share") is that name, never a filter
+    said_rates = [typed for e in usable if e["kind"] == gm.RATE for name, _ in plan_list.every_name(e)
+                  if (typed := plan_list.found(text, name))]
+    if said_rates:
+        outside = language.blank(text, language.phrase_spans(text, said_rates))
+        values = [(column, value) for column, value in values if _said(outside, [value.casefold()])]
     asked_words = set(_tokens(question))
     asked_stems = {_stem(w) for w in asked_words}
     asked = plan_rules.asked_operations(question, usable, words)
