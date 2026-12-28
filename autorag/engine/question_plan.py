@@ -103,6 +103,11 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         table = known.get(entry["table"], {})
         for text in (entry["name"], entry["table"], table.get("name", ""), *identifier.split(".", 1)[-1].split("*")):
             names += _forms(text) if text else []
+    named_rate = known.get(form["column"]) if form["operation"] == gm.RATE else None
+    if named_rate is not None:  # the admin's own name or everyday name for the rate, as the question says it
+        from autorag.engine import plan_list  # it imports this module
+
+        names += [typed for name, _ in plan_list.every_name(named_rate) if (typed := plan_list.found(question, name))]
     names += [f["value"] for f in form["filters"] if f["value"].casefold() in question.casefold()]
     names += [w for f in form["filters"] for w in f.get("said", ())]
     names += words["operations"].get(form["operation"], [])
