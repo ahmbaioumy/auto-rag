@@ -47,7 +47,7 @@ from autorag.engine import meanings
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
-from autorag.engine import plan_way
+from autorag.engine import dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
@@ -772,6 +772,7 @@ class AnswerEngine:
         self._plan_way = plan_way.PlanWay(self)
         root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
         self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
+        self._dialog_way = dialog_way.DialogWay(self, self._plan_way)  # dialog31: switch, default off
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -894,6 +895,9 @@ class AnswerEngine:
         def alike(text: str, target: str) -> bool:
             return text == target or (len(target) >= 5 and difflib.SequenceMatcher(None, text, target).ratio() >= least)
 
+        def whole(word: str, target: str) -> bool:  # the whole word: "driven" is no "driver", "dates" no "birth_date"
+            return word == target or (len(target) >= 5 and word == target + "s")
+
         for table, column, everyday in cat.protected:
             words = split(column)
             things = set(split(table.split(".")[-1]))
@@ -907,9 +911,11 @@ class AnswerEngine:
                         window = said[at:at + size]
                         beside = {w.rstrip("s") for w in said[:at] + said[at + size:]} & things
                         fits_open = set(window) <= known and not beside
-                        found = found or (not fits_open and alike("".join(window), target))
+                        joined = "".join(window)
+                        same = alike(joined, target) if len(parts) > 1 else whole(joined, target)
+                        found = found or (not fits_open and same)
             # one word of the name ("phone"): only when no open column, table or value fits that word
-            found = found or any(alike(word, part) for part in words if len(part) >= 3 for word in said if word not in known)
+            found = found or any(whole(word, part) for part in words if len(part) >= 3 for word in said if word not in known)
             if found and self._may_see_column(principal_id, table, column, source):
                 if cat.member_reader is not None:  # a word that is a value this person may see is that value
                     values = {w for _, value in cat.member_reader(principal_id) for w in split(str(value))}
@@ -961,6 +967,9 @@ class AnswerEngine:
         getting_ready = planner is not None and not self._plan_way.ready(principal_id, planner)
         if getting_ready:  # a question never waits for the model to read: this one goes the way with the AI off
             planner = ai = None
+        if planner is not None and self._dialog_way.on():  # dialog31: the AI leads; this way is its own
+            self._tls.planner, self._tls.thinking = ai, thinking
+            return self._dialog_answer(question, principal_id, conversation_id, ai, thinking)
         self._tls.planner = planner
         self._tls.thinking = thinking
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
@@ -1028,6 +1037,31 @@ class AnswerEngine:
         finally:
             self._tls.catalogue = None
             self._tls.typed = ""
+            self._tls.planner = None
+            self._tls.thinking = None
+
+    def _dialog_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
+                       thinking: str | None) -> Answer:
+        """dialog31: the dialogue way. Today's own reply stands where it needs no model (it records itself); a pressed button
+        is calculated by the same path as ever."""
+        def code() -> Answer:
+            return self.answer(question, principal_id, conversation_id=conversation_id, without_ai=True)
+
+        try:
+            try:
+                out, made = self._dialog_way.answer(question, principal_id, conversation_id, ai, code)
+            except Exception as error:
+                self._record_failure(principal_id, error, _Call())
+                if isinstance(error, EgressBlockedError) or not self._database_gone():
+                    raise
+                return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
+            if made == "click":
+                return self._word_calculated(out, ai, self._tls.asked or question)
+            if made == "ai":
+                self._record(principal_id, out, _Call(), {"dialog": True, "plan_shown": bool(out.choices)})
+            return out
+        finally:
+            self._tls.catalogue = None
             self._tls.planner = None
             self._tls.thinking = None
 
