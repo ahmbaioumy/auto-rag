@@ -37,6 +37,7 @@ class UpdatePageTests(unittest.TestCase):
         self.sign_in("ann")
         self.assertEqual(self.client.get("/admin/update", headers=_HOST).status_code, 403)
         self.assertEqual(self.post("/admin/update/run").status_code, 403)
+        self.client.cookies.clear()
         self.sign_in("ada")
         self.assertEqual(self.post("/admin/update/run", _EVIL).status_code, 403)
         self.assertEqual(self.service.calls, 0)
