@@ -358,7 +358,33 @@ def sqlserver_catalog_statements(
             f"WHERE o.is_ms_shipped = 0 AND o.type = '{tab}' AND p.index_id IN (0, 1) AND p.object_id > {c} "
             "GROUP BY p.object_id ORDER BY p.object_id"
         ),
+        # what can lead to another server or run code when read (`read_sqlserver`: decided before the first data SELECT)
+        "external_tables": (
+            f"SELECT TOP {n} t.object_id AS oid, t.name AS external_name FROM sys.tables t "
+            f"WHERE t.is_external = 1 AND t.object_id > {c} ORDER BY t.object_id"
+        ),
+        "synonyms": (
+            f"SELECT TOP {n} y.object_id AS oid, s.name AS synonym_schema, y.name AS synonym_name, y.base_object_name AS base "
+            f"FROM sys.synonyms y JOIN sys.schemas s ON s.schema_id = y.schema_id WHERE y.object_id > {c} ORDER BY y.object_id"
+        ),
+        "computed_columns": (
+            f"SELECT TOP {n} cc.object_id AS oid, cc.name AS computed_name, cc.definition AS def "
+            "FROM sys.computed_columns cc JOIN sys.objects o ON o.object_id = cc.object_id "
+            f"WHERE o.is_ms_shipped = 0 AND cc.object_id > {c} ORDER BY cc.object_id, cc.column_id"
+        ),
     }
+
+
+_SQL_NOISE = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)  # comments and text literals
+_SQL_NAME = r'(?:\[(?:[^\]]|\]\])*\]|"(?:[^"]|"")*"|[^\W\d][\w$#@]*)'
+_REMOTE_ROWSET = re.compile(r"\b(?:OPENQUERY|OPENROWSET|OPENDATASOURCE)\b", re.IGNORECASE)
+_FOUR_PARTS = re.compile(_SQL_NAME + r"(?:\s*\.\s*(?:" + _SQL_NAME + r")?){3,}")
+_QUALIFIED_CALL = re.compile(_SQL_NAME + r"\s*\.\s*" + _SQL_NAME + r"\s*\(")  # a function of the database, or a CLR method
+
+
+def _reaches_another_server(definition: str) -> bool:
+    text = _SQL_NOISE.sub(" ", definition)
+    return bool(_REMOTE_ROWSET.search(text) or _FOUR_PARTS.search(text))
 
 
 class _Scanner:
@@ -514,6 +540,24 @@ class _Scanner:
             o = _Obj(str(r["sch"]), str(r["nm"]), kinds.get(str(r["typ"]).strip(), "table"), int(r["oid"]))
             raw.objects.append(o)
             by_oid[o.oid or 0] = o
+        # External tables, synonyms and computed columns decide what may be read at all: where one of these lists cannot
+        # be read, nothing is read.
+        safety: dict[str, list[dict[str, Any]]] = {}
+        for topic in ("external_tables", "synonyms", "computed_columns"):
+            try:
+                safety[topic] = self._paged(conn, topic, raw)
+            except (_BudgetExhausted, EgressBlockedError):
+                raise
+            except Exception as exc:
+                failed = type(exc).__name__
+                break
+        if failed is not None:
+            raise ConfigError(self.svc.get_message("MSG-DISC-08", error_type=failed))
+        for r in safety["external_tables"]:
+            o = by_oid.pop(int(r["oid"]), None)
+            if o is not None:  # its rows lie on another system: gone before anything selects from, counts or profiles it
+                raw.objects.remove(o)
+                self.spot("external_table_not_read", schema=o.schema, table=o.name)
         for topic, fn in (
             ("definitions", self._defs),
             ("columns", self._cols),
@@ -530,7 +574,36 @@ class _Scanner:
                 raw.denied.append(topic)
                 continue
             fn(raw, by_oid, rows)
+        self._leave_out(raw, by_oid, safety)
         return raw
+
+    def _leave_out(self, raw: _RawCatalog, by_oid: dict[int, _Obj], safety: dict[str, list[dict[str, Any]]]) -> None:
+        """Computed columns that run a function (or whose text cannot be read) are no columns of the scan. Synonyms and views
+        are never selected from; those that lead to another server are named with that reason."""
+        for r in safety["computed_columns"]:
+            o = by_oid.get(int(r["oid"]))
+            if o is None:
+                continue
+            text = None if r["def"] is None else _SQL_NOISE.sub(" ", str(r["def"]))
+            if text is not None and not _QUALIFIED_CALL.search(text):
+                continue
+            key, name = (o.schema, o.name), str(r["computed_name"])
+            raw.columns[key] = [c for c in raw.columns.get(key, []) if c.name != name]
+            raw.indexes[key] = [k for k in raw.indexes.get(key, []) if name not in k]
+            raw.unique[key] = [k for k in raw.unique.get(key, []) if name not in k]
+            if name in raw.primary.get(key, ()):
+                del raw.primary[key]
+            raw.fks = [f for f in raw.fks
+                       if not (((f.schema_name, f.table) == key and name in f.columns)
+                               or ((f.ref_schema, f.ref_table) == key and name in f.ref_columns))]
+            self.spot("computed_column_definition_unreadable" if text is None else "computed_column_calls_function",
+                      schema=o.schema, table=o.name, column=name)
+        for r in safety["synonyms"]:
+            if r["base"] is None or _FOUR_PARTS.search(str(r["base"])):
+                self.spot("remote_object_not_read", schema=str(r["synonym_schema"]), table=str(r["synonym_name"]))
+        for o in raw.objects:
+            if o.kind == "view" and o.definition and _reaches_another_server(o.definition):
+                self.spot("remote_object_not_read", schema=o.schema, table=o.name)
 
     @staticmethod
     def _defs(raw: _RawCatalog, by_oid: dict[int, _Obj], rows: list[dict[str, Any]]) -> None:

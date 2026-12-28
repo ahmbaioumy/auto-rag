@@ -376,12 +376,12 @@ class SourcesController:
         secret = password
         username = str(entry.get("username") or "")
         credential_id = str(entry.get("credential_id") or entry.get("id") or "")
-        if secret is None:
-            if self.vault is not None:
-                secret = self.vault.get_password(self._vault_service(credential_id), username)
-            else:
+        if secret is None:  # read when a connection is opened: the connector holds none
+            def secret(service: str = self._vault_service(credential_id), user: str = username) -> str | None:
+                if self.vault is not None:
+                    return self.vault.get_password(service, user)
                 import keyring
-                secret = keyring.get_password(self._vault_service(credential_id), username)
+                return keyring.get_password(service, user)
         return ReadOnlySqlConnector.for_sql_server(
             host=str(entry.get("server") or ""), database=str(entry.get("database") or ""), username=username,
             password=secret, allowed_tables=list(self.svc.engine_setting("discovery_catalog", "sqlserver_tables")),

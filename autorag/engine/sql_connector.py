@@ -45,6 +45,26 @@ EXECUTE_PERM_SQL = (
     "SELECT 'EXECUTE' AS permission_name, "
     "HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'EXECUTE') AS has_permission;"
 )
+# Rights given below the database level (a schema, a table, a view, a column, a procedure) are not in the two answers above.
+# One query over all of the database's own objects; it gives a row only for a right this login holds. Every object is asked,
+# not only the tables in use: a login that may change any of them is refused like one that may change the database.
+_QUOTED_OBJECT = "QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name)"
+OBJECT_PERMS_SQL = (
+    "SELECT DISTINCT found.permission_name, 1 AS has_permission FROM ("
+    "SELECT p.permission_name FROM sys.schemas AS s "
+    "CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('ALTER'), ('EXECUTE')) AS p(permission_name) "
+    "WHERE EXISTS (SELECT 1 FROM sys.objects AS o WHERE o.schema_id = s.schema_id AND o.is_ms_shipped = 0) "
+    "AND HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', p.permission_name) = 1 "
+    "UNION ALL SELECT p.permission_name FROM sys.objects AS o "
+    "CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('ALTER'), ('EXECUTE')) AS p(permission_name) "
+    "WHERE o.is_ms_shipped = 0 AND ((o.type IN ('U', 'V') AND p.permission_name <> 'EXECUTE') "
+    "OR (o.type IN ('P', 'PC', 'X') AND p.permission_name IN ('EXECUTE', 'ALTER'))) "
+    f"AND HAS_PERMS_BY_NAME({_QUOTED_OBJECT}, 'OBJECT', p.permission_name) = 1 "
+    "UNION ALL SELECT 'UPDATE' AS permission_name FROM sys.columns AS c JOIN sys.objects AS o ON o.object_id = c.object_id "
+    "WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V') "
+    f"AND HAS_PERMS_BY_NAME({_QUOTED_OBJECT}, 'OBJECT', 'UPDATE', c.name, 'COLUMN') = 1"
+    ") AS found;"
+)
 ENCRYPT_OPTION_SQL = "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_option;"
 
 
@@ -231,7 +251,8 @@ class SqliteSqlAlchemyExecutor:
 
     def _verify_sqlserver_conn(self, conn: Any) -> None:
         conn.execute(text("SELECT 1")).scalar()
-        perm_rows = conn.execute(text(HAS_PERMS_BY_NAME_SQL)).mappings().all()
+        perm_rows = list(conn.execute(text(HAS_PERMS_BY_NAME_SQL)).mappings().all())
+        perm_rows += list(conn.execute(text(OBJECT_PERMS_SQL)).mappings().all())
         check_sqlserver_least_privilege(perm_rows, config_service=self._config_service)
 
     def _probe(self) -> _ProbeResult:
@@ -391,7 +412,7 @@ class TdsReadOnlyExecutor:
         port: int,
         database: str,
         username: str,
-        password: str | None,
+        password: str | Callable[[], str | None] | None,
         tls_cafile: str | Path | None,
         expected_hostname: str,
         config: EngineConfig,
@@ -445,7 +466,7 @@ class TdsReadOnlyExecutor:
                 server_hostname=self._expected_hostname,
                 cafile=self._tls_cafile,
                 user=self._username,
-                password=self._password,
+                password=self._password() if callable(self._password) else self._password,
                 database=self._database,
                 login_timeout=timeout,
                 timeout=timeout,
@@ -473,8 +494,12 @@ class TdsReadOnlyExecutor:
             exec_rows = [
                 {"permission_name": r[0], "has_permission": r[1]} for r in cur.fetchall()
             ]
+            cur.execute(OBJECT_PERMS_SQL)
+            object_rows = [
+                {"permission_name": r[0], "has_permission": r[1]} for r in cur.fetchall()
+            ]
             check_sqlserver_least_privilege(
-                perm_rows + exec_rows, config_service=self._config_service
+                perm_rows + exec_rows + object_rows, config_service=self._config_service
             )
             cur.execute(ENCRYPT_OPTION_SQL)
             enc_rows = cur.fetchall()
@@ -708,7 +733,7 @@ class ReadOnlySqlConnector:
         host: str,
         database: str,
         username: str,
-        password: str | None = None,
+        password: str | Callable[[], str | None] | None = None,
         allowed_tables: Collection[str],
         port: int | None = None,
         tls_cafile: str | Path | None = None,

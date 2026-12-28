@@ -66,6 +66,8 @@ UNMATCHED_PREFIX = "__unmatched_rows_"
 CHECK_DUPLICATE, CHECK_UNMATCHED = "duplicate_key", "unmatched_rows"
 EMPTY_PREFIX = "__empty_link_rows_"
 CHECK_EMPTY = "empty_link_value"
+CHECK_SPELLING = "key_written_differently"  # SQL Server joins two text keys whose bytes differ
+SPELLING_PREFIX = "__key_spelling_"
 REASON_WITHOUT_VALUE, REASON_LINK_FOUND = "rows_without_value", "link_found"
 REASON_USUAL_WAY = "usual_way"
 REASON_WITHOUT_PARTNER = "rows_without_partner"
@@ -105,6 +107,7 @@ _END_MARK = "# end:"
 _QUOTE_PAIRS = frozenset({("[", "]"), ("\"", "\""), ("`", "`")})
 # Transact-SQL reserved keywords (data file, one per line): an identifier spelled like one must be quoted, on every dialect.
 _RESERVED_FILE = Path(__file__).resolve().parent.parent / "config" / "tsql_reserved_words.txt"
+_TEXT = "g3_text"  # meta mark of a text column of a SQL Server source ("var" or "fixed" width)
 _DAY_LITERAL = "g3_day"  # meta flag of a period boundary: an ISO day that must stay unambiguous on SQL Server
 _ROW_LEVEL_ONLY = frozenset({"SUM", "MIN", "MAX"})  # adding up / comparing row-by-row ratios is never a ratio of totals
 _SOURCE_PREFIX = "t"  # alias of a schema-qualified table (`dbo.sales` is not one identifier)
@@ -218,6 +221,16 @@ class Model:
     links: tuple[Link, ...]
     time_units: tuple[str, ...] = ()  # finest first
     usual_ways: tuple[tuple[str, str, str], ...] = ()  # (from table, to table, way_key) the admin chose
+    # SQL Server sources only: (table, column, "var" or "fixed") of every text column. There a text means its bytes (`_exact_texts`),
+    # not what the column's collation calls equal. Empty for file sources: their plans are unchanged.
+    text_columns: tuple[tuple[str, str, str], ...] = field(default=(), compare=False)
+
+
+def model_record(model: Model) -> dict[str, Any]:
+    """The model as its fingerprint reads it. `text_columns` says how a server compares, not what was modelled: left out."""
+    record = dataclasses.asdict(model)
+    del record["text_columns"]
+    return record
 
 
 @dataclass(frozen=True)
@@ -257,7 +270,10 @@ def group_member_expression(column: exp.Expression, dimension: str,
     branches.extend(exp.If(this=member_filter_predicate(column, Filter(dimension, label, spellings)),
                            true=exp.Literal.string(label))
                     for dim, label, spellings in group_members if dim == dimension and spellings)
-    return fa.BRANCH_NODE(ifs=branches, default=exp.Literal.string("MSG-SEM-24"))
+    grouped = fa.BRANCH_NODE(ifs=branches, default=exp.Literal.string("MSG-SEM-24"))
+    if column.meta.get(_TEXT):
+        grouped.meta[_TEXT] = "var"  # its results are labels, never padded
+    return grouped
 
 
 @dataclass(frozen=True)
@@ -390,7 +406,7 @@ def check_result(decision: Decision, rows: Sequence[Any]) -> tuple[Check | None,
         if check.kind == CHECK_EMPTY:  # not a fault: rows that name no parent at all, said as a number of their own
             notes.append(f"{_link_note(REASON_WITHOUT_VALUE, check.link)}:{found}")
             continue
-        if check.kind == CHECK_DUPLICATE or check.refuse or check.link.private:
+        if check.kind in (CHECK_DUPLICATE, CHECK_SPELLING) or check.refuse or check.link.private:
             return check, tuple(notes)
         plain = _without_partner_note(check.link)
         notes = [note for note in notes if note != plain] + [f"{plain}:{found}"]
@@ -443,6 +459,99 @@ def _table_node(name: str) -> exp.Table:
     return node
 
 
+def _text_kind(node: exp.Expression) -> str | None:
+    """"var" or "fixed" when `node` is the text of a marked column (possibly wrapped), else None."""
+    kind = node.meta.get(_TEXT)
+    if kind is None and isinstance(node, (exp.Paren, exp.Lower, exp.Upper, exp.Trim)):
+        return _text_kind(node.this)
+    return kind
+
+
+def _is_text_literal(node: exp.Expression) -> bool:
+    return isinstance(node, exp.Literal) and node.is_string and not node.meta.get(_DAY_LITERAL)
+
+
+def _bytes_of(node: exp.Expression, fixed: bool) -> exp.Expression:
+    """The text as its bytes: letter case, accents and trailing spaces all count. `fixed`: the padding of a char(n) column does not."""
+    if _is_text_literal(node):
+        node = exp.National(this=str(node.this).rstrip(" ") if fixed else str(node.this))
+    else:
+        node = node.copy()
+        if fixed:
+            node = exp.Trim(this=node, position="TRAILING")
+    unicode_text = exp.Cast(this=node, to=exp.DataType.build("NVARCHAR(MAX)", dialect="tsql"))
+    return exp.Cast(this=unicode_text, to=exp.DataType.build("VARBINARY(MAX)", dialect="tsql"))
+
+
+def _exact_texts(plan: exp.Expression) -> exp.Expression:
+    """SQL Server compares, groups and counts a text by the column's collation (cafe = café on many databases) and ignores trailing
+    spaces in every collation; the member lists the user chooses from do not. Every comparison, group, distinct count and union of a
+    marked text column therefore goes by its bytes. The collation comparison is kept beside it where it can only narrow (= and IN),
+    so an index still serves."""
+    for node in reversed(list(plan.find_all(exp.EQ, exp.NEQ, exp.In))):
+        if isinstance(node, exp.In):
+            left, others = node.this, list(node.expressions)
+            if not others or not all(_is_text_literal(other) for other in others):
+                continue
+        else:
+            left, others = node.this, [node.expression]
+            if _text_kind(left) is None:
+                left, others = others[0], [left]
+            if not (_is_text_literal(others[0]) or _text_kind(others[0])):
+                continue
+        kind = _text_kind(left)
+        if kind is None:
+            continue
+        fixed = "fixed" in (kind, *(_text_kind(other) for other in others))
+        wanted = [_bytes_of(other, fixed) for other in others]
+        if isinstance(node, exp.In):
+            exact: exp.Expression = exp.In(this=_bytes_of(left, fixed), expressions=wanted)
+        else:
+            exact = type(node)(this=_bytes_of(left, fixed), expression=wanted[0])
+        if not isinstance(node, exp.NEQ):
+            exact = exp.Paren(this=exp.And(this=node.copy(), expression=exact))
+        node.replace(exact)
+    for count in list(plan.find_all(exp.Count)):
+        distinct = count.this
+        if isinstance(distinct, exp.Distinct) and len(distinct.expressions) == 1:
+            kind = _text_kind(distinct.expressions[0])
+            if kind:
+                distinct.set("expressions", [_bytes_of(distinct.expressions[0], kind == "fixed")])
+    for select in list(plan.find_all(exp.Select)):
+        group = select.args.get("group")
+        if group is not None:
+            extra = [_bytes_of(item, kind == "fixed") for item in group.expressions if (kind := _text_kind(item))]
+            group.set("expressions", [*group.expressions, *extra])
+    place = 0
+    for union in list(plan.find_all(exp.Union)):
+        for select in (union.this, union.expression):
+            if not isinstance(select, exp.Select):
+                continue
+            extra = []
+            for item in select.expressions:
+                value = item.this if isinstance(item, exp.Alias) else item
+                if kind := _text_kind(value):
+                    extra.append(exp.alias_(_bytes_of(value, kind == "fixed"), f"gm_bytes_{(place := place + 1)}"))
+            select.set("expressions", [*select.expressions, *extra])
+    return plan
+
+
+def text_outputs(plan: exp.Expression) -> dict[str, str]:
+    """Output name -> "var" / "fixed" for the columns of `plan` that hand on a marked text."""
+    found = {}
+    for item in getattr(plan, "selects", ()):
+        kind = _text_kind(item.this if isinstance(item, exp.Alias) else item)
+        if kind:
+            found[item.alias_or_name] = kind
+    return found
+
+
+def marked_text(expression: exp.Expression, kind: str | None) -> exp.Expression:
+    if kind:
+        expression.meta[_TEXT] = kind
+    return expression
+
+
 def _for_tsql(plan: exp.Expression) -> exp.Expression:
     """The plan as SQL Server must read it. A plain string literal goes through the database's code page, so a literal with any
     character outside ASCII (`'北'`) can silently become `'?'` and match other rows: it is sent as a Unicode literal (`N'北'`, quotes
@@ -457,7 +566,7 @@ def _for_tsql(plan: exp.Expression) -> exp.Expression:
                 return exp.National(this=node.this)
         return node
 
-    return plan.copy().transform(convert)
+    return _exact_texts(plan.copy()).transform(convert)
 
 
 def _quote_reserved(plan: exp.Expression) -> exp.Expression:
@@ -542,6 +651,7 @@ class _World:
         self.tables = {t.name: t for t in model.tables}
         self.measures = {m.id: m for m in model.measures}
         self.dimensions = {d.id: d for d in model.dimensions}
+        self.texts = {(table, column): kind for table, column, kind in model.text_columns}
         self.up: dict[str, list[Link]] = {}
         self.down: dict[str, list[Link]] = {}
         self.step_limit = int(get_engine_setting("answer_model", "route_step_limit"))
@@ -568,6 +678,13 @@ class _World:
         if dated is not None and dated.date_via:
             return dated_source(dated, alias)  # type: ignore[return-value]
         return node if alias == table else node.as_(alias)
+
+    def as_text(self, expression: exp.Expression, table: str, column: str) -> exp.Expression:
+        """Marks a reference to a text column of a SQL Server source (`_exact_texts`)."""
+        kind = self.texts.get((table, column))
+        if kind:
+            expression.meta[_TEXT] = kind
+        return expression
 
     def column_home(self, name: str) -> tuple[str, str]:
         if name in self.measures:
@@ -799,6 +916,10 @@ class _Scope:
         self.aliased = aliased  # semi-additive outer query: dimension id -> projected alias
 
     def ref(self, name: str, *, purpose: str = "filter") -> exp.Expression:
+        found = self._ref(name, purpose=purpose)
+        return found if isinstance(found, exp.Star) else self.world.as_text(found, *self.world.column_home(name))
+
+    def _ref(self, name: str, *, purpose: str) -> exp.Expression:
         table, column = self.world.column_home(name)
         if table == self.table and any(m.id == name and m.aggregate == ROW_COUNT for m in self.world.model.measures):
             return exp.Star()
@@ -1150,7 +1271,7 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted, group_output_names)
     else:
-        select = _combine(request, lifted, blocks, plan_blocks, world.names, group_output_names)
+        select = _combine(request, lifted, blocks, plan_blocks, world.names, group_output_names, world)
     select, checks = _result_checks(world, request, blocks, check.ast, select)
     notes += tuple(_link_note(REASON_LINK_FOUND, k) for k in world.joined if k.found and not k.private)
     notes += tuple(dict.fromkeys(f"{REASON_USUAL_WAY}:{start}->{', '.join(link.parent_table for link in path)}"
@@ -1181,6 +1302,11 @@ def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: A
             guard = exp.If(this=exp.Exists(this=twice), true=exp.Literal.number(1), false=exp.Literal.number(0))
             checks.append(Check(MEASURED_KEY_DUPLICATE_PREFIX + suffix, CHECK_DUPLICATE, link))
             select = select.select(exp.alias_(guard, checks[-1].column))
+        if (link.child_table, link.child_column) in world.texts or (link.parent_table, link.parent_column) in world.texts:
+            guard = exp.If(this=exp.Exists(this=_written_differently(world, link)),
+                           true=exp.Literal.number(1), false=exp.Literal.number(0))
+            checks.append(Check(f"{SPELLING_PREFIX}{index}", CHECK_SPELLING, link))
+            select = select.select(exp.alias_(guard, checks[-1].column))
         if link.coverage:
             checks.append(Check(f"{UNMATCHED_PREFIX}{index}", CHECK_UNMATCHED, link, refuse=whole))
             select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link)), checks[-1].column))
@@ -1188,6 +1314,16 @@ def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: A
                 checks.append(Check(f"{EMPTY_PREFIX}{index}", CHECK_EMPTY, link, refuse=False))
                 select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link, empty=True)), checks[-1].column))
     return select, tuple(checks)
+
+
+def _written_differently(world: _World, link: Link) -> exp.Select:
+    """Rows SQL Server joins over this link although the two keys are not the same text."""
+    child, parent = world.alias_of(link.child_table), world.alias_of(link.parent_table)
+    value = world.as_text(exp.column(link.child_column, table=child), link.child_table, link.child_column)
+    key = world.as_text(exp.column(link.parent_column, table=parent), link.parent_table, link.parent_column)
+    on = exp.EQ(this=exp.column(link.child_column, table=child), expression=exp.column(link.parent_column, table=parent))
+    return (exp.select(exp.Literal.number(1)).from_(world.source(link.child_table))
+            .join(world.source(link.parent_table), on=on, join_type="inner").where(exp.NEQ(this=value, expression=key)))
 
 
 def _unmatched(world: _World, request: Request, link: Link, *, empty: bool = False) -> exp.Select:
@@ -1378,7 +1514,7 @@ class _Built:
             aliased.update({n: average_name for n in used_measures})
             local = [world.column_home(n)[1] for n in wanted if n not in foreign]
             plain = list({c.casefold(): c for c in [*entity, *local]}.values())
-            plain_refs = [exp.column(c, table=alias) for c in plain]
+            plain_refs = [world.as_text(exp.column(c, table=alias), table.name, c) for c in plain]
             average = exp.alias_(exp.Avg(this=_floating(exp.column(measure_columns[0], table=alias))), average_name)
             inner = exp.select(*plain_refs, *foreign_refs, average).from_(world.source(table.name))
             inner = scope.attach(inner)
@@ -1397,10 +1533,12 @@ class _Built:
             if conditions:
                 rows = rows.where(*conditions)
             pick = exp.Max if block.semi == _SEMI_LAST else exp.Min
-            edge = exp.select(*[exp.column(c, table=rows_alias) for c in entity], exp.alias_(pick(this=exp.column(time_column, table=rows_alias)), edge_name))
-            edge = edge.from_(rows.subquery(rows_alias)).group_by(*[exp.column(c, table=rows_alias) for c in entity])
+            keys = [world.as_text(exp.column(c, table=rows_alias), table.name, c) for c in entity]
+            edge = exp.select(*keys, exp.alias_(pick(this=exp.column(time_column, table=rows_alias)), edge_name))
+            edge = edge.from_(rows.subquery(rows_alias)).group_by(*[key.copy() for key in keys])
             on = exp.and_(
-                *[_same_group(exp.column(c, table=alias), exp.column(c, table=edge_alias)) for c in entity],
+                *[_same_group(world.as_text(exp.column(c, table=alias), table.name, c),
+                              world.as_text(exp.column(c, table=edge_alias), table.name, c)) for c in entity],
                 exp.EQ(this=exp.column(time_column, table=alias), expression=exp.column(edge_name, table=edge_alias)),
             )
             inner = exp.select(*[exp.column(c, table=alias) for c in kept], *[exp.column(a, table=alias) for a in foreign.values()])
@@ -1434,7 +1572,7 @@ def _same_group(left: exp.Expression, right: exp.Expression) -> exp.Expression:
 
 
 def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built], names: _Names,
-             output_group_names: Sequence[str]) -> exp.Select:
+             output_group_names: Sequence[str], world: _World) -> exp.Select:
     """Several facts of different grain: each is aggregated on its own, then the blocks are put side by side per group."""
     aliases = [names.indexed(_BLOCK_PREFIX) for _ in blocks]
     keys_alias = names.take(_KEYS_ALIAS)
@@ -1447,7 +1585,10 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
     dims = list(request.group_by)
     group_names = [names.indexed(_GROUP_PREFIX, 1) for _ in dims]  # the group columns of the derived tables; the final select renames them
     # a grouped dimension read outside the aggregates (a CASE condition) is the group column of the keys table, never a bare name
-    value = exp.alias_(_Compiler(lambda n: exp.column(group_names[dims.index(n)], table=keys_alias), hook).sql(lifted), VALUE_COLUMN)
+    def key(n: str, alias: str) -> exp.Expression:
+        return world.as_text(exp.column(group_names[dims.index(n)], table=alias), *world.column_home(n))
+
+    value = exp.alias_(_Compiler(lambda n: key(n, keys_alias), hook).sql(lifted), VALUE_COLUMN)
     queries = [(alias, b.blockwise(group_names)) for alias, b in zip(aliases, built)]
     if not dims:
         select = exp.select(value).from_(queries[0][1].subquery(queries[0][0]))
@@ -1456,12 +1597,12 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
         return select
     keys: exp.Expression | None = None
     for _, query in queries:
-        part = exp.select(*[exp.column(g, table=keys_alias) for g in group_names]).from_(query.subquery(keys_alias))
+        part = exp.select(*[key(n, keys_alias) for n in dims]).from_(query.subquery(keys_alias))
         keys = part if keys is None else exp.union(keys, part, distinct=True)
     assert keys is not None
-    select = exp.select(*[exp.alias_(exp.column(g, table=keys_alias), d) for g, d in zip(group_names, output_group_names)], value).from_(keys.subquery(keys_alias))
+    select = exp.select(*[exp.alias_(key(n, keys_alias), d) for n, d in zip(dims, output_group_names)], value).from_(keys.subquery(keys_alias))
     for alias, query in queries:
-        on = exp.and_(*[_same_group(exp.column(g, table=keys_alias), exp.column(g, table=alias)) for g in group_names])
+        on = exp.and_(*[_same_group(key(n, keys_alias), key(n, alias)) for n in dims])
         select = select.join(query.subquery(alias), on=on, join_type="left")
     return select
 

@@ -63,6 +63,12 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: python -u scripts/sqlserver/compare.py out/sqlite/cards.json out/sql_server/cards.json out/compare.txt
+      - name: Exact texts, function columns and rights below the database
+        if: ${{ !cancelled() && matrix.database == 'shop' && matrix.schema == 'dbo' }}
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -u scripts/sqlserver/exact.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -101,3 +107,5 @@ jobs:
           autorag/tests/test_literal_scan.py autorag/tests/test_plan_way.py
           autorag/tests/test_question_plan.py autorag/tests/test_run_speed.py
           autorag/tests/test_value_paths.py autorag/tests/test_value_places.py
+          autorag/tests/test_sql_exact.py autorag/tests/test_g2_discovery.py autorag/tests/test_g2_catalog_golden.py
+          autorag/tests/test_g3_metrics.py autorag/tests/test_g2_report.py
