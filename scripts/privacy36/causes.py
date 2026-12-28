@@ -122,6 +122,7 @@ def main() -> int:
                     column["label"] = label
         print(spec, len(columns), "columns", sum(bool(c["closed"]) for c in columns), "closed", flush=True)
         world.close()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(out, indent=1), encoding="utf-8")
     return 0
 
