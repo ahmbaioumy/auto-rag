@@ -1563,44 +1563,49 @@ class PlanWay:
     def _beside_parts(self, narrowed: Any, question: str, principal_id: str, conversation_id: str, after: str,
                       parts: Sequence[tuple[str, tuple[str, ...]]], *, again: bool, without: Sequence[str]) -> Any:
         """A word that only stands inside a longer value may be an ordinary word ("in our catalogue"), so the narrowing it
-        brings is never the only way: the reading without the word comes first and says that the word is not used. A
-        narrowed reading that finds no record is no button. No reading without the word: none at all, the word is named."""
+        brings is never the only way: the same reading without that filter comes first and says that the word is not used.
+        A narrowed reading that finds no record is no button. No reading without it: none at all, the word is named."""
         from autorag.engine.answer_engine import Answer
 
         e, key = self.engine, (principal_id, conversation_id)
         held = self._pending.pop(key)
-        cut, typed, values, planner = question, [], set(), getattr(e._tls, "planner", None)  # noqa: SLF001
-        e._tls.planner = None  # noqa: SLF001 - the reading without is written by code only
-        try:
-            while parts:  # a shorter question may bring up the next such word
-                for word, fits in parts:
-                    values.update(fits)
-                    cut = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " ", cut, flags=re.IGNORECASE)
-                    typed.append(word)
-                cut = re.sub(r"\s+(?=[?.!,]|$)", "", re.sub(r"\s{2,}", " ", cut)).strip()
-                e._tls.fits, e._tls.parts = [], []  # noqa: SLF001
-                plain = self._offer(cut, principal_id, conversation_id, after, again=again, without=without)
-                parts = [p for p in dict.fromkeys(e._tls.parts) if p[0].casefold() not in {w.casefold() for w in typed}]  # noqa: SLF001
-        finally:
-            e._tls.planner = planner  # noqa: SLF001
-        other = self._pending.pop(key, None)
-        said = e._clean(", ".join(dict.fromkeys(typed)))  # noqa: SLF001
-        if other is None or plain is None or not plain.choices:
-            self._refused.pop(key, None)
+        said = e._clean(", ".join(dict.fromkeys(word for word, _ in parts)))  # noqa: SLF001
+        values = {value for _, fits in parts for value in fits}
+        e._tls.catalogue = None  # noqa: SLF001
+        catalogue = e.catalogue_now()
+        e._tls.catalogue, e._tls.ask_members = catalogue, None  # noqa: SLF001
+        entries = self._listing(catalogue, principal_id)
+        hidden = e._hidden()  # noqa: SLF001
+        plain: dict[str, tuple[dict[str, Any], str]] = {}
+        kept: list[tuple[str, tuple[dict[str, Any], str]]] = []
+        bare = True  # every narrowed reading has its reading without the narrowing
+        for value, (form, sentence) in held.shown.items():
+            left = [f for f in form["filters"] if f["value"] not in values]
+            if len(left) == len(form["filters"]):  # this reading does not narrow by the word
+                kept.append((value, (form, sentence)))
+                continue
+            wider = {**form, "filters": left}
+            name, told = qp.plan_words(wider, entries), qp.sentence(wider, entries)
+            if self._computes(wider, principal_id) is not None or km.find_restricted(f"{name} {told}", hidden) \
+                    or e._click_refuses(name, principal_id):  # noqa: SLF001
+                bare = False
+                continue
+            if name not in without:  # declined already under "None of these": not shown again
+                plain[name] = (wider, told)
+            if not e.no_record(form, principal_id):
+                kept.append((value, (form, sentence)))
+        if not bare and not plain:
             return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-WORD-LEFT",  # noqa: SLF001
                                     message=get_message("PLAN-SAY-WORD-LEFT", words=said)))
-        kept = [(value, pair) for value, pair in held.shown.items() if value not in other.shown and not (
-            any(f["value"] in values for f in pair[0]["filters"]) and e.no_record(pair[0], principal_id))]
         most = int(self._set("question_plan_choices"))
-        first = list(other.shown.items())[:max(1, most - len(kept))]
+        first = list(plain.items())[:max(1, most - len(kept))]
+        shown = dict([*first, *((v, pair) for v, pair in kept if v not in plain)][:most])
+        if not shown:
+            return None
         note = get_message("PLAN-SAY-NOT-USED", words=said)
-        shown = dict([*first, *kept][:most])
-        pending = replace(held, shown=shown, notes={value: note for value, _ in first},
-                          learnt={**held.learnt, **other.learnt})
+        pending = replace(held, shown=shown, notes={value: note for value, _ in first})
         sentences = [f"{sentence} {pending.notes.get(value, '')}".strip() for value, (_, sentence) in shown.items()]
-        resources = [*plain.resources, *(narrowed.resources if kept else ())]
-        entries = self._listing(e.catalogue_now(), principal_id)
-        return self._card(key, pending, entries, sentences, resources)
+        return self._card(key, pending, entries, sentences, narrowed.resources)
 
     def _offer(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
                without: Sequence[str], taken: str = "") -> Any:
