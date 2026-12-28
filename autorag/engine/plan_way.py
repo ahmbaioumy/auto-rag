@@ -1266,6 +1266,8 @@ class PlanWay:
         whole = {x["id"] for x in qp.listed(seen)}
         if not whole:
             return []
+        if self.engine._dialog_way.on():  # noqa: SLF001 - dialog31: that way's own beginning, one per set of rights
+            return self.engine._dialog_way.texts(seen, planner)  # noqa: SLF001
         load = self.engine._service.load_prompt  # noqa: SLF001
         whole_sentence = str(self._set("read_whole_sentence")) == "on"
         out: list[str] = []
