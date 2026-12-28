@@ -3,6 +3,7 @@ never used before a yes, never taken by the one-click choice, and answer right a
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import unittest
 from decimal import Decimal
@@ -101,6 +102,14 @@ def _same_names(path: Path) -> Path:
     return path
 
 
+def _sparse_names(path: Path) -> Path:
+    """The same, with key numbers no other column holds: the only case the search still uses by itself (links38)."""
+    _same_names(path)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.executescript("UPDATE Genre SET GenreId = GenreId * 997; UPDATE Track SET GenreId = GenreId * 997;")
+    return path
+
+
 def _repeated_parent(path: Path) -> Path:
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE Genre (GenreId INTEGER NOT NULL, Name TEXT NOT NULL)")
@@ -115,7 +124,7 @@ class FoundLinkGetsItsYes(unittest.TestCase):
     names, one target) needs no Yes (count31); the admin can still say No, and then no figure goes over it."""
 
     def test_a_proven_link_answers_at_once_and_a_no_takes_it_back(self) -> None:
-        with mock.patch.object(trm, "_db", _same_names):
+        with mock.patch.object(trm, "_db", _sparse_names):
             world = trm._World(self)  # noqa: SLF001
         world.hidden = ()
         auth = tr._auth(self)  # noqa: SLF001

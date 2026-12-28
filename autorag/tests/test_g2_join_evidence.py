@@ -95,8 +95,8 @@ class WholeColumnDecisionTests(unittest.TestCase):
         g2 = _mini_world(tmp.name, [
             "CREATE TABLE customers (customer_id INTEGER NOT NULL)",
             "CREATE TABLE orders (order_id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL)",
-            *_inserts("customers", [(value,) for value in range(1, 21)]),
-            *_inserts("orders", [(i + 1, (i % 20) + 1) for i in range(60)]),
+            *_inserts("customers", [(value * 97,) for value in range(1, 21)]),
+            *_inserts("orders", [(i + 1, ((i % 20) + 1) * 97) for i in range(60)]),
         ])
         cfg = _with_min_rows(_cfg(), 3)
         _, before_refresh = _propose(g2, cfg)
@@ -105,7 +105,7 @@ class WholeColumnDecisionTests(unittest.TestCase):
         self.assertEqual(edge.parent_key_origin, "measured")
         self.assertIn(("parent_key", "measured"), {(item.kind, item.detail) for item in edge.evidence})
         with sqlite3.connect(g2.main_path) as conn:
-            conn.execute("INSERT INTO customers VALUES (1)")
+            conn.execute("INSERT INTO customers VALUES (97)")
         _, after_refresh = _propose(g2, cfg)
         refreshed = next(e for e in after_refresh.edges if e.from_table == "orders" and e.from_cols == ("customer_id",) and e.to_table == "customers")
         self.assertFalse(refreshed.accepted)
@@ -195,7 +195,12 @@ class WholeColumnDecisionTests(unittest.TestCase):
                 edges = _by_key(self._two_roles(declared))
                 for column in ("home_team_id", "away_team_id"):
                     edge = edges[("game", (column,), "team", ("team_id",))]
-                    self.assertTrue(edge.accepted, (column, edge.corroboration_flags))
+                    if declared:
+                        self.assertTrue(edge.accepted, (column, edge.corroboration_flags))
+                    else:  # the other role column holds every value too: a Yes first, never dropped
+                        self.assertFalse(edge.accepted)
+                        self.assertFalse(edge.dropped)
+                        self.assertIn(je.OTHER_FITS, edge.corroboration_flags)
 
     def test_undeclared_self_reference_is_question_only_even_with_matching_rows(self) -> None:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -392,7 +397,9 @@ class WholeColumnDecisionTests(unittest.TestCase):
         candidates = [e for e in evidence.edges if e.from_table == "invoice" and e.from_cols == ("customer_id",)]
         home = next(e for e in candidates if e.to_table == "customer")
         alternative = next(e for e in candidates if e.to_table == "customer_address")
-        self.assertTrue(home.accepted)
+        self.assertFalse(home.accepted)  # the other table's column fits too: a Yes first
+        self.assertFalse(home.dropped)
+        self.assertIn(je.OTHER_FITS, home.corroboration_flags)
         self.assertTrue(alternative.dropped)
         self.assertTrue(any(ev.kind == "home_table" and "same key, table customer is its home" in (ev.detail or "") for ev in alternative.evidence))
 
@@ -630,8 +637,9 @@ class WholeColumnDecisionTests(unittest.TestCase):
         cfg = _with_auto(_cfg(), min_key_domain_size=20)
         _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
         edge = next(e for e in evidence.edges if e.from_table == "facts" and e.to_table == "x")
-        self.assertEqual(edge.trust_level, je.VERIFIED)
-        self.assertTrue(edge.accepted)
+        self.assertFalse(edge.accepted)  # other.id holds every value too: a Yes first
+        self.assertFalse(edge.dropped)
+        self.assertIn(je.OTHER_FITS, edge.corroboration_flags)
         other = next(e for e in evidence.edges if e.from_table == "facts" and e.to_table == "other")
         self.assertFalse(other.accepted)
         self.assertTrue(other.dropped)
@@ -1106,6 +1114,8 @@ class FixtureEvidenceTests(unittest.TestCase):
                 item.kind == "name_match" and item.count in {2, 3, 4} for item in edge.evidence
             ):
                 expected_label = je.VERIFIED
+                if je.OTHER_FITS in edge.corroboration_flags:  # links38: another column fits, a Yes first
+                    expected_label = je.INFERRED
             self.assertEqual(edge.trust_level, expected_label, pair["id"])
             self.assertEqual(edge.role_playing, bool(pair.get("role_playing")), pair["id"])
             if pair.get("competing_group"):
@@ -1776,6 +1786,7 @@ class PropertyTests(unittest.TestCase):
         declared_total = measured_total = 0
         declared_live = measured_live = wrong_live = wrong_totals = 0
         measured_traps = 0
+        measured_asked = 0
         cfg = _with_min_rows(_cfg(), 3)
         for world in range(worlds):
             tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -1792,11 +1803,11 @@ class PropertyTests(unittest.TestCase):
             sql = [customer_ddl, order_ddl]
             if trap:
                 sql.append("CREATE TABLE customer_addresses (customer_id INTEGER NOT NULL)")
-            sql.extend(_inserts("customers", [(value,) for value in range(1, parent_size + 1)]))
+            sql.extend(_inserts("customers", [(value * 97,) for value in range(1, parent_size + 1)]))
             if trap:
-                sql.extend(_inserts("customer_addresses", [(value,) for value in range(1, parent_size + 1)]))
+                sql.extend(_inserts("customer_addresses", [(value * 97,) for value in range(1, parent_size + 1)]))
                 measured_traps += 1
-            sql.extend(_inserts("orders", [(row + 1, row % parent_size + 1) for row in range(order_count)]))
+            sql.extend(_inserts("orders", [(row + 1, (row % parent_size + 1) * 97) for row in range(order_count)]))
             g2 = _mini_world(tmp.name, sql)
             _, evidence = _propose(g2, cfg)
             edges = [edge for edge in evidence.edges if edge.from_table == "orders" and edge.from_cols == ("customer_id",)]
@@ -1807,6 +1818,9 @@ class PropertyTests(unittest.TestCase):
             else:
                 measured_total += 1
                 measured_live += sum(edge.to_table == "customers" and edge.parent_key_origin == "measured" for edge in live)
+                if trap:  # links38: the second column fits too, so the link waits for the Yes and stays askable
+                    measured_asked += sum(edge.to_table == "customers" and not edge.dropped and je.OTHER_FITS in edge.corroboration_flags
+                                          for edge in edges)
             wrong_live += sum(edge.to_table != "customers" for edge in live)
             for edge in live:
                 with sqlite3.connect(g2.main_path) as conn:
@@ -1821,7 +1835,8 @@ class PropertyTests(unittest.TestCase):
             "wrong_live": wrong_live, "wrong_totals": wrong_totals,
         })
         self.assertEqual(declared_live, declared_total)
-        self.assertEqual(measured_live, measured_total)
+        self.assertEqual(measured_live, measured_total - measured_traps)
+        self.assertEqual(measured_asked, measured_traps)
         self.assertEqual(wrong_live, 0)
         self.assertEqual(wrong_totals, 0)
 

@@ -319,7 +319,9 @@ class TotalOverAFoundLink(unittest.TestCase):
         world = _World(self)
         with contextlib.closing(sqlite3.connect(world.db)) as conn:
             conn.executescript("ALTER TABLE orders RENAME TO declared; CREATE TABLE orders AS SELECT * FROM declared; "
-                               "DROP TABLE declared; CREATE UNIQUE INDEX orders_key ON orders (id);")
+                               "DROP TABLE declared; CREATE UNIQUE INDEX orders_key ON orders (id);"
+                               # key numbers no other column holds: the only case still used without a Yes (links38)
+                               "UPDATE customers SET id = id * 997; UPDATE orders SET customer_id = customer_id * 997;")
         auth = tr._auth(self)  # noqa: SLF001
         auth.grant_resource("analyst", [SRC])
         world.build()
