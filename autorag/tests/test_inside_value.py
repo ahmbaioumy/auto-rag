@@ -53,6 +53,9 @@ class InsideAValue(unittest.TestCase):
         auth = tr._auth(self)  # noqa: SLF001
         auth.grant_resource("analyst", [trm.SRC])
         world.build()
+        shipped = world.svc.engine_setting  # a clicked reading is not saved: the same question is asked once per button
+        world.svc.engine_setting = lambda section, key: ("off" if (section, key) == ("answer", "meanings")
+                                                         else shipped(section, key))
         return world, auth
 
     def _offered(self, world: Any, auth: Any, question: str, user: str = "ann") -> list[tuple[str, int | None]]:

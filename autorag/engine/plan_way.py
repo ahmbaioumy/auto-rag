@@ -1593,7 +1593,6 @@ class PlanWay:
             any(f["value"] in values for f in pair[0]["filters"]) and e.no_record(pair[0], principal_id))]
         most = int(self._set("question_plan_choices"))
         first = list(other.shown.items())[:max(1, most - len(kept))]
-        print('DBG2 held', list(held.shown), 'other', list(other.shown), 'kept', [v for v, _ in kept], 'first', [v for v, _ in first])
         note = get_message("PLAN-SAY-NOT-USED", words=said)
         shown = dict([*first, *kept][:most])
         pending = replace(held, shown=shown, notes={value: note for value, _ in first},
@@ -1601,7 +1600,6 @@ class PlanWay:
         sentences = [f"{sentence} {pending.notes.get(value, '')}".strip() for value, (_, sentence) in shown.items()]
         resources = [*plain.resources, *(narrowed.resources if kept else ())]
         entries = self._listing(e.catalogue_now(), principal_id)
-        print('DBG3', [(c.label, c.value) for c in self._card(key, pending, entries, sentences, resources).choices])
         return self._card(key, pending, entries, sentences, resources)
 
     def _offer(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
