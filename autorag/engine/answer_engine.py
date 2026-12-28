@@ -48,6 +48,7 @@ from autorag.engine import metric_builder as mb
 from autorag.engine import rates
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
+from autorag.engine import plan_list
 from autorag.engine import plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
@@ -3158,7 +3159,7 @@ class AnswerEngine:
                             applied: Mapping[str, str], call: _Call, names: Sequence[str], values: Sequence[str],
                             specs: Sequence[mb.MetricSpec]) -> None:
         """The word parser's guards: every word of the question accounted for, periods and filters it states applied."""
-        rest = self._rest(question, route, call)
+        rest = self._rest(question, route, call, specs)
         if rest.numbers:
             # a number nothing accounts for ("last 30 days", "top 5", "01/12/2026", "at 9:00"): never a number for another scope
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
@@ -3189,7 +3190,9 @@ class AnswerEngine:
             qualifier_question, period=span, filters=tuple(applied.items()), known_values=values, names=names,
             today=self._today().isoformat(),
         ):
-            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+            # "this month and last month": the true reason is that two periods can not be compared yet
+            two = len(av.period_phrase_spans(question)) > 1
+            raise _Stop(Answer(route.kind, message_id=MSG_COMPARE_PERIODS if two else av.MSG_REFUSED))
 
     def _planned(self, route: ar.Route, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                  filters: tuple[mg.Filter, ...], call: _Call, specs: Sequence[mb.MetricSpec]) -> list[tuple[mb.MetricSpec, mb.Built]]:
@@ -3289,12 +3292,20 @@ class AnswerEngine:
         first, second = (names.get(str(fields.get(k)), str(fields.get(k))) for k in ("metric_a", "metric_b"))
         return get_message(mg.MSG_INCOMPLETE, metric_a=first, metric_b=second, table_a=first, table_b=second)
 
-    def _rest(self, question: str, route: ar.Route, call: _Call) -> language.Leftovers:
+    def _rest(self, question: str, route: ar.Route, call: _Call, specs: Sequence[mb.MetricSpec] = ()) -> language.Leftovers:
         """What is left of the question after everything `_stated` recognised (`call.consumed`) and the permitted document ids the
         route names were consumed by position (`language.unused_words`: no admin list and no exclusion word can make a word
         disappear)."""
         spans = list(call.consumed)
         spans += language.phrase_spans(question, route.identifiers, spans)
+        # "share of contacts resolved first time": with a rate that is a percentage and is named, the word that asks for a rate
+        # and the name of the table it counts say nothing further
+        if specs and all(spec.parts and spec.unit for spec in specs):
+            known = {m.id: m.table for m in self._catalogue.model.measures}
+            tables = {table for spec in specs for ident, table in known.items() if ident in spec.formula}
+            said = [*self._service.engine_setting("rates", "asking_words"),
+                    *(typed for table in tables if (typed := plan_list.found(question, gm.spoken(table.split(".")[-1]))))]
+            spans += language.phrase_spans(question, said, spans)
         return language.unused_words(question, used=spans, names=self._store_phrases(), documents=route.kind == ar.MIXED)
 
     def _store_phrases(self) -> tuple[str, ...]:

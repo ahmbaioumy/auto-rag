@@ -214,7 +214,7 @@ class Clinic(_Base):
         missed = ("outcome", "=", "missed")
         seen = ("outcome", "=", "seen")
         self._world((
-            rates.Definition("No show share", "", (_part("", missed),), (_part(),), ("missed share",)),
+            rates.Definition("No show share", "", (_part("", missed),), (_part(),), ("missed share", "not showing up")),
             rates.Definition("Handling minutes", "", (_part("minutes_waiting", seen), _part("minutes_exam", seen),
                                                       _part("minutes_admin", seen)), (_part("", seen),), percent=False),
             rates.Definition("Net score", "", (_part("", ("score", ">=", "9")), _part("", ("score", "<=", "6"), sign=-1)),
@@ -233,6 +233,29 @@ class Clinic(_Base):
         self.assertIn(f"{want:.2f}%", out.text)
         other = engine.answer("What was the missed share of seen visits in March 2025?", "ann")
         self.assertNotIn(f"{want:.2f}%", other.text or "")  # a value outside the name is never dropped
+
+    def test_a_follow_up_continues_a_rate_whose_name_holds_a_value(self) -> None:
+        engine = self.world.engine(self.auth)
+        one = "SELECT 100.0*SUM(outcome='missed')/COUNT(*) FROM visits WHERE visit_date LIKE '2025-{}%'"
+        for question, month in (("What was the missed share in March 2025?", "03"), ("and in April 2025?", "04")):
+            out = engine.answer(question, "ann", conversation_id="chat")
+            self.assertIsNone(out.message_id, (question, out.message_id, out.message))
+            self.assertIn(f"{self._sql(one.format(month))[0][0]:.2f}%", out.text, question)
+
+    def test_two_periods_are_refused_with_that_reason(self) -> None:
+        out = self.world.engine(self.auth).answer("What was the missed share this month and last month?", "ann")
+        self.assertEqual(out.message_id, "MSG-SEM-27", (out.message_id, out.message, out.text))
+
+    def test_the_words_share_and_the_rows_of_its_own_table_go_with_a_named_rate(self) -> None:
+        engine = self.world.engine(self.auth)
+        out = engine.answer("Share of visits not showing up in March 2025?", "ann")
+        self.assertIsNone(out.message_id, (out.message_id, out.message))
+        want = self._sql("SELECT 100.0*SUM(outcome='missed')/COUNT(*) FROM visits WHERE visit_date LIKE '2025-03%'")[0][0]
+        self.assertIn(f"{want:.2f}%", out.text)
+        for other in ("Share of patients not showing up in March 2025?", "Share of seen visits not showing up in March 2025?",
+                      "Share of visits not showing up by doctor?", "Share of visits in March 2025?"):
+            said = engine.answer(other, "ann")
+            self.assertNotIn(f"{want:.2f}%", said.text or "", other)
 
     def test_is_empty_and_is_filled(self) -> None:
         self._is(self._calculate("Without note share"), self._sql(
