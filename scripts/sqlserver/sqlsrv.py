@@ -17,6 +17,7 @@ from typing import Any
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("CORECHECK_SQL_PORT") or 0)
 CA = os.environ.get("CORECHECK_SQL_CA", "")
+SCHEMA = os.environ.get("SQLSERVER_SCHEMA") or "dbo"  # the schema the tables are made in
 READER, WRITER, LOADER = "autorag_ci_ro", "autorag_ci_rw", "autorag_ci_load"
 PASSWORDS = {name: "Qq7-" + secrets.token_urlsafe(24) for name in (READER, WRITER, LOADER)}
 TYPES_MADE: list[str] = []
@@ -152,6 +153,9 @@ def load(sqlite_path: Path, database: str) -> None:
     roles = {LOADER: ("db_owner",), READER: ("db_datareader",), WRITER: ("db_datareader", "db_datawriter")}
     _admin("\n".join([f"CREATE USER {u} FOR LOGIN {u};" for u in roles]
                      + [f"ALTER ROLE {role} ADD MEMBER {u};" for u, given in roles.items() for role in given]), database)
+    if SCHEMA != "dbo":  # statements without a schema, run by the loader, reach the same tables
+        _admin(f"CREATE SCHEMA {q(SCHEMA)};", database)
+        _admin(f"ALTER USER {LOADER} WITH DEFAULT_SCHEMA = {q(SCHEMA)};", database)
     source = sqlite3.connect(sqlite_path)
     source.text_factory = lambda raw: raw.decode("utf-8", "replace")
     tables = [r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
@@ -173,9 +177,9 @@ def load(sqlite_path: Path, database: str) -> None:
                 made.append(f"{q(name)} {kind}{' NOT NULL' if pk or notnull else ' NULL'}")
             if keys:
                 made.append("PRIMARY KEY ({})".format(", ".join(q(k) for k in keys)))
-            cur.execute(f"CREATE TABLE dbo.{q(table)} ({', '.join(made)})")
+            cur.execute(f"CREATE TABLE {q(SCHEMA)}.{q(table)} ({', '.join(made)})")
             if rows:
-                put = f"INSERT INTO dbo.{q(table)} VALUES ({', '.join(marks)})"
+                put = f"INSERT INTO {q(SCHEMA)}.{q(table)} VALUES ({', '.join(marks)})"
                 values = [tuple(None if v is None else c(v) for c, v in zip(converters, r)) for r in rows]
                 conn.autocommit = False
                 cur.executemany(put, values)
@@ -188,7 +192,7 @@ def load(sqlite_path: Path, database: str) -> None:
                 if None in there:
                     there = [c[1] for c in sorted(source.execute(f'PRAGMA table_info("{target}")').fetchall(), key=lambda c: c[5])
                              if c[5]]
-                links.append((table, "ALTER TABLE dbo.{} WITH NOCHECK ADD FOREIGN KEY ({}) REFERENCES dbo.{} ({})".format(
+                links.append((table, "ALTER TABLE {0}.{{}} WITH NOCHECK ADD FOREIGN KEY ({{}}) REFERENCES {0}.{{}} ({{}})".format(q(SCHEMA)).format(
                     q(table), ", ".join(q(f[3]) for f in parts), q(target), ", ".join(q(c) for c in there))))
         for table, statement in links:
             try:
