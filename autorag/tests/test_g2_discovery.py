@@ -1409,7 +1409,7 @@ class NothingLeavesTheComputerTests(unittest.TestCase):
                               ("remote_object_not_read", "far", None), ("remote_object_not_read", "v_readable", None)}, found)
 
     def test_a_catalogue_that_cannot_be_read_closes_the_scan(self) -> None:
-        for topic in ("sys.tables t", "sys.synonyms", "sys.computed_columns"):
+        for topic in ("external_name", "sys.synonyms", "sys.computed_columns"):
             fake = _tsql_world()
             fake.fail_when = lambda sql, topic=topic: topic in sql
             with self.assertRaises(ConfigError, msg=topic):
