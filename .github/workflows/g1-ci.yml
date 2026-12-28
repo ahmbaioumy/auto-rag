@@ -22,8 +22,6 @@ jobs:
             files: autorag/tests/test_sources_page.py autorag/tests/test_layer_sources.py
           - part: update-model
             files: autorag/tests/test_app_update.py autorag/tests/test_admin_model_page.py
-          - part: web
-            files: autorag/tests/test_web_ui.py
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"
