@@ -532,7 +532,8 @@ class AskBack:
     def _few_persons(self, vocabulary: _Vocabulary, value: str, principal_id: str) -> bool:
         """`AnswerEngine.few_persons` in every column the value stands in."""
         e = self.engine
-        layer = {d.id: f"{d.table}.{d.column}" for d in e._catalogue.model.dimensions}  # noqa: SLF001
+        catalogue = getattr(e._tls, "catalogue", None) or e.catalogue_now()  # noqa: SLF001 - an unknown id would pass
+        layer = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
         return all(e.few_persons(layer.get(d, d), value, principal_id)
                    for d, held in vocabulary.members if " ".join(held.split()) == value)
 

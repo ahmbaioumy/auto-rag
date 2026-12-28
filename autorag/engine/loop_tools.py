@@ -518,8 +518,8 @@ class Toolbox:
             if not isinstance(item, Mapping) or set(item) != {"dimension", "member"}:
                 raise ToolError(WHY_BAD_FILTERS)
             dimension, member = item["dimension"], item["member"]
-            self._dimension(dimension)
-            if (dimension, member) not in self.s.members:
+            found = self._dimension(dimension)
+            if (dimension, member) not in self.s.members or not self._may_name(found, member):
                 raise ToolError(WHY_UNKNOWN_MEMBER)  # only members this principal may see (row rule applied, hidden never listed)
             if dimension in out and out[dimension] != member:
                 from autorag.engine.answer_engine import MSG_SEVERAL_MEMBERS  # late: the core's own reason
@@ -527,6 +527,11 @@ class Toolbox:
                 raise ToolError(WHY_TWO_MEMBERS_ONE_DIMENSION, get_message(MSG_SEVERAL_MEMBERS))
             out[dimension] = member
         return tuple(mg.Filter(d, v) for d, v in out.items())
+
+    def _may_name(self, dimension: mg.Dimension, member: str) -> bool:
+        """refuse36: typed in full by the person, or held by enough persons (`AnswerEngine.few_persons`)."""
+        return bool(language.phrase_spans(self.s.question, [member])) or not self.e.few_persons(
+            f"{dimension.table}.{dimension.column}", member, self.s.principal_id)
 
     def _period(self, raw: Any, spec: mb.MetricSpec | None = None,
                 filters: tuple[mg.Filter, ...] = ()) -> Period:
@@ -729,6 +734,8 @@ class Toolbox:
                 one = self._quietly(lambda: self._figures(spec, period, (*filters, mg.Filter(dimension.id, member))))[3]
                 if one != VALUE:
                     (undefined if one == NOT_DEFINED else empty).append(member)
+            empty = [member for member in empty if self._may_name(dimension, member)]
+            undefined = [member for member in undefined if self._may_name(dimension, member)]
             if empty or undefined:
                 found.append((dimension.id, empty, undefined))
         return found
