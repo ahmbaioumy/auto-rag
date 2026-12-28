@@ -22,6 +22,7 @@ from autorag.engine import answer_model as am  # noqa: E402
 from autorag.engine import generated_measures as gm  # noqa: E402
 
 TOL = 0.005
+NO_NAME, UNNAMED = "(no group name)", "(group not known yet)"  # the app's own row labels (MSG-SEM-60 / -61)
 TRIES = 4
 
 
@@ -104,6 +105,15 @@ class Data:
         return rows[0][0] if rows else None
 
 
+def key(value):
+    """A link value as SQLite's join compares it: the text '12' meets the number 12."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return value
+    return int(number) if number.is_integer() else number
+
+
 def by_child(data: Data, hops: list, group: str, figure: str) -> dict:
     """COUNT(*) or SUM(child figure) per value of `group` of the last table of the path. Two ways."""
     value = f"SUM(t0.{q(figure)})" if figure else "COUNT(*)"
@@ -118,8 +128,8 @@ def by_child(data: Data, hops: list, group: str, figure: str) -> dict:
         keyed.append(v or 0)
     rows = [(r, r) for r in data.table(hops[0][0])]
     for _, col, parent, target in hops:
-        index = {r[target]: r for r in data.table(parent) if r[target] is not None}
-        rows = [(first, index[at[col]]) for first, at in rows if at[col] is not None and at[col] in index]
+        index = {key(r[target]): r for r in data.table(parent) if r[target] is not None}
+        rows = [(first, index[key(at[col])]) for first, at in rows if at[col] is not None and key(at[col]) in index]
     two = collections.defaultdict(float)
     for first, at in rows:
         two[at[group]] += (first[figure] or 0) if figure else 1
@@ -153,11 +163,11 @@ def by_parent(data: Data, link: tuple, column: str, value, figure: str, split: b
         one = {"": data.sql(sql, (value,))[0][0] or 0}
         plain = {"": data.sql(f"SELECT SUM({what}) FROM {q(parent)} p JOIN {q(child)} ch ON ch.{q(col)} = p.{q(target)} "
                               f"WHERE ch.{q(column)} = ?", (value,))[0][0] or 0}
-    parents = {r[target]: r for r in data.table(parent)}
+    parents = {key(r[target]): r for r in data.table(parent)}
     seen: dict = collections.defaultdict(set)
     for r in data.table(child):
-        if r[col] is not None and r[col] in parents and (split or r[column] == value):
-            seen[r[column] if split else ""].add(r[col])
+        if r[col] is not None and key(r[col]) in parents and (split or r[column] == value):
+            seen[r[column] if split else ""].add(key(r[col]))
     two = {g: sum((parents[k][figure] or 0) if figure else 1 for k in keys) for g, keys in seen.items()}
     if not split:
         two.setdefault("", 0)
@@ -168,6 +178,8 @@ def by_parent(data: Data, link: tuple, column: str, value, figure: str, split: b
 # ---------------------------------------------------------------- compare
 def label(value) -> str:
     text = "" if value is None else str(value).strip().casefold()
+    if text == NO_NAME:
+        text = ""
     try:
         return repr(float(text))
     except ValueError:
@@ -207,6 +219,14 @@ def judge(result, truth: dict) -> dict:
     if not (gone or over or bad):
         left = {"left_out": truth["unmatched"]} if truth["unmatched"] else {}  # child rows without a parent: in no line
         return {**out, "outcome": "right", **left, **({"masked": len(masked)} if masked else {})}
+    detail = {"missing": gone[:5], "not_wanted": over[:5], "differing": bad[:5]}
+    # rows of values the app has no name for, together in one line: the number is checked, the names are not shown
+    if UNNAMED in got and gone and near(got[UNNAMED], sum(wanted[k] for k in gone)):
+        rest_over = [k for k in over if k != UNNAMED and not near(got[k], truth["unmatched"])]
+        if not rest_over and not bad:
+            return {**out, "outcome": "unnamed", "unnamed": [len(gone), len(wanted)], **detail}
+    if not gone and not over and bad == [""] and near(got[""], wanted[""] + truth["unmatched"]):
+        return {**out, "outcome": "right", "blank_row": ""}
     # a row of its own for the child rows with an empty or unknown key
     if not bad and not gone and len(over) == 1 and near(got[over[0]], truth["unmatched"]):
         return {**out, "outcome": "right", "blank_row": over[0]}
@@ -217,6 +237,7 @@ def judge(result, truth: dict) -> dict:
         theirs = sorted(v for v in lines if not near(v, 0))
         if len(mine) == len(theirs) and all(near(a, b) for a, b in zip(mine, theirs)):
             return {**out, "outcome": "right", "apart_by_key": True}
+    out.update(detail)
     out.update(outcome="WRONG", got=str(sorted(got.items())[:8]), want=str(sorted(wanted.items())[:8]),
                rows=[len(got), len(wanted)], differ=[len(bad), len(gone), len(over)], unmatched=truth["unmatched"])
     if "multiplied" in truth:
@@ -269,7 +290,9 @@ def column_of(entry) -> str:
 def paths(catalogue, link: tuple) -> list[list]:
     """The link, then each table further up over links in use (as causes.ask walks them)."""
     up = [k for k in catalogue.model.links if k.accepted and not k.private]
-    found, seen = [[link]], {link[0], link[2]}
+    found = [[link]]
+    seen = {link[0], link[2]} | {c.key_of(k.child_table, k.child_column, k.parent_table, k.parent_column)[2] for k in up
+                                 if k.child_table.split(".")[-1].casefold() == link[0]}
     for path in found:
         for k in up:
             key = c.key_of(k.child_table, k.child_column, k.parent_table, k.parent_column)
