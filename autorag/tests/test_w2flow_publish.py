@@ -48,7 +48,7 @@ def test_published_user_can_still_ask_after_data_generation_changes(tmp_path: Pa
     state.record_step("data_generation", True, "new generation")
     app = create_app(Config(), auth, sessions, answers, publish_state=state)
     app.state.bound_port = 8000
-    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000), follow_redirects=False)
     headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
     client.get("/login", headers=headers)
     client.post("/login", data={"username": "alice", "password": "correct password",
@@ -88,7 +88,7 @@ def test_server_checks_publish_state_for_chat_own_history_and_files(tmp_path: Pa
     state = PublishState(tmp_path / "publish-state.json")
     app = create_app(Config(), auth, sessions, answers, publish_state=state)
     app.state.bound_port = 8000
-    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000), follow_redirects=False)
     headers = {"Host": "127.0.0.1:8000"}
     for path in ("/chat", "/wording", "/words", "/files"):
         assert client.get(path, headers=headers).status_code == 503
@@ -118,7 +118,7 @@ def test_admin_can_open_chat_before_publish(tmp_path: Path) -> None:
     state = PublishState(tmp_path / "publish-state.json")
     app = create_app(Config(), auth, sessions, Answers(), publish_state=state)
     app.state.bound_port = 8000
-    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000), follow_redirects=False)
     client.cookies.set("session", "valid-token-admin")
     assert client.get("/chat", headers={"Host": "127.0.0.1:8000"}).status_code != 503
 
@@ -136,7 +136,7 @@ def test_own_number_exception_logs_only_kind_and_returns_reason(tmp_path: Path) 
     state = PublishState(tmp_path / "publish-state.json")
     app = create_app(Config(), auth, sessions, answers, publish_state=state)
     app.state.bound_port = 8000
-    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000), follow_redirects=False)
     headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
     client.get("/login", headers=headers)
     client.post("/login", data={"username": "alice", "password": "correct password",
