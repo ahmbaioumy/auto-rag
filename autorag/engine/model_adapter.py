@@ -1053,7 +1053,8 @@ class LlamaServerProcess:
                         if not self.listener_is_ours():
                             self.stop()
                             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-10", health_url=self.base_url))
-                        self._probe_server_slots(client)
+                        if self.parallel is not None:
+                            self._probe_server_slots(client)
                         return self.base_url
                 except httpx.HTTPError:
                     pass
