@@ -396,6 +396,7 @@ class _Scanner:
             self.hidden.add(_norm_ident(users))
         self.hidden_leaves = {_leaf(h) for h in self.hidden}
         self.hidden_count = 0
+        self.short_lists: set[tuple[str, str]] = set()
 
     # ---- helpers -----------------------------------------------------------------------------
     def _check_catalog_allowlist(self, catalog: ReadOnlySqlConnector) -> None:
@@ -912,6 +913,11 @@ class _Scanner:
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
                     continue
             sample, lost = self._readable(sample)
+            if (t.schema_name, t.name) in self.short_lists and int(aggregate["n"]) < int(
+                    self.cfg.get("auto_build.min_value_check_rows")) and self._reads_like_a_person(sample):
+                c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
+                values[(t.schema_name, t.name, c.name)] = sample  # memory only, as above
+                continue
             if lost and not sample:  # nothing of it is text: a picture or a file
                 self._unusable(t, c)
                 continue
@@ -1293,6 +1299,7 @@ class _Scanner:
         self, tables: list[TableInfo], raw: _RawCatalog, values: dict[tuple[str, str, str], list[Any]]
     ) -> set[tuple[str, str, str]]:
         conn = self._connect(tables)
+        self.short_lists = self._short_lists(tables, raw)
         try:
             for t in tables:
                 self.profile_table(conn, t, raw, values)
@@ -1334,6 +1341,8 @@ class _Scanner:
         needed = int(self.cfg.get("auto_build.min_value_check_rows"))
         if not (0 < total < needed and t.primary_key):
             return needed
+        if (t.schema_name, t.name) in self.short_lists:
+            return 1
         from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
 
         settings = gm.Settings.read(self.svc)
@@ -1343,6 +1352,28 @@ class _Scanner:
             return 1
         about_a_lookup = any(gm.names_one_of(name, settings.lookup_words, settings) for name in (t.name, *(c.name for c in t.columns)))
         return 1 if about_a_lookup and not gm.about_persons(t.name, settings) else needed
+
+    def _short_lists(self, tables: list[TableInfo], raw: _RawCatalog) -> set[tuple[str, str]]:
+        """privacy36: the tables that may be a list of things however short they are (statuses, shifts, plans): one key,
+        no word for persons in any name, other rows point at them, and no declared key ties them one to one."""
+        from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
+
+        settings = gm.Settings.read(self.svc)
+        one = lambda fk: any(set(fk.columns) == set(key) for key in  # noqa: E731
+                             (raw.primary.get((fk.schema_name, fk.table), ()), *raw.unique.get((fk.schema_name, fk.table), ())))
+        folded = lambda schema, table: (schema.casefold(), table.casefold())  # noqa: E731
+        pointed = {folded(f.ref_schema, f.ref_table) for f in raw.fks
+                   if folded(f.schema_name, f.table) != folded(f.ref_schema, f.ref_table)}
+        tied = {side for f in raw.fks if one(f)
+                for side in (folded(f.schema_name, f.table), folded(f.ref_schema, f.ref_table))}
+        return {(t.schema_name, t.name) for t in tables
+                if len(t.primary_key) == 1 and folded(t.schema_name, t.name) in pointed - tied
+                and not any(gm.about_persons(n, settings) for n in (t.name, *(c.name for c in t.columns)))}
+
+    def _reads_like_a_person(self, sample: list[Any]) -> bool:
+        from autorag.engine import person_evidence as pe  # late: it imports generated_measures, which imports this module
+
+        return bool(pe._kinds(sample, pe._Rules(self.svc)) & {pe.FULL_NAME, pe.MAIL, pe.PHONE})  # noqa: SLF001
 
     def _report_bad_values(self, tables: list[TableInfo]) -> None:
         """One line per column with values that could not be read; of a protected column only the count, never its name."""

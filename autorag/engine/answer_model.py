@@ -371,6 +371,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     taken = {_norm(str(f)) for f in pack.get("standard_fields") or {}}
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
+    keyed -= _thing_names(names, links, gm.Settings.read(config_service)) - joined - {(m.table, m.column) for m in measures}
     dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
     # A group or filter column answers at once (it makes no number); a personal or doubtful one waits for the admin's "use", and
     # with `confirm_groups` every one does. "Keep hidden" removed its columns above, whatever this says.
@@ -859,6 +860,22 @@ def _proposals(spelled: set[str], meta: Mapping[str, Any], usable: Mapping[tuple
         if score and _type_fits(meta, info.type_name):
             ranked.append((-score, table, column))
     return tuple(f"{t}.{c}" for _, t, c in sorted(ranked)[: settings.proposals])
+
+
+def _thing_names(names: Mapping[str, tuple[str, discovery.TableInfo]], links: Sequence[mg.Link],
+                 settings: gm.Settings) -> set[tuple[str, str]]:
+    """privacy36: the name a thing has in its own table ("queues.name") is a group and a filter although the database declares
+    it UNIQUE. Never in a table of persons, nor in one tied one to one to such a table."""
+    from autorag.engine import table_judgment as tj  # late: it imports generated_measures
+
+    tables = dict(names.values())
+    people = {plan for plan, info in tables.items() if info.persons}
+    alone = {plan: {tuple(k) for k in (info.primary_key, *info.unique_keys) if len(k) == 1} for plan, info in tables.items()}
+    # (a link that only dense running numbers suggest ties nothing)
+    tied = {one for link in links if not link.chance and (link.child_column,) in alone.get(link.child_table, ())
+            for one, other in ((link.child_table, link.parent_table), (link.parent_table, link.child_table)) if other in people}
+    return {(plan, c.name) for plan, info in tables.items() if plan not in people | tied for c in info.columns
+            if (c.name,) in alone[plan] and c.name not in info.primary_key and tj._own_name(info.name, c.name, settings)}  # noqa: SLF001
 
 
 def _dimensions(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mapping[tuple[str, str], discovery.ColumnInfo],

@@ -157,6 +157,27 @@ def _basis_for_column(name: str, item: Mapping[str, Any], settings: Any, role: s
     return "name" if missing else "both"
 
 
+def list_of_things(facts: Mapping[str, Any], *, settings: Any = None) -> bool:
+    """privacy36: a short list whose name only CONTAINS a word for persons ("contact_reasons"): its last word, which says
+    what a row is, names no person, and no column of it reads like one (no name, mail, phone or birthday, by value or name)."""
+    cfg = _settings_of(settings)
+    words = gm.words_of(str(facts.get("table") or ""))
+    most = (facts.get("rules") or {}).get("list_max")
+    rows = facts.get("rows") or 0
+    if len(words) < 2 or most is None or not 0 < rows <= most or gm.about_persons(words[-1], cfg):
+        return False
+    share = (facts.get("rules") or {}).get("distinct") or 1
+
+    def person(column: str, item: Mapping[str, Any]) -> bool:
+        kinds = set(item.get("value_kinds") or ())
+        own = (item.get("distinct_count") or 0) >= share * rows  # one word, different in every row: it may name each one
+        return bool(item.get("birth_like") is True or kinds & {"full_name", *_VALUE_PERSON_KINDS}
+                    or ("name_like" in kinds and own) or gm._name_parts(column) & cfg.identity_words  # noqa: SLF001
+                    or _explicit_person_name(column, cfg))
+
+    return not any(person(column, item) for column, item in (facts.get("columns") or {}).items())
+
+
 def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, frozenset[str]]:
     """What one row is, from names, value kinds and measured facts: ("thing", a responsible person's columns), ("persons", ()) or
     ("", ()). Needs no description; a description naming persons is one more piece of evidence."""
@@ -175,8 +196,9 @@ def structure(facts: Mapping[str, Any], *, settings: Any = None) -> tuple[str, f
             return True
         return (columns[c].get("distinct_count") or 0) >= share * rows and rows >= few
 
-    by_name = (gm.about_persons(name, cfg)
-               or bool(description and gm.names_one_of(re.sub(r"\W+", "_", description), cfg.person_tables, cfg)))
+    by_name = not list_of_things(facts, settings=cfg) and (
+        gm.about_persons(name, cfg)
+        or bool(description and gm.names_one_of(re.sub(r"\W+", "_", description), cfg.person_tables, cfg)))
     born = any(columns[c].get("birth_like") is True for c in order)
     titles = {c for c in order if distinct(c) and _own_name(name, c, cfg)}
     single = [c for c in order if "name_like" in own[c] and distinct(c) and c not in titles]
