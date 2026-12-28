@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - part: 1
-            files: autorag/tests/test_run_layer_c.py
+            files: autorag/tests/test_inside_value.py -s
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"

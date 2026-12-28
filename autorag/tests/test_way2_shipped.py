@@ -57,7 +57,7 @@ class OneWholeSentenceWalk(unittest.TestCase):
                                                          else shipped(section, key))
         calls: list[str] = []
         direct = {"operation": "sum", "column": "orders.amount", "filters": [], "split": [], "year": 0, "month": 0, "top": 0,
-                  "bindings": [{"words": "takings", "entry": "orders.amount"}], "words_not_understood": []}
+                  "bindings": [{"words": "amount", "entry": "orders.amount"}], "words_not_understood": []}
 
         def plan_form(question: str, principal_id: str, **more: Any) -> dict[str, Any]:
             if "question" in more["schema"].get("properties", {}):
@@ -69,7 +69,8 @@ class OneWholeSentenceWalk(unittest.TestCase):
         ai = SimpleNamespace(plan_form=plan_form, count_tokens=lambda text: len(text) // 4, enabled=lambda: True,
                              ready_adapter=lambda: object())
         engine = world.engine(auth)
-        card = engine.answer("What is the total takings in orders?", "ann", conversation_id="c", ai=ai)
+        # no unknown word: such a question is never read by the model (stop11)
+        card = engine.answer("How much is in orders?", "ann", conversation_id="c", ai=ai)
         self.assertEqual(calls, ["direct", "rewrite"], f"{card.message_id} {card.message}")
         self.assertTrue(card.choices, f"{card.message_id} {card.message} {card.text}")
         out = engine.answer(card.choices[0].value, "ann", conversation_id="c", ai=ai)

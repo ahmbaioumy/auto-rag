@@ -18,7 +18,15 @@ _NUMBER_FORMAT_LABELS = {
 
 from autorag.engine.pdf_library import update_notice
 
-def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str]) -> str:
+def total_rows_text(messages: Callable[..., str], rows: Sequence[int]) -> str:
+    """"1 total row left out: row 215" (also for several)."""
+    one = len(rows) == 1
+    return messages("UI-SOURCE-EXCEL-TOTAL-LEFT-ONE" if one else "UI-SOURCE-EXCEL-TOTAL-LEFT-MANY",
+                    count=len(rows), rows=", ".join(map(str, rows)))
+
+
+def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str],
+                 messages_text: Callable[..., str]) -> str:
     proposal = state.get("excel_preview")
     if not isinstance(proposal, Mapping):
         return ('<form id="excel-upload-form" method="post" action="/admin/sources/excel/preview" '
@@ -52,6 +60,15 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str]) -> 
         parts.append('<label for="excel-header-{}">{}</label><input id="excel-header-{}" name="header_{}" type="number" value="{}">'.format(
             table_index, t("UI-SOURCE-EXCEL-HEADER-ROW"), table_index, table_index, escape(str(table.get("header_row") or ""))))
         candidates = table.get("total_rows") or [row for row in (table.get("total_candidate"),) if row]
+        if table.get("total_rows"):
+            parts.append('<p role="status">{}</p>'.format(escape(total_rows_text(messages_text, table["total_rows"]))))
+        for item in table.get("total_doubt") or ():
+            field = "doubt_{}_{}".format(table_index, item["row"])
+            parts.append('<fieldset><legend>{}</legend><pre class="excel-preview">{}</pre>'.format(
+                t("UI-SOURCE-EXCEL-TOTAL-ASK-ROW", row=item["row"]), escape(" | ".join(item["shown"]))))
+            for value, label in (("total", "UI-SOURCE-EXCEL-TOTAL-ASK-TOTAL"), ("record", "UI-SOURCE-EXCEL-TOTAL-ASK-RECORD")):
+                parts.append('<label><input type="radio" name="{}" value="{}" required>{}</label>'.format(field, value, t(label)))
+            parts.append('</fieldset>')
         parts.append('<label for="excel-total-{}">{}</label><input id="excel-total-{}" name="total_row_{}" inputmode="numeric" value="{}">'.format(
             table_index, t("UI-SOURCE-EXCEL-TOTAL-ROW"), table_index, table_index,
             escape(", ".join(map(str, candidates)))))
@@ -175,6 +192,8 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         if item.get("excel_file_name"):
             card.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-SOURCE", file_name=item["excel_file_name"])))
             card.append('<p>{}</p>'.format(t(str(item.get("excel_status_text") or "UI-SOURCE-EXCEL-UNAVAILABLE"))))
+            for sheet, rows in (item.get("excel_left_out") or {}).items():
+                card.append('<p>{}: {}</p>'.format(escape(str(sheet)), escape(total_rows_text(messages, rows))))
             if item.get("excel_read_at"):
                 card.append('<p>{}</p>'.format(t("UI-SOURCE-EXCEL-READ-AT", read_at=item["excel_read_at"])))
         if item.get("last_reading"):
@@ -288,7 +307,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     ).format(
         t("UI-ADMIN-BACK"), t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
         t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
-        str(state.get("notice") or "") + step_messages, "".join(cards), connect, _excel_panel(state, csrf, t),
+        str(state.get("notice") or "") + step_messages, "".join(cards), connect, _excel_panel(state, csrf, t, messages),
         t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
         progress + ('<script src="/static/refresh.js" defer></script>' if running else ""), build_actions,
         t("UI-SOURCE-STEP-CHOOSE"), choose, pdf_controls,

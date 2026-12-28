@@ -42,6 +42,8 @@ def _item(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]
     buttons = []
     if row["state"] == "waiting":  # an unlikely one is no question: it stands in its fold, and can still be switched on there
         buttons = (["accept"] if row["can_accept"] else []) + ["reject"]
+    elif row.get("proven"):  # count31: in use because the data proves it; the admin can still say no
+        buttons = ["reject"]
     elif row["state"] == "unconfirmed":  # found by the search: the app's own figures wait for a yes; else it can be switched off
         buttons = (["accept"] if row["can_accept"] else []) + ["reject"]
     elif row["state"] == "confirmed":
@@ -113,6 +115,8 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
     if not rows:
         return heading + "<p>{}</p>".format(say("UI-LINKS-NOTHING"))
     item = lambda row: _item(row, say, t, form_guard, generation)  # noqa: E731
+    proven = [r for r in rows if r.get("proven")]  # they stand in their own list and in no other
+    rows = [r for r in rows if not r.get("proven")]
     waiting = [r for r in rows if r["state"] == "waiting"]
     found = [r for r in rows if r["state"] == "unconfirmed" and r["can_accept"] and not r["weak"]]  # no figure goes over it before a yes
     clear = [r for r in rows if r["listed"]]  # named in the recommendation above, accepted by its button
@@ -122,6 +126,9 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
     unlikely = [r for r in waiting if not r["listed"] and (r["weak"] or not r["can_accept"])]
     unlikely += [r for r in rows if r["state"] == "rejected" or r["state"] == "unconfirmed" and r["weak"]]
     out = [heading, "<p>{}</p>".format(say("UI-LINKS-HELP"))]
+    if proven:
+        out.append('<h3 class="proven">{}</h3>{}'.format(say("UI-LINKS-PROVEN", count=len(proven)),  # not "<h3>": nothing is asked here
+                                          _capped([item(r) for r in proven], show, say)))
     if decide:
         out.append("<h3>{}</h3>{}".format(say("UI-LINKS-DECIDE", count=len(decide)), _capped(decide, show, say)))
     if ways:

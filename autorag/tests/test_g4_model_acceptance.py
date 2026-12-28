@@ -272,9 +272,14 @@ class AcceptanceTests(unittest.TestCase):
         build = self._build()
         rel = self._relation("u", "r_id", "r")
         self.assertEqual(next(i for i in self.items if i.item_id == rel).trust_level, "inferred")
-        entry = next(e for e in build.admin_records if e.kind == am.Q_LINK and e.subject == rel)
-        self.assertEqual(entry.reason, am.R_NOT_PROVEN)
-        self.assertIn(("orphan_rows", "1"), entry.evidence)
+        # L2b rule (0e94fe6f): a link the database declares and nearly every row follows is in use with the rows left out named
+        # ("noted"), no longer queued. The pack's figure is still refused below: no number over the unproven link.
+        self.assertFalse([e for e in build.admin_records if e.kind == am.Q_LINK and e.subject == rel])
+        state = next(s for s in build.link_states if s.subject == rel)
+        self.assertEqual((state.state, state.why), (am.L_UNCONFIRMED, am.W_DECLARED))
+        self.assertLess(state.share, 1.0)
+        link = next(x for x in build.model.links if x.child_table == "u" and x.parent_table == "r")
+        self.assertTrue(link.noted and link.coverage and not link.orphans, link)
         self.assertEqual(self._ask(build, "U_QTY", "zone_name", "West").message_id, mg.MSG_LINK_UNCONFIRMED)
 
     def test_case5_two_accepted_paths_ask_the_admin_then_answer(self) -> None:
