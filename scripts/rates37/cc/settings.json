@@ -1,0 +1,15 @@
+{
+  "TOPIC": "invented contact-centre training data",
+  "database_file": {"default": "contactcentre.sqlite", "recommended": "contactcentre.sqlite", "range": "one local SQLite file"},
+  "random_seed": {"default": 194721, "recommended": 194721, "range": "any integer"},
+  "date_start": {"default": "2025-01-01", "recommended": "2025-01-01", "range": "ISO date"},
+  "date_end": {"default": "2026-12-27", "recommended": "2026-12-27", "range": "ISO date"},
+  "customer_count": {"default": 8000, "recommended": 8000, "range": "positive integer"},
+  "call_count": {"default": 60000, "recommended": 60000, "range": "positive integer"},
+  "contact_count": {"default": 90000, "recommended": 90000, "range": "positive integer"},
+  "survey_count": {"default": 12000, "recommended": 12000, "range": "positive integer"},
+  "agent_count": {"default": 48, "recommended": 48, "range": "positive integer"},
+  "review_count": {"default": 5000, "recommended": 5000, "range": "positive integer"},
+  "sales_count": {"default": 9000, "recommended": 9000, "range": "positive integer"},
+  "monday_call_share": {"default": 0.28, "recommended": 0.28, "range": "0 to 1"}
+}
