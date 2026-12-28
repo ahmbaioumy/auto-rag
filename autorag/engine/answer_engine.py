@@ -1296,6 +1296,7 @@ class AnswerEngine:
             table = form["column"].rpartition(".")[0] if "." in form["column"] else form["column"]
             counted = self.calculate({**form, "operation": gm.ROWS, "column": table, "split": [], "top": 0, "per": ""},
                                      principal_id)
+            print('DBG', form, counted.answer.message_id, repr(counted.answer.text), counted.rows)
             out = counted.answer
             figures = [line[2] for line in map(_CARD_LINE.fullmatch, out.text.split("\n")) if line]
             return figures == ["0"] if out.message_id is None \
