@@ -167,6 +167,24 @@ def said_as_event(question: str, value: str, entries: Sequence[Mapping[str, Any]
                           rf"(?:(?:{period})\s+(?:of\s+)?)?(?:19|20)\d\d(?!\d)", question, re.IGNORECASE))
 
 
+def undated_state(question: str, value: str, table: str, entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """"expired in 2025" where the table has two dates or more and neither its name nor its learned verbs say the word:
+    the names of those dates (which one the period means is not known). Empty: nothing to ask."""
+    stem = _verb_stem(value.casefold())
+    dates = [e for e in entries if e["role"] == gm.R_DATE and e["table"] == table]
+    if len(dates) < 2 or not value.casefold().endswith("ed"):
+        return []
+    if any(stem in {_verb_stem(w.casefold()) for w in gm.words_of(e["id"].rsplit(".", 1)[-1])}
+           or value.casefold() in e.get("verbs", ()) for e in dates):
+        return []
+    words = get_engine_setting("answer", "event_period_words")
+    period = language.load().alternatives([*language.load().months])
+    if not re.search(rf"(?<![\w-]){re.escape(value)}\s+(?:{'|'.join(map(re.escape, words))})\s+"
+                     rf"(?:(?:{period})\s+(?:of\s+)?)?(?:19|20)\d\d(?!\d)", question, re.IGNORECASE):
+        return []
+    return [e["name"] for e in dates]
+
+
 def date_choice(question: str, entries: Sequence[Mapping[str, Any]], column: str) -> tuple[str, bool]:
     """(the date column a verb of the question names, two fit): only dates of the counted table or its parent, and every word
     of the column's name must be said ("first purchase date" is not chosen by "purchased")."""
@@ -203,6 +221,9 @@ def _dated_period(form: Mapping[str, Any]) -> bool:
 
 def date_problem(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> bool:
     """The date of the plan is not the one the question names, two fit, or another than the usual one with no period."""
+    if _dated_period(form) and any(undated_state(question, f["value"], f["column"].rsplit(".", 1)[0], entries)
+                                   for f in form.get("filters", ())):
+        return True
     chosen, two = date_choice(question, entries, form.get("column", ""))
     if two or form.get("date", "") != chosen:
         return True

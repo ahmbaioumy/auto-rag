@@ -941,6 +941,7 @@ FOLLOW-SAY-CLOSED: "I cannot continue from that question: it used information th
 FOLLOW-SAY-NOTHING-BEFORE: "There is no answered question I can continue, so I give no number. Please ask the whole question."
 FOLLOW-SAY-KEPT: "Kept from before: {parts}."
 FOLLOW-SAY-UNCLEAR: "I could not apply this to your last question: {words}. Please ask the whole question."
+SAY-WHICH-DATE: "I cannot tell which date \"{word}\" goes with: your data has {dates}. So I show no number."
 PLAN-SAY-WORD-LEFT: "I do not know what you mean by: {words}. Please say it with other words, or ask your admin to add it to the glossary."
 PLAN-SAY-TOO-BIG: "Your question needs more of the list than the model can read at once. Please name the table or figure you mean."
 PLAN-SAY-THINGS: "the number of different records of {thing}, each counted once"
