@@ -54,7 +54,8 @@ def propose_workbook(path: str | Path, svc: ConfigService | None = None) -> dict
             return ""
         return service.get_message("UI-SOURCE-PREVIEW-HIDDEN")
 
-    return _propose_workbook(path, mask=mask, max_rows=int(service.engine_setting("sources_admin", "excel_max_rows")),
+    return _propose_workbook(path, mask=mask, total_words=list(service.engine_setting("sources_admin", "excel_total_words")),
+                             max_rows=int(service.engine_setting("sources_admin", "excel_max_rows")),
                              max_columns=int(service.engine_setting("sources_admin", "excel_max_columns")),
                              max_bytes=int(service.engine_setting("sources_admin", "excel_max_file_bytes")),
                              preview_rows=int(service.engine_setting("sources_admin", "excel_preview_rows")))

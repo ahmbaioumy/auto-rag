@@ -23,7 +23,8 @@ def _mb(value: Any) -> int:
 
 
 _PLAN_KEYS = {"plan_thinking": "question_plan_thinking", "plan_wait_seconds": "question_plan_ai_seconds",
-              "plan_think_wait_seconds": "question_plan_think_seconds"}  # the engine setting used until the admin saves
+              "plan_think_wait_seconds": "question_plan_think_seconds",
+              "dialog_way": "dialog_way"}  # the engine setting used until the admin saves
 _WAITS = ("plan_wait_seconds", "plan_think_wait_seconds")
 _THINKING = ("automatic", "always")
 _SLOW = "slow_words_per_second"
@@ -78,7 +79,7 @@ def recommended_profile(ctx: AdminContext, snapshot: dict[str, Any]) -> tuple[st
 
 def _new_chat_on(ctx: AdminContext) -> bool:
     try:
-        return str(ctx.config.engine_setting("answer", "dialog_way")) == "on"
+        return str(_now(ctx, "dialog_way")) == "on"
     except Exception:  # noqa: BLE001 - a version without the new chat
         return False
 
@@ -211,6 +212,9 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str, snapshot: dict[str
         low, high, int(_now(ctx, "learn_quiet_minutes")))
     fields.append(field("UI-ADMIN-AI-LEARN-QUIET", control, "learn_quiet_minutes", "UI-ADMIN-AI-LEARN-QUIET-HELP", str,
                         low=low, high=high))
+    fields.append(field("UI-ADMIN-AI-CHAT", choose("dialog_way", on_off, "on" if _new_chat_on(ctx) else "off"),
+                        "dialog_way", "UI-ADMIN-AI-CHAT-HELP",
+                        lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v == "on" else "UI-ADMIN-AI-OFF")))
     fields.append(field("UI-ADMIN-AI-CLOSES", choose("closes_columns", on_off,
                   "on" if _now(ctx, "closes_columns") else "off"), "closes_columns", "UI-ADMIN-AI-CLOSES-HELP",
                   lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
@@ -333,6 +337,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         quiet = str(data.get("learn_quiet_minutes", "")).strip()
         if quiet.isascii() and quiet.isdigit() and len(quiet) < 7:
             choices["learn_quiet_minutes"] = int(quiet)
+        if data.get("dialog_way") in ("on", "off"):
+            choices["dialog_way"] = data["dialog_way"]
         if data.get("closes_columns") in ("on", "off"):
             choices["closes_columns"] = data["closes_columns"] == "on"
         if users in ("on", "off"):

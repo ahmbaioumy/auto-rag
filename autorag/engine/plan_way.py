@@ -19,6 +19,7 @@ from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
 from autorag.engine import ask_back
+from autorag.engine import loose_values
 from autorag.engine import catalogue as cg
 from autorag.engine import followup
 from autorag.engine import generated_measures as gm
@@ -653,6 +654,28 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     """Plans written by code for this question, best first, each with the words understood by the column's meaning. Only
     plans no check speaks against are returned. `values`: (column id, stored value) the person may see and the question says.
     `read`: words bound to an entry by the word step."""
+    found = _candidates(question, entries, values, words, why, read, named_by_column)
+    for entry in qp.listed(entries):
+        # only where nothing was read, or the only group is the records of the figure itself
+        if entry["role"] not in (gm.R_AMOUNT, gm.R_PRICE, gm.R_QUANTITY) \
+                or any(set(form["split"]) - {entry["table"]} for form, _ in found):
+            continue
+        for name in (entry["name"], " ".join(gm.words_of(entry["id"].split(".")[-1]))):
+            # "the biggest sale by revenue": "by <the figure itself>" is no group
+            without = re.sub(rf"(?<![\w-])by (?=(?:the )?{re.escape(name)}(?![\w-]))", "", question, flags=re.IGNORECASE)
+            if without != question:
+                own = [(form, said) for form, said in _candidates(without, entries, values, words, None, read,
+                                                                  named_by_column)
+                       if form["column"] == entry["id"] and not form["split"]]
+                if own:
+                    return own
+    return found
+
+
+def _candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
+                words: Mapping[str, Any], why: list[tuple[str, dict[str, str]]] | None,
+                read: Sequence[str], named_by_column: Sequence[Sequence[Mapping[str, Any]]]
+                ) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
     usable = qp.listed(entries)
     tables = {e["id"]: e["name"] for e in entries if e["kind"] == gm.TABLE}
     text = question.casefold()
@@ -669,7 +692,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     splitting = ranking or bool(_said(text, words["split"]))
     top = 0
     if ranking:
-        top = next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
+        top = plan_rules.ranked_number(question, words) \
+            or next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
     # group columns the question names: the column's own words, or its table for the column that labels the table
     # the names of the layer somebody taught (AI, use, admin): they work without a running model
     taught = {e["id"]: tuple(said for said, _ in plan_list.mentions(question, e)) for e in usable}
@@ -700,7 +724,8 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
     by_group = bool(named) and re.match(r"\s*(?:which|what)\b", text) is not None and bool(_said(text, words["rank_by_group"]))
     if by_group and not per:
         ranking = splitting = True
-        top = top or next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
+        top = top or plan_rules.ranked_number(question, words) \
+            or next((int(n) for n, group in words["numbers"].items() if _said(text, [n, *group])), 1)
         asked = [op for op in asked if op not in (gm.OP_MAX, gm.OP_MIN)]
 
     said_tables = {e["table"] for e in entries if e["kind"] == gm.TABLE
@@ -841,6 +866,7 @@ def candidates(question: str, entries: Sequence[Mapping[str, Any]], values: Sequ
                             "year": years[0] if years else 0, "month": months[0] if months and years else 0,
                             "top": top if split else 0, "words_not_understood": [], "sure": "no",
                             **({"date": date_column} if date_column else {}), **({"per": per} if per else {})}
+                    form = plan_rules.own_column(question, form, entries)
                     if operation == gm.SHARE and not (split or chosen):
                         continue  # a share is of a group or of a condition
                     if form in seen or any(f["column"] == entry["id"] for f in chosen):
@@ -975,6 +1001,10 @@ class PlanWay:
             return False
         if out.message_id in set(self._set("question_plan_after")):
             return True
+        # "top 5 products": the only number is bound to a rank word, so the reading may say it
+        if out.message_id == "MSG-SEM-01" and question and plan_rules.only_ranked_numbers(question, qp.words_of_the_app(
+                self.engine._service)):  # noqa: SLF001
+            return True
         # "shipped in 2005": the figure of the state "Shipped" could not be checked; the date of shipping may still be offered
         if out.message_id != "MSG-SEM-01" or not question:  # answer_verifier.MSG_REFUSED
             return False
@@ -1102,6 +1132,10 @@ class PlanWay:
                 places = [chosen["column"]]
             if not places or len(places) == 1 and chosen["column"] != places[0]:
                 return [], []
+            if question and not language.phrase_spans(question, [chosen["value"]]):
+                places = [c for c in places if not e.few_persons(c, chosen["value"], principal_id)]
+                if not places:
+                    return [], []
             usable = [c for c in places if c in known]
             if not usable:
                 return [], [("PLAN-SAY-NOT-IN-LAYER", {"column": places[0].rsplit(".", 1)[-1]})]
@@ -1121,6 +1155,60 @@ class PlanWay:
         table, _, name = column.rpartition(".")
         return get_message("PLAN-SAY-OF", column=known.get(column, {}).get("name", name),
                            table=known.get(table, {}).get("name", table))
+
+    def _loose(self, question: str, principal_id: str, catalogue: Any, entries: Sequence[Mapping[str, Any]],
+               words: Mapping[str, Any], values: list[tuple[str, str]], spelling: dict[str, str], taken: str
+               ) -> tuple[str, list[tuple[str, str]] | None]:
+        """`loose_values`: the question with each loosely said value written as it is stored (noted in `spelling`). Values are
+        those this person may see. Where several fit, `_offer_values` is told and `taken` says which one this pass reads.
+        (question, None): more fit than buttons stand."""
+        members = self.engine._ask_back._members(principal_id)  # noqa: SLF001
+        layer = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
+        stored = [value for _, value in members]
+        never = (*self._set("ask_back_never_correct_words"), *self._set("condition_words"))
+        done: list[str] = []
+        left_over = len(question.split())
+        while left_over > 0:
+            left = read_words.unknown(question, entries, [v for _, v in values] + done, words)
+            found = loose_values.find(question, left, stored, never,
+                                      int(self._set("ask_back_typo_min_letters_single_word")),
+                                      int(self._set("read_words_spelling_letters")))
+            if found is None:
+                break
+            start, end, fits = found
+            few = {v for v in fits if all(self.engine.few_persons(layer.get(d, d), v, principal_id)
+                                          for d, held in members if held == v)}
+            if few:  # read as if the data did not hold it
+                stored = [v for v in stored if v not in few]
+                continue
+            left_over -= 1
+            if len(fits) > 1:
+                if len(fits) > int(self._set("question_plan_choices")) or getattr(self.engine._tls, "fits", []) not in ([], fits):  # noqa: SLF001
+                    return question, None
+                self.engine._tls.fits = fits  # noqa: SLF001
+            value = taken if taken in fits else fits[0]
+            typed = question[start:end]
+            if typed == value:  # it stands as stored already and nothing reads it
+                break
+            spelling[typed] = value
+            done.append(value)
+            question = question[:start] + value + question[end:]
+            values = self._values(catalogue, entries, question, principal_id)
+            values = [(c, v) for c, v in values if v not in done or not self.engine.few_persons(c, v, principal_id)]
+        return question, values
+
+    def _sayable(self, target: Mapping[str, Any], said: str, principal_id: str) -> bool:
+        """refuse37: a saved meaning names no value the person did not type in full (`said`) and that too few people hold;
+        a value that does not exist is judged the same way."""
+        named = list(target.get("form", {}).get("filters", ()))
+        if "value" in target:
+            named.append({"column": target["entry"], "value": target["value"]})
+        return not self._few({"filters": named}, said, principal_id)
+
+    def _few(self, form: Mapping[str, Any], typed: str, principal_id: str) -> bool:
+        """A value of the reading that the person did not type in full and that too few people hold."""
+        return any(not f.get("kind") and not language.phrase_spans(typed, [f["value"]])
+                   and self.engine.few_persons(f["column"], f["value"], principal_id) for f in form["filters"])
 
     def _spelled(self, question: str, entries: Sequence[Mapping[str, Any]], words: Mapping[str, Any],
                  values: Sequence[tuple[str, str]]) -> dict[str, str]:
@@ -1406,7 +1494,7 @@ class PlanWay:
         planner = getattr(e._tls, "planner", None)  # noqa: SLF001
         e._tls.planner = None  # noqa: SLF001
         try:
-            code = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
+            code = self._offer_values(question, principal_id, conversation_id, after, again=again, without=without)
         finally:
             e._tls.planner = planner  # noqa: SLF001
         if planner is None or code is not None and code.choices:
@@ -1423,8 +1511,39 @@ class PlanWay:
             self._refused[key] = kept
         return code
 
+    def _offer_values(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
+                      without: Sequence[str]) -> Any:
+        """`_offer`; where two stored values fit what was said, the readings of both stand on one card."""
+        key = (principal_id, conversation_id)
+        self.engine._tls.fits = []  # noqa: SLF001
+        first = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
+        fits = self.engine._tls.fits  # noqa: SLF001
+        if len(fits) < 2:
+            return first
+        cards = []
+        for value in fits:
+            if cards:
+                self._offer(question, principal_id, conversation_id, after, again=again, without=without, taken=value)
+            pending = self._pending.pop(key, None)
+            if pending is not None and pending.shown:
+                cards.append((pending, self.engine._tls.card))  # noqa: SLF001
+        if len(cards) < 2:  # only one of the two reads: it is not the only one that was said, so neither is offered
+            return None
+        most = int(self._set("question_plan_choices"))
+        shown: dict[str, tuple[dict[str, Any], str]] = {}
+        for place in range(most):  # in turn, so that each value has its button
+            for pending, _ in cards:
+                items = list(pending.shown.items())
+                if place < len(items) and len(shown) < max(most, len(cards)):
+                    shown[items[place][0]] = items[place][1]
+        merged = replace(cards[0][0], shown=shown,
+                         learnt={k: v for pending, _ in cards for k, v in pending.learnt.items()})
+        resources = [r for _, card in cards for r in card.resources]
+        entries = self._listing(self.engine.catalogue_now(), principal_id)
+        return self._card(key, merged, entries, [s for _, s in shown.values()], resources)
+
     def _offer(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
-               without: Sequence[str]) -> Any:
+               without: Sequence[str], taken: str = "") -> Any:
         """The reply that offers readings of the question; else the true reason why there is none; None: nothing better than
         `after` (the message the word reader gave) can be said."""
         from autorag.engine.answer_engine import Answer
@@ -1457,6 +1576,10 @@ class PlanWay:
         if spelling:  # letters repaired for the reading; the person reads each repair before the click
             question = read_words.replaced(question, spelling)
             values = self._values(catalogue, entries, question, principal_id)
+        if reads:  # a stored value said loosely: read as the stored one, shown in full on the button
+            question, values = self._loose(question, principal_id, catalogue, entries, words, values, spelling, taken)
+            if values is None:
+                return None
         said_values = " ".join(value for _, value in values).casefold()
         if [w for w in _personal(question, entries, words, wording.words(e._service)) if w not in said_values] or _cannot(question, words) \
                 or rb.cannot(question) or plan_rules.undefined(question, entries, [v for _, v in values]):
@@ -1678,6 +1801,7 @@ class PlanWay:
                 for message_id, fields in not_looked:
                     sentence += " " + get_message(message_id, **{k: e._clean(v) for k, v in fields.items()})  # noqa: SLF001
                 if value in shown or value in without or km.find_restricted(f"{value} {sentence}", hidden) \
+                        or self._few(form, typed, principal_id) \
                         or e._click_refuses(value, principal_id):  # noqa: SLF001 - never a button that answers "protected"
                     if several:
                         continue
@@ -1737,8 +1861,9 @@ class PlanWay:
                 qp.two_lines(get_message(ASK), [common] if common else []))
         if which:
             text = qp.two_lines(" ".join(dict.fromkeys(which)), [common] if common else [])
-        return e._hidden_now_pass(Answer(  # noqa: SLF001
-            ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources))))
+        e._tls.card = Answer(  # noqa: SLF001
+            ar.METRIC, message_id=ASK, message=text, choices=buttons, resources=tuple(dict.fromkeys(resources)))
+        return e._hidden_now_pass(e._tls.card)  # noqa: SLF001
 
     def _used(self, catalogue: Any, columns: Sequence[tuple[str, str]], entry: Mapping[str, Any]) -> list[str]:
         """The resources a reading rests on: its columns, what its trial touched, and its date."""
@@ -1820,6 +1945,11 @@ class PlanWay:
             e._tls.catalogue = None  # noqa: SLF001
 
     # ---- click -------------------------------------------------------------------------------------------------------------
+
+    def is_button(self, question: str, principal_id: str, conversation_id: str) -> bool:
+        """Whether the text is, letter for letter, a button this server wrote for this conversation and still holds."""
+        pending = self._pending.get((principal_id, conversation_id))
+        return pending is not None and question.strip() in pending.shown
 
     def clicked(self, question: str, principal_id: str, conversation_id: str) -> Any:
         """The answer of a pressed button, or None when the text is no button of this conversation."""
@@ -1922,13 +2052,14 @@ class PlanWay:
         return not all(pg.lets_every_row(self.engine._gate.row_filter(principal_id, path))  # noqa: SLF001
                        for path in mb.table_paths(tuple(tables), catalogue.source_id))
 
-    def _usable(self, rows: Sequence[Mapping[str, Any]], principal_id: str, catalogue: Any,
+    def _usable(self, rows: Sequence[Mapping[str, Any]], question: str, principal_id: str, catalogue: Any,
                 entries: Sequence[Mapping[str, Any]], everything: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """The visible meanings on unchanged data. One that a Build made unfit is noted, so the reply can say so."""
         out = []
         for row in self._visible(rows, principal_id, catalogue, entries):
             if meanings.fits(row, everything):
-                out.append(row)
+                if self._sayable(row["target"], question, principal_id):  # at use: as a value that does not exist
+                    out.append(row)
             else:
                 self.engine._tls.stale_meaning = row["phrase"]  # noqa: SLF001 - words this person typed just now
         return out
@@ -1941,7 +2072,7 @@ class PlanWay:
                                          if r["kind"] == meanings.WORD and meanings.says(question, r["phrase"])]
         if not rows:
             return question, [], []
-        rows = self._usable(rows, principal_id, catalogue, entries, self._everything(catalogue))
+        rows = self._usable(rows, question, principal_id, catalogue, entries, self._everything(catalogue))
         required: list[tuple[str, str]] = []
         for row in rows:
             target = row["target"]
@@ -1971,7 +2102,7 @@ class PlanWay:
         asked = dated(question, e._wall().date(), first=True)  # noqa: SLF001
         forms: list[dict[str, Any]] = []
         own = False
-        for row in self._usable(rows, principal_id, catalogue, entries, everything):
+        for row in self._usable(rows, question, principal_id, catalogue, entries, everything):
             form = meanings.form_now(row, asked)
             if form is None:
                 continue
@@ -2062,9 +2193,12 @@ class PlanWay:
         if now is None:
             return []
         entries = self._listing(now[0], principal_id)
-        out = [{"id": row["id"], "phrase": row["phrase"], "means": self._said_as(row, entries), "status": row["status"],
-                "state": meanings.IN_USE if meanings.fits(row, now[1]) else meanings.UNFIT}
-               for row in self._visible(rows, principal_id, now[0], entries)]
+        out = []
+        for row in self._visible(rows, principal_id, now[0], entries):
+            if not self._sayable(row["target"], row["phrase"], principal_id):  # at showing: left out whole, exactly as
+                continue  # an entry whose value does not exist
+            out.append({"id": row["id"], "phrase": row["phrase"], "means": self._said_as(row, entries), "status": row["status"],
+                        "state": meanings.IN_USE if meanings.fits(row, now[1]) else meanings.UNFIT})
         self.engine._tls.catalogue = None  # noqa: SLF001
         return out
 
@@ -2166,7 +2300,8 @@ class PlanWay:
         if row is None:
             return "MEAN-GONE"
         ok = meanings.fits(row, now[1]) and bool(  # type: ignore[index]
-            self._visible([row], admin, now[0], self._listing(now[0], admin)))  # type: ignore[index]
+            self._visible([row], admin, now[0], self._listing(now[0], admin))) \
+            and self._sayable(row["target"], row["phrase"], admin)  # type: ignore[index]
         self.engine._tls.catalogue = None  # noqa: SLF001
         if not ok:
             return "MEAN-GONE"
@@ -2372,6 +2507,8 @@ class PlanWay:
         if refusal is not None:
             return said(refusal.message_id, refusal.message)
         value, none = qp.plan_words(form, entries), get_message("PLAN-SAY-NONE")
+        if self._few(form, question, principal_id):  # a value carried on that too few people hold now: no card names it
+            return None
         if e._click_refuses(value, principal_id):  # noqa: SLF001 - no such button: read as an ordinary sentence
             return None
         self._pending[(principal_id, conversation_id)] = _Pending({value: (form, got.said)}, question, access, mark,

@@ -114,6 +114,44 @@ class TheYes(_Case):
         self.assertEqual(self.way.saved("ann"), [])
 
 
+class TheLeadingAi(_Case):
+    """join11: a meaning confirmed in the AI-led chat is saved and used the next time (the model here never answers)."""
+
+    def test_the_yes_in_the_ai_led_chat_is_saved_and_used(self) -> None:
+        original = self.world.svc.engine_setting
+        self.world.svc.engine_setting = lambda section, key: ("on" if (section, key) == ("answer", "dialog_way")
+                                                             else original(section, key))
+
+        class Silent:
+            def enabled(self) -> bool:
+                return True
+
+            def ready_adapter(self) -> object:
+                return object()
+
+            def count_tokens(self, text: str) -> int:
+                return len(text) // 4
+
+            def has_read(self, text: str) -> bool:
+                return True
+
+            def plan_form(self, *args: Any, **kwargs: Any) -> None:
+                return None
+
+        def say(text: str) -> Any:
+            return self.engine.answer(text, "ann", conversation_id="ann", ai=Silent())
+
+        self.assertTrue(self.engine._dialog_way.on())  # noqa: SLF001
+        card = say(QUESTION)
+        self.assertTrue(card.choices, card.message)
+        self.assertIn("20", say(card.choices[0].value).text)
+        self.assertEqual([(r["kind"], r["phrase"]) for r in self.store.own("ann")],
+                         [("reading", meanings.normal(QUESTION))])
+        again = say(QUESTION)
+        self.assertTrue(again.choices, again.text)
+        self.assertIn("20", say(again.choices[0].value).text)
+
+
 class Rights(_Case):
     def word(self, who: str = "bob") -> None:
         self.way._learn(TAKINGS, {"operation": "sum", "column": "invoices.total", "filters": [], "split": [], "year": 0,  # noqa: SLF001

@@ -40,6 +40,29 @@ def name_column(entries: Sequence[Mapping[str, Any]], table: str) -> str:
     return found[0] if len(found) == 1 else ""
 
 
+def ranked_number(question: str, words: Mapping[str, Any]) -> int:
+    """The number bound to a rank word ("top 5", "best five", "the 3 most ..."); 0 when the question has none. A number
+    anywhere else ("last 30 days", "over 3") is not one."""
+    spelled = {w.casefold(): int(n) for n, group in words["numbers"].items() for w in group}
+    number = rf"(\d{{1,4}}|{'|'.join(map(re.escape, spelled))})"
+    either = lambda group: "|".join(map(re.escape, group))  # noqa: E731
+    text = " ".join(question.casefold().split())
+    found = re.search(rf"(?<![\w-])(?:{either(words['rank_before_number'])})[ -]{number}(?![\w.,:/%-]*\d)(?![\w%])", text) \
+        or re.search(rf"(?:^|(?<![\w-])(?:{either(words['number_openers'])}) ){number} "
+                     rf"(?:{either(words['rank_after_number'])})(?![\w-])", text)
+    if not found:
+        return 0
+    value = spelled.get(found[1]) or int(found[1])
+    return 0 if _YEAR.fullmatch(found[1]) else value
+
+
+def only_ranked_numbers(question: str, words: Mapping[str, Any]) -> bool:
+    """Whether every written number of the question, years aside, is the one bound to a rank word."""
+    top = ranked_number(question, words)
+    written = [n for n in re.findall(r"\d+", question) if not _YEAR.fullmatch(n)]
+    return bool(top and written) and written == [str(top)]
+
+
 def completed(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
               words: Mapping[str, Any]) -> dict[str, Any]:
     """What the question says and a plan may not lose, written by code: the year and month, "the most" without a number is
@@ -144,6 +167,24 @@ def said_as_event(question: str, value: str, entries: Sequence[Mapping[str, Any]
                           rf"(?:(?:{period})\s+(?:of\s+)?)?(?:19|20)\d\d(?!\d)", question, re.IGNORECASE))
 
 
+def undated_state(question: str, value: str, table: str, entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """"expired in 2025" where the table has two dates or more and neither its name nor its learned verbs say the word:
+    the names of those dates (which one the period means is not known). Empty: nothing to ask."""
+    stem = _verb_stem(value.casefold())
+    dates = [e for e in entries if e["role"] == gm.R_DATE and e["table"] == table]
+    if len(dates) < 2 or not value.casefold().endswith("ed"):
+        return []
+    if any(stem in {_verb_stem(w.casefold()) for w in gm.words_of(e["id"].rsplit(".", 1)[-1])}
+           or value.casefold() in e.get("verbs", ()) for e in dates):
+        return []
+    words = get_engine_setting("answer", "event_period_words")
+    period = language.load().alternatives([*language.load().months])
+    if not re.search(rf"(?<![\w-]){re.escape(value)}\s+(?:{'|'.join(map(re.escape, words))})\s+"
+                     rf"(?:(?:{period})\s+(?:of\s+)?)?(?:19|20)\d\d(?!\d)", question, re.IGNORECASE):
+        return []
+    return [e["name"] for e in dates]
+
+
 def date_choice(question: str, entries: Sequence[Mapping[str, Any]], column: str) -> tuple[str, bool]:
     """(the date column a verb of the question names, two fit): only dates of the counted table or its parent, and every word
     of the column's name must be said ("first purchase date" is not chosen by "purchased")."""
@@ -180,6 +221,9 @@ def _dated_period(form: Mapping[str, Any]) -> bool:
 
 def date_problem(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> bool:
     """The date of the plan is not the one the question names, two fit, or another than the usual one with no period."""
+    if _dated_period(form) and any(undated_state(question, f["value"], f["column"].rsplit(".", 1)[0], entries)
+                                   for f in form.get("filters", ())):
+        return True
     chosen, two = date_choice(question, entries, form.get("column", ""))
     if two or form.get("date", "") != chosen:
         return True
@@ -364,6 +408,8 @@ def _own_name(question: str, entry: Mapping[str, Any], words: Mapping[str, Any],
     names = [entry.get("name", ""), *(" ".join(gm.words_of(p)) for p in entry["id"].split(".")[-1].split("*"))]
     names += [w for w, origin, state in entry.get("names", ()) if state == "confirmed" or origin in ("learned", "admin")]
     held = {s for name in names for s in plan_list.stems(name)} - plain
+    if entry.get("role") == gm.R_PRICE:  # a word that counts pieces ("units") never names a price
+        held -= set(plan_list.stems(" ".join(words["roles"].get(gm.R_QUANTITY, ()))))
     return next((w for w in re.findall(r"[^\W\d_]+", question) if set(plan_list.stems(w)) <= held), "")
 
 
@@ -511,6 +557,22 @@ def meant_columns(question: str, columns: Sequence[str], entries: Sequence[Mappi
         return False
 
     return [c for c in columns if beside(c)] or [c for c in columns if c.rpartition(".")[0] == figure_table] or columns
+
+
+def own_column(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Of two columns of one name, a group stands on the one in the figure's own table ("sales per product": the product
+    written on the sale), unless the question names the other one's table beside it."""
+    table = str(form.get("column", "")).rpartition(".")[0] or str(form.get("column", ""))
+    groups = [e["id"] for e in entries if e.get("group") and e["kind"] == gm.COLUMN]
+    split = []
+    for column in form.get("split", ()):
+        name = _column_words(column)[1].casefold() if column in groups else ""
+        twin = [c for c in groups if c.rpartition(".")[0] == table and _column_words(c)[1].casefold() == name]
+        if name and name not in ("name", "title", "id") and column.rpartition(".")[0] != table and len(twin) == 1 \
+                and meant_columns(question, [column, twin[0]], entries, table) != [column]:
+            column = twin[0]
+        split.append(column)
+    return {**form, "split": split}
 
 
 def misplaced(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
