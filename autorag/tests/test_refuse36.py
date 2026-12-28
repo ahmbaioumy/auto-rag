@@ -4,12 +4,17 @@ uses, `min_persons_in_group`) lets it pass; else the reply is the one for a valu
 from __future__ import annotations
 
 import functools
+import re
 import sqlite3
 import unittest
 from pathlib import Path
 from typing import Any
+from types import SimpleNamespace
 from unittest import mock
 
+from autorag.engine import answer_loop as al
+from autorag.engine import ask_back as ab
+from autorag.engine import loop_tools as lt
 from autorag.engine import policy_gate as pg
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
@@ -50,7 +55,8 @@ class AOnePersonValue(unittest.TestCase):
     @staticmethod
     def reply(engine: Any, question: str, chat: str) -> tuple[Any, ...]:
         out = engine.answer(question, "ann", conversation_id=chat, without_ai=True)
-        return out.message_id, out.message, out.text, tuple((c.label, c.value) for c in out.choices)
+        message = re.sub(r"Last update: [^.]*\.", "", out.message)  # the two databases are built at different minutes
+        return out.message_id, message, out.text, tuple((c.label, c.value) for c in out.choices)
 
     def test_the_person_s_row_rules_count(self) -> None:
         kerman = 12 * len(_CROWD) + 1  # the first customer of Kerman: the only one of that city this rule shows
@@ -61,6 +67,57 @@ class AOnePersonValue(unittest.TestCase):
         got = self.reply(narrow, "how many customers from kerm", "r")
         self.assertNotIn("Kerman", str(got))
         self.assertIn("Tabriz", str(self.reply(narrow, "how many customers from tabr", "t")))  # a crowd under the rule too
+
+    def test_did_you_mean_never_offers_it(self) -> None:
+        ask = self.with_one._ask_back  # noqa: SLF001
+        dimension = next(d for d in self.with_one.catalogue_now().model.dimensions if d.column == "city")
+        for typed, stored, offered in (("Qazvim", "Qazvin", False), ("Kermen", "Kerman", True),
+                                       ("Lakeside Harbr", "Lakeside Harbor", False), ("Silver Meadw", "Silver Meadow", True)):
+            with self.subTest(typed=typed):
+                question = f"how many customers from {typed}"
+                vocabulary = SimpleNamespace(entries=[ab._Entry(tuple(stored.split()), "member")], known=set(),  # noqa: SLF001
+                                             members=((dimension.id, stored),))
+                read = [f.read for f in ask._fixes(question, vocabulary, "ann")]  # noqa: SLF001
+                self.assertEqual(stored in read, offered, read)
+
+    def test_the_ai_path_uses_and_offers_it_only_when_typed_in_full(self) -> None:
+        engine = self.with_one
+        dimension = next(d for d in engine.catalogue_now().model.dimensions if d.column == "city")
+        members = ((dimension.id, "Qazvin"), (dimension.id, "Kerman"))
+        def toolbox(question: str) -> Any:
+            box = object.__new__(lt.Toolbox)  # the two places that name a member need no handoff and no query
+            box.e, box.s = engine, SimpleNamespace(principal_id="ann", members=members, question=question,
+                                                   public_dimensions={})
+            box._dimension = lambda raw: dimension  # noqa: SLF001
+            return box
+        def choices(question: str) -> str:
+            box = toolbox(question)
+            box.e = SimpleNamespace(few_persons=engine.few_persons, _clean=lambda w: w, _click_refuses=lambda *a: False,
+                                    _catalogue=engine.catalogue_now())
+            return str(al.AnswerLoop._ask_choices(box, "group", question, None))  # noqa: SLF001
+        chosen = [{"dimension": dimension.id, "member": "Qazvin"}]
+        with self.assertRaises(lt.ToolError) as refused:
+            toolbox("how many customers from qazv")._filters(chosen)  # noqa: SLF001
+        self.assertEqual(refused.exception.why, lt.WHY_UNKNOWN_MEMBER)  # as for a member that does not exist
+        self.assertEqual(len(toolbox("how many customers from Qazvin")._filters(chosen)), 1)  # noqa: SLF001
+        self.assertNotIn("Qazvin", choices("how many customers by city"))
+        self.assertIn("Kerman", choices("how many customers by city"))
+        self.assertIn("Qazvin", choices("customers from Qazvin by city"))
+
+    def test_a_list_of_places_and_a_model_reading(self) -> None:
+        engine = self.with_one
+        way, catalogue = engine._plan_way, engine.catalogue_now()  # noqa: SLF001
+        entries = way._listing(catalogue, "ann")  # noqa: SLF001
+        known = {e["id"]: e for e in entries}
+        for value, question, shown in (("Qazvin", "customers from qazv", False), ("Qazvin", "customers from Qazvin", True),
+                                       ("Kerman", "customers from kerm", True)):
+            with self.subTest(question=question):
+                form = {"operation": "rows", "column": "customers", "split": [], "year": 0, "month": 0, "top": 0,
+                        "filters": [{"column": "customers.city", "value": value}]}
+                forms, _ = way._placed(catalogue, form, [("customers.city", value)], known, "ann",  # noqa: SLF001
+                                       question=question)
+                self.assertEqual(bool(forms), shown)
+                self.assertEqual(way._few(form, question, "ann"), not shown)  # noqa: SLF001 - what every button passes
 
     def setUp(self) -> None:
         self.with_one = self.engine(_ONE)

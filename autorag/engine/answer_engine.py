@@ -1260,12 +1260,14 @@ class AnswerEngine:
         if (table, name) not in crowd | {(t, c) for t, c, _ in catalogue.person_amounts}:
             return False
         saved = dict(self._tls.__dict__)  # a question in work is not disturbed by the trial
+        marker = vs.QUESTION.set(vs.QUESTION.get())
         self._tls.trial = self._tls.count_persons = True
         try:
             form = {"operation": gm.ROWS, "column": table, "filters": [{"column": column, "value": value}], "split": [],
                     "year": 0, "month": 0, "top": 0}
             return self.calculate(form, principal_id).answer.message_id is not None
         finally:
+            vs.QUESTION.reset(marker)
             self._tls.__dict__.clear()
             self._tls.__dict__.update(saved)
 
