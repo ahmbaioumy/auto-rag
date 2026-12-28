@@ -18,6 +18,7 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--person6", type=Path, help="folder of the person6 sets (for set:own, set:twin, set:twin2)")
+    parser.add_argument("--ask", default="", help="questions, |-separated, asked of each database; the answers are printed")
     args = parser.parse_args()
     root = args.root.resolve()
     sys.path[:0] = [str(root), str(root / "scripts" / "catalog")]
@@ -121,6 +122,11 @@ def main() -> int:
                 if f"{column['table']}.{column['column']}" in expected.get(name, {}).get(side, {}):
                     column["label"] = label
         print(spec, len(columns), "columns", sum(bool(c["closed"]) for c in columns), "closed", flush=True)
+        for question in filter(None, args.ask.split("|")):
+            answer = world.engine(_auth).answer(question, "ann", conversation_id=question)
+            print("ASK", name, "|", question, "|", answer.message_id or "answered", "|",
+                  " ".join(str(answer.message or answer.text).split())[:200], "| choices:",
+                  [c.label[:60] for c in answer.choices or ()], flush=True)
         world.close()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(out, indent=1), encoding="utf-8")

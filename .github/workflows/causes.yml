@@ -38,7 +38,10 @@ jobs:
           esac
           for t in before .; do
             n=after; [ $t = before ] && n=before
-            python -u scripts/privacy36/causes.py --root $t --person6 scripts/person6 --out out/$n-$s.json $dbs
+            ask=""
+            if [ $s = contactcentre ]; then ask="how many calls per queue|how many calls are there for the queue Billing|how many answered calls by queue|how many calls by team|how many calls by contact reason|how many calls per channel|total quantity of sale items by product|how many sales by product category|how many calls by agent|average score by quality criterion"; fi
+            if [ $s = ivrdata ]; then ask="how many calls by application|how many transfers per queue|how many calls by language|how many calls by region"; fi
+            python -u scripts/privacy36/causes.py --root $t --person6 scripts/person6 --ask "$ask" --out out/$n-$s.json $dbs
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: "causes-${{ matrix.set }}", path: out}
