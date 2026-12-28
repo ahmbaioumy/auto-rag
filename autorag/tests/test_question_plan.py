@@ -120,7 +120,7 @@ class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
         forms = {qp.plan_words(f, ENTRIES): f for f in ({**split, "operation": "largest"}, {**split, "operation": "smallest"})}
         labels, _ = qp.buttons(forms, ENTRIES)
         self.assertTrue(labels[0].startswith("Which city has the largest total of one invoice"), labels)
-        self.assertEqual(labels[1], list(forms)[1])
+        self.assertEqual(labels[1], list(forms)[1] + "; Tied places are all shown")
         self.assertEqual(qp.took("Total", "total"), "")
 
     def test_words_not_used_are_named(self) -> None:

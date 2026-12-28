@@ -23,7 +23,7 @@ jobs:
       - name: Named tests
         shell: pwsh
         run: |
-          python -m unittest autorag.tests.test_excel_sources autorag.tests.test_sources_page autorag.tests.test_g4_answer_model autorag.tests.test_g9_answer_boundary autorag.tests.test_literal_scan autorag.tests.test_g9_literal autorag.tests.test_core_purity autorag.tests.test_config
+          python -m unittest autorag.tests.test_excel_sources autorag.tests.test_excel_totals autorag.tests.test_layer_sources autorag.tests.test_sources_page autorag.tests.test_g4_answer_model autorag.tests.test_g9_answer_boundary autorag.tests.test_literal_scan autorag.tests.test_g9_literal autorag.tests.test_core_purity autorag.tests.test_config
   app:
     runs-on: windows-latest
     timeout-minutes: 30

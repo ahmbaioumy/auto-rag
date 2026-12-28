@@ -1,5 +1,5 @@
 {
- "product_commit": "bb4622feace9128dd767fc1dcf537be592e34f5c",
+ "product_commit": "dfed52b6aa7368e68090c6fb0a45a1946f231989",
  "model": "4b",
  "way": "1",
  "subset": "all",
@@ -8,5 +8,17 @@
   "books",
   "superstore"
  ],
- "shards": 4
+ "shards": 1,
+ "runs": [
+  {
+   "name": "words-on_ai-off",
+   "words": true,
+   "ai": false
+  },
+  {
+   "name": "words-on_ai-on",
+   "words": true,
+   "ai": true
+  }
+ ]
 }

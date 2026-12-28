@@ -266,6 +266,7 @@ def run(case: str, out: Path) -> None:
             private(admin, "confirmation page")
             if case == "total":
                 check(admin.locator("input[name=total_0]").is_checked(), "the total row is proposed to be left out")
+                check("1 total row left out: row" in body, "the page says which total row is left out", body[:600])
             if case == "hidden":
                 check(rs.text("UI-SOURCE-EXCEL-EXCLUDED") in body and "Sales:4" in body, "the hidden column is listed", body[:600])
                 check("secret" not in body.lower(), "the hidden column's name and values are not previewed")
@@ -305,6 +306,7 @@ def run(case: str, out: Path) -> None:
                 submit(admin, "form[action='/admin/data/confirm'] button")
             if admin.locator("form[action='/admin/data/recommended'] button").count():
                 submit(admin, "form[action='/admin/data/recommended'] button")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # folded parts
             if case == "twosheets":  # the figure of the second sheet waits for the administrator's own word, as any figure
                 card = admin.locator("article.card").filter(has=admin.locator("input[name=subject][value='Returns.returned']"))
                 if card.count():
@@ -321,6 +323,7 @@ def run(case: str, out: Path) -> None:
             admin.select_option(form + "select[name=role]", ROLE)
             admin.fill(form + "input[name=temporary_password]", passwords["first"])
             submit(admin, form + "button[type=submit]")
+            admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # folded parts
             rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ROLE}'])")
             boxes = rights.locator("input[type=checkbox][name^='r:']")
             for index in range(boxes.count()):

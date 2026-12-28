@@ -48,6 +48,9 @@ paths:
   read_rewrite_prompt:
     default: "autorag/config/prompts/read_rewrite.md"
   # Topic: answers. Plain name: "Instruction for the model that reads the whole question". Default and recommended: this file. Range: text file.
+  # Topic: answers. Plain name: "Instruction for the model that leads the chat". Default and recommended: this file. Range: text file.
+  dialog_way_prompt:
+    default: "autorag/config/prompts/dialog_way.md"
   read_whole_prompt:
     default: "autorag/config/prompts/read_whole.md"
   # Topic: answers. Plain name: "How the model writes its whole-question reading". Added when the list is read once: a shorter
@@ -394,6 +397,12 @@ sources_admin:
     default: 200000
     recommended: 200000
     range: [1, 1000000]
+    topic: source_admin
+  # words that mark a total row; they only support what the figures of the row already say
+  excel_total_words:
+    default: [total, totals, subtotal, sub total, grand total, sum]
+    recommended: [total, totals, subtotal, sub total, grand total, sum]
+    range: list of words
     topic: source_admin
   excel_preview_rows:
     default: 3
@@ -887,6 +896,8 @@ answer:
     rank_by_group: ["most", "top", "highest", "biggest", "largest", "greatest", "best"]
     # words that name a thing's summed figure ("order value", "invoice total")
     figure_words: ["value", "total", "totals", "amount", "worth"]
+    # words in a money column's name that keep it the general figure ("net amount", "grand total")
+    money_qualifiers: ["net", "gross", "grand", "sub", "subtotal", "line", "sum", "price", "paid"]
     # Topic: answers. Plain name: "Words that say the price of one piece". Editable phrases; with one of them a price column
     # may be offered for a line or order, else the whole line (price times quantity) is meant.
     one_piece_words: ["unit price", "price each", "each piece", "per piece", "per unit", "one piece", "price per",
@@ -905,7 +916,31 @@ answer:
     # most group columns tried for one "by ..."
     splits_tried: 5
     time: ["year", "years", "month", "months", "monthly", "yearly"]
-    numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    numbers: {"1": ["one"], "2": ["two"], "3": ["three"], "4": ["four"], "5": ["five"], "6": ["six"], "7": ["seven"],
+      "8": ["eight"], "9": ["nine"], "10": ["ten"]}
+    # Topic: answers. Plain name: "Rank words with the number behind them" ("top 5"). Editable words.
+    rank_before_number: ["top", "best", "worst"]
+    # Topic: answers. Plain name: "Rank words with the number before them" ("the 5 most"). Editable words.
+    rank_after_number: ["most", "least", "best", "worst", "top", "biggest", "largest", "highest", "greatest", "smallest",
+      "lowest"]
+    # Topic: answers. Plain name: "Words that may stand before such a number". Editable words.
+    number_openers: ["the", "our", "my", "which", "what", "are", "show", "list", "me", "give", "name"]
+    # Topic: answers. Plain name: "Stored pairs that mean yes and no". Each entry is yes: no; the first is shown for a true/false column.
+    yes_pairs: {"yes": "no", "true": "false", "y": "n"}
+    # Topic: answers. Plain name: "Opening words of a yes/no column name that need not be said". Editable words.
+    yesno_prefix: [is, has, was]
+    # Topic: answers. Plain name: "Words that only join a thing to a yes/no column" ("brands that contain honey"). Editable words.
+    yesno_link: [contain, contains, containing, have, has, include, includes, that, which, are, is, with]
+    # Topic: answers. Plain name: "Words that may stand between a column's word and its number" ("rating of 5", "5 in stock").
+    number_joiners: [of, is, in, "with"]
+    # Topic: answers. Plain name: "Words before a year that make it the period". Such a year is never read as a number of a column (month names count too).
+    period_words: [in, during, since, year]
+    # Topic: answers. Plain name: "Words before a number that compare it". A number after one of them is no plain condition.
+    compare_words: [more, less, fewer, over, under, least, most, than, above, below, between, to, and, top, best, worst, first, last]
+    # Topic: answers. Plain name: "Words of a number column name that need not be said" ("5 stars" means the star rating).
+    number_optional: [rating, score, level, grade, count, number, quantity, units]
+    # Topic: answers. Plain name: "Words that offer one condition or another". With two conditions they stop the reading.
+    either_words: ["or", "either", "neither", "nor"]
     # Topic: answers. Plain name: "Words that only state where data lies". Editable phrases; ignored only when no layer name or condition is attached.
     # Topic: answers. Plain name: "Words that only say the data holds something". Editable phrases; one of them is ignored only
     # when none of its words is a name of the data or a stored value said. Everything beside it still has to be explained.
@@ -941,9 +976,17 @@ answer:
     single_record_words: ["single", "one-off"]
     # only a price answers these
     price_adjectives: ["expensive", "priciest", "pricey"]
+    # "which X", "top 3 X", "best X": the result is grouped by X or not given at all
+    group_leads: ["which", "top", "best"]
+    group_skip: ["is", "are", "was", "were", "the", "our", "my", "your", "their", "of", "a", "an", "one", "do", "does"]
+    group_ends: ["by", "with", "has", "have", "had", "in", "for", "from", "that", "who", "did", "do", "does", "is", "are", "was",
+      "were", "on", "per", "most", "least"]
+    name_words: ["name", "title", "company", "first", "last", "full", "contact"]
   # Topic: answers. Plain name: "Refusals after which the app offers its own reading of the question". Range: message ids.
   question_plan_after: ["MSG-SEM-04", "MSG-SEM-09", "MSG-SEM-10", "MSG-SEM-31", "MSG-SEM-70", "MSG-SEM-71", "MSG-SEM-77",
     "MSG-SEM-94", "MSG-SEM-66", "PLAN-SAY-VALUE-AMBIGUOUS"]
+  # Topic: answers. Plain name: "Refusals that are replaced when the question names a yes/no or number column". Range: message ids.
+  question_plan_after_column: ["MSG-SEM-01"]
   # Topic: answers. Plain name: "Refusals that are replaced by naming the words found nowhere in the data". Range: message ids.
   question_plan_nothing_after: ["MSG-SEM-31"]
   # Topic: answers. Plain name: "Words for a period counted from today". Editable lists: "last year" is read as the year
@@ -995,6 +1038,33 @@ answer:
   # Topic: answers. Plain name: "Who reads a question into a plan when the AI is on". Default plan (one model call, then a
   # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
   question_plan_ai: "plan"
+  # Topic: answers. Plain name: "The AI leads the chat and asks back". The model fills one checked form, a card comes before
+  # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
+  dialog_way: "off"
+  # Plain name: "Longest list the leading AI reads (tokens)". Default 5000, recommended 5000, range 600-20000. Over it: the
+  # entries the question names with what they depend on; never a cut text.
+  dialog_list_tokens: 5000
+  # Plain name: "Questions back before the app gives up". Default 3, recommended 3, range 1-5.
+  dialog_rounds: 3
+  # Plain name: "Words of a reply that carry no meaning". Editable phrases.
+  dialog_reply_words: ["i mean", "we mean", "means", "give", "the one with", "the one", "count them", "that is", "those with"]
+  # Plain name: "Replies that say a word does not matter". Editable phrases.
+  dialog_no_matter_words: ["does not matter", "doesn't matter", "ignore it", "ignore that", "never mind", "not important", "leave it out"]
+  # Plain name: "Small words the leading AI never asks back about". Verbs and pointers that add no condition. Editable words.
+  dialog_small_words: ["come", "comes", "whose", "work", "works", "take", "took", "still", "among", "own", "owns", "saw",
+    "see", "go", "goes", "ever", "anyone", "offer", "offers"]
+  # Plain name: "Replies that say yes". Editable phrases.
+  dialog_yes_words: ["yes", "yes please", "yes i do", "that is right", "correct", "yes that one", "that one", "yes exactly"]
+  # Plain name: "The presets of the AI profiles". The admin picks one on the AI page and may change its times and length
+  # there. reads_first: code = the model only without a complete code reading; model = it reads every question. calls: 2 =
+  # one repair round after a failed check. Range: seconds 5-600, out_tokens 64-512, calls 1-2.
+  dialog_profiles:
+    weak: {turn_seconds: 30, model_seconds: 25, out_tokens: 128, calls: 1, reads_first: code}
+    middle: {turn_seconds: 30, model_seconds: 25, out_tokens: 160, calls: 2, reads_first: code}
+    strong: {turn_seconds: 30, model_seconds: 25, out_tokens: 256, calls: 2, reads_first: model}
+  # Plain name: "Replies of today's own way that the leading AI never takes over". Range: message ids.
+  dialog_code_final: ["CAT-REFUSE-PROTECTED", "PLAN-SAY-PROTECTED", "PLAN-SAY-PERSONAL", "PLAN-SAY-NO-BOTTOM",
+    "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE", "PLAN-SAY-NO-PERIOD", "PLAN-SAY-CHANGED", "MSG-SEM-05", "MSG-SEM-115"]
   # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
   read_whole_sentence: "off"
   # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
@@ -1079,6 +1149,9 @@ answer:
     borrow: {verbs: [borrow, borrows, borrowed, borrowing], nouns: [loan]}
     rent: {verbs: [rent, rents, rented, renting], nouns: [rental]}
     review: {verbs: [reviewed, reviewing, rated], nouns: [review, rating]}
+  # Topic: answers. Plain name: "Words between an event and its period". "shipped in 2005" is the day of shipping, not also a
+  # stored state "Shipped". Editable list.
+  event_period_words: ["in", "during", "on"]
   # Topic: answers. Plain name: "Verbs that only say two tables belong together". Default and recommended: have, be, belong,
   # work, live, contain, come and their forms. Range: editable word list. With two tables named, both must be linked and used.
   pure_relationship_verbs: [have, has, had, be, belong, belongs, work, works, working, live, lives, living, contain,
@@ -1093,6 +1166,25 @@ answer:
     top_most: 100, most_bindings: 6}
   # Topic: answers. Plain name: "Most readings offered for one question". Default 3, recommended 3, range 1-3.
   question_plan_choices: 3
+  # Topic: answers. Plain name: "Saved meanings". Default on, recommended on, range on | off. A person's Yes is kept for
+  # that person (what a phrase means, never a number); everyone gets it only after an admin published it.
+  meanings: "on"
+  # Topic: answers. Plain name: "Published questions answer without a click". Default on, recommended on, range on | off.
+  # Only for the very same question; the person's rights are checked and the number is calculated new.
+  meanings_answer_published: "on"
+  # Topic: answers. Plain name: "Most saved words per person". Default 200, recommended 200, range 1-10000.
+  meanings_most_per_person: 200
+  # Topic: answers. Plain name: "Suggested questions shown after a Build". Default 10, recommended 10, range 0-50.
+  meanings_pairs_shown: 10
+  # Topic: answers. Plain name: "Longest wording of a published question (letters)". Default 200, range 20-500.
+  meanings_wording_letters: 200
+  # Topic: answers. Plain name: "Wording of the suggested questions". Used in turn; {name} is the figure, {group} the split.
+  meanings_pair_wordings:
+    sum: ["What is the total {name}?", "How much {name} is there?", "Give me the total {name}"]
+    rows: ["How many {name} are there?", "What is the number of {name}?", "Count the {name}"]
+    average: ["What is the average {name}?", "What is the typical (average) {name}?"]
+    split_sum: ["Total {name} by {group}", "How much {name} per {group}?"]
+    split_rows: ["How many {name} by {group}?", "Number of {name} per {group}"]
   # Topic: answers. Plain name: "Words before a place". A word of the question after one of these is never read away by the
   # model: it names a place or a set, and either the plan filters by it or the person is asked. Editable list.
   place_prepositions: ["in", "from", "at", "near", "within", "inside", "outside"]
@@ -1652,6 +1744,11 @@ generated_measures:
     recommended: [score, rating, rank, grade]
     range: words
     topic: measures
+  score_group_max_range:
+    default: 10
+    recommended: 10
+    range: [1, 100000]
+    topic: measures
   count_number_words:
     default: [number, num, nbr]
     recommended: [number, num, nbr]
@@ -1704,9 +1801,189 @@ generated_measures:
     range: words
     topic: measures
   later_date_words:
-    default: [stored, entered, ended, end, paid]
-    recommended: [stored, entered, ended, end, paid]
+    default: [stored, entered, ended, end, paid, changed, changing, updated, modified]
+    recommended: [stored, entered, ended, end, paid, changed, changing, updated, modified]
     range: words
+    topic: measures
+  date_start_words:
+    default: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    recommended: [start, starts, started, begin, begins, began, open, opens, opened, from]
+    range: words
+    topic: measures
+  date_end_words:
+    default: [end, ends, ended, close, closes, closed, to]
+    recommended: [end, ends, ended, close, closes, closed, to]
+    range: words
+    topic: measures
+  non_usual_date_words:
+    default: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    recommended: [birth, born, valid, validity, until, expiry, expiration, price, list]
+    range: words
+    topic: measures
+  date_complete_fill_rate:
+    default: 1.0
+    recommended: 1.0
+    range: [0.0, 1.0]
+    topic: measures
+  person_label_words:
+    default: [label, caption, displayname]
+    recommended: [label, caption, displayname]
+    range: words
+    topic: measures
+  person_private_words:
+    default: [health, blood, bmi, pulse, heart, pressure, cholesterol, glucose, sugar, disease, diagnosis, medical, disability, sick, dose, medication, allergy, smoker, pregnancy, iq, debt, loan, credit, fine, ssn, insurance, passport, nino, iban, card, badge, pin, phone, mobile, number, no, nr, code, id, key]
+    recommended: [health, blood, bmi, pulse, heart, pressure, cholesterol, glucose, sugar, disease, diagnosis, medical, disability, sick, dose, medication, allergy, smoker, pregnancy, iq, debt, loan, credit, fine, ssn, insurance, passport, nino, iban, card, badge, pin, phone, mobile, number, no, nr, code, id, key]
+    range: words
+    topic: measures
+  person_title_words:
+    default: [title]
+    recommended: [title]
+    range: words
+    topic: measures
+  person_thing_words:
+    default: [product, item, article, goods, brand, model, service, appliance, company, album, category, type, kind, parcel, place, location, site, district, area, zone, branch, depot, warehouse, store, shop, workshop, city, town, country, region]
+    recommended: [product, item, article, goods, brand, model, service, appliance, company, album, category, type, kind, parcel, place, location, site, district, area, zone, branch, depot, warehouse, store, shop, workshop, city, town, country, region]
+    range: words
+    topic: measures
+  person_group_words:
+    default: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
+    recommended: [department, group, level, team, category, status, state, stage, kind, type, class, rank, grade, tier, job, role, dep, dept, segment, currency, code]
+    range: words
+    topic: measures
+  person_open_words:
+    default: [town, city, state, country, village, region]
+    recommended: [town, city, state, country, village, region]
+    range: words
+    topic: measures
+  person_life_words:
+    default: [birth, born, birthdate, birthday, dob, death, died, deceased]
+    recommended: [birth, born, birthdate, birthday, dob, death, died, deceased]
+    range: words
+    topic: measures
+  account_words:
+    default: [account, username, login, handle, profile, homepage]
+    recommended: [account, username, login, handle, profile, homepage]
+    range: words
+    topic: measures
+  physical_words:
+    default: [volume, weight, mass, portion, dose, length, distance, area]
+    recommended: [volume, weight, mass, portion, dose, length, distance, area]
+    range: words
+    topic: measures
+  measure_unit_words:
+    default: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
+    recommended: [kg, g, mg, lb, lbs, oz, ton, tons, l, ml, cl, liter, litre, liters, litres, gallon, gallons, m, cm, mm, km, mi, mile, miles, meter, meters, metre, metres, inch, inches, ft, feet, sqm, m2, m3, cc]
+    range: words
+    topic: measures
+  person_sentence_words:
+    default: 4
+    recommended: 4
+    range: [2, 100]
+    topic: measures
+  person_account_distinct_share:
+    default: 0.7
+    recommended: 0.7
+    range: [0.0, 1.0]
+    topic: measures
+  person_account_pattern:
+    default: '[A-Za-z0-9_.\-]+'
+    recommended: '[A-Za-z0-9_.\-]+'
+    range: text
+    topic: measures
+  date_year_words:
+    default: [year, yr, season]
+    recommended: [year, yr, season]
+    range: words
+    topic: measures
+  person_date_pattern:
+    default: '(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{4})([ T].*)?$'
+    recommended: '(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{4})([ T].*)?$'
+    range: text
+    topic: measures
+  running_total_rise_share:
+    default: 0.9
+    recommended: 0.9
+    range: [0.5, 1.0]
+    topic: measures
+  person_key_rows:
+    default: 200000
+    recommended: 200000
+    range: [1, 100000000]
+    topic: measures
+  person_model_enabled:
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: measures
+  person_model_columns_per_call:
+    default: 12
+    recommended: 12
+    range: [1, 50]
+    topic: measures
+  person_model_shapes:
+    default: 3
+    recommended: 3
+    range: [0, 10]
+    topic: measures
+  person_model_shape_length:
+    default: 24
+    recommended: 24
+    range: [4, 100]
+    topic: measures
+  person_model_reason_length:
+    default: 40
+    recommended: 40
+    range: [10, 200]
+    topic: measures
+  person_model_tokens_per_column:
+    default: 48
+    recommended: 48
+    range: [20, 400]
+    topic: measures
+  person_model_timeout_seconds:
+    default: 300
+    recommended: 300
+    range: [5, 3600]
+    topic: measures
+  person_model_memory_file:
+    default: column_model_closed.json
+    recommended: column_model_closed.json
+    range: text
+    topic: measures
+  person_model_prompt:
+    default: 'You protect personal data. For every column say what one value of it tells. one_person: it identifies or describes one single person, for example a name, nickname, account, handle, profile page or identity on a website, contact, address, a date in somebody''s life, a note about somebody. In a table whose rows belong to persons, a column that names where or how a person can be found is one_person even if the column name is unusual. shared_group: a category, status, kind, team, level, town or short code that many persons share. thing: it describes an object, event, product, place or amount, not a person; the title or name of an object, model, product, room, building, course or event is thing, although it is a name. unsure: you cannot tell. Give a reason of a few words.'
+    recommended: 'You protect personal data. For every column say what one value of it tells. one_person: it identifies or describes one single person, for example a name, nickname, account, handle, profile page or identity on a website, contact, address, a date in somebody''s life, a note about somebody. In a table whose rows belong to persons, a column that names where or how a person can be found is one_person even if the column name is unusual. shared_group: a category, status, kind, team, level, town or short code that many persons share. thing: it describes an object, event, product, place or amount, not a person; the title or name of an object, model, product, room, building, course or event is thing, although it is a name. unsure: you cannot tell. Give a reason of a few words.'
+    range: text
+    topic: measures
+  running_order_words:
+    default: [round, stage, step, seq, sequence, turn, lap, leg, session, matchday, phase, term, cycle, batch]
+    recommended: [round, stage, step, seq, sequence, turn, lap, leg, session, matchday, phase, term, cycle, batch]
+    range: words
+    topic: measures
+  person_reference_words:
+    default: [id, ref, "no", nr, key, code]
+    recommended: [id, ref, "no", nr, key, code]
+    range: words
+    topic: measures
+  age_words:
+    default: [age, ages]
+    recommended: [age, ages]
+    range: words
+    topic: measures
+  band_words:
+    default: [class, band, group, range, bracket]
+    recommended: [class, band, group, range, bracket]
+    range: words
+    topic: measures
+  value_words:
+    default: [value, reading]
+    recommended: [value, reading]
+    range: words
+    topic: measures
+  date_year_digits:
+    default: 4
+    recommended: 4
+    range: [1, 8]
     topic: measures
   person_part_words:
     default: [firstname, lastname, middlename, surname, forename, givenname, fname, lname]
@@ -1716,6 +1993,21 @@ generated_measures:
   person_fact_words:
     default: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
     recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
+    range: words
+    topic: measures
+  open_group_words:
+    default: [country, state, province, region, county, segment, status]
+    recommended: [country, state, province, region, county, segment, status]
+    range: words
+    topic: measures
+  person_group_never_words:
+    default: [birth, born, death, died, health, medical, blood, religion, religious, ethnic, ethnicity, disability, diagnosis, diagnoses, disease, illness, sick, sickness]
+    recommended: [birth, born, death, died, health, medical, blood, religion, religious, ethnic, ethnicity, disability, diagnosis, diagnoses, disease, illness, sick, sickness]
+    range: words
+    topic: measures
+  person_post_words:
+    default: [technician, courier, rep, representative, salesperson, seller, cashier, clerk, operator, handler, assignee, inspector, engineer, mechanic, instructor, coach, trainer, doctor, nurse, tutor, supervisor, worker, rider]
+    recommended: [technician, courier, rep, representative, salesperson, seller, cashier, clerk, operator, handler, assignee, inspector, engineer, mechanic, instructor, coach, trainer, doctor, nurse, tutor, supervisor, worker, rider]
     range: words
     topic: measures
   person_role_words:
@@ -1982,6 +2274,7 @@ layer_learn:
   money_words: ["price", "cost", "fee", "tax", "revenue", "profit", "discount"]  # a learned name of another kind than the entry: dropped
   thing_tokens_base: 500
   thing_tokens_per_figure: 180
+  thing_tokens_per_event: 40   # verbs of one date or amount
   choose_tokens_base: 30
   choose_tokens_per_word: 5
   what_thing: "one row of it, and many"
