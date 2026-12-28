@@ -31,6 +31,13 @@ class _Model:
         if "numbers" in properties:
             return {"numbers": []}
         sent = json.loads(text)
+        if "phrases" in properties:
+            self.sent = sent
+            return {"phrases": [
+                {"column": "returned", "value": "yes", "asked_as": ["came back"]},
+                {"column": "returned", "value": "no", "asked_as": ["never came back", "kept by buyer in March"]},
+                {"column": "shop", "value": "North", "asked_as": ["polar outlet"]},
+                {"column": "days_to_return", "value": "", "asked_as": ["lingered for"]}]}
         if "one" in properties:
             return {"one": [], "many": [], "figures": [], "events": []}
         return {"table_is": "What is kept here.", "one_row_is": "one row", "table_names": [],
@@ -46,7 +53,7 @@ class TypedRate(rr._Base):  # noqa: SLF001
     def test_the_suggested_words_give_a_card_and_the_card_the_number(self):
         self._world((rr.rates.Definition("Return share", "", (rr._part("", ("returned", "=", "yes")),), (rr._part(),)),))  # noqa: SLF001
         plain = self.world.svc.engine_setting
-        self.world.svc.engine_setting = lambda section, key: True if key == "meanings" else plain(section, key)
+        self.world.svc.engine_setting = lambda section, key: True if key == "asking_words" else plain(section, key)
         knowledge = types.SimpleNamespace(store=self.world.store, source_id=trm.SRC, _pack={})
         ll.Learner(lambda: knowledge, _Model(), self.world.svc).step()
         engine = self.world.engine(self.auth)
@@ -82,6 +89,41 @@ class TypedRate(rr._Base):  # noqa: SLF001
         self.assertEqual(states["goods sent back share"], "confirmed")
         self.assertNotEqual(states.get("goods sent back", "rejected"), "doubtful")
 
+
+class YesNoAndStatus(rr._Base):  # noqa: SLF001
+    """A yes/no side, a status value and a duration asked in the words the model suggested: a card that says the condition."""
+
+    make = staticmethod(rr._returns)  # noqa: SLF001
+
+    def learn(self):
+        self._world(())
+        plain = self.world.svc.engine_setting
+        self.world.svc.engine_setting = lambda section, key: True if key == "asking_words" else plain(section, key)
+        knowledge = types.SimpleNamespace(store=self.world.store, source_id=trm.SRC, _pack={})
+        model = _Model()
+        learner = ll.Learner(lambda: knowledge, model, self.world.svc)
+        learner.states = lambda: self.world.engine(self.auth).states_for_model("ann")
+        learner.step()
+        return self.world.engine(self.auth), model
+
+    def card(self, engine, question, sql, shown):
+        asked = engine.answer(question, "ann", conversation_id=question)
+        self.assertIsNone(asked.message_id if not asked.choices else None, asked.message or asked.text)
+        print(question, "->", [c.value for c in asked.choices], asked.text)
+        self.assertLessEqual(len(asked.choices), 2, asked.message or asked.text)
+        self.assertIn(shown, asked.choices[0].value)
+        out = engine.answer(asked.choices[0].value, "ann", conversation_id=question)
+        self.assertIsNone(out.message_id, out.message)
+        self.assertAlmostEqual(float(trm._number(self, out)), self._sql(sql)[0][0], places=2)  # noqa: SLF001
+
+    def test_each_side_and_a_status_value(self):
+        engine, model = self.learn()
+        print(model.sent)
+        self.card(engine, "how many sales never came back", "SELECT COUNT(*) FROM sales WHERE returned = 0", "returned")
+        self.card(engine, "how many sales came back", "SELECT COUNT(*) FROM sales WHERE returned = 1", "returned")
+        self.card(engine, "how many sales polar outlet", "SELECT COUNT(*) FROM sales WHERE shop = 'North'", "North")
+        out = engine.answer("how many sales not came back", "ann", conversation_id="n")
+        print("NOT:", out.message or out.text, [c.value for c in out.choices or ()])
 
 
 def date(name):

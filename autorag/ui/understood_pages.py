@@ -122,6 +122,9 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
     when = lambda raw: pdf_library.date_time_text(raw, message) if raw else ""  # noqa: E731
     data: dict[str, Any] = {
         "documents": [e for e in build.layer if e.kind == gm.DOCUMENT], "when": when,
+        # words for a yes/no side or a status value ("column=value"): only of a column this admin may see
+        "values": [e for e in build.layer if e.kind == gm.VALUE and e.id.partition("=")[0] in entries
+                   and e.id.partition("=")[0] not in protected],
         "generation": generation, "entries": entries, "protected": protected, "proposals": proposals, "unique": unique,
         "judged": judged, "growing": growing, "mixed": mixed,
         **measured, "columns": dict(asked_columns),  # the Confirm data page's own list, for its fold of possibly personal columns
@@ -247,6 +250,10 @@ def _suggested(data: Mapping[str, Any]) -> list[dict[str, str]]:
             continue
         means = e.meaning if e.kind == gm.RATE else f"{e.table}.{e.column}: {e.meaning}" if e.column else \
             f"{e.table}: {e.meaning}"
+        out += [{"subject": e.id, "word": word, "means": means}
+                for word, origin, state in e.names if origin in (kl.AI, kl.LEARNED) and state == kl.DOUBTFUL]
+    for e in data.get("values", ()):
+        means = f"{e.table}.{e.column} = {e.id.partition('=')[2]}"  # the condition the card will show
         out += [{"subject": e.id, "word": word, "means": means}
                 for word, origin, state in e.names if origin == kl.AI and state == kl.DOUBTFUL]
     return sorted(out, key=lambda row: (not row["subject"].startswith(rates.PREFIX), row["means"], row["word"]))

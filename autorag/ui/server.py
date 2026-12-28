@@ -1051,6 +1051,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if update_service is not None:  # person9: a ready model looks once at the columns the rules left open
             learner = app.state.layer_learner
             learner.collect = lambda: app_update.collect_columns(update_service, config_service)
+        if callable(getattr(answers, "states_for_model", None)):
+            app.state.layer_learner.states = lambda: answers.states_for_model(auth_store.first_admin())
         app.state.layer_learner.start()
     from autorag.ui import model_pages
     model_pages.register(app, admin_context)

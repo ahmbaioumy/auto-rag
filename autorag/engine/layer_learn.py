@@ -173,6 +173,37 @@ def rate_entries(build: Any) -> list[Any]:
     return [e for e in build.entries if e.kind == gm.RATE]
 
 
+def states_schema(columns: Sequence[str], values: Sequence[str], limits: Mapping[str, Any]) -> dict[str, Any]:
+    phrase = {"type": "string", "minLength": 2, "maxLength": int(limits["max_rate_length"])}
+    row = {"type": "object", "properties": {
+        "column": {"type": "string", "enum": list(columns)}, "value": {"type": "string", "enum": list(values)},
+        "asked_as": {"type": "array", "maxItems": int(limits["max_rate_phrases"]), "items": phrase}},
+        "required": ["column", "value", "asked_as"], "additionalProperties": False}
+    return {"type": "object", "properties": {"phrases": {"type": "array", "maxItems": len(columns) * len(values), "items": row}},
+            "required": ["phrases"], "additionalProperties": False}
+
+
+def state_columns(item: Mapping[str, Any], info: Mapping[str, Any], allowed: Mapping[str, Sequence[str]],
+                  whole: Sequence[str], most: int) -> list[dict[str, Any]]:
+    """The columns of a table whose ways of asking are wanted: yes/no columns (a 0/1 number column is one), status columns
+    with few values (only the values enough people hold, `allowed`) and number columns of a quantity (waiting, duration)."""
+    out = []
+    for name, entry in item["columns"].items():
+        column = info.get(name)
+        if column is None:
+            continue
+        flag = entry.role == gm.R_YESNO or (gm.base_type(column.type_name) in whole and column.share_of_one
+                                             and (column.distinct_count or 0) <= 2 and entry.role != gm.R_ID)
+        held = sorted(allowed.get(entry.id, ()))
+        if flag:
+            out.append({"column": name, "kind": "yes_no", "values": ["yes", "no"]})
+        elif entry.role == gm.R_GROUP and held and (column.distinct_count or len(held)) <= most:
+            out.append({"column": name, "kind": "status", "values": held})
+        elif entry.role == gm.R_QUANTITY:
+            out.append({"column": name, "kind": "quantity", "values": [""]})
+    return out
+
+
 def choice_schema(count: int) -> dict[str, Any]:
     number = {"type": "integer", "enum": list(range(1, count + 1))}
     return {"type": "object", "properties": {"numbers": {"type": "array", "maxItems": count, "items": number}},
@@ -192,7 +223,8 @@ class Checks:
                  stored: Sequence[str] = ()) -> None:
         self.limits = {k: config_service.engine_setting(_SECTION, k) for k in (
             "max_words", "max_length", "max_meaning", "max_table_names", "max_column_names", "max_verbs", "filler_words",
-            "role_choices", "money_words", "max_rate_phrases", "max_rate_words", "max_rate_length")}
+            "role_choices", "money_words", "max_rate_phrases", "max_rate_words", "max_rate_length",
+            "phrase_ends")}
         settings = gm.Settings.read(config_service)
         words = config_service.engine_setting("answer", "question_plan_words")
         descriptive = {w.casefold() for w in words.get("figure_words", ())}  # "value", "amount": they name a figure
@@ -276,6 +308,22 @@ class Checks:
                 or any(_contains(clean, m) for m in language.load().months)
                 or any(_contains(clean, bad) for bad in self.personal)
                 or any(_contains(clean, v) and v not in rule for v in self.stored)
+                or (self.hidden and km.redact_hidden(clean, self.hidden) != clean)):
+            return ""
+        return clean
+
+    def state_phrase(self, word: Any) -> str:
+        """A way to ask for a yes/no side, a status value or a duration, or "". A closing small word is dropped ("waited on"
+        is kept as "waited"); a number, a month, a stored value, a personal or hidden word may not stand in it."""
+        parts = word.strip(_AROUND).split() if isinstance(word, str) else []
+        ends = {w.casefold() for w in self.limits["phrase_ends"]}
+        while len(parts) > 1 and parts[-1].casefold() in ends:
+            parts.pop()
+        clean = " ".join(parts).strip(_AROUND)
+        tokens = _WORD.findall(clean)
+        if (not tokens or len(tokens) > int(self.limits["max_rate_words"]) or len(clean) > int(self.limits["max_rate_length"])
+                or any(c.isdigit() for c in clean) or any(_contains(clean, m) for m in language.load().months)
+                or any(_contains(clean, bad) for bad in self.personal) or clean.casefold() in self.stored
                 or (self.hidden and km.redact_hidden(clean, self.hidden) != clean)):
             return ""
         return clean
@@ -425,6 +473,8 @@ class Learner:
         self._memory: dict[str, Any] | None = None
         # person9: `collect()` = (dialect, tables with the open columns the model may be asked about); None = no source
         self.collect: Callable[[], Any] | None = None
+        # `states()` = column id -> the values a model may be given (enough people hold each); None = no value is sent
+        self.states: Callable[[], Mapping[str, Sequence[str]]] | None = None
         self._collected: tuple[str, Any] | None = None  # (structure, collect()) of the round that is not finished
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -549,7 +599,7 @@ class Learner:
                     held = {}
                 self._memory = {"source": knowledge.source_id, "paused": bool(held.get("paused")),
                                 "calls": dict(held.get("calls") or {}), "seconds": float(held.get("seconds") or 0),
-                                "count": int(held.get("count") or 0)}
+                                "count": int(held.get("count") or 0), "states": list(held.get("states") or ())}
                 self._failed = set(held.get("failed") or ())
             return self._memory
 
@@ -677,13 +727,15 @@ class Learner:
                 pending, shared = {}, []
                 self._keep(knowledge, {}, [])
                 self._memory["calls"] = {}
+                self._memory["states"] = []
             pending = {t: v for t, v in pending.items()
                        if any(i["table"] == t and i["mark"] == v.get("mark") for i in items)}
             todo = [i for i in items if i["mark"] not in self._failed and i["table"] not in pending
                     and (learned.get(i["id"]) != i["mark"] or i["table"] in self._again)]
             checks = Checks(build, config_service=self._svc, hidden=hidden,
                             stored=stored_values(knowledge.store, generation, knowledge.source_id))
-            if self._setting("meanings") and self._may() and self._ready() is not None:
+            asking = admin_choice(self._svc, "asking_words") is True
+            if asking and self._may() and self._ready() is not None:
                 self._rates(knowledge, checks, generation, build, learned)
                 generation = knowledge.store.active_generation()
             if (todo or any(v.get("figures") for v in pending.values())) and self._may() and self._ready() is not None:
@@ -695,7 +747,10 @@ class Learner:
                     and self._unfinished(items, learned, pending) \
                     and sum(bool(v.get("items")) for v in pending.values()) < int(self._setting("publish_tables")):
                 return 0  # a question came: a few words would change the list every time; kept for a whole batch
-            return self._publish(knowledge, checks, pending, shared)
+            done = self._publish(knowledge, checks, pending, shared)
+            if asking and self._may() and self._ready() is not None:
+                self._states(knowledge, checks, snapshot, items)
+            return done
 
     def _rates(self, knowledge: Any, checks: Checks, generation: int, build: Any, learned: Mapping[str, str]) -> None:
         """Every typed rate not asked about yet: the ways people ask for it, kept as AI names of that rate (doubtful until
@@ -722,6 +777,51 @@ class Learner:
             made = kb.republish(knowledge.store, generation, add_items=[item])
             knowledge.store.note_words_only(generation, made.gen_id)
             generation = made.gen_id
+
+    def _states(self, knowledge: Any, checks: Checks, snapshot: Any, items: Sequence[Mapping[str, Any]]) -> None:
+        """One short call per table with a yes/no, status or quantity column: how people ask for each side, value or
+        duration. Kept as AI names of "column=value" (of the column for a quantity), doubtful until the admin's Yes."""
+        allowed = self.states() if self.states is not None else {}
+        infos = {am.physical_name(snapshot.dialect, t.schema_name, t.name): {c.name: c for c in t.columns}
+                 for t in snapshot.tables}
+        whole = gm.Settings.read(self._svc).integer_discount_types
+        for item in items:
+            columns = state_columns(item, infos.get(item["table"], {}), allowed, whole, int(self._setting("max_state_values")))
+            if not columns:
+                continue
+            sent = json.dumps({"table": item["sent"]["table"], "columns": columns}, ensure_ascii=False)
+            mark = hashlib.sha256(sent.encode("utf-8")).hexdigest()[:16]
+            if mark in self._memory["states"] or mark in self._failed:
+                continue
+            wanted = {c["column"]: c for c in columns}
+            schema = states_schema(list(wanted), list(dict.fromkeys(v for c in columns for v in c["values"])), checks.limits)
+            going, reply = self._call(sent, self._svc.load_prompt("layer_states_prompt"), schema,
+                                      int(self._setting("states_tokens")))
+            if not going:
+                return
+            found = reply.get("phrases") if isinstance(reply, Mapping) else None
+            if not isinstance(found, list):
+                self._failed.add(mark)
+                self._save(knowledge)
+                continue
+            said: dict[str, list[str]] = {}
+            for row in found:
+                column = wanted.get(row.get("column")) if isinstance(row, Mapping) else None
+                if column is None or row.get("value") not in column["values"] or not isinstance(row.get("asked_as"), list):
+                    continue
+                entry = item["columns"][column["column"]]
+                subject = f"{entry.id}={row['value']}" if row["value"] else entry.id
+                names = said.setdefault(subject, [])
+                names += [p for p in (checks.state_phrase(w) for w in row["asked_as"]) if p and p not in names]
+            add = [kl.suggestion_item(subject, names=names, learned_from=mark,
+                                      origin=kl.AI if "=" in subject else kl.LEARNED)  # never over the table's own item
+                   for subject, names in said.items() if names]
+            if add:
+                generation = knowledge.store.active_generation()
+                made = kb.republish(knowledge.store, generation, add_items=add)
+                knowledge.store.note_words_only(generation, made.gen_id)
+            self._memory["states"].append(mark)
+            self._save(knowledge)
 
     def _unfinished(self, items: Sequence[Mapping[str, Any]], learned: Mapping[str, str],
                     pending: Mapping[str, Any]) -> bool:
@@ -849,7 +949,7 @@ class Learner:
         def keeps(subject: str, word: str) -> bool:
             return owner.get(checks.one(word), subject) == subject
 
-        published = {s: c for s, c in published.items() if not s.startswith(rates.PREFIX)}  # a rate keeps every phrase
+        published = {s: c for s, c in published.items() if not s.startswith(rates.PREFIX) and "=" not in s}  # phrases are kept
         for subject, content in published.items():
             if subject not in fresh and not all(keeps(subject, w) for w in content.get("names") or ()):
                 fresh[subject] = {"subject": subject, "names": content["names"], "meaning": content.get("meaning", ""),
