@@ -255,8 +255,15 @@ def period_without_removed_value(form: Mapping[str, Any], question: str, today: 
     """Drop only a period introduced by a removed stored value; relative dates are expanded before comparison."""
     period = dated(question, today, first=True)
     year, month = form.get("year", 0), form.get("month", 0)
-    if year and str(year) not in period or month and (not isinstance(month, int) or month not in qp._months_named(period)):
+    if year and str(year) not in period:
         return {**form, "year": 0, "month": 0, "date": ""}
+    if month:
+        month_num = int(month) if isinstance(month, str) and month.isdigit() else (
+            month if isinstance(month, int) and not isinstance(month, bool) else 0)
+        if month_num and month_num not in qp._months_named(period):
+            return {**form, "year": 0, "month": 0, "date": ""}
+        if not month_num and str(month).casefold() not in period.casefold():
+            return {**form, "year": 0, "month": 0, "date": ""}
     return dict(form)
 
 
