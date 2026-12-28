@@ -214,7 +214,7 @@ class Clinic(_Base):
         missed = ("outcome", "=", "missed")
         seen = ("outcome", "=", "seen")
         self._world((
-            rates.Definition("No show share", "", (_part("", missed),), (_part(),)),
+            rates.Definition("No show share", "", (_part("", missed),), (_part(),), ("missed share",)),
             rates.Definition("Handling minutes", "", (_part("minutes_waiting", seen), _part("minutes_exam", seen),
                                                       _part("minutes_admin", seen)), (_part("", seen),), percent=False),
             rates.Definition("Net score", "", (_part("", ("score", ">=", "9")), _part("", ("score", "<=", "6"), sign=-1)),
@@ -224,6 +224,15 @@ class Clinic(_Base):
                              (_part("", ("note", "filled", "")),), percent=False),
             rates.Definition("Follow up missing share", "", (_part("", ("follow_up_days", "empty", "")),), (_part(),)),
         ))
+
+    def test_a_value_inside_the_name_of_the_rate_is_no_left_out_filter(self) -> None:
+        engine = self.world.engine(self.auth)
+        out = engine.answer("What was the missed share in March 2025?", "ann")
+        self.assertIsNone(out.message_id, (out.message_id, out.message))
+        want = self._sql("SELECT 100.0*SUM(outcome='missed')/COUNT(*) FROM visits WHERE visit_date LIKE '2025-03%'")[0][0]
+        self.assertIn(f"{want:.2f}%", out.text)
+        other = engine.answer("What was the missed share of seen visits in March 2025?", "ann")
+        self.assertNotIn(f"{want:.2f}%", other.text or "")  # a value outside the name is never dropped
 
     def test_is_empty_and_is_filled(self) -> None:
         self._is(self._calculate("Without note share"), self._sql(

@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import html
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -113,6 +114,8 @@ QUESTIONS += [
     # control, not a rate: the same queue filter on a plain count
     ("C01-count", "How many calls did Retention get in February 2025?",
      one("COUNT(*)", QUEUE, "2025-02", where=" AND q.name='Retention'"), "count", ""),
+    ("C02-count", "How many calls for Retention in February 2025?",
+     one("COUNT(*)", QUEUE, "2025-02", where=" AND q.name='Retention'"), "count", ""),
     ("W12-nothing", "What was the abandoned share in January 2019?", "", "", ""),
 ]
 
@@ -151,6 +154,7 @@ class ServerWorld(cat_world.World):
                 host=sqlsrv.HOST, database="rates37", username=sqlsrv.READER, password=sqlsrv.PASSWORDS[sqlsrv.READER],
                 allowed_tables=list(allowed), port=sqlsrv.PORT, tls_cafile=sqlsrv.CA, config_service=svc, audit_store=audit)
 
+        self.connect = connect  # the bench makes its source from this
         catalog = tuple(str(t) for t in svc.engine_setting("discovery_catalog", "sqlserver_tables"))
         self.source = cat_world.trm.kb.KnowledgeSource(cat_world.trm.SRC, connect, catalog)
 
@@ -190,12 +194,27 @@ def why_stopped() -> list[str]:
 
     def noting(stop: Any, answer: Any) -> None:
         if answer.message_id in ("MSG-SEM-01", "CAT-REFUSE-TOO-FEW"):
+            caller = sys._getframe(1).f_locals  # noqa: SLF001
             seen.append(answer.message_id + " " + " < ".join(
-                f"{f.name}:{f.lineno}" for f in reversed(traceback.extract_stack()[-7:-1])))
+                f"{f.name}:{f.lineno}" for f in reversed(traceback.extract_stack()[-7:-1]))
+                + (f" hit={caller.get('hit')}" if "hit" in caller else ""))
         old(stop, answer)
 
     ae._Stop.__init__ = noting  # noqa: SLF001
     return seen
+
+
+class Said(logging.Handler):
+    """The warning lines of the engine during one question."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        line = record.getMessage()
+        if "mark_secret" not in line:
+            self.lines.append(line[:300])
 
 
 def pages(bench: Any) -> tuple[Any, dict[str, str], Any]:
@@ -286,12 +305,25 @@ def expected(db: Path, sql: str, unit: str) -> list[str]:
     if unit == "count":
         return [str(row[-1]) for row in rows]
     sign = {"%": "%", "points": " points", "": ""}[unit]
-    return [(f"{row[0]}: " if len(row) > 1 else "") + f"{row[-1]:.2f}{sign}" for row in rows]
+    return [(f"{row[0]}: " if len(row) > 1 else "") + f"{row[-1]:.6f}{sign}" for row in rows]
 
 
 def shows(reply: dict[str, Any], want: list[str]) -> bool:
-    text = str(reply["text"]).replace("\u2212", "-")
-    return bool(reply["kind"] == "result" and want and all(re.search(r"(?<![\d.-])" + re.escape(w), text) for w in want))
+    """Every expected figure stands in the answer (with its label and unit), rounded as the answer writes it."""
+    text = str(reply["text"]).replace("\u2212", "-").replace(",", "")
+    if reply["kind"] != "result" or not want:
+        return False
+    for expected_line in want:
+        label, _, figure = expected_line.rpartition(": ")
+        value, _, unit = figure.partition(" ")
+        percent = value.endswith("%")
+        value = value.rstrip("%")
+        tail = "%" if percent else (" " + unit if unit else "")
+        found = re.findall((re.escape(label) + r": " if label else r"(?<![\d.-])") + r"(-?\d+(?:\.\d+)?)" + re.escape(tail), text)
+        true = float(value)
+        if not any(abs(float(f) - true) <= 0.5 * 10 ** -len(f.partition(".")[2]) + 1e-9 for f in found):
+            return False
+    return True
 
 
 def judge(got: dict[str, Any], want: list[str]) -> tuple[str, str]:
@@ -322,12 +354,22 @@ def main() -> int:
     if args.server:
         cat_world.World = ServerWorld  # type: ignore[misc]
     stops = why_stopped()
+    log = Said()
+    logging.getLogger("autorag").addHandler(log)
     began = time.monotonic()
     bench = bench_runner.Bench(db, {"dialog_way": "on"} if args.mode == "led" else {})
     print(f"BUILD seconds={time.monotonic() - began:.0f}", flush=True)
     server = None
     records: list[dict[str, Any]] = []
     try:
+        from autorag.engine import generated_measures as gm
+
+        for card in gm.list_proposals(bench.w.model()):
+            if card.kind == gm.P_NAMES:
+                yes = card.table.split(".")[-1].casefold() == "queues" and not card.decision
+                print("NAME-CARD", card.table, card.column, "yes" if yes else "left", flush=True)
+                if yes:
+                    gm.confirm_one(bench.w.store, bench.w.model(), card.subject, gm.USE, by="admin")
         definitions = type_definitions(bench)
         for d in definitions:
             print("DEFINITION", json.dumps(d), flush=True)
@@ -341,6 +383,7 @@ def main() -> int:
             chains[ident] = chains.get(after, ident) if after else ident
             want = expected(db, sql, unit)
             stops.clear()
+            log.lines.clear()
             try:
                 got = bench_runner.ask_one(bench.engine, ai, bench.user, chains[ident], question)
                 verdict, read = judge(got, want)
@@ -349,6 +392,8 @@ def main() -> int:
                 verdict, read, seconds = "refused", f"ERROR {type(exc).__name__}: {exc}", 0
             if verdict != "right" and stops:
                 read += " || raised at: " + " | ".join(stops[-3:])
+            if verdict != "right" and log.lines:
+                read += " || log: " + " | ".join(log.lines[-4:])
             records.append({"id": ident, "question": question, "verdict": verdict, "want": want, "read": read,
                             "seconds": seconds})
             print(f"{verdict.upper():8} {ident} {seconds}s want={want[:4]} read={read[:1500]}", flush=True)
