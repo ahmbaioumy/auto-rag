@@ -127,7 +127,7 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
     unlikely += [r for r in rows if r["state"] == "rejected" or r["state"] == "unconfirmed" and r["weak"]]
     out = [heading, "<p>{}</p>".format(say("UI-LINKS-HELP"))]
     if proven:
-        out.append("<h3>{}</h3>{}".format(say("UI-LINKS-PROVEN", count=len(proven)),
+        out.append('<h3 class="proven">{}</h3>{}'.format(say("UI-LINKS-PROVEN", count=len(proven)),  # not "<h3>": nothing is asked here
                                           _capped([item(r) for r in proven], show, say)))
     if decide:
         out.append("<h3>{}</h3>{}".format(say("UI-LINKS-DECIDE", count=len(decide)), _capped(decide, show, say)))
