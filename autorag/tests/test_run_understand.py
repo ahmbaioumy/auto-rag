@@ -102,16 +102,28 @@ class OneKeyDeclaredTwice(unittest.TestCase):
 
 
 class NoInternalIdInARefusal(unittest.TestCase):
-    def test_an_unconfirmed_link_refusal_names_the_figure_readably(self) -> None:
+    """An undeclared link the data proves (the column names the table, every value exists) is used without a Yes; one with a
+    value that has no partner is not proven: no figure over it, and the refusal names the figure readably."""
+
+    def _ask_west(self, change: str) -> tuple[trm._World, Any]:  # noqa: SLF001
         world = trm._World(self)  # noqa: SLF001
         with contextlib.closing(sqlite3.connect(world.db)) as conn:  # the link orders -> customers is not declared
             conn.executescript("ALTER TABLE orders RENAME TO declared; CREATE TABLE orders AS SELECT * FROM declared; "
-                               "DROP TABLE declared; CREATE UNIQUE INDEX orders_key ON orders (id);")
+                               "DROP TABLE declared; CREATE UNIQUE INDEX orders_key ON orders (id);" + change)
         auth = tr._auth(self)  # noqa: SLF001
         auth.grant_resource("analyst", [trm.SRC])
         world.build()
         gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin")
-        out = world.engine(auth).answer("What is the total amount in orders for West?", "ann")
+        return world, world.engine(auth).answer("What is the total amount in orders for West?", "ann")
+
+    def test_a_link_the_data_proves_gives_the_right_figure(self) -> None:
+        world, out = self._ask_west("")
+        self.assertIsNone(out.message_id, out)
+        total = world.sql("SELECT SUM(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.region = 'West'")
+        self.assertIn(str(total), out.text.replace(",", ""), out)
+
+    def test_an_unconfirmed_link_refusal_names_the_figure_readably(self) -> None:
+        _, out = self._ask_west("UPDATE orders SET customer_id = 999 WHERE id = 1;")
         self.assertEqual(out.message_id, mg.MSG_LINK_UNCONFIRMED, out)
         self.assertNotIn("gf_", out.message)
         self.assertIn("confirm", out.message.casefold())
