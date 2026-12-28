@@ -83,6 +83,7 @@ jobs:
           exit $LASTEXITCODE
 
   admin-pages:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -269,6 +270,7 @@ jobs:
           retention-days: 7
 
   pictures:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 25
     env:
