@@ -1,0 +1,222 @@
+{
+"nt1": {
+"want": [
+"USA",
+13,
+"France",
+11,
+"Germany",
+11
+],
+"alt": null
+},
+"nt2": {
+"want": [
+"Confections",
+13
+],
+"alt": null
+},
+"nt3": {
+"want": [
+"C\u00f4te de Blaye",
+53265895.23,
+"Th\u00fcringer Rostbratwurst",
+24623469.23,
+"Mishi Kobe Niku",
+19423037.5,
+"Sir Rodney's Marmalade",
+16653807.36,
+"Carnarvon Tigers",
+12604671.88
+],
+"alt": null
+},
+"nt4": {
+"want": [
+"United Package",
+128498.5
+],
+"alt": null
+},
+"ns1": {
+"want": [
+12
+],
+"alt": null
+},
+"ns2": {
+"want": [
+17
+],
+"alt": null
+},
+"ns3": {
+"want": [
+506
+],
+"alt": null
+},
+"ns4": {
+"want": [
+5
+],
+"alt": null
+},
+"ng1": {
+"want": [
+40.51
+],
+"alt": null
+},
+"ng2": {
+"want": [
+28816.5
+],
+"alt": null
+},
+"ct1": {
+"want": [
+"Rock",
+1297,
+"Latin",
+579,
+"Metal",
+374
+],
+"alt": null
+},
+"ct2": {
+"want": [
+"MPEG audio file",
+3034
+],
+"alt": null
+},
+"ct3": {
+"want": [
+"USA",
+523.06,
+"Canada",
+303.96,
+"France",
+195.1,
+"Brazil",
+190.1,
+"Germany",
+156.48
+],
+"alt": null
+},
+"cs1": {
+"want": [
+130
+],
+"alt": null
+},
+"cs2": {
+"want": [
+28
+],
+"alt": null
+},
+"cs3": {
+"want": [
+26
+],
+"alt": null
+},
+"cs4": {
+"want": [
+2
+],
+"alt": null
+},
+"cg1": {
+"want": [
+44.62
+],
+"alt": null
+},
+"cg2": {
+"want": [
+14
+],
+"alt": null
+},
+"cg3": {
+"want": [
+5286953
+],
+"alt": null
+},
+"et1": {
+"want": [
+"Bread",
+1360.0,
+"Pear",
+930.0
+],
+"alt": null
+},
+"et2": {
+"want": [
+"Vegetables",
+65
+],
+"alt": null
+},
+"et3": {
+"want": [
+"South",
+42,
+"West",
+41,
+"North",
+39
+],
+"alt": null
+},
+"es1": {
+"want": [
+16
+],
+"alt": null
+},
+"es2": {
+"want": [
+1360.0
+],
+"alt": null
+},
+"eg1": {
+"want": [
+280.0
+],
+"alt": null
+},
+"eg2": {
+"want": [
+49
+],
+"alt": null
+},
+"eg3": {
+"want": [
+3.9
+],
+"alt": null
+},
+"eg4": {
+"want": [
+1147.5
+],
+"alt": null
+},
+"eg5": {
+"want": [
+320.0
+],
+"alt": null
+}
+}
