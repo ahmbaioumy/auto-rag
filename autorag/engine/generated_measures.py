@@ -227,6 +227,7 @@ class Entry:
     doc_state: str = ""  # a document: used | not_read | unreadable
     table_kind: str = ""  # table judgment kind (persons|organisation|thing|event|place|list|link_table|unknown)
     key_member: bool = False  # column belongs to a declared/measured key (may coexist with date role)
+    verbs: tuple[str, ...] = ()  # learned: what people say happened ("sold" a table, "hired" a date, "paid" an amount)
 
     @property
     def ready(self) -> tuple[str, ...]:

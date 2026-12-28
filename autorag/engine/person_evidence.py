@@ -42,6 +42,10 @@ class _Rules:
         self.group_share, self.group_length = float(get("group_distinct_share")), int(get("group_max_length"))
         self.facts = frozenset(str(w).casefold() for w in get("person_fact_words"))
         self.roles = frozenset(str(w).casefold() for w in get("person_role_words"))
+        self.groups = frozenset(str(w).casefold() for w in get("person_group_words"))
+        self.never = frozenset(str(w).casefold() for w in get("person_group_never_words"))
+        asked = service.engine_setting("answer", "question_plan_words")["personal"]  # email, phone, pin ...
+        self.asked = frozenset(str(w).casefold().replace("-", "").replace(" ", "") for w in asked)
 
 
 def _name_word(word: str) -> bool:
@@ -68,6 +72,64 @@ def _kinds(values: Sequence[Any], rules: _Rules) -> set[str]:
         elif enough(sum(len(w) == 1 and len(w[0]) > 1 for w in named)):
             found.add(NAME_LIKE)
     return found
+
+
+def _protected_words(settings: Any, rules: _Rules) -> frozenset[str]:
+    """Every word of every protected list (who a person is, where they live, pay, birth, health, facts of one person, a
+    person in a role): THE one list of words that keep a column closed whatever else its name says."""
+    return frozenset(settings.identity_words | settings.personal_words | settings.person_name_words
+                     | rules.facts | rules.roles | rules.never | rules.asked)
+
+
+def _group_column(name: str, settings: Any, rules: _Rules) -> bool:
+    """A column whose LAST word says it holds a group ("marital status") and no word of it stands in a protected list."""
+    words = _words(name)
+    return bool(words) and words[-1] in rules.groups and not gm._name_parts(name) & _protected_words(settings, rules)  # noqa: SLF001
+
+
+def _surely_a_thing(table: str, columns: Sequence[str], settings: Any) -> bool:
+    """A table that was not read is no person only when its name says a thing and none of its declared columns, which the
+    source must tell, says anything of a person."""
+    return (bool(columns) and gm.names_one_of(table, settings.thing_words | settings.lookup_words, settings)
+            and not gm.about_persons(table, settings)
+            and not any(gm.is_personal(c, settings, table) or _explicit(c, settings) for c in columns))
+
+
+def _near_persons(at: Mapping[tuple[str, str], Any], persons: set[tuple[str, str]],
+                  links: Sequence[tuple[tuple[str, str], tuple[str, str]]], told: Mapping[tuple[str, str], Sequence[str]],
+                  settings: Any) -> set[tuple[str, str]]:
+    """Tables whose rows belong to a person without being one: by a declared link, also over another such table, or by a
+    column named like a key of persons ("patient_id") where no key is declared. The target of a declared key need not have
+    been read: it counts unless it is surely a thing."""
+    named = {place for place, t in at.items() for c in t.columns
+             if _words(c.name)[-1:] and _words(c.name)[-1] in settings.key_words
+             and c.name not in t.primary_key and gm.about_persons(c.name, settings)}
+    fold = lambda place: (place[0].casefold(), place[1].casefold())  # noqa: E731 - SQLite keys ignore case
+    read = {fold(place) for place in at}
+    columns = {fold(place): held for place, held in told.items()}
+    pairs = [(fold(child), fold(parent)) for child, parent in links]
+    unread = {parent for _, parent in pairs
+              if parent not in read and not _surely_a_thing(parent[1], columns.get(parent, ()), settings)}
+    reached = {fold(place) for place in persons | named} | unread
+    while more := {child for child, parent in pairs if parent in reached} - reached:
+        reached |= more
+    return {place for place in at if fold(place) in reached} - persons
+
+
+def _sensitive(name: str, key: bool, settings: Any, rules: _Rules) -> bool:
+    """A word of health, birth, religion, origin or disability (`person_group_never_words`) or of pay (`personal_words`)."""
+    words = _words(name)
+    pointer = key or bool(words) and words[-1] in settings.key_words
+    return bool(gm._name_parts(name) & (rules.never if pointer else rules.never | settings.personal_words))  # noqa: SLF001
+
+
+def _protected(name: str, key: bool, settings: Any, rules: _Rules) -> bool:
+    """Whether a word of a protected list stands in the name. A key ("user_id") only points at a row, unless its words say
+    birth or health (`person_group_never_words`): then it is closed like any other column."""
+    parts = gm._name_parts(name)  # noqa: SLF001
+    words = _words(name)
+    pointer = key or bool(words) and words[-1] in settings.key_words
+    return bool(parts & (rules.never if pointer else _protected_words(settings, rules)))
 
 
 def _number(text: str) -> bool:
@@ -229,9 +291,12 @@ def _person_parts(t: Any, kinds: Mapping[str, set[str]], settings: Any, rules: _
 
 
 def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[Any]], links: Sequence[tuple[Any, Any]],
-          service: ConfigService, read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]] | None = None) -> None:
+          service: ConfigService, read: Callable[[Any, Sequence[str], int], Sequence[Mapping[str, Any]]] | None = None,
+          declared: Sequence[tuple[tuple[str, str], tuple[str, str]]] = (),
+          told: Mapping[tuple[str, str], Sequence[str]] | None = None) -> None:
     """Writes `ColumnInfo.person`, `.crowd`, `.cleared`, `.looks` and `TableInfo.persons`. `links`: ((schema, table, column),
-    (schema, table, column)) child to parent, as the database declares them. `read(table, columns, top)`: rows of a table, only to
+    (schema, table, column)) child to parent, as the database declares them. `declared`: (child table, parent table) of EVERY
+    declared key, also of one whose parent was not read; `told`: the column names the source declares, per table. `read(table, columns, top)`: rows of a table, only to
     compare names at this Build; nothing of them is kept. What one row is: `table_judgment` (`structure`, `linked`, `judge`); this
     function collects the evidence and says which values of a column identify a person."""
     from autorag.engine import table_judgment as tj  # late: it imports generated_measures
@@ -257,6 +322,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
     persons = {place for place, (shape, _) in verdicts.items() if shape == "persons"}
     things = {place: set(held) for place, (shape, held) in verdicts.items() if shape == "thing"}
     homes = {b[:2] for a, b in links if a[:2] in persons}  # what a person table points to may say where persons live
+    near = _near_persons(at, {p for p, t in at.items() if p in persons or gm.about_persons(t.name, settings)},
+                         [(a[:2], b[:2]) for a, b in links] + list(declared), told or {}, settings)
     for place, t in at.items():
         rows = t.row_count or 0
         used = max((at[a[:2]].row_count or 0 for a, b in links if b[:2] == place and a[:2] in at), default=0)
@@ -345,6 +412,18 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
                     why = NAME_LIKE
             if not why and c.bad_values and c.bad_values > (1 - rules.share) * (c.bad_values + len(values.get(key, ()))):
                 why, c.cleared, c.crowd = UNREADABLE, False, False
+            # count31: a group of many persons that only its place beside the names closed: groups and filters of totals only
+            if (why in ("", PERSON_TABLE) and text and shared and key not in keys and not found & {MAIL, PHONE, FREE_TEXT}
+                    and _group_column(c.name, settings, rules)
+                    and gm.is_personal(c.name, settings, t.name, bool(why), c.cleared)):
+                why, c.cleared, c.crowd = "", True, True
+            # count33: THE last gate, nothing that clears may come after it: in a table about people a word of any protected
+            # list keeps the column closed however often its values repeat; only the admin opens it
+            if (person or gm.about_persons(t.name, settings)) and _protected(c.name, (*place, c.name) in keys, settings, rules):
+                why, c.cleared, c.crowd = why or PERSON_TABLE, False, False
+            # count34: the same in a table that only links to a person, for health, birth, religion, origin and pay
+            elif place in near and _sensitive(c.name, (*place, c.name) in keys, settings, rules):
+                why, c.cleared, c.crowd = why or PERSON_TABLE, False, False
             c.person = why
     if read is not None:
         _copied(at, persons, things, values, keys, settings, rules, read)

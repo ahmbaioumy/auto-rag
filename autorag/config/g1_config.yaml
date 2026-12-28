@@ -1085,6 +1085,9 @@ answer:
     borrow: {verbs: [borrow, borrows, borrowed, borrowing], nouns: [loan]}
     rent: {verbs: [rent, rents, rented, renting], nouns: [rental]}
     review: {verbs: [reviewed, reviewing, rated], nouns: [review, rating]}
+  # Topic: answers. Plain name: "Words between an event and its period". "shipped in 2005" is the day of shipping, not also a
+  # stored state "Shipped". Editable list.
+  event_period_words: ["in", "during", "on"]
   # Topic: answers. Plain name: "Verbs that only say two tables belong together". Default and recommended: have, be, belong,
   # work, live, contain, come and their forms. Range: editable word list. With two tables named, both must be linked and used.
   pure_relationship_verbs: [have, has, had, be, belong, belongs, work, works, working, live, lives, living, contain,
@@ -1724,6 +1727,16 @@ generated_measures:
     recommended: [birth, born, death, died, nick, nickname, alias, maiden, other, account, login, username, user, web, url, homepage, comment, comments, note, notes, remark, remarks]
     range: words
     topic: measures
+  person_group_words:
+    default: [country, state, province, region, county, segment, status]
+    recommended: [country, state, province, region, county, segment, status]
+    range: words
+    topic: measures
+  person_group_never_words:
+    default: [birth, born, death, died, health, medical, blood, religion, religious, ethnic, ethnicity, disability, diagnosis, diagnoses, disease, illness, sick, sickness]
+    recommended: [birth, born, death, died, health, medical, blood, religion, religious, ethnic, ethnicity, disability, diagnosis, diagnoses, disease, illness, sick, sickness]
+    range: words
+    topic: measures
   person_role_words:
     default: [by, author, contact, owner, manager, writer]
     recommended: [by, author, contact, owner, manager, writer]
@@ -1988,6 +2001,7 @@ layer_learn:
   money_words: ["price", "cost", "fee", "tax", "revenue", "profit", "discount"]  # a learned name of another kind than the entry: dropped
   thing_tokens_base: 500
   thing_tokens_per_figure: 180
+  thing_tokens_per_event: 40   # verbs of one date or amount
   choose_tokens_base: 30
   choose_tokens_per_word: 5
   what_thing: "one row of it, and many"
