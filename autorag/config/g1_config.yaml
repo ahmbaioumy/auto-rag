@@ -1039,8 +1039,10 @@ answer:
   # click); off = the AI answer loop as before and the readings are written by code only. Range: plan | off.
   question_plan_ai: "plan"
   # Topic: answers. Plain name: "The AI leads the chat and asks back". The model fills one checked form, a card comes before
-  # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
-  dialog_way: "off"
+  # every number, what is open is asked and the reply continues the question. Default and recommended: on. Range: on | off.
+  dialog_way: "on"
+  # Topic: answers. Plain name: "Friendly replies in chat". Default and recommended: on. Range: on | off.
+  dialog_friendly_replies: "on"
   # Plain name: "Longest list the leading AI reads (tokens)". Default 5000, recommended 5000, range 600-20000. Over it: the
   # entries the question names with what they depend on; never a cut text.
   dialog_list_tokens: 5000
@@ -1055,6 +1057,8 @@ answer:
     "see", "go", "goes", "ever", "anyone", "offer", "offers"]
   # Plain name: "Replies that say yes". Editable phrases.
   dialog_yes_words: ["yes", "yes please", "yes i do", "that is right", "correct", "yes that one", "that one", "yes exactly"]
+  # Topic: answers. Plain name: "Words that choose the first date in a date question". Default and recommended: ["first", "first one"]. Range: editable phrase list.
+  dialog_first_choice_words: ["first", "first one"]
   # Plain name: "The presets of the AI profiles". The admin picks one on the AI page and may change its times and length
   # there. reads_first: code = the model only without a complete code reading; model = it reads every question. calls: 2 =
   # one repair round after a failed check. Range: seconds 5-600, out_tokens 64-512, calls 1-2.
@@ -1065,6 +1069,10 @@ answer:
   # Plain name: "Replies of today's own way that the leading AI never takes over". Range: message ids.
   dialog_code_final: ["CAT-REFUSE-PROTECTED", "PLAN-SAY-PROTECTED", "PLAN-SAY-PERSONAL", "PLAN-SAY-NO-BOTTOM",
     "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE", "PLAN-SAY-NO-PERIOD", "PLAN-SAY-CHANGED", "MSG-SEM-05", "MSG-SEM-115"]
+  # Topic: answers. Plain name: "Proven examples shown when the AI cannot answer talk". Default and recommended: 3. Range: 1-6.
+  w2_chat_examples: 3
+  # Topic: answers. Plain name: "Longest friendly reply". Default and recommended: 2 sentences. Range: 1-4.
+  w2_chat_sentences: 2
   # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
   read_whole_sentence: "off"
   # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model

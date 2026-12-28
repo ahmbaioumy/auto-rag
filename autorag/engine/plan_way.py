@@ -82,6 +82,7 @@ class _Pending:
     thought: bool = False  # the model has already thought about this question
     follow: bool = False  # the reading continues the last confirmed one: its sentence stands above the number
     learnt: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # button value -> word -> entry
+    notes: Mapping[str, str] = field(default_factory=dict)  # text attached to a button, such as a dropped word
 
 
 @dataclass(frozen=True)
@@ -301,6 +302,12 @@ def _tokens(text: str) -> list[str]:
             word = word[:-1]
         out.append(word)
     return out
+
+
+def _quoted(question: str, start: int, end: int) -> bool:
+    left = question[:start].rstrip()[-1:]
+    right = question[end:].lstrip()[:1]
+    return (left, right) in (("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’"), ("«", "»"))
 
 
 def _stem(word: str) -> str:
@@ -1190,6 +1197,8 @@ class PlanWay:
             typed = question[start:end]
             if typed == value:  # it stands as stored already and nothing reads it
                 break
+            if loose_values.inside(typed, value) and not _quoted(question, start, end):
+                self.engine._tls.parts = [*getattr(self.engine._tls, "parts", []), (typed, tuple(fits))]  # noqa: SLF001
             spelling[typed] = value
             done.append(value)
             question = question[:start] + value + question[end:]
@@ -1515,10 +1524,14 @@ class PlanWay:
                       without: Sequence[str]) -> Any:
         """`_offer`; where two stored values fit what was said, the readings of both stand on one card."""
         key = (principal_id, conversation_id)
-        self.engine._tls.fits = []  # noqa: SLF001
+        self.engine._tls.fits, self.engine._tls.parts = [], []  # noqa: SLF001
         first = self._offer(question, principal_id, conversation_id, after, again=again, without=without)
         fits = self.engine._tls.fits  # noqa: SLF001
+        parts = list(dict.fromkeys(self.engine._tls.parts))  # noqa: SLF001
         if len(fits) < 2:
+            if parts and first is not None and first.choices and key in self._pending:
+                return self._beside_parts(first, question, principal_id, conversation_id, after, parts, again=again,
+                                          without=without)
             return first
         cards = []
         for value in fits:
@@ -1540,7 +1553,44 @@ class PlanWay:
                          learnt={k: v for pending, _ in cards for k, v in pending.learnt.items()})
         resources = [r for _, card in cards for r in card.resources]
         entries = self._listing(self.engine.catalogue_now(), principal_id)
-        return self._card(key, merged, entries, [s for _, s in shown.values()], resources)
+        first = self._card(key, merged, entries, [s for _, s in shown.values()], resources)
+        if parts and first is not None and first.choices and key in self._pending:
+            return self._beside_parts(first, question, principal_id, conversation_id, after, parts, again=again,
+                                      without=without)
+        return first
+
+    def _beside_parts(self, narrowed: Any, question: str, principal_id: str, conversation_id: str, after: str,
+                      parts: Sequence[tuple[str, tuple[str, ...]]], *, again: bool, without: Sequence[str]) -> Any:
+        """Offer the reading without each part-of-value match beside any supported narrowing."""
+        e, key = self.engine, (principal_id, conversation_id)
+        held = self._pending.pop(key)
+        cut = question
+        values = {value for _, fits in parts for value in fits}
+        for word, _ in parts:
+            cut = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " ", cut, flags=re.IGNORECASE)
+        cut = re.sub(r"\s+(?=[?.!,]|$)", "", re.sub(r"\s{2,}", " ", cut)).strip()
+        plain = self._offer(cut, principal_id, conversation_id, after, again=again, without=without)
+        other = self._pending.pop(key, None)
+        said = e._clean(", ".join(dict.fromkeys(word for word, _ in parts)))  # noqa: SLF001
+        if other is None or plain is None or not plain.choices or not other.shown:
+            note = get_message("PLAN-SAY-NOT-USED", words=said)
+            held = replace(held, notes={value: note for value in held.shown})
+            self._pending[key] = held
+            choices = tuple(ask_back.Choice(f"{choice.label} {note}", choice.value) for choice in narrowed.choices)
+            return replace(narrowed, choices=choices)
+        kept = [(value, pair) for value, pair in held.shown.items()
+                if any(item["value"] in values for item in pair[0]["filters"]) and not e.no_record(pair[0], principal_id)]
+        most = int(self._set("question_plan_choices"))
+        shown = dict([*other.shown.items(), *kept][:most])
+        if not shown:
+            return plain
+        note = get_message("PLAN-SAY-NOT-USED", words=said)
+        pending = replace(held, shown=shown, notes={value: note for value in other.shown})
+        resources = [*plain.resources, *(narrowed.resources if kept else ())]
+        entries = self._listing(e.catalogue_now(), principal_id)
+        sentences = [f"{sentence} {pending.notes.get(value, '')}".strip()
+                     for value, (_, sentence) in shown.items()]
+        return self._card(key, pending, entries, sentences, resources)
 
     def _offer(self, question: str, principal_id: str, conversation_id: str, after: str, *, again: bool,
                without: Sequence[str], taken: str = "") -> Any:
@@ -1854,6 +1904,8 @@ class PlanWay:
         labels, common = qp.buttons({v: form for v, (form, _) in shown.items()}, entries)
         labels = [get_message("PLAN-SAY-DETAIL-ROWS", thing=thing, sentence=label) if thing else label
                   for label, thing in zip(labels, (detail_rows(question, f, entries, words) for f, _ in shown.values()))]
+        labels = [f"{label} {pending.notes[value]}" if value in pending.notes else label
+                  for label, value in zip(labels, shown)]
         buttons = tuple(map(ask_back.Choice, labels, shown)) + (ask_back.Choice(none, none),)
         text = (get_message("PLAN-SAY-READER-CHOICES", first=sentences[0], second=sentences[1])
                 if differing_readers and len(sentences) > 1 else
@@ -1991,7 +2043,7 @@ class PlanWay:
         out = self._confirm(form, principal_id, conversation_id)
         if out.message_id:
             return out
-        if not pending.follow:
+        if not pending.follow and word not in pending.notes:
             self._learn(pending.question, form, pending.learnt.get(word, {}), principal_id)
         catalogue = e.catalogue_now()
         e._tls.catalogue = None  # noqa: SLF001

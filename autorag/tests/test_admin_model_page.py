@@ -138,11 +138,13 @@ class ModelPageTests(unittest.TestCase):
 
     def test_a_value_says_used_by_the_new_chat_only_when_that_is_on(self):
         self.sign_in("ada")
-        page = self._get()
-        self.assertNotIn("Used by the new chat.", page)
-        self.assertIn("Not used yet: the new chat is switched off.", page)
         service = self.world.app.svc
         real = service.engine_setting
+        with mock.patch.object(service, "engine_setting", lambda section, key: "off" if key == "dialog_way"
+                               else real(section, key)):
+            page = self._get()
+        self.assertNotIn("Used by the new chat.", page)
+        self.assertIn("Not used yet: the new chat is switched off.", page)
         with mock.patch.object(service, "engine_setting", lambda section, key: "on" if key == "dialog_way"
                                else real(section, key)):
             page = self._get()

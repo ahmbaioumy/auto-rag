@@ -3,9 +3,12 @@ measurement with the real model is scripts/dialog31/measure.py)."""
 from __future__ import annotations
 
 import sys
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts" / "dialog31"), str(ROOT / "scripts" / "catalog")]
@@ -36,6 +39,9 @@ class Scripted:
     def has_read(self, text):
         return True
 
+    def model_state(self):
+        return "ready", "stub-model"
+
     def plan_form(self, question, principal_id, **_more):
         self.asked.append(question)
         form = self.forms.pop(0)
@@ -56,6 +62,8 @@ class DialogWay(unittest.TestCase):
         cat_world.confirm(cls.world, everything=True)
         original = cls.world.svc.engine_setting
         cls.world.svc.engine_setting = lambda section, key: ("on" if (section, key) == ("answer", "dialog_way")
+                                                             else "off" if (section, key) ==
+                                                             ("answer", "dialog_friendly_replies")
                                                              else original(section, key))
         cls.engine = cls.world.engine(cls.auth)
         entries = cls.engine._plan_way._everything(cls.engine.catalogue_now())  # noqa: SLF001
@@ -77,11 +85,30 @@ class DialogWay(unittest.TestCase):
     def say(self, text):
         return self.engine.answer(text, cat_world.USER, conversation_id=self.conversation, ai=self.ai)
 
-    def test_a_complete_code_reading_needs_no_model(self) -> None:
+    def test_a_complete_code_reading_still_needs_a_card_and_click(self) -> None:
+        self.ai.forms = [plan(column=self.id(".orders"))]
         out = self.say("How many orders are there?")
+        self.assertTrue(out.choices, out.message)
+        self.assertNotIn("120", out.text)
+        self.assertIn("120", self.say(out.choices[0].value).text)
+        self.assertFalse(self.ai.asked)
+
+    def test_unproved_direct_refusals_remain_code_owned(self) -> None:
+        for message_id in ("PLAN-SAY-NO-BOTTOM", "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE",
+                           "MSG-SEM-115"):
+            self.assertIn(message_id, self.engine._dialog_way._set("dialog_code_final"))  # noqa: SLF001
+
+    def test_slow_ai_keeps_a_certain_code_answer(self) -> None:
+        profile = {"reads_first": "model", "turn_seconds": 30, "model_seconds": 25,
+                   "out_tokens": 128, "calls": 1}
+        self.ai.forms = [None]
+        with mock.patch.object(self.engine._dialog_way, "profile", return_value=profile):  # noqa: SLF001
+            out = self.say("How many orders are there?")
         self.assertIsNone(out.message_id, out.message)
         self.assertIn("120", out.text)
-        self.assertEqual([], self.ai.asked)
+
+    def test_not_english_refusal_remains_code_owned(self) -> None:
+        self.assertIn("MSG-SEM-05", self.engine._dialog_way._set("dialog_code_final"))  # noqa: SLF001
 
     def test_left_word_is_asked_and_the_reply_continues(self) -> None:
         form = plan(column=self.id(".customers"))
@@ -96,12 +123,93 @@ class DialogWay(unittest.TestCase):
         out = self.say(card.choices[0].value)
         self.assertIn("40", out.text, out.message)
 
+    def test_a_complete_new_question_replaces_the_open_question(self) -> None:
+        form = plan(column=self.id(".customers"))
+        self.ai.forms = [form, form]
+        first = self.say("How many shoppers are there?")
+        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+        out = self.say("How many customers are there?")
+        self.assertIsNone(out.message_id, out.message)
+        self.assertFalse(out.choices, out.message)
+        self.assertIn("40", out.text)
+
+    def test_a_whole_sentence_answer_is_kept_as_the_answer_to_the_open_word(self) -> None:
+        form = plan(column=self.id(".customers"))
+        self.ai.forms = [form, form]
+        first = self.say("How many shoppers are there?")
+        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+        card = self.say("By shoppers I mean customers; count those customers.")
+        self.assertTrue(card.choices, card.message)
+        self.assertIn("shoppers = customers", card.message.casefold())
+        out = self.say(card.choices[0].value)
+        self.assertIn("40", out.text, out.message)
+        self.assertIn("PERSON ANSWERED: By shoppers I mean customers", self.ai.asked[-1])
+        self.assertTrue(any(row["phrase"] == "shoppers" for row in self.engine._meanings.own(cat_world.USER)))  # noqa: SLF001
+
+    def test_a_nonsense_reply_is_asked_again_then_refused_without_a_figure(self) -> None:
+        form = plan(column=self.id(".customers"))
+        self.ai.forms = [form, form, form, form]
+        first = self.say("How many shoppers are there?")
+        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+        again = self.say("purple moon")
+        self.assertEqual("DIALOG-SAY-WORD", again.message_id, again.message)
+        refused = self.say("purple moon")
+        self.assertFalse(refused.choices, refused.message)
+        self.assertNotIn("40", refused.text + (refused.message or ""))
+
+    def test_a_question_back_names_only_unread_words(self) -> None:
+        self.ai.forms = [{"action": "ask_user", "words": "how shoppers", "options": [self.id(".customers")]}]
+        out = self.say("How many shoppers are there?")
+        self.assertEqual("DIALOG-SAY-OPTIONS", out.message_id, out.message)
+        self.assertNotIn("how", out.message.casefold())
+        self.assertIn("shoppers", out.message.casefold())
+        self.assertTrue(out.choices, out.message)
+        self.assertIn("customers", out.choices[0].label.casefold())
+
+    def test_a_suggested_meaning_needs_its_click_then_a_calculation_card(self) -> None:
+        self.ai.forms = [
+            {"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]},
+            plan(column=self.id(".customers")),
+        ]
+        question = self.say("How many shoppers are there?")
+        self.assertTrue(question.choices, question.message)
+        card = self.say(question.choices[0].value)
+        self.assertTrue(card.choices, card.message)
+        self.assertIn("shoppers = customers", card.message.casefold())
+        self.assertNotIn("40", card.text + card.message)
+
     def test_the_model_question_is_written_by_code(self) -> None:
         self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
         # "how many" in the question: the form offers no sum over a money column
         out = self.say("How many shoppers are there?")
         self.assertEqual("DIALOG-SAY-OPTIONS", out.message_id, out.message)
         self.assertIn("shoppers", out.message)
+        self.assertIn("customers", out.message.casefold())
+        self.assertNotIn("(hidden field)", out.message.casefold())
+        self.conversation = "closed-name-option"
+        self.ai.forms = [plan(column=self.id("customers.email"))]
+        closed = self.say("How many shoppers are there?")
+        self.assertFalse(closed.choices, closed.message)
+        self.assertNotIn("email", (closed.message or closed.text).casefold())
+        self.assertNotIn("(hidden field)", (closed.message or closed.text).casefold())
+
+    def test_a_malformed_dialog_state_returns_a_plain_logged_refusal(self) -> None:
+        form = plan(column=self.id(".customers"))
+        for failure in (AttributeError("missing list"), TypeError("boolean list")):
+            self.conversation = f"bad-state-{type(failure).__name__}"
+            self.ai.forms = [form]
+            first = self.say("How many shoppers are there?")
+            self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+            with self.assertLogs("autorag.dialog_way", level="WARNING"):
+                with mock.patch.object(self.engine._dialog_way, "_turn", side_effect=failure):  # noqa: SLF001
+                    refused = self.say("I mean customers")
+            self.assertEqual("DIALOG-SAY-UNCLEAR", refused.message_id, refused.message)
+            self.assertFalse(refused.choices, refused.message)
+        self.conversation = "bool-open-turns"
+        self.engine._dialog_way._open[(cat_world.USER, self.conversation)] = SimpleNamespace(turns=True)  # noqa: SLF001
+        refused = self.engine._dialog_way.answer("continue", cat_world.USER, self.conversation, self.ai,  # noqa: SLF001
+                                                  lambda: None)
+        self.assertEqual("DIALOG-SAY-UNCLEAR", refused[0].message_id, refused[0].message)
 
     def test_faulty_outputs_are_all_stopped(self) -> None:
         orders, city = self.id(".customers"), self.id("customers.city")
@@ -173,6 +281,159 @@ class DialogWay(unittest.TestCase):
         self.ai.forms = [form]
         out = self.say(card.choices[0].value)
         self.assertNotIn("120", f"{out.text} {out.message}")
+
+
+class AmbiguousDateDialog(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(folder.cleanup)
+        cls.db = databases.make("payments", Path(folder.name))
+        cls.world, cls.auth = cat_world.start(cls.db)
+        cls.addClassCleanup(cls.world.close)
+        cat_world.confirm(cls.world, everything=True)
+        original = cls.world.svc.engine_setting
+        cls.world.svc.engine_setting = lambda section, key: ("on" if section == "answer" and key in
+                                                             {"dialog_way", "dialog_friendly_replies"}
+                                                             else original(section, key))
+        cls.engine = cls.world.engine(cls.auth)
+        entries = cls.engine._plan_way._everything(cls.engine.catalogue_now())  # noqa: SLF001
+        cls.amount = next(e["id"] for e in entries if e["role"] == "amount")
+        cls.channel = next(e["id"] for e in entries if "channel" in e["id"].casefold())
+        cls.table = next(e["id"] for e in entries if e["kind"] == "table")
+        cls.date_names = tuple(e["name"] for e in entries if e["role"] == "date")
+        cls.engine._tls.catalogue = None  # noqa: SLF001
+        cls.turn = 0
+
+    def setUp(self) -> None:
+        type(self).turn += 1
+        self.conversation = f"date-{self.turn}"
+        self.ai = Scripted()
+
+    def say(self, text):
+        return self.engine.answer(text, cat_world.USER, conversation_id=self.conversation, ai=self.ai)
+
+    def test_talk_answer_uses_only_safe_text_and_has_no_sources(self) -> None:
+        self.ai.forms = [{"action": "talk", "text": "Hello. I can help with a question."}]
+        out = self.say("Hi")
+        self.assertEqual("W2-CHAT-TALK", out.message_id)
+        self.assertIn("Hello.", out.message)
+        self.assertFalse(out.choices)
+        self.assertFalse(out.source_lines)
+        self.assertNotIn("payments", self.ai.asked[0].casefold())
+        self.assertIn("Hi", self.ai.asked[0])
+
+    def test_unsafe_talk_is_replaced_with_friendly_text(self) -> None:
+        self.ai.forms = [{"action": "talk", "text": "There are 24 payments."}]
+        out = self.say("Hi")
+        self.assertEqual("W2-CHAT-TALK", out.message_id)
+        self.assertNotIn("24", out.message + out.text)
+        self.assertIn("I can help", out.message)
+
+    def test_data_question_never_uses_the_talk_action(self) -> None:
+        self.ai.forms = [plan(operation="sum", column=self.amount)]
+        out = self.say("What is the total payment amount?")
+        self.assertTrue(out.choices, out.message)
+        self.assertNotIn("Hello", out.message or "")
+        self.assertTrue(self.ai.asked)
+
+    def test_a_broken_talk_model_returns_the_friendly_fallback(self) -> None:
+        self.ai.forms = [None]
+        out = self.say("Hi")
+        self.assertEqual("W2-CHAT-TALK", out.message_id)
+        self.assertTrue(out.message)
+        self.assertFalse(out.choices)
+
+    def test_talk_can_show_a_shorter_proven_example_list(self) -> None:
+        original = self.world.svc.engine_setting
+        self.world.svc.engine_setting = lambda section, key: (2 if (section, key) == ("answer", "w2_chat_examples")
+                                                             else original(section, key))
+        try:
+            self.ai.forms = [None]
+            out = self.say("Hi")
+            self.assertIn("How many", out.message)
+            self.assertEqual(2, out.message.count("How many"))
+        finally:
+            self.world.svc.engine_setting = original
+
+    def test_data_refusal_is_kept_above_the_proven_examples(self) -> None:
+        catalogue = self.engine.catalogue_now()
+        entries = self.engine._dialog_way.way._listing(catalogue, cat_world.USER)  # noqa: SLF001
+        out = self.engine._dialog_way._talk_fallback(cat_world.USER, catalogue, entries,  # noqa: SLF001
+                                                      reason="No rows match that filter.")
+        self.assertIn("No rows match that filter.", out.message)
+        self.assertIn("How many", out.message)
+
+    def test_capabilities_uses_three_questions_proved_by_the_visible_layer(self) -> None:
+        self.ai.forms = [{"action": "capabilities"}]
+        out = self.say("What can you do?")
+        self.assertEqual("W2-CHAT-TALK", out.message_id)
+        self.assertIn("You can ask about", out.message)
+        self.assertGreaterEqual(out.message.count("How many"), 3)
+
+    def test_app_supplies_the_date_and_model_name(self) -> None:
+        self.ai.forms = [{"action": "date_time"}, {"action": "model"}]
+        date = self.say("What is today's date?")
+        self.assertEqual("W2-CHAT-TALK", date.message_id)
+        self.assertTrue(date.message)
+        self.conversation = "model-name"
+        model = self.say("Which AI are you?")
+        self.assertIn("stub-model", model.message)
+
+    def test_a_suggested_meaning_click_still_needs_the_calculation_click(self) -> None:
+        self.ai.forms = [
+            {"action": "ask_user", "words": "transactions", "options": [self.table]},
+            plan(column=self.table),
+        ]
+        question = self.say("How many transactions are there?")
+        self.assertTrue(question.choices, question.message)
+        card = self.say(question.choices[0].value)
+        self.assertTrue(card.choices, card.message)
+        self.assertIn("transactions = payments", card.message.casefold())
+        self.assertNotIn("24", card.text + card.message)
+
+    def test_date_buttons_accept_a_typed_part_and_the_first_choice(self) -> None:
+        self.assertEqual(2, len(self.date_names), self.date_names)
+        form = plan(operation="sum", column=self.amount, year=2024)
+        for answer, date_name in (("settled", self.date_names[1]),
+                                  (self.date_names[1], self.date_names[1]),
+                                  ("first one", self.date_names[0])):
+            with self.subTest(answer=answer):
+                self.ai.forms = [form, form]
+                asked = self.say("What is the total payment amount in 2024?")
+                self.assertEqual("PLAN-SAY-WHICH-DATE", asked.message_id, asked.message)
+                self.assertEqual(list(self.date_names), [choice.label for choice in asked.choices])
+                card = self.say(answer)
+                self.assertTrue(card.choices, card.message)
+                self.assertIn(date_name.casefold(), card.message.casefold())
+                out = self.say(card.choices[0].value)
+                self.assertIsNone(out.message_id, out.message)
+                self.assertFalse(out.choices, out.message)
+                with sqlite3.connect(self.db) as connection:
+                    column = "settled_date" if date_name == self.date_names[1] else "opened_date"
+                    expected = connection.execute(
+                        f"SELECT SUM(amount) FROM payments WHERE {column} >= ? AND {column} < ?",
+                        ("2024-01-01", "2025-01-01")).fetchone()[0]
+                self.assertIn(f"{expected:,.2f}", out.text)
+
+    def test_a_near_stored_value_is_shown_on_a_card_before_it_is_used(self) -> None:
+        form = plan(operation="sum", column=self.amount,
+                    filters=[{"column": self.channel, "value": "Wire Transfer"}])
+        with sqlite3.connect(self.db) as connection:
+            expected = connection.execute("SELECT SUM(amount) FROM payments WHERE channel = ?",
+                                          ("Wire Transfer",)).fetchone()[0]
+        for typed in ("wire transfers", "Wire Transferr"):
+            with self.subTest(typed=typed):
+                self.conversation = typed
+                self.ai.forms = [form, form]
+                card = self.say(f"What is the total payment amount for {typed}?")
+                self.assertTrue(card.choices, card.message)
+                self.assertIn("Wire Transfer", card.message)
+                self.assertNotIn(f"{expected:,.2f}", card.text)
+                out = self.say(card.choices[0].value)
+                self.assertIsNone(out.message_id, out.message)
+                self.assertFalse(out.choices, out.message)
+                self.assertIn(f"{expected:,.2f}", out.text)
 
 
 class BigList(unittest.TestCase):
