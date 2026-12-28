@@ -64,22 +64,6 @@ def _safe_name(value: Any, index: int) -> str:
     return name
 
 
-_TOTAL_LABEL = re.compile(r"^\s*(?:(?:grand|sub)[\s_-]*)?totals?\s*:?\s*$", re.IGNORECASE)
-_TOTAL_START = re.compile(r"^\s*(?:(?:grand|sub)[\s_-]*)?total\b", re.IGNORECASE)
-_SUM_DOWN = re.compile(r"^=\s*(?:SUM|SUBTOTAL)\((?:\d+\s*,)?\$?([A-Z]+)\$?\d+:\$?([A-Z]+)\$?\d+\)$", re.IGNORECASE)
-_ISO_DATE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
-_OTHER_DATE = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})")
-_NUMBER_FORMATS = ("period_decimal", "comma_decimal")
-_DATE_FORMATS = ("day_first", "month_first")
-_BLOCKING = {"UI-SOURCE-EXCEL-MIXED-TYPES", "UI-SOURCE-EXCEL-FORMULA-NO-RESULT"}  # no figure from such a column
-
-
-def _filled(value: Any) -> bool:
-    return value is not None and bool(str(value).strip())
-
-
-_TOTAL_LABEL = re.compile(r"^\s*(?:(?:grand|sub)[\s_-]*)?totals?\s*:?\s*$", re.IGNORECASE)
-_TOTAL_START = re.compile(r"^\s*(?:(?:grand|sub)[\s_-]*)?total\b", re.IGNORECASE)
 _SUM_DOWN = re.compile(r"^=\s*(?:SUM|SUBTOTAL)\((?:\d+\s*,)?\$?([A-Z]+)\$?\d+:\$?([A-Z]+)\$?\d+\)$", re.IGNORECASE)
 _ISO_DATE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
 _OTHER_DATE = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})")
@@ -267,15 +251,123 @@ def _header_index(rows: Sequence[tuple[int, list[Any]]]) -> int:
     return 0
 
 
-def _total_rows(data: Sequence[tuple[int, list[Any]]], summed: set[int]) -> list[int]:
-    """Rows that look like a total: a cell saying only "total", a column sum formula, or a last row starting with it."""
-    found = []
-    for position, (number, row) in enumerate(data):
-        labels = [value for value in row if isinstance(value, str)]
-        if (number in summed or any(_TOTAL_LABEL.match(value) for value in labels)
-                or (position == len(data) - 1 and any(_TOTAL_START.match(value) for value in labels))):
-            found.append(number)
+def _label(value: Any, words: Collection[str]) -> str:
+    """"exact" when the cell says only a total word, "loose" when a short text starts or ends with one, else ""."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    text = " ".join(re.split(r"[\s_-]+", value.strip().rstrip(":").strip().casefold()))
+    known = {" ".join(re.split(r"[\s_-]+", str(word).casefold())) for word in words}
+    if text in known:
+        return "exact"
+    if len(text.split()) <= 5 and any(text.startswith(word + " ") or text.endswith(" " + word) for word in known):
+        return "loose"
+    return ""
+
+
+def _is_date(value: Any) -> bool:
+    if isinstance(value, (date, datetime)):
+        return True
+    return isinstance(value, str) and bool(_ISO_DATE.match(value.strip()) or _OTHER_DATE.match(value.strip()))
+
+
+def _figure_columns(data: Sequence[tuple[int, list[Any]]], width: int, words: Collection[str]) -> dict[int, list[dict]]:
+    """Columns of figures: per column the readings (row number -> value), two when the decimal sign is not clear.
+    Running row numbers and codes with a leading zero are no figures."""
+    found: dict[int, list[dict]] = {}
+    records = {number for number, row in data  # rows with a date or a name: the numbering is judged on these
+               if any(_is_date(value) or isinstance(value, str) and _filled(value) and not _label(value, words)
+                      and not _looks_number(value) for value in row)}
+    for offset in range(width):
+        cells = [(number, row[offset]) for number, row in data
+                 if _filled(row[offset]) and not _label(row[offset], words)]
+        if not cells or any(_is_date(value) or (isinstance(value, str) and re.match(r"[+-]?0\d", value.strip()))
+                            for _number, value in cells):
+            continue
+        readings = []
+        for number_format in _NUMBER_FORMATS:
+            values = {}
+            for number, value in cells:
+                if isinstance(value, bool):
+                    continue
+                try:
+                    values[number] = _number_value(value, number_format)
+                except WorkbookReadError:
+                    pass
+            readings.append(values)
+        best = max(len(values) for values in readings)
+        if best * 5 < len(cells) * 4:
+            continue
+        readings = [values for values in readings if len(values) == best]
+        if len(readings) == 2 and readings[0] == readings[1]:
+            readings.pop()
+        steps = [value for number, value in readings[0].items() if not records or number in records]
+        if len(steps) >= 3 and len(set(steps)) == len(steps) and sum(after - before == 1 for before, after in zip(steps, steps[1:])) * 5 >= (len(steps) - 1) * 4:
+            continue
+        found[offset] = readings
     return found
+
+
+def _cells_key(cells: Sequence[Any]) -> str:
+    return hashlib.sha256(json.dumps(["" if value is None else str(value) for value in cells]).encode("utf-8")).hexdigest()
+
+
+def _total_rows(data: Sequence[tuple[int, list[Any]]], width: int, summed: set[int],
+                words: Collection[str]) -> tuple[list[int], list[dict[str, Any]]]:
+    """(rows that are certainly totals, rows the administrator must be asked about). The data decides: a row whose figures
+    are the sum of the rows above (all, or since the last total) while its other cells are empty; a word only supports."""
+    figures = _figure_columns(data, width, words)
+    others = [offset for offset in range(width) if offset not in figures
+              and any(_filled(row[offset]) for _number, row in data)]
+
+    def bare(row: Sequence[Any]) -> bool:
+        return not any(_is_date(value) for value in row) and all(
+            not _filled(row[offset]) or _label(row[offset], words) for offset in others)
+
+    # empty key cells say something only where the key cells are normally filled
+    keyed = bool(others) and sum(bare(row) for _number, row in data) * 2 <= len(data)
+    certain: list[int] = []
+    doubt: list[dict[str, Any]] = []
+    sums: dict[tuple[str, int, int], list[float]] = {}  # (scope, column, reading) -> [sum, rows]
+    for number, row in data:
+        labels = {_label(value, words) for value in row} - {""}
+        empty_keys = keyed and bare(row)
+        own = [offset for offset, readings in figures.items() if any(number in values for values in readings)]
+        some = every = strong = False
+        for scope in ("group", "all"):
+            hits = []
+            for offset in own:
+                matched = 0
+                for index, values in enumerate(figures[offset]):
+                    total, rows = sums.get((scope, offset, index), (0.0, 0))
+                    if number in values and rows and abs(total) > 1e-9 and abs(values[number] - total) <= max(1e-6, abs(total) * 1e-9):
+                        matched = max(matched, rows)
+                hits.append(matched)
+            some = some or any(hits)
+            every = every or bool(hits) and all(hits)
+            strong = strong or bool(hits) and all(hit >= 2 for hit in hits)
+        formula = number in summed
+        sure = ((empty_keys and (formula or strong or bool(labels) and some))
+                or (not others and bool(labels) and some))
+        ask = not sure and (formula or "exact" in labels or strong or bool(labels) and (some or bare(row))
+                            or empty_keys and bool(own))
+        if sure:
+            certain.append(number)
+        elif ask:
+            doubt.append({"row": number, "aside": bool(labels) or bare(row),
+                          "total_key": _cells_key([row[offset] for offset in range(width) if offset not in figures]),
+                          "record_key": _cells_key(row)})
+        if sure or (ask and (labels or bare(row))):
+            for key in [key for key in sums if key[0] == "group"]:
+                del sums[key]
+            continue
+        for offset, readings in figures.items():
+            for index, values in enumerate(readings):
+                if number in values:
+                    for scope in ("group", "all"):
+                        entry = sums.setdefault((scope, offset, index), [0.0, 0])
+                        entry[0] += values[number]
+                        entry[1] += 1
+    return certain, doubt
 
 
 def _xlsx_sheets(content: bytes, max_rows: int, max_columns: int) -> tuple[list[dict[str, Any]], list[str]]:
@@ -340,7 +432,7 @@ def _masked(row: Sequence[Any], hidden: Mapping[int, str]) -> list[str]:
     return [hidden[i] if i in hidden and text else text for i, text in enumerate(_shown(row))]
 
 
-def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int,
+def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int, words: Collection[str],
                    mask: Callable[[str, list[Any]], str] | None = None) -> dict[str, Any] | None:
     from openpyxl.utils import range_boundaries
 
@@ -359,8 +451,9 @@ def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int,
     data = populated[start + 1:]
     if any(range_boundaries(ref)[3] >= header_row for ref in sheet["merged"]):
         raise WorkbookReadError("UI-SOURCE-EXCEL-MERGED-CELLS")
-    totals = _total_rows(data, sheet["summed"])
-    total_set = set(totals)
+    formula_rows = sheet["summed"]
+    totals, doubt = _total_rows(data, len(visible), formula_rows, words)
+    total_set = set(totals) | {item["row"] for item in doubt if item["aside"]}
     plain = [(number, row) for number, row in data if number not in total_set]
     columns = []
     hidden: dict[int, str] = {}  # preview only: the text shown in the place of a personal value
@@ -377,7 +470,10 @@ def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int,
 
         columns.append({"name": _safe_name(header_values[offset], column_number), "type": kind, "reason": reason,
                         "format_review": format_review, "number_format": number_format, "source_column": column_number})
-    return {"name": name, "sheet": sheet["title"],
+    by_number = dict(data)
+    doubt = [{"row": item["row"], "shown": _masked(by_number[item["row"]], hidden), "total_key": item["total_key"],
+              "record_key": item["record_key"]} for item in doubt]
+    return {"name": name, "total_doubt": doubt, "sheet": sheet["title"],
             "range": f"rows {header_row}-{populated[-1][0]}, columns 1-{sheet['width']}", "header_row": header_row,
             "total_row": None, "total_candidate": totals[0] if totals else None, "total_rows": totals,
             "columns": columns, "hidden_rows": sorted(sheet["hidden_rows"]),
@@ -386,7 +482,7 @@ def _propose_table(sheet: Mapping[str, Any], name: str, preview_rows: int,
 
 
 def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_bytes: int, preview_rows: int,
-                     mask: Callable[[str, list[Any]], str] | None = None) -> dict[str, Any]:
+                     total_words: Collection[str], mask: Callable[[str, list[Any]], str] | None = None) -> dict[str, Any]:
     """Read one xlsx/csv snapshot and propose visible sheets, ranges, headers, types and exclusions."""
     source = Path(path)
     try:
@@ -412,7 +508,7 @@ def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_b
         if len(rows) > max_rows or width > max_columns:
             raise WorkbookReadError("UI-SOURCE-EXCEL-LIMIT")
         table = _propose_table({"title": source.stem, "rows": rows, "width": width, "uncached": set(), "summed": set(),
-                                "hidden_rows": set(), "hidden_columns": set(), "merged": []}, source.stem, preview_rows, mask)
+                                "hidden_rows": set(), "hidden_columns": set(), "merged": []}, source.stem, preview_rows, total_words, mask)
         if table is None:
             raise WorkbookReadError("UI-SOURCE-EXCEL-EMPTY")
         header_width = max((index + 1 for index, value in enumerate(rows[table["header_row"] - 1]) if value.strip()),
@@ -425,7 +521,7 @@ def propose_workbook(path: str | Path, *, max_rows: int, max_columns: int, max_b
         for sheet in sheets:
             hidden_rows.extend(f"{sheet['title']}:{index}" for index in sorted(sheet["hidden_rows"]))
             hidden_columns.extend(f"{sheet['title']}:{index}" for index in sorted(sheet["hidden_columns"]))
-            table = _propose_table(sheet, _safe_name(sheet["title"], len(tables) + 1), preview_rows, mask)
+            table = _propose_table(sheet, _safe_name(sheet["title"], len(tables) + 1), preview_rows, total_words, mask)
             if table is not None:
                 tables.append(table)
     else:
@@ -507,6 +603,12 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
                 total_rows = set(_chosen_total_rows(choice))
                 if any(row <= header_row or row > len(data_source) for row in total_rows):
                     raise WorkbookReadError("UI-SOURCE-EXCEL-TOTAL-ROW-INVALID")
+                kept = {int(row) for row in choice.get("kept_rows") or ()}
+                asked = {item["row"] for item in table.get("total_doubt") or () if item["row"] > header_row}
+                if asked - total_rows - kept:
+                    raise WorkbookReadError("UI-SOURCE-EXCEL-TOTAL-ASK")  # nothing is counted before the answer
+                if kept & total_rows:
+                    raise WorkbookReadError("UI-SOURCE-EXCEL-TOTAL-ROW-INVALID")
                 skipped = total_rows | {int(row) for row in table.get("hidden_rows", ())}
                 selected_rows = []
                 for number in range(header_row + 1, len(data_source) + 1):
@@ -561,7 +663,7 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
 def _structure_signature(proposal: Mapping[str, Any]) -> dict[str, Any]:
     """What must stay the same for a changed file to be read again without the admin."""
     return {"tables": [{"name": table["name"], "sheet": table["sheet"], "header_row": table["header_row"],
-                        "delimiter": table.get("delimiter"), "total_count": len(table.get("total_rows") or ()),
+                        "delimiter": table.get("delimiter"),
                         "columns": [{"name": column.get("name"), "source_column": column.get("source_column"),
                                      "no_figure": column.get("reason") in _BLOCKING} for column in table["columns"]]}
                        for table in proposal["tables"]],
@@ -570,24 +672,57 @@ def _structure_signature(proposal: Mapping[str, Any]) -> dict[str, Any]:
             "excluded_columns": list(proposal.get("excluded_columns", ()))}
 
 
-def _total_rows_by_table(proposal: Mapping[str, Any]) -> dict[str, list[int]]:
-    return {str(table["name"]): list(table.get("total_rows") or ()) for table in proposal["tables"]}
+def _total_answers(proposal: Mapping[str, Any], choices: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """What was decided about the total rows, in a form that still fits when the rows have moved."""
+    answers = {}
+    for table in proposal["tables"]:
+        name = str(table["name"])
+        if name not in choices:
+            continue
+        left = set(_chosen_total_rows(choices[name]))
+        certain = set(table.get("total_rows") or ())
+        doubt = list(table.get("total_doubt") or ())
+        answers[name] = {"certain": len(certain), "certain_left_out": certain <= left, "left_out": len(left),
+                         "by_hand": bool(left - certain - {item["row"] for item in doubt}),
+                         "total": [item["total_key"] for item in doubt if item["row"] in left],
+                         "record": [item["record_key"] for item in doubt if item["row"] not in left]}
+    return answers
 
 
-def _moved_choices(choices: Mapping[str, Any], old: Mapping[str, Sequence[int]],
-                   new: Mapping[str, Sequence[int]]) -> dict[str, Any] | None:
-    """The total rows left out move with the file; a row the admin typed by hand cannot be found again (None)."""
+def _moved_choices(choices: Mapping[str, Any], answers: Mapping[str, Any],
+                   proposal: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The choices for the changed file. None = the admin must look again: a row that may be a total and was not answered,
+    fewer total rows than before, or a row the admin typed by hand (it cannot be found again)."""
+    tables = {str(table["name"]): table for table in proposal["tables"]}
     moved: dict[str, Any] = {}
     for name, choice in choices.items():
-        rows = _chosen_total_rows(choice)
-        if rows:
-            found = list(old.get(name) or ())
-            if not set(rows) <= set(found):
+        old, table = answers.get(name), tables.get(name)
+        if old is None or table is None or old["by_hand"]:
+            return None
+        certain = list(table.get("total_rows") or ())
+        if not old["certain_left_out"] and len(certain) != old["certain"]:
+            return None
+        left = certain if old["certain_left_out"] else []
+        kept = []
+        said_total, said_record = list(old["total"]), list(old["record"])
+        for item in table.get("total_doubt") or ():
+            if item["record_key"] in said_record:
+                said_record.remove(item["record_key"])
+                kept.append(item["row"])
+            elif item["total_key"] in said_total:
+                said_total.remove(item["total_key"])
+                left.append(item["row"])
+            else:
                 return None
-            rows = [new[name][found.index(row)] for row in rows]
-            choice = {**choice, "total_rows": rows, "total_row": rows[0]}
-        moved[name] = choice
+        if len(left) < old["left_out"]:
+            return None
+        moved[name] = {**choice, "exclude_total": bool(left), "total_rows": sorted(left), "total_row": None,
+                       "kept_rows": kept}
     return moved
+
+
+def _left_out(choices: Mapping[str, Any]) -> dict[str, list[int]]:
+    return {name: _chosen_total_rows(choice) for name, choice in choices.items() if _chosen_total_rows(choice)}
 
 
 def _metadata_path(database: Path) -> Path:
@@ -670,7 +805,8 @@ def publish_workbook(path: str | Path, destination: str | Path, proposal: Mappin
     workbook_copy = database.with_suffix(suffix)
     metadata = {"file_name": source.name, "source_suffix": suffix, "fingerprint": fingerprint,
                 "read_at": datetime.now().astimezone().isoformat(), "choices": dict(choices),
-                "structure": _structure_signature(proposal), "total_rows": _total_rows_by_table(proposal),
+                "structure": _structure_signature(proposal), "totals": _total_answers(proposal, choices),
+                "left_out": _left_out(choices),
                 "status": "current" if original_path is not None else "one_time",
                 "source_mode": "original" if original_path is not None else "one_time"}
     if original_path is not None:
@@ -741,13 +877,13 @@ def refresh_managed_workbook(database_path: str | Path, svc: Any, *, source_path
         proposal = propose_with_settings(workbook, svc)
         choices = None
         if _structure_signature(proposal) == metadata.get("structure"):
-            choices = _moved_choices(metadata["choices"], metadata.get("total_rows") or {}, _total_rows_by_table(proposal))
+            choices = _moved_choices(metadata["choices"], metadata.get("totals") or {}, proposal)
         if choices is None:
             metadata = {**metadata, "status": "structure_changed", "rejected": [observed["size"], observed["mtime_ns"]]}
             _write_metadata(database, metadata)
             return metadata
         updated = {**metadata, "fingerprint": proposal["fingerprint"], "choices": choices,
-                   "total_rows": _total_rows_by_table(proposal),
+                   "totals": _total_answers(proposal, choices), "left_out": _left_out(choices),
                    "read_at": datetime.now().astimezone().isoformat(), "status": "current"}
         updated.pop("rejected", None)
         staged: list[tuple[Path, Path]] = []

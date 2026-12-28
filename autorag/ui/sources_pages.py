@@ -246,9 +246,18 @@ class SourcesController:
                     total_rows = [int(part) for part in str(data.get("total_row_" + str(table_index)) or "").split(",")]
                 except ValueError as exc:
                     raise SourceOperationError("UI-SOURCE-EXCEL-TOTAL-ROW-INVALID", exc) from exc
+            kept_rows: list[int] = []
+            for item in table.get("total_doubt") or ():
+                answer = str(data.get("doubt_{}_{}".format(table_index, item["row"])) or "")
+                if answer == "total":
+                    total_rows = sorted({*total_rows, item["row"]})
+                elif answer == "record":
+                    kept_rows.append(item["row"])
+                else:
+                    raise SourceOperationError("UI-SOURCE-EXCEL-TOTAL-ASK")
             table_name = str(data.get("table_name_" + str(table_index)) or table["name"]).strip()
             choices[str(table["name"])] = {"name": table_name, "header_row": header, "columns": columns,
-                "exclude_total": exclude_total, "total_rows": total_rows}
+                "exclude_total": bool(total_rows), "total_rows": total_rows, "kept_rows": kept_rows}
         if not choices:
             raise SourceOperationError("UI-SOURCE-EXCEL-SELECT-SHEET")
         try:
@@ -312,6 +321,7 @@ class SourcesController:
                         if excel:
                             row["excel_file_name"] = str(excel.get("file_name") or "")
                             row["excel_read_at"] = str(excel.get("read_at") or "")
+                            row["excel_left_out"] = dict(excel.get("left_out") or {})
                             row["excel_status_text"] = {"current": "UI-SOURCE-EXCEL-CURRENT",
                                 "refreshing": "UI-SOURCE-EXCEL-REFRESHING",
                                 "structure_changed": "UI-SOURCE-EXCEL-STRUCTURE-CHANGED",

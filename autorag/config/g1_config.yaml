@@ -398,6 +398,12 @@ sources_admin:
     recommended: 200000
     range: [1, 1000000]
     topic: source_admin
+  # words that mark a total row; they only support what the figures of the row already say
+  excel_total_words:
+    default: [total, totals, subtotal, sub total, grand total, sum]
+    recommended: [total, totals, subtotal, sub total, grand total, sum]
+    range: list of words
+    topic: source_admin
   excel_preview_rows:
     default: 3
     recommended: 3
