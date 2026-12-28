@@ -17,6 +17,7 @@ from autorag.engine import rates
 from autorag.engine.config import get_message
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
+from autorag.tests import test_run_personal as trp
 
 setUpModule = tr.setUpModule  # noqa: N816 - the same socket guard as the G4 engine tests
 tearDownModule = tr.tearDownModule  # noqa: N816
@@ -289,6 +290,90 @@ class Clinic(_Base):
             self.assertIn(f" {word}", said.text)
             self.assertNotIn("%", said.text + " ".join(said.note_texts))
         self.assertIn(f"{value:.2f} {word}", self._calculate("Net score").answer.text)
+
+
+def _club(path: Path) -> None:
+    """Persons. Spain: 10 retail persons in January, 1 trade person in February. Norway: 2 persons."""
+    lands = ("Germany", "France", "Austria", "Italy")
+    with sqlite3.connect(path) as c:
+        c.execute("CREATE TABLE person (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL, "
+                  "email_address TEXT NOT NULL, country TEXT NOT NULL, segment TEXT NOT NULL, tickets INTEGER, joined_date DATE NOT NULL)")
+        for i in range(1, 301):
+            first, last = trp._FIRST[i % 40], trp._LAST[(i // 40 + i) % 40]  # noqa: SLF001
+            land = "Norway" if i in (7, 8) else "Spain" if (i <= 30 and i % 3 == 0) or i == 250 else lands[i % 4]
+            c.execute("INSERT INTO person VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (i, first, last, f"{first}.{last}{i}@x.de".lower(), land, ("retail", "trade", "public")[i % 3],
+                       None if i in (3, 4, 6) else 10 + i % 7, f"2025-{1 if i <= 200 else 2:02d}-{i % 27 + 1:02d}"))
+
+
+class Persons(_Base):
+    """A part of a rate passes the rule of small groups that the same count with the same filter, asked alone, passes."""
+    make = staticmethod(_club)
+
+    def setUp(self) -> None:
+        land = lambda name: ("country", "=", name)  # noqa: E731
+        every = _part()
+        self._world((
+            rates.Definition("Norway share", "", (_part("", land("Norway")),), (every,)),
+            rates.Definition("All per Norwegian", "", (every,), (_part("", land("Norway")),), percent=False),
+            rates.Definition("Norway against Italy", "", (_part("", land("Norway")), _part("", land("Italy"), sign=-1)), (every,)),
+            rates.Definition("Spain share", "", (_part("", land("Spain")),), (every,)),
+            rates.Definition("German share", "", (_part("", land("Germany")),), (every,)),
+            rates.Definition("Tickets on retail tickets", "", (_part("tickets"),), (_part("tickets", ("segment", "=", "retail")),),
+                             percent=False),
+        ))
+
+    def _single(self, land: str, **how: Any) -> Any:
+        return self.world.engine(self.auth).calculate(
+            {"operation": "rows", "column": self.table, "filters": [{"column": f"{self.table}.country", "value": land}],
+             "split": how.get("split", []), "year": how.get("year", 0), "month": how.get("month", 0), "top": 0}, "ann")
+
+    def _closed(self, result: Any) -> None:
+        said = result.answer
+        self.assertEqual(said.message_id, "CAT-REFUSE-TOO-FEW", (said.message_id, said.message, said.text, said.note_texts))
+        self.assertNotIn("divided by", " ".join((said.message, said.text, *said.note_texts)))
+
+    def test_a_part_of_too_few_persons_gives_no_rate_and_no_numbers(self) -> None:
+        self.assertEqual(self._single("Norway").answer.message_id, "CAT-REFUSE-TOO-FEW")
+        for name in ("Norway share", "All per Norwegian", "Norway against Italy"):
+            with self.subTest(name=name):
+                self._closed(self._calculate(name))
+        engine = self.world.engine(self.auth)
+        for question in ("What is the Norway share?", "Norway share by segment", "Norway share by month"):
+            out = engine.answer(question, "ann", conversation_id=question)
+            if out.choices:
+                out = engine.answer(out.choices[0].value, "ann", conversation_id=question)
+            self.assertNotIn("divided by", " ".join((out.message or "", out.text or "", *out.note_texts)), question)
+            self.assertNotIn("%", out.text or "", question)
+        self.assertIsNone(self._calculate("German share").answer.message_id)
+
+    def test_per_group_and_per_month_as_the_single_count(self) -> None:
+        segment = [f"{self.table}.segment"]
+        shown = [k for k, _ in self._single("Spain", split=segment).rows]
+        rate = self._calculate("Spain share", split=segment)
+        self.assertEqual([k for k, _ in rate.rows], shown, (rate.answer.message_id, rate.answer.text))
+        self.assertEqual(len(shown), 1)
+        self.assertNotIn("trade", " ".join((rate.answer.text, *rate.answer.note_texts[:-1])))
+        for how in ({"split": ["month"]}, {"year": 2025, "month": 2}, {"year": 2025, "month": 1}):
+            with self.subTest(how=how):
+                single, rate = self._single("Spain", **how), self._calculate("Spain share", **how)
+                self.assertEqual(rate.answer.message_id, single.answer.message_id, (rate.answer.text, rate.answer.note_texts))
+                if single.answer.message_id:
+                    self._closed(rate)
+
+    def test_a_follow_up_is_held_to_the_same_rule(self) -> None:
+        engine = self.world.engine(self.auth)
+        first = engine.answer("What was the Spain share in January 2025?", "ann", conversation_id="c")
+        self.assertIsNone(first.message_id, first.message)
+        then = engine.answer("and in February 2025?", "ann", conversation_id="c")
+        self.assertNotIn("divided by", " ".join((then.message or "", then.text or "", *then.note_texts)))
+        self.assertNotIn("%", then.text or "")
+
+    def test_a_row_without_a_value_is_counted_once(self) -> None:
+        said = self._calculate("Tickets on retail tickets").answer
+        self.assertIsNone(said.message_id, said.message)
+        notes = " ".join(said.note_texts)
+        self.assertIn("3 rows in the calculation have no value in tickets", notes)
 
 
 class Delivery(_Base):
