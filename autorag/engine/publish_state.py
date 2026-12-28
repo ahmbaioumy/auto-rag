@@ -42,8 +42,9 @@ class PublishState:
     def _write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_name(self.path.name + ".tmp")
-        temporary.write_text(json.dumps(self._state, ensure_ascii=False), encoding="utf-8")
-        with temporary.open("rb") as stream:
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(json.dumps(self._state, ensure_ascii=False))
+            stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, self.path)
 
