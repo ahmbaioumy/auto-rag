@@ -319,10 +319,11 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual([item["label"] for item in admin["navigation"][-3:]],
                          [_STRINGS["UI-CHAT"], _STRINGS["w2.screen.settings"], _STRINGS["UI-HELP"]])
         self.assertIn(_STRINGS["w2.screen.state.open"], admin["navigation"][0]["label"])
-        self.assertIn(_STRINGS["w2.screen.reason.locked"], admin["navigation"][1]["label"])
+        self.assertIn(_STRINGS["w2.screen.state.locked"], admin["navigation"][1]["label"])
+        self.assertIn(_STRINGS["UI-SETUP-NOT-READY"], admin["navigation"][1]["title"])
         self.assertIsNone(admin["navigation"][3]["href"])
         html = render_app_shell(admin, "<h1>Setup</h1>")
-        self.assertIn('title="{}"'.format(_STRINGS["UI-SETUP-NOT-READY"]), html)
+        self.assertIn(_STRINGS["UI-SETUP-NOT-READY"], html)
         self.assertNotIn('href="/admin/check"', html)
         self.assertIn('class="menu-toggle"', html)
         self.assertIn(_STRINGS["w2.screen.hide_menu"], html)
