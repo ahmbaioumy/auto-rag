@@ -233,6 +233,12 @@ def date_problem(question: str, form: Mapping[str, Any], entries: Sequence[Mappi
 
 def _verbs(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> tuple[list[str], list[str]]:
     """(verbs of the question the plan accounts for, verbs it would silently drop)."""
+    rate = next((e for e in entries if e["id"] == form.get("column") and e["kind"] == gm.RATE), None)
+    if rate is not None:  # a verb inside a name of the named rate ("goods sent back") is part of that name
+        for name, _ in plan_list.every_name(rate):
+            said = plan_list.found(question, name)
+            if said:
+                question = question.replace(said, " ")
     known = {entry["id"]: entry for entry in entries}
     used_ids = [form.get("column", ""), *(item.get("column", "") for item in form.get("filters", ())),
                 *form.get("split", ()), form.get("per", "")]
