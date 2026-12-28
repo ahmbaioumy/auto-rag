@@ -3419,7 +3419,7 @@ class AnswerEngine:
                 hidden = {check.column for check in built.decision.checks}
                 raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
             rows = self._release(raw, built.decision, grouped)
-            raw, rows = self._enough_persons(built, raw, rows, call)
+            raw, rows = self._enough_persons(built, raw, rows, call, parts=bool(spec.parts))
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
             label = spec.name or spec.metric_id
@@ -3501,6 +3501,10 @@ class AnswerEngine:
         lines, without, limit = [], {}, float(self._service.engine_setting("answer", "max_empty_value_share"))
         for before, after in zip(raw, rows):
             key = tuple(str(before.get(c)) for c in keys)
+            for what, values in found.items():
+                if what.startswith("once:") and values.get(key):  # a row two parts add up is one row
+                    column = what.split(":", 1)[1]
+                    without[column] = without.get(column, 0) + values[key]
             top, bottom = found.get("top", {}).get(key), found.get("bottom", {}).get(key)
             for what, values in found.items():
                 if what.startswith("missing:"):
@@ -3510,7 +3514,6 @@ class AnswerEngine:
                         if lost / every > limit:
                             raise _Stop(Answer(ar.REFUSAL, message_id=MSG_RATE_EMPTY, message=get_message(
                                 MSG_RATE_EMPTY, name=label, column=gm.spoken(column), empty=lost, total=every)))
-                        without[column] = without.get(column, 0) + lost
             if not keys and (bottom is None or bottom == 0) and found.get("all", {}).get(key):
                 raise _Stop(Answer(ar.REFUSAL, message_id=MSG_RATE_NOTHING, message=get_message(
                     MSG_RATE_NOTHING, name=label, definition=spec.definition)))
@@ -3542,26 +3545,61 @@ class AnswerEngine:
         return MSG_COMPARE_PERIODS if joined else av.MSG_REFUSED
 
     def _enough_persons(self, built: mb.Built, raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
-                        call: _Call) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+                        call: _Call, parts: bool = False) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
         """A place, category or status of persons groups and filters totals only: a group (or a filtered total) of fewer persons
-        than the setting `min_persons_in_group` is not shown. What cannot be counted is not shown either."""
+        than the setting `min_persons_in_group` is not shown. What cannot be counted is not shown either. `parts`: a rate; the
+        condition of each of its parts passes the same rule as that count with that filter asked alone."""
+        least = int(self._service.engine_setting("generated_measures", "min_persons_in_group"))
+        keys = [tuple(str(row.get(n)) for n in built.decision.columns[:len(call.group_by)]) for row in raw]
+        keep = list(range(len(raw)))
+        plans = [built.decision.plan]
+        if parts and isinstance(built.decision.plan, exp.Select):
+            plans += self._part_plans(built.decision.plan, len(call.group_by))
+        for plan in plans:
+            found = self._persons_in_groups(built, plan, least, call)
+            if found is not None:
+                keep = [i for i in keep if found.get(keys[i], 0) >= least]
+                if not keep:
+                    raise self._too_few(least)
+        if len(keep) < len(raw):
+            call.group_notes.append(AnswerNote("persons_too_few", (("k", least), ("n", len(raw) - len(keep))), "CAT-NOTE-TOO-FEW"))
+        return [raw[i] for i in keep], [rows[i] for i in keep]
+
+    @staticmethod
+    def _part_plans(plan: exp.Select, width: int) -> list[exp.Select]:
+        """One query per part of a rate that has a condition: the rows of that part, as if asked alone."""
+        out = []
+        for place, expression in enumerate(plan.expressions[width:]):
+            for case in expression.find_all(exp.Case):
+                total = case.find_ancestor(exp.AggFunc)
+                if total is None:
+                    continue
+                alone = plan.copy()
+                alone.set("expressions", [*(e.copy() for e in plan.expressions[:width]),
+                                          exp.alias_(total.copy(), f"part_{place}")])
+                out.append(alone.where(case.args["ifs"][0].this.copy(), copy=False))
+        return out
+
+    @staticmethod
+    def _too_few(least: int) -> _Stop:
+        return _Stop(Answer(ar.REFUSAL, message_id="CAT-REFUSE-TOO-FEW", message=get_message("CAT-REFUSE-TOO-FEW", k=least)))
+
+    def _persons_in_groups(self, built: mb.Built, plan: Any, least: int, call: _Call) -> dict[tuple[str, ...], int] | None:
+        """Persons behind each group of a query; None: no column of persons in it, nothing to hold back."""
         crowd = {(d.table, d.column): d.persons for d in self._catalogue.model.dimensions if d.persons}
         crowd.update({(table, column): key for table, column, key in self._catalogue.person_amounts})
-        plan = built.decision.plan
         if not crowd or plan is None:
-            return list(raw), list(rows)
+            return None
         tables = {t.alias_or_name: f"{t.db}.{t.name}" if t.db else t.name for t in plan.find_all(exp.Table)}
         hit = next(((c.table, crowd[(tables.get(c.table), c.name)]) for c in plan.find_all(exp.Column)
                     if (tables.get(c.table), c.name) in crowd), None)
         if hit is None:
-            return list(raw), list(rows)
-        least = int(self._service.engine_setting("generated_measures", "min_persons_in_group"))
-        too_few = _Stop(Answer(ar.REFUSAL, message_id="CAT-REFUSE-TOO-FEW", message=get_message("CAT-REFUSE-TOO-FEW", k=least)))
+            return None
         alias, key = hit
         here = [plan.args.get("from_") or plan.args.get("from"), *(plan.args.get("joins") or ())]
         if not isinstance(plan, exp.Select) or (call.plan is not None and call.plan.per) \
                 or alias not in {part.this.alias_or_name for part in here if part is not None}:
-            raise too_few
+            raise self._too_few(least)
         width = len(call.group_by)
         one = exp.Star() if key == "*" else exp.Distinct(expressions=[exp.column(key, table=alias, quoted=True)])
         query = plan.copy()
@@ -3570,14 +3608,8 @@ class AnswerEngine:
         query.set("expressions", [*(e.copy() for e in plan.expressions[:width]), exp.Count(this=one).as_("persons_in_group")])
         names = (*built.decision.columns[:width], "persons_in_group")
         decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=names)  # noqa: SLF001
-        found = {tuple(str(row.get(n)) for n in names[:width]): int(row.get("persons_in_group") or 0)
-                 for row in self._connector.execute_query(decision.sql(self._connector.dialect))}
-        keep = [i for i, row in enumerate(raw) if found.get(tuple(str(row.get(n)) for n in names[:width]), 0) >= least]
-        if not keep:
-            raise too_few
-        if len(keep) < len(raw):
-            call.group_notes.append(AnswerNote("persons_too_few", (("k", least), ("n", len(raw) - len(keep))), "CAT-NOTE-TOO-FEW"))
-        return [raw[i] for i in keep], [rows[i] for i in keep]
+        return {tuple(str(row.get(n)) for n in names[:width]): int(row.get("persons_in_group") or 0)
+                for row in self._connector.execute_query(decision.sql(self._connector.dialect))}
 
     def _group_row_count(self, built: mb.Built) -> int:
         """Count the complete grouped answer in SQL so a capped result can be labelled as partial."""

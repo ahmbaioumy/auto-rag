@@ -133,6 +133,7 @@ class Compiled:
     empty: tuple[tuple[str, str, str], ...]  # (column added up, formula: rows of its part without a value, formula: all rows)
     measures: tuple[mg.Measure, ...]
     every: str  # all rows in scope: none at all is "no data", some but an empty BOTTOM is "nothing to divide by"
+    once: tuple[tuple[str, str], ...] = ()  # (column added up, formula: rows without a value in any of its parts, each once)
 
 
 def compile_rate(definition: Definition, rows: str, types: Mapping[str, str]) -> Compiled:
@@ -191,11 +192,19 @@ def compile_rate(definition: Definition, rows: str, types: Mapping[str, str]) ->
         if p.column:
             every = f"COUNT({picked(p.where, ref(rows, True))})"
             empty.append((p.column, f"{every} - COUNT({picked(p.where, ref(p.column))})", every))
+    once = []
+    for column in dict.fromkeys(column for column, _, _ in empty):
+        wheres = dict.fromkeys(tuple(p.where) for p in (*definition.top, *definition.bottom) if p.column == column)
+        either = "" if () in wheres else " OR ".join(
+            "(" + " AND ".join(condition(*w) for w in where) + ")" for where in wheres)
+        rows_of, values = (f"CASE WHEN {either} THEN {name} END" if either else name
+                           for name in (ref(rows, True), ref(column)))
+        once.append((column, f"COUNT({rows_of}) - COUNT({values})"))
     formula = f"({top}) / ({bottom})"
     if definition.unit == POINTS:
         formula = f"100 * ({formula})"
     every = f"COUNT({ref(rows, True)})"
-    return Compiled(formula, top, bottom, tuple(empty), tuple(measures.values()), every)
+    return Compiled(formula, top, bottom, tuple(empty), tuple(measures.values()), every, tuple(once))
 
 
 def entry(definition: Definition, entries: Sequence[Any]) -> tuple[Any, str, dict[str, str]]:
@@ -224,6 +233,7 @@ def entry(definition: Definition, entries: Sequence[Any]) -> tuple[Any, str, dic
 def parts_of(compiled: Compiled) -> tuple[tuple[str, str], ...]:
     """(what, formula) of every number a rate answer reads beside the rate itself."""
     return (("top", compiled.top), ("bottom", compiled.bottom), ("all", compiled.every),
+            *((f"once:{column}", formula) for column, formula in compiled.once),
             *(entry for place, (column, missing, every) in enumerate(compiled.empty)
               for entry in ((f"missing:{place}:{column}", missing), (f"rows:{place}:{column}", every))))
 
