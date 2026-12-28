@@ -1307,6 +1307,21 @@ class AnswerEngine:
                 few.append(value)
         return tuple(kept), tuple(dict.fromkeys(few))
 
+    def states_for_model(self, principal_id: str) -> dict[str, list[str]]:
+        """The values ("table.column" -> values) the learner may give a model: the ones enough people hold, with this
+        person's rights."""
+        self._tls.catalogue = None
+        catalogue = self._tls.catalogue = self.catalogue_now()
+        if not catalogue.entries or not principal_id:
+            return {}
+        self._tls.ask_members = None
+        kept, _ = self.members_for_model(self._ask_back._members(principal_id), "", principal_id)
+        columns = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
+        out: dict[str, list[str]] = {}
+        for dimension, value in kept:
+            out.setdefault(columns.get(dimension, dimension), []).append(value)
+        return out
+
     def _crowd_columns(self) -> set[str]:
         """The columns ("table.column") that group and filter persons."""
         catalogue = self.catalogue_now()

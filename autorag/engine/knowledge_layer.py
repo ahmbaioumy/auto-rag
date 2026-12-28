@@ -602,7 +602,8 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
     for subject in sorted(set(suggested) | {k.rsplit("|", 1)[0] for k in named}):
         owner, _, value = subject.partition("=")
         source = next((e for e in entries if e.id == owner and e.kind == gm.COLUMN
-                       and (e.role == gm.R_GROUP or (e.table, e.column) in dimensions)), None)
+                       and (e.role == gm.R_GROUP or (e.table, e.column) in dimensions
+                            or value in ("yes", "no") and e.role != gm.R_PERSONAL)), None)  # a side of a yes/no column
         if value and source is not None:  # only the names of a value of a group column; the values stay in the value store
             words = names_of(subject, [])
             if words:

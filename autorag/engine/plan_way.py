@@ -18,6 +18,8 @@ from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
+from autorag.engine import knowledge_layer as kl
+from autorag.engine import ai_path
 from autorag.engine import ask_back
 from autorag.engine import loose_values
 from autorag.engine import catalogue as cg
@@ -1106,8 +1108,44 @@ class PlanWay:
         stored: dict[str, list[str]] = collections.defaultdict(list)
         for dimension, value in self.engine._ask_back._members(principal_id):  # noqa: SLF001
             stored[layer.get(dimension, dimension)].append(value)
-        return open_filter.conditions(question, entries, types, stored, words,
-                                      gm.Settings.read(self.engine._service))  # noqa: SLF001
+        found = open_filter.conditions(question, entries, types, stored, words,
+                                       gm.Settings.read(self.engine._service))  # noqa: SLF001
+        asked = self._asked_words(question, catalogue, entries, stored)
+        said = [c["said"][0].casefold() for meant in asked for c in meant]
+        # "not answered" is that phrase, never the column name "answered" inside it
+        return [*asked, *(meant for meant in found if not any(c["said"][0].casefold() in s for c in meant for s in said))]
+
+    def _asked_words(self, question: str, catalogue: Any, entries: Sequence[Mapping[str, Any]],
+                     stored: Mapping[str, Sequence[str]]) -> list[list[dict[str, Any]]]:
+        """Conditions the question says in the words learned for a yes/no side or a status value (`column=value` of the
+        layer): one list per phrase, holding every side or value it may mean, so two meanings are two buttons. The
+        longest phrase counts; a column or a value this person may not see is nothing."""
+        if ai_path.admin_choice(self.engine._service, "asking_words") is not True:  # noqa: SLF001
+            return []
+        seen = {e["id"] for e in entries if e["kind"] == gm.COLUMN and e["role"] != gm.R_PERSONAL}
+        hits: list[tuple[str, dict[str, Any]]] = []
+        for entry in getattr(catalogue, "layer", ()):
+            column, _, value = entry.id.partition("=")
+            if entry.kind != gm.VALUE or column not in seen:
+                continue
+            for word, _, state in entry.names:
+                piece = "" if state == kl.REJECTED else plan_list.found(question, word)
+                if not piece:
+                    continue
+                condition: dict[str, Any] = {"column": column, "value": value, "said": [piece, *piece.split()]}
+                if value in stored.get(column, ()):
+                    pass  # a stored value: the rules of values count for it
+                elif value in ("yes", "no") and not stored.get(column):
+                    condition.update(raw="1" if value == "yes" else "0", kind=open_filter.YES_NO)
+                else:
+                    continue
+                hits.append((piece.casefold(), condition))
+        out: dict[str, list[dict[str, Any]]] = {}
+        for piece, condition in hits:
+            if not any(piece != other and f" {piece} " in f" {other} " for other, _ in hits):
+                if condition not in out.setdefault(piece, []):
+                    out[piece].append(condition)
+        return list(out.values())
 
     def _placed(self, catalogue: Any, form: Mapping[str, Any], values: Sequence[tuple[str, str]],
                 known: Mapping[str, Mapping[str, Any]], principal_id: str, kept: Sequence[str] = (),
@@ -1127,7 +1165,7 @@ class PlanWay:
         notes: list[tuple[str, dict[str, str]]] = []
         forms = [form]
         for place, chosen in enumerate(form["filters"]):
-            if chosen.get("kind"):  # its column is named by the question: nothing to place
+            if chosen.get("kind") or chosen.get("said"):  # its column is named by the words said: nothing to place
                 continue
             said = chosen["value"].casefold()
             listed = {c for c, v in values if v.casefold() == said}
@@ -1589,7 +1627,8 @@ class PlanWay:
                 return None
         said_values = " ".join(value for _, value in values).casefold()
         if [w for w in _personal(question, entries, words, wording.words(e._service)) if w not in said_values] or _cannot(question, words) \
-                or rb.cannot(question) or plan_rules.undefined(question, entries, [v for _, v in values]):
+                or rb.cannot(question) or plan_rules.undefined(question, entries, [v for _, v in values] + [
+                    c["said"][0] for meant in self._asked_words(question, catalogue, entries, {}) for c in meant]):
             return self._reason(question, principal_id, entries, words, [], [], values, after, catalogue=catalogue)  # no button
         if self._is_fragment(typed, entries, words, values):  # nothing to continue: never read as something else
             return None

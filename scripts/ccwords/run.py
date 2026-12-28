@@ -295,6 +295,19 @@ def traced(rets: list, lines: collections.Counter):
         sys.settrace(None)
 
 
+def leaflet_search(bench: Any, db: Path, index: Path) -> Any:
+    """The leaflets beside the database, loaded the app's way; question -> the passages it would show. None: no leaflet."""
+    from autorag.engine import doc_index, pdf_library
+
+    paths = sorted(db.parent.glob("*.pdf"))
+    if not paths:
+        return None
+    done = pdf_library.build_pdf_index(paths, index_path=index, config=bench.w.svc.load(), svc=bench.w.svc, folder="leaflets")
+    print("LEAFLETS", done["indexed"], done["warnings"], flush=True)
+    who = doc_index.Principal(bench.user, frozenset(), True)
+    return lambda question: pdf_library.search_pdf_passages(index, question, svc=bench.w.svc, principal=who)
+
+
 # ------------------------------------------------------------------------------------------------ one database
 def measure(name: str, db: Path, questions: list, definitions: list, mode: str, ai: Any, server_box: list, args: Any) -> dict:
     from autorag import app_main
@@ -318,15 +331,23 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
 
     knowledge = components()[2]
     learner = None
-    if args.meanings:
+    spent = collections.Counter()
+    if args.meanings:  # the admin's switch "AI suggests how people ask"
         plain = bench.w.svc.engine_setting
-        bench.w.svc.engine_setting = lambda section, key: True if key == "meanings" else plain(section, key)
+        bench.w.svc.engine_setting = lambda section, key: True if key == "asking_words" else plain(section, key)
+        for job in ("_rates", "_states"):
+            def timed(learner, *a, job=job, call=getattr(layer_learn.Learner, job)):
+                start = time.monotonic()
+                call(learner, *a)
+                spent[job] += time.monotonic() - start
+            setattr(layer_learn.Learner, job, timed)
     if args.replay:
         replay(bench, args.replay)
     else:
         words = Words()
         words.watch(layer_learn)
         learner = layer_learn.Learner(lambda: knowledge, runner, bench.w.svc)
+        learner.states = lambda: components()[0].states_for_model(bench.user)
         began = time.monotonic()
         learner.learn_now()
         while time.monotonic() - began < args.learn_seconds:
@@ -339,6 +360,8 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
         learned_seconds = time.monotonic() - began
         with bench.w.store.reader_for(bench.w.store.active_generation()) as reader:
             published = [(i.subject, i.content) for i in reader.read_items() if i.kind == kl.SUGGESTION_KIND]
+        print("BUILDTIME", name, "learn", round(learned_seconds), "of it for how people ask",
+              {k: round(v) for k, v in spent.items()}, flush=True)
         words.write(args.out / f"words-{name}-{mode}.md", published, learned_seconds)
 
     # the common Yes: the recommended choices, and the name card of every table that is not about people
@@ -373,6 +396,11 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
                 if row["subject"].startswith("rate:"):
                     print("RATE-WORD", row["means"][:40], "|", row["word"], flush=True)
             bench.engine = components()[0]
+    try:
+        leaflets = leaflet_search(bench, db, args.out / f"leaflets-{name}-{mode}.sqlite")
+    except Exception as exc:  # noqa: BLE001 - a measurement gap, said
+        print("LEAFLETS NOT LOADED", type(exc).__name__, exc, flush=True)
+        leaflets = None
     records = []
     for n, (ident, question, sql, kind) in enumerate(questions):
         if args.only and ident not in args.only.split(","):
@@ -386,6 +414,11 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
                 got = bench_runner.ask_one(bench.engine, None if mode == "off" else runner, bench.user, f"c{n}", question)
             verdict, read = judge(got, want, kind, bool(sql))
             seconds = got["seconds"]
+            card = got["card"]
+            if kind == "doc" and card["kind"] != "result" and not card["choices"]:  # the app then shows the leaflet
+                found = leaflets(question) if leaflets else []
+                verdict = "document" if found else "refused"
+                read = f"leaflet passages {len(found)}: {found[0].text[:300]}" if found else f"no leaflet passage; {read}"
         except Exception as exc:  # noqa: BLE001 - a crash is a result
             verdict, read, seconds = "refused", f"ERROR {type(exc).__name__}: {exc}", 0
         record = {"id": ident, "question": question, "kind": kind, "verdict": verdict, "want": want, "read": read[:1500],

@@ -1224,6 +1224,13 @@ ai:
     range: [true, false]
     topic: "AI model"
     help: "Off: what the AI takes for personal in a column the rules left open is only listed for the admin. On: it is closed at once and listed, with a button to open it."
+  asking_words:
+    name: "AI suggests how people ask"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI model"
+    help: "On: the AI writes ways people ask for your yes/no sides, status values, durations and rates; each leads to a button, never to a number at once."
   learn_quiet_minutes:
     name: "Learning waits after the app was used (minutes)"
     default: 10
