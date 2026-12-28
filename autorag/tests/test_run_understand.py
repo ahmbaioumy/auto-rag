@@ -123,8 +123,13 @@ class NoInternalIdInARefusal(unittest.TestCase):
         self.assertIn(str(total), out.text.replace(",", ""), out)
 
     def test_an_unconfirmed_link_refusal_names_the_figure_readably(self) -> None:
-        _, out = self._ask_west("UPDATE orders SET customer_id = 999 WHERE id = 1;")
+        world, west = self._ask_west("UPDATE orders SET customer_id = 999 WHERE id = 1;")
+        self.assertTrue(west.message_id and not west.text, west)  # no figure over the link, also not for one value
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        out = world.engine(auth).answer("What is the total amount in orders per region?", "ann")
         self.assertEqual(out.message_id, mg.MSG_LINK_UNCONFIRMED, out)
+        self.assertFalse(out.text, out)
         self.assertNotIn("gf_", out.message)
         self.assertIn("confirm", out.message.casefold())
 
