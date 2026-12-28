@@ -37,6 +37,8 @@ class ModelPageTests(unittest.TestCase):
         self.assertEqual(self.client.get("/admin/model", headers=_HOST).headers.get("location"), "/login")
         self.sign_in("ann")
         self.assertEqual(self.client.get("/admin/model", headers=_HOST).status_code, 403)
+        self.assertEqual(self.client.post("/admin/model/folder", data={"folder": "C:\\AI models",
+                         "csrf_token": self.client.cookies["csrf"]}, headers=_POST).status_code, 403)
         self.sign_in("ada")
         response = self.client.post("/admin/model/test", data={"source": "local", "model_file": "safe.gguf",
                                                                "csrf_token": self.client.cookies["csrf"]},
@@ -58,8 +60,56 @@ class ModelPageTests(unittest.TestCase):
             self.assertNotIn(forbidden, page.text)
         self.assertNotIn('name="api_key"', page.text)  # company server locked: no form for it
         self.assertIn("switched off for security", page.text)
+        self.assertIn("More settings", page.text)
+        self.assertIn("Test and use this AI", page.text)
+        self.assertIn("Choose a model and test it.", page.text)
+        self.assertIn("Default:", page.text)
         self.assertIn('href="/admin/model"', self.client.get("/admin", headers=_HOST).text)
         self.assertNotIn("C:\\Users", page.text)
+
+    def test_model_folder_browser_lists_folders_and_model_files_and_can_choose_folder(self):
+        self.sign_in("ada")
+        self.model.listing = {"path": "C:\\AI models", "folders": ("small",), "files": (
+            {"name": "new.gguf", "size": 2048, "fits": "yes", "broken": False},), "error": None}
+        page = self.client.get("/admin/model?folder=C%3A%5CAI%20models", headers=_HOST)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("small", page.text)
+        self.assertIn("new.gguf", page.text)
+        self.assertIn('action="/admin/model/folder"', page.text)
+        chosen = self.client.post("/admin/model/folder", data={"folder": "C:\\AI models\\small",
+                    "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
+        self.assertEqual(chosen.status_code, 303)
+        self.assertEqual(self.model.chosen_folder, "C:\\AI models\\small")
+        self.assertIn("saved=folder", chosen.headers.get("location", ""))
+        self.assertTrue(any(kind == "admin_action" and detail.get("action") == "model_folder"
+                            for kind, detail in self.world.audit()))
+        self.assertIn("Model folder saved.", self.client.get(chosen.headers["location"], headers=_HOST).text)
+
+    def test_empty_model_folder_and_failed_file_test_show_service_reason_and_action(self):
+        self.sign_in("ada")
+        self.model.listing = {"path": "C:\\AI models\\empty", "folders": (), "files": (), "error": None}
+        empty = self.client.get("/admin/model?folder=C%3A%5CAI%20models%5Cempty", headers=_HOST)
+        self.assertIn("No model files were found in this folder.", empty.text)
+        self.model.test_result = {"status": "failed", "text": "That model file could not be opened. Choose another file.",
+                                  "reason": "That model file could not be opened.", "action": "Choose another file."}
+        self.model.accept = False
+        failed = self.client.post("/admin/model/test", data={"source": "local", "model_file": "missing.gguf",
+                                      "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
+        self.assertEqual(failed.status_code, 400)
+        self.assertIn("That model file could not be opened. Choose another file.", failed.text)
+
+    def test_model_test_result_variants_and_server_capacity_notice_are_visible(self):
+        self.sign_in("ada")
+        for status, message in (("working", "Testing Model now."), ("works", "Model Model works in 12 seconds."),
+                                ("failed", "The model failed. Choose another file.")):
+            self.model.test_result = {"status": status, "text": message}
+            self.assertIn(message, self.client.get("/admin/model", headers=_HOST).text)
+        self.model.extra = {"parallel_slots": 3, "context_per_request": 4096, "total_context": 12288,
+                            "server_slots": 1, "server_ctx_per_slot": 1024}
+        self.model.server_notice = "The server provides fewer slots than this app needs."
+        page = self.client.get("/admin/model", headers=_HOST).text
+        self.assertIn(self.model.server_notice, page)
+        self.assertNotIn("12288", page)
 
     def test_ai_settings_are_saved_on_the_page_and_read_back(self):
         folder = tempfile.TemporaryDirectory()
@@ -78,6 +128,7 @@ class ModelPageTests(unittest.TestCase):
         page = self.client.get("/admin/model?saved=1", headers=_HOST).text
         self.assertIn('value="90"', page)
         self.assertIn('<option value="always" selected>', page)
+        self.assertIn("Saved. It is used from the next question.", page)
         bad = dict(form, plan_wait_seconds="100000", answers_questions="off")
         self.assertEqual(self.client.post("/admin/model/settings", data=bad, headers=_POST).status_code, 400)
         self.assertIs(stored_choice(service, "answers_questions"), True)  # all or nothing
@@ -179,12 +230,25 @@ class _ModelService:
         self.slow = False
         self.ai_answers_changed = False
         self.extra = {}
+        self.listing = {"path": "models", "folders": (), "files": (), "error": None}
+        self.chosen_folder = ""
+        self.accept = True
+        self.test_result = {"status": "untested", "text": "Choose a model and test it."}
+        self.server_notice = None
 
     def snapshot(self):
         return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local", "model_file": "model.gguf"},
                 "files": ({"name": "model.gguf", "size": 1024, "fits": "yes"},),
                 "free_memory": 4096, "model_folder_name": "models", "test_seconds": 12 if self.slow else 2,
-                "test_words_per_second": 0.5 if self.slow else 3.0, **self.extra}
+                "test_words_per_second": 0.5 if self.slow else 3.0, "test_result": self.test_result,
+                "server_notice": self.server_notice, "model_folder": self.listing["path"], **self.extra}
+
+    def list_folder(self, folder=None):
+        return self.listing
+
+    def set_model_folder(self, folder):
+        self.chosen_folder = str(folder)
+        return True, None
 
     def company_allowed(self):
         return False
@@ -194,7 +258,7 @@ class _ModelService:
 
     def test_choice(self, **_values):
         self.calls += 1
-        return True
+        return self.accept
 
 
 if __name__ == "__main__":

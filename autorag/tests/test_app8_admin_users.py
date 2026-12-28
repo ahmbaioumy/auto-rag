@@ -115,26 +115,26 @@ class UsersAndRights(unittest.TestCase):
         self.world = AdminWorld(self)
         self.admin = self.world.signed_in("ada")
 
-    def test_admin_home_lists_the_steps_in_order_each_with_its_page(self) -> None:
+    def test_admin_home_uses_the_shared_six_step_states_in_order(self) -> None:
         page = self.admin.get("/admin", headers=_HOST)
         self.assertEqual(page.status_code, 200)
-        names = ["Connect the AI model", "Connect the data", "Build the knowledge", "Confirm", "Users and rights",
-                 "Daily updates", "Chat"]
-        places = [page.text.index(f"<h2>{name} <span") for name in names]
+        self.assertIn("Set up your assistant", page.text)
+        names = ["Connect the AI model", "Connect the data", "Build the knowledge", "Connect and check",
+                 "Daily updates", "Users and publish"]
+        places = [page.text.index(f"{number}. {name} <span") for number, name in enumerate(names, 1)]
         self.assertEqual(places, sorted(places))
-        self.assertEqual(page.text.count('class="button-link"'), len(names))  # one button each, none blocked
-        for path in ("/admin/users", "/admin/data", "/admin/sources", "/admin/update", "/admin/model", "/chat"):
+        self.assertEqual(page.text.count('class="button-link"'), len(names) - 1)
+        for path in ("/admin/users", "/admin/data", "/admin/sources", "/admin/update", "/admin/model"):
             self.assertIn(f'href="{path}"', page.text)
-        self.assertIn('Connect the data <span class="mark">To do</span>', page.text)
-        self.assertIn('Chat <span class="mark">Not ready yet</span>', page.text)
+        self.assertNotIn('href="/admin/check"', page.text)
+        self.assertNotIn('2. Connect the data <span class="mark done">Done</span>', page.text)
 
-    def test_a_connection_with_no_table_chosen_has_not_done_the_table_step(self) -> None:
+    def test_live_source_facts_do_not_replace_a_recorded_step_success(self) -> None:
         sources = mock.Mock(active_id=mock.Mock(return_value=SRC),
                             selected_for=mock.Mock(return_value=[app_sources.NO_TABLES_SELECTED]))
         with mock.patch.object(self.world.web.state.admin_context, "sources", sources):
             page = self.admin.get("/admin", headers=_HOST).text
-        self.assertIn('Connect the data <span class="mark">To do</span>', page)
-        self.assertIn("No table is chosen yet", page)
+        self.assertNotIn('2. Connect the data <span class="mark done">Done</span>', page)
 
     def test_the_page_lists_users_and_one_box_per_source_and_table(self) -> None:
         page = self.admin.get("/admin/users", headers=_HOST)

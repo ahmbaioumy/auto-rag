@@ -26,10 +26,11 @@ from fastapi.staticfiles import StaticFiles
 import uvicorn
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Match
 
-from autorag.engine import app_update
+from autorag.engine import app_sources, app_update
 from autorag.engine import layer_learn
-from autorag.engine.ai_path import AiStopped
+from autorag.engine.ai_path import AiStopped, admin_choice
 from autorag.engine.ai_path import setting as ai_setting
 from autorag.engine.ai_reasons import THOUGHTS_NOT_CHECKED
 from autorag.engine.answer_loop import LEVELS as THINKING_LEVELS
@@ -169,6 +170,40 @@ def _text(config: Any, key: str, **values: Any) -> str:
         pass
     logging.getLogger(__name__).error("ui_text_missing key=%s", key)
     return key
+
+
+def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: Any, publish_state: Any, publish_readiness: Any, principal: str) -> dict[str, dict[str, Any]]:
+    source_id = str(sources.active_id() or "") if sources is not None else ""
+    selected = bool(source_id and set(sources.selected_for(source_id)) - {app_sources.NO_TABLES_SELECTED})
+    built = knowledge is not None and knowledge.store.active_generation() is not None
+    build_ok = built and not bool(knowledge.review(principal).get("open"))
+    model_info = model.snapshot() if model is not None else {}
+    model_state, ai_on = str(model_info.get("state", "")), bool(admin_choice(config, "answers_questions"))
+    model_ready = model_state == "ready"
+    ai_status = "working" if model_state == "starting" else "problem" if model_state == "failed" else None
+    ai_reason = model_info.get("reason_id") or ("UI-ADMIN-MODEL-STATE-STARTING" if model_state == "starting" else
+        "UI-SETUP-MODEL-SWITCHED-OFF" if model_ready else "UI-SETUP-MODEL-HELP")
+    try:
+        readiness = publish_readiness() if callable(publish_readiness) else None
+    except Exception:
+        readiness = None
+    try:
+        publication = publish_state.snapshot() if publish_state is not None else None
+    except Exception:
+        publication = None
+    ready = readiness if isinstance(readiness, dict) else {}
+    published = publication if isinstance(publication, dict) else {}
+    update_ok = any(getattr(run, "source_id", "") == source_id and getattr(run, "result", "") == "ok" for run in update.snapshot().get("runs", ())) if source_id and update is not None else ready.get("update_succeeded") is True
+    check_reason = (published.get("checks") or {}).get("step_4a", {}).get("reason", "")
+    publish_reason = published.get("reason", "") or ("w2.screen.reason.publish_missing" if publish_state is not None and publish_readiness is not None else "UI-SETUP-NOT-READY")
+    return {
+        "ai": {"done": model_ready and ai_on, "state": ai_status, "reason": ai_reason},
+        "data": {"done": selected, "reason": "UI-SETUP-DATA-TABLES" if source_id else "UI-SETUP-DATA-HELP"},
+        "build": {"done": build_ok, "reason": "UI-SETUP-CONFIRM-HELP" if built else "UI-SETUP-BUILD-HELP"},
+        "check": {"done": publish_readiness is not None and ready.get("step_4a") is True, "reason": check_reason or ("w2.screen.reason.check_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY")},
+        "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True and update_ok, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
+        "publish": {"done": publish_state is not None and publish_readiness is not None and published.get("published") is True and ready.get("user_with_rights") is True, "reason": "w2.screen.reason.no_user_rights" if ready.get("user_with_rights") is False else publish_reason},
+    }
 
 
 def _catalog(config: Any, keys: tuple[str, ...]) -> dict[str, str]:
@@ -364,7 +399,8 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
-               admin: Any = None, sources: Any = None, update_service: Any = None, model_service: Any = None) -> FastAPI:
+               admin: Any = None, sources: Any = None, update_service: Any = None, model_service: Any = None,
+               publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -375,6 +411,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
     app.state.status_provider = status_provider
+    app.state.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
     history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
     listen = getattr(answers, "on_drop", None)
@@ -420,8 +457,20 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         verified = sessions.verify(token, current_generation=current_generation)
         return verified.principal_id, sessions.touch(token, current_generation=current_generation)
 
-    def shell(nav: bool = True, current: str = "") -> dict[str, Any]:
-        return _shell(config_service, nav, current)
+    principal_context: contextvars.ContextVar[str] = contextvars.ContextVar("ui_principal", default="")
+    states_context: contextvars.ContextVar[list[dict[str, Any]]] = contextvars.ContextVar("ui_step_states", default=[])
+    frame_context: contextvars.ContextVar[bool] = contextvars.ContextVar("ui_frame_required", default=True)
+
+    def current_steps(principal: str = "") -> list[dict[str, Any]]:
+        return step_states(_step_facts(config_service, sources, admin, model_service, update_service,
+                                       publish_state, publish_readiness, principal))
+
+    def shell(nav: bool = True, current: str = "", role: str = "user") -> dict[str, Any]:
+        states = states_context.get() if role == "admin" else []
+        if role == "admin" and not states and frame_context.get():
+            states = current_steps(principal_context.get())
+        check_available = any(getattr(route, "path", "") == "/admin/check" for route in app.routes)
+        return _shell(config_service, nav, current, role, states, check_available)
 
     def response_html(body: str, status_code: int = 200) -> HTMLResponse:
         return HTMLResponse(body, status_code=status_code, headers={
@@ -432,8 +481,34 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
     help_path: contextvars.ContextVar[str] = contextvars.ContextVar("help_section", default=help_section(""))
 
+    def user_access(endpoint: Callable[..., Any]) -> Callable[..., Any]:
+        endpoint.user_access = True
+        return endpoint
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
+        request.state.role = "user"
+        request.state.step_states = []
+        request.state.check_available = any(getattr(route, "path", "") == "/admin/check" for route in app.routes)
+        principal = ""
+        authenticated = False
+        matched_route = None
+        for route in app.router.routes:
+            match, _child_scope = route.matches(request.scope)
+            if match is Match.FULL:
+                matched_route = route
+                break
+        endpoint = getattr(matched_route, "endpoint", None)
+        changing = getattr(endpoint, "__name__", "") in ("password_change_page", "password_change_submit")
+        if request.cookies.get("session"):
+            try:
+                principal, _token = identity(request, changing=changing)
+                admin_check = getattr(auth_store, "is_admin", None)
+                request.state.role = "admin" if callable(admin_check) and admin_check(principal) else "user"
+                authenticated = True
+            except AuthError:
+                pass
+        request.state.step_state_provider = lambda: current_steps(principal)
         expected_host = str(config_service.safety_floor("network.engine_host")).lower()
         host = request.headers.get("host", "")
         host_name, separator, host_port = host.partition(":")
@@ -441,7 +516,19 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if host_name.lower() not in {expected_host, "localhost"} or not port_ok:
             response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
         else:
+            if authenticated and request.state.role == "user" and matched_route is not None \
+                    and getattr(matched_route, "name", "") != "static" and not getattr(endpoint, "user_access", False):
+                response = _error_response(config_service, request, "UI-ADMIN-ONLY", 403)
+                response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+                response.headers.setdefault("X-Content-Type-Options", "nosniff")
+                response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
+                response.headers.setdefault("X-Frame-Options", "DENY")
+                response.headers.setdefault("Cache-Control", "no-store")
+                return response
             help_path.set(help_section(request.url.path))
+            principal_token = principal_context.set(principal)
+            states_token = states_context.set(request.state.step_states)
+            frame_token = frame_context.set(request.headers.get("hx-request", "").lower() != "true")
             runner = getattr(answers, "_ai", None)
             polled = request.method == "GET" and request.headers.get("hx-request", "").lower() == "true"
             if runner is not None and not polled and not request.url.path.startswith("/static"):
@@ -451,6 +538,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             except Exception as error:
                 response = _error_response(config_service, request, "UI-ANSWER-FAILED", 500,
                                            reference=_log_fault(error))
+            finally:
+                principal_context.reset(principal_token)
+                states_context.reset(states_token)
+                frame_context.reset(frame_token)
         response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
@@ -519,6 +610,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         return result
 
     @app.get("/")
+    @user_access
     async def start_page(request: Request) -> Response:
         """The plain address: first-run while no user exists, else the chat for a signed-in user, else the sign-in page."""
         if first_run_open():
@@ -535,7 +627,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if exc.status_code == 404:
             body = '<section><h1>{}</h1><p><a href="/">{}</a></p></section>'.format(
                 _escape(_text(config_service, "UI-PAGE-NOT-FOUND")), _escape(_text(config_service, "UI-GO-START")))
-            return response_html(render_app_shell(shell(False), body), 404)
+            role = getattr(request.state, "role", "user")
+            return response_html(render_app_shell(shell(role=role), body), 404)
         return _error_response(config_service, request, "UI-REQUEST-REFUSED", exc.status_code)
 
     @app.get("/login")
@@ -576,12 +669,14 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             csrf_cookie(result, csrf)
             result.set_cookie("csrf_seed", seed, httponly=True, samesite="strict", secure=False, path="/")
             return result
-        target = "/password-change" if must_change else "/chat"
+        is_admin = getattr(auth_store, "is_admin", None)
+        target = "/password-change" if must_change else "/admin" if callable(is_admin) and is_admin(claims.principal_id) else "/chat"
         result = RedirectResponse(target, status_code=303)
         set_session_response(result, token)
         return result
 
     @app.get("/password-change")
+    @user_access
     async def password_change_page(request: Request) -> Response:
         try:
             _principal, token = identity(request, changing=True)
@@ -592,12 +687,13 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 "csrf_token": csrf, "autocomplete": {"current_password": "current-password",
                                                         "password": "new-password", "confirm": "new-password"}}
         cat = _catalog(config_service, ("UI-CURRENT-PASSWORD", "UI-NEW-PASSWORD", "UI-CONFIRM-PASSWORD", "UI-CHANGE-PASSWORD"))
-        result = response_html(render_password_change(data, cat, shell(False)))
+        result = response_html(render_password_change(data, cat, shell(role=request.state.role)))
         csrf_cookie(result, _csrf_value(sessions, _session_binding(sessions, token)))
         set_session(result, token)
         return result
 
     @app.post("/password-change")
+    @user_access
     async def password_change_submit(request: Request) -> Response:
         data = await _request_form(request, config_service)
         if data is None:
@@ -621,6 +717,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         return RedirectResponse("/chat", status_code=303)
 
     @app.post("/logout")
+    @user_access
     async def logout(request: Request) -> Response:
         data = await _request_form(request, config_service)
         if data is None:
@@ -638,6 +735,21 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         result.delete_cookie("session", path="/")
         result.delete_cookie("csrf", path="/")
         result.delete_cookie("csrf_seed", path="/")
+        return result
+
+    @app.get("/logout")
+    @user_access
+    async def logout_prompt(request: Request) -> Response:
+        try:
+            _principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        title = _escape(_text(config_service, "UI-LOGOUT"))
+        body = ('<section class="card"><h1>{}</h1><form method="post" action="/logout">'
+                '<input type="hidden" name="csrf_token" value="{}"><button type="submit">{}</button></form></section>').format(
+                    title, _escape(_csrf_value(sessions, _session_binding(sessions, token))), title)
+        result = response_html(render_app_shell(shell(role=request.state.role), body))
+        set_session(result, token)
         return result
 
     def stop_ai(principal_id: str, without_ai: bool = False) -> None:
@@ -774,7 +886,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         working = t("UI-WORKING")
         if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
             working = ('{}<form class="without-ai" method="post" action="/ai/without" hx-post="/ai/without" hx-swap="none">{}'
-                       '<button type="submit" class="secondary">{}</button></form>').format(
+                       '<button type="submit" class="secondary stop-action">{}</button></form>').format(
                            t("UI-AI-WORKING"), csrf, t("UI-AI-WITHOUT"))
             question = question.replace('<div class="ask-row">', thinking_select() + '<div class="ask-row">', 1)
         composer = ('<div class="composer"><div id="working" class="working" role="status" hidden>{}</div><div id="notice"></div>'
@@ -805,6 +917,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             _escape(_text(config_service, "UI-AI-THINKING")), options)
 
     @app.post("/ai/without")
+    @user_access
     async def without_ai(request: Request) -> Response:
         """W4 "Answer without AI": stops this user's AI work; the waiting question is answered by the calculated path."""
         data = await _request_form(request, config_service)
@@ -822,6 +935,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         return result
 
     @app.get("/chat")
+    @user_access
     async def chat_page(request: Request) -> Response:
         try:
             principal, token = identity(request)
@@ -830,14 +944,14 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         requested = request.query_params.get("conversation_id", "")
         current = requested if history.owned(principal, requested) else ""
         body = await run_in_threadpool(chat_body, request, principal, current)  # may wait for the settings lock
-        navigation = shell(current="/chat")
-        if callable(getattr(auth_store, "is_admin", None)) and auth_store.is_admin(principal):
-            navigation["navigation"].append({"href": "/admin", "label": _text(config_service, "UI-ADMIN")})
+        role = "admin" if callable(getattr(auth_store, "is_admin", None)) and auth_store.is_admin(principal) else "user"
+        navigation = shell(current="/chat", role=role)
         result = response_html(render_app_shell(navigation, body))
         set_session(result, token)
         return result
 
     @app.post("/ask")
+    @user_access
     async def ask(request: Request) -> Response:
         data = await _request_form(request, config_service)
         if data is None:
@@ -896,11 +1010,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
         body = await run_in_threadpool(chat_body, request, principal, ident, is_htmx)  # may wait for the settings lock
-        result = response_html(body if is_htmx else render_app_shell(shell(current="/chat"), body))
+        result = response_html(body if is_htmx else render_app_shell(shell(current="/chat", role=request.state.role), body))
         set_session_response(result, token)
         return result
 
     @app.get("/wording")
+    @user_access
     async def wording(request: Request) -> Response:
         """The text that follows an answer. Empty for every reason not to show one."""
         try:
@@ -963,7 +1078,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 "engine_state": str(_answer_value(snapshot, "engine", unknown)),
                 "model_state": str(_answer_value(snapshot, "model", unknown))}
         catalog = _catalog(config_service, ("UI-REFRESH-HEALTH", "UI-ENGINE-STATE", "UI-MODEL-STATE"))
-        result = response_html(render_status(data, catalog, shell(current="/status")))
+        result = response_html(render_status(data, catalog, shell(current="/status", role=request.state.role)))
         set_session_response(result, token)
         return result
 
@@ -978,7 +1093,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             means = "<p>{}</p>".format(_escape(row["means"]).replace("\n", "<br>")) if row["means"] else ""
             parts.append('<li class="card"><p><strong>{}</strong></p>{}<p class="muted">{}</p>'
                          '<form method="post" action="/words/forget">{}<input type="hidden" name="id" value="{}">'
-                         '<button type="submit" class="secondary">{}</button></form></li>'.format(
+                             '<button type="submit" class="secondary delete-action">{}</button></form></li>'.format(
                              _escape(row["phrase"]), means, t("UI-MEAN-STATE-" + row["state"]), csrf_field(request),
                              int(row["id"]), t("UI-MEAN-FORGET")))
         hidden = int(call("unseen", principal_id) or 0) if callable(call) else 0
@@ -991,17 +1106,19 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             t("UI-MEAN-TITLE"), t("UI-MEAN-HELP"), body, t("UI-MEAN-BACK"))
 
     @app.get("/words")
+    @user_access
     async def words_page(request: Request) -> Response:
         try:
             principal, token = identity(request)
         except AuthError:
             return RedirectResponse("/login", status_code=303)
         body = await run_in_threadpool(words_body, request, principal)
-        result = response_html(render_app_shell(shell(current="/chat"), body))
+        result = response_html(render_app_shell(shell(current="/chat", role=request.state.role), body))
         set_session_response(result, token)
         return result
 
     @app.post("/words/forget")
+    @user_access
     async def words_forget(request: Request) -> Response:
         data = await _request_form(request, config_service)
         if data is None:
@@ -1027,7 +1144,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             _principal, token = identity(request)
         except AuthError:
             return RedirectResponse("/login", status_code=303)
-        result = response_html(render_app_shell(shell(current="/help"), render_manual()))
+        result = response_html(render_app_shell(shell(current="/help", role=request.state.role), render_manual()))
         set_session_response(result, token)
         return result
 
@@ -1037,11 +1154,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         question = _escape(_text(config_service, "UI-HELP-QUESTION"))
         label = _escape(_text(config_service, "UI-HELP"))
         link = '<p class="help-link"><a href="/help#{}" aria-label="{}">{}</a></p>'.format(help_path.get(), label, question)
-        return response_html(render_app_shell(shell(), link + body), code)
+        return response_html(render_app_shell(shell(role="admin"), link + body), code)
 
     admin_context = admin_pages.AdminContext(
         config_service, auth_store, sessions, identity, admin_page,
-        set_session_response, from_this_computer, admin, sources=sources, update=update_service, model=model_service)
+        set_session_response, from_this_computer, admin, sources=sources, update=update_service,
+        model=model_service, step_state_provider=lambda: current_steps(principal_context.get()))
     app.state.admin_context = admin_context
     app.state.meanings_call = getattr(answers, "meanings_call", None)  # the Confirm page: suggested questions
     admin_pages.register(app, admin_context)
@@ -1100,7 +1218,10 @@ def _safety_stop_response(config: Any, request: Request) -> HTMLResponse:
         _escape(_text(config, "UI-SAFETY-STOPPED")))
     if _is_htmx(request):
         return HTMLResponse(card, status_code=503)
-    return HTMLResponse(render_app_shell(_shell(config, current="/chat"), card), status_code=503)
+    role = getattr(request.state, "role", "user")
+    provider = getattr(request.state, "step_state_provider", None)
+    states = provider() if role == "admin" and callable(provider) else None
+    return HTMLResponse(render_app_shell(_shell(config, current="/chat", role=role, states=states), card), status_code=503)
 
 
 def _is_htmx(request: Request | None) -> bool:
@@ -1114,16 +1235,48 @@ def _error_response(config: Any, request: Request | None, message_key: str, stat
     if _is_htmx(request):
         return HTMLResponse(_error_card(config, message_key, script=False, server_fault=fault, **values), status_code=status_code)
     current = "/chat" if request is not None and request.url.path == "/ask" else ""
-    page = render_app_shell(_shell(config, current=current), _error_card(config, message_key, server_fault=fault, **values))
+    role = getattr(request.state, "role", "user") if request is not None else "user"
+    provider = getattr(request.state, "step_state_provider", None) if request is not None else None
+    states = provider() if role == "admin" and callable(provider) else None
+    page = render_app_shell(_shell(config, current=current, role=role, states=states),
+                            _error_card(config, message_key, server_fault=fault, **values))
     return HTMLResponse(page, status_code=status_code)
 
 
-def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
+def step_states(facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    order = ("ai", "data", "build", "check", "updates", "publish")
+    states: list[dict[str, Any]] = []
+    for number, key in enumerate(order, 1):
+        fact = facts.get(key, {}); locked = bool(states and states[-1]["state"] != "done")
+        state = "locked" if locked else fact.get("state") if fact.get("state") in ("working", "problem") else "done" if fact.get("done") is True else "open"
+        reason = states[-1]["reason"] if locked else "UI-SETUP-READY" if state == "done" else fact.get("reason", "UI-SETUP-NOT-READY")
+        states.append({"number": number, "step": key, "state": state, "reason": str(reason)})
+    return states
+
+
+def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
+           states: list[dict[str, Any]] | None = None, check_available: bool = False) -> dict[str, Any]:
     title = _text(config, "UI-APP-TITLE")
-    links = ([{"href": "/chat", "label": _text(config, "UI-CHAT"), "current": current == "/chat"},
-              {"href": "/status", "label": _text(config, "UI-STATUS"), "current": current == "/status"},
-              {"href": "/help", "label": _text(config, "UI-HELP"), "current": current == "/help"}] if nav else [])
-    return {"app_title": title, "navigation": links}
+    links: list[dict[str, Any]] = []
+    if nav and role == "admin":
+        step_links = (("UI-SETUP-MODEL", "/admin/model"), ("UI-SETUP-DATA", "/admin/sources"), ("UI-SETUP-BUILD", "/admin/data"),
+                      ("w2.screen.step_check", "/admin/check" if check_available else None), ("UI-SETUP-UPDATE", "/admin/update"),
+                      ("w2.screen.step_publish", "/admin/users"))
+        state_labels = {"open": "w2.screen.state.open", "locked": "w2.screen.state.locked",
+                        "working": "w2.screen.state.working", "done": "w2.screen.state.done", "problem": "w2.screen.state.problem"}
+        links = [{"href": href, "label": _text(config, "w2.screen.menu_item", number=s["number"], step=_text(config, key), state=_text(config, state_labels[s["state"]])),
+                  "number": s["number"], "step": _text(config, key), "state_label": _text(config, state_labels[s["state"]]),
+                  "title": _text(config, "w2.screen.menu_tooltip", step=_text(config, key), reason=_text(config, s["reason"])), "current": bool(href and current == href)}
+                 for (key, href), s in zip(step_links, states or step_states({}))]
+        links.extend(({"href": "/chat", "label": _text(config, "UI-CHAT"), "title": _text(config, "UI-CHAT"), "icon": "chat", "current": current == "/chat"},
+                      {"href": "/admin/model", "label": _text(config, "w2.screen.settings"), "title": _text(config, "w2.screen.settings"), "icon": "settings", "current": current == "/admin/model"},
+                      {"href": "/help", "label": _text(config, "UI-HELP"), "title": _text(config, "UI-HELP"), "icon": "help", "current": current == "/help"}))
+    elif nav:
+        links.extend(({"href": "/chat", "label": _text(config, "w2.screen.new_chat"), "title": _text(config, "w2.screen.new_chat"), "icon": "new-chat", "current": current == "/chat"},
+                      {"href": "/chat#history-list", "label": _text(config, "w2.screen.my_chats"), "title": _text(config, "w2.screen.my_chats"), "icon": "chats", "current": False},
+                      {"href": "/password-change", "label": _text(config, "UI-PASSWORD-CHANGE"), "title": _text(config, "UI-PASSWORD-CHANGE"), "icon": "password", "current": current == "/password-change"},
+                      {"href": "/logout", "label": _text(config, "UI-LOGOUT"), "title": _text(config, "UI-LOGOUT"), "icon": "logout", "current": False}))
+    return {"app_title": title, "menu_toggle": _text(config, "w2.screen.hide_menu"), "navigation": links}
 
 
 # One result line as the engine words it: "<measure name>: <number>". Only the look changes; label and number stay as written.

@@ -26,10 +26,25 @@ def _template(name: str) -> str:
 
 
 def render_app_shell(metadata: dict[str, Any], content: str) -> str:
-    links = "".join('<a href="{}"{}>{}</a>'.format(_text(item["href"]), ' aria-current="page"' if item.get("current") else "",
-                                                   _text(item["label"]))
-                    for item in metadata["navigation"])
+    toggle = '<details class="menu-toggle"><summary aria-label="{}" title="{}"><span aria-hidden="true">☰</span></summary></details>'.format(
+        _text(metadata.get("menu_toggle", "")), _text(metadata.get("menu_toggle", ""))) if metadata["navigation"] else ""
+    links = []
+    for item in metadata["navigation"]:
+        text = ('<span class="menu-number">{}</span><span class="menu-name">{}</span><span class="menu-state">{}</span>'.format(
+            _text(item["number"]), _text(item["step"]), _text(item["state_label"])) if "number" in item else
+            ('<span class="menu-icon" aria-hidden="true"></span>' if item.get("icon") else "") +
+            '<span class="menu-name">{}</span>'.format(_text(item["label"])))
+        title = ' title="{}"'.format(_text(item["title"])) if item.get("title") else ""
+        if item.get("href") is None:
+            links.append('<span class="menu-unavailable"{}>{}</span>'.format(title, text))
+        else:
+            icon = ' data-icon="{}"'.format(_text(item["icon"])) if item.get("icon") else ""
+            current = ' aria-current="page"' if item.get("current") else ""
+            links.append('<a href="{}" aria-label="{}"{}{}{}>{}</a>'.format(
+                _text(item["href"]), _text(item["label"]), title, current, icon, text))
+    links = "".join(links)
     return (_template("shell.html").replace("{{app_title}}", _text(metadata["app_title"]))
+            .replace("{{menu_toggle}}", toggle)
             .replace("{{navigation}}", links).replace("{{content}}", content))
 
 

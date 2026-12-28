@@ -23,7 +23,8 @@ from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.periods import included_days
 from autorag.engine.value_kind import is_amount
-from autorag.ui.server import _answer_html, _text, create_app, serve
+from autorag.ui.render import render_app_shell
+from autorag.ui.server import _answer_html, _shell, _step_facts, _text, create_app, serve, step_states
 
 
 _UI = Path(__file__).parents[1] / "ui"
@@ -99,7 +100,11 @@ class Auth:
         self.generation = 1
         self.sequence = 0
         self.expire = False
+        self.admin = False
         self.cfg = AuthConfig()
+
+    def is_admin(self, principal_id: str) -> bool:
+        return self.admin
 
     def sign_in(self, principal_id: str, password: str) -> str:
         if (principal_id, password) != ("alice", "correct password"):
@@ -221,6 +226,200 @@ class WebUiTests(unittest.TestCase):
         bad = self.client.post("/login", data={"username": "alice", "password": "wrong", "csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
         self.assertEqual(bad.status_code, 401)
 
+    def test_setup_states_use_the_services_and_persisted_publish_inputs(self) -> None:
+        class Sources:
+            def active_id(self): return "source-a"
+            def selected_for(self, source_id): return ["sales"]
+
+        class Store:
+            def active_generation(self): return "build-a"
+
+        class Knowledge:
+            store = Store()
+            def review(self, principal): return {"open": False, "columns": (), "bindings": ()}
+
+        class Model:
+            def snapshot(self): return {"state": "ready"}
+
+        class Update:
+            def snapshot(self): return {"runs": [mock.Mock(source_id="source-a", result="ok")]}
+
+        class Published:
+            def snapshot(self): return {"published": True}
+
+        ready = {"ai_tested": True, "data_built_read": True, "step_4a": True,
+                 "update_succeeded": True, "user_with_rights": True}
+        with mock.patch("autorag.ui.server.admin_choice", return_value=True):
+            facts = _step_facts(Config(), Sources(), Knowledge(), Model(), Update(), Published(), lambda: ready, "alice")
+            states = step_states(facts)
+            pending_review = type("PendingReview", (), {"store": Store(),
+                "review": lambda self, principal: {"open": True, "columns": (), "bindings": ()}})()
+            pending = step_states(_step_facts(Config(), Sources(), pending_review, Model(), Update(), Published(),
+                                              lambda: ready, "alice"))
+            missing = step_states(_step_facts(Config(), Sources(), Knowledge(), Model(), Update(), None, None, "alice"))
+        self.assertTrue(all(item["state"] == "done" for item in states))
+        self.assertEqual([item["state"] for item in pending[2:]], ["open", "locked", "locked", "locked"])
+        self.assertEqual([item["state"] for item in missing[3:]], ["open", "open", "open"])
+        self.assertTrue(all(item["reason"] for item in missing))
+        untested_model = type("UntestedModel", (), {"snapshot": lambda self: {"state": "not_chosen"}})()
+        with mock.patch("autorag.ui.server.admin_choice", return_value=True):
+            untested = step_states(_step_facts(Config(), Sources(), Knowledge(), untested_model, Update(),
+                                               Published(), lambda: ready, "alice"))
+        self.assertEqual(untested[0]["state"], "open")
+        starting_model = type("StartingModel", (), {"snapshot": lambda self: {"state": "starting"}})()
+        failed_model = type("FailedModel", (), {"snapshot": lambda self: {"state": "failed", "reason_id": "UI-ADMIN-MODEL-TEST-FAILED"}})()
+        with mock.patch("autorag.ui.server.admin_choice", return_value=True):
+            starting = step_states(_step_facts(Config(), Sources(), Knowledge(), starting_model, Update(),
+                                                Published(), lambda: ready, "alice"))
+            failed = step_states(_step_facts(Config(), Sources(), Knowledge(), failed_model, Update(),
+                                              Published(), lambda: ready, "alice"))
+        self.assertEqual(starting[0]["state"], "working")
+        self.assertEqual(failed[0]["state"], "problem")
+        self.auth.admin = True
+        with mock.patch("autorag.ui.server.admin_choice", return_value=True):
+            app = create_app(Config(), self.auth, self.sessions, self.answers, admin=Knowledge(), sources=Sources(),
+                             update_service=Update(), model_service=Model(), publish_state=Published(),
+                             publish_readiness=lambda: ready)
+            app.state.bound_port = 8000
+            client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+            self.login(client)
+            page = client.get("/chat").text
+            setup = client.get("/admin").text
+        self.assertIn("1. Connect the AI model — Done", page)
+        self.assertIn("6. Users and publish — Done", page)
+        self.assertIn(_STRINGS["w2.screen.it_works"], setup)
+
+    def test_frame_contrast_and_dark_palette(self) -> None:
+        css = (_UI / "static" / "app.css").read_text(encoding="utf-8")
+        self.assertIn("color-scheme: dark", css)
+        self.assertIn("menu-toggle[open]", css)
+        colors = dict(re.findall(r"--([a-z-]+):\s*(#[0-9a-fA-F]{6})", css.split("}", 1)[0]))
+
+        def luminance(hex_color):
+            values = [int(hex_color[index:index + 2], 16) / 255 for index in (1, 3, 5)]
+            linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in values]
+            return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+        def ratio(first, second):
+            high, low = sorted((luminance(first), luminance(second)), reverse=True)
+            return (high + 0.05) / (low + 0.05)
+
+        for foreground, background in (("text", "bg"), ("muted", "side"), ("accent", "bg"),
+                                       ("on-accent", "button"), ("warn", "warn-soft"), ("ok", "ok-soft")):
+            self.assertGreaterEqual(ratio(colors[foreground], colors[background]), 4.5)
+
+    def test_user_shell_contains_only_user_destinations_and_admin_shell_has_setup_menu(self) -> None:
+        user = _shell(Config(), role="user")
+        admin = _shell(Config(), role="admin", states=step_states({}))
+        self.assertEqual([item["href"] for item in user["navigation"]],
+                         ["/chat", "/chat#history-list", "/password-change", "/logout"])
+        self.assertEqual([item["href"] for item in admin["navigation"][:6]],
+                         ["/admin/model", "/admin/sources", "/admin/sources", "/admin/data",
+                          "/admin/update", "/admin/users"])
+        self.assertEqual([item["label"] for item in admin["navigation"][-3:]],
+                         [_STRINGS["UI-CHAT"], _STRINGS["w2.screen.settings"], _STRINGS["UI-HELP"]])
+        self.assertIn(_STRINGS["w2.screen.state.open"], admin["navigation"][0]["label"])
+        self.assertIn(_STRINGS["w2.screen.reason.locked"], admin["navigation"][1]["label"])
+        self.assertIsNone(admin["navigation"][3]["href"])
+        html = render_app_shell(admin, "<h1>Setup</h1>")
+        self.assertIn('title="{}"'.format(_STRINGS["UI-SETUP-NOT-READY"]), html)
+        self.assertNotIn('href="/admin/check"', html)
+        self.assertIn('class="menu-toggle"', html)
+        self.assertIn(_STRINGS["w2.screen.hide_menu"], html)
+        self.assertIn('class="menu-number">1</span>', html)
+        self.assertIn('class="menu-state">Open</span>', html)
+        user_html = render_app_shell(user, "<h1>Chat</h1>")
+        self.assertIn('class="menu-toggle"', user_html)
+        self.assertIn('data-icon="new-chat"', user_html)
+
+    def test_user_is_refused_by_server_on_admin_and_non_user_addresses(self) -> None:
+        self.login()
+        for path in ("/admin", "/admin/model", "/status", "/help", "/login", "/first-run"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 403)
+                self.assertIn('aria-label="Main navigation"', response.text)
+        self.assertEqual(self.client.get("/chat").status_code, 200)
+
+    def test_user_can_stop_ai_and_unknown_addresses_keep_user_frame(self) -> None:
+        self.login()
+        stopped = self.client.post("/ai/without", data={"csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
+        self.assertEqual(stopped.status_code, 204)
+        missing = self.client.get("/not-an-app-address")
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn(_STRINGS["w2.screen.new_chat"], missing.text)
+
+    def test_admin_unknown_address_keeps_live_setup_menu(self) -> None:
+        self.auth.admin = True
+        self.login()
+        missing = self.client.get("/not-an-app-address")
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn("1. Connect the AI model", missing.text)
+        self.assertIn("6. Users and publish", missing.text)
+
+    def test_admin_host_refusal_keeps_live_setup_menu(self) -> None:
+        self.auth.admin = True
+        self.login()
+        refused = self.client.get("/chat", headers={"Host": "evil.test"})
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("1. Connect the AI model", refused.text)
+
+    def test_admin_state_facts_are_lazy_and_static_has_no_frame_cost(self) -> None:
+        self.auth.admin = True
+        self.login()
+        with mock.patch("autorag.ui.server._step_facts", wraps=_step_facts) as facts:
+            before_static = time.perf_counter()
+            static = self.client.get("/static/app.css")
+            static_ms = (time.perf_counter() - before_static) * 1000
+            self.assertEqual(static.status_code, 200)
+            facts.assert_not_called()
+            polled = self.client.get("/admin/model", headers={**_HOST, "HX-Request": "true"})
+            self.assertEqual(polled.status_code, 200)
+            facts.assert_not_called()
+            before_admin = time.perf_counter()
+            page = self.client.get("/admin")
+            admin_ms = (time.perf_counter() - before_admin) * 1000
+            self.assertEqual(page.status_code, 200)
+            self.assertGreater(facts.call_count, 0)
+            print("admin frame timing: static {:.2f} ms; poll excluded; admin {:.2f} ms".format(static_ms, admin_ms))
+
+    def test_user_route_access_uses_endpoint_ownership_markers(self) -> None:
+        expected = {("GET", "/"): True, ("GET", "/chat"): True, ("GET", "/first-run"): False,
+                    ("GET", "/help"): False, ("GET", "/login"): False, ("GET", "/logout"): True,
+                    ("GET", "/password-change"): True, ("GET", "/status"): False,
+                    ("GET", "/wording"): True, ("GET", "/words"): True,
+                    ("POST", "/ai/without"): True, ("POST", "/ask"): True,
+                    ("POST", "/first-run"): False, ("POST", "/login"): False,
+                    ("POST", "/logout"): True, ("POST", "/password-change"): True,
+                    ("POST", "/words/forget"): True}
+        routes = {(method, route.path): route.endpoint for route in self.client.app.routes
+                  for method in getattr(route, "methods", ())}
+        for address, permitted in expected.items():
+            with self.subTest(address=address):
+                self.assertEqual(getattr(routes[address], "user_access", False), permitted)
+        self.login()
+        self.assertEqual(self.client.get("/words").status_code, 200)
+        self.assertEqual(self.client.get("/status").status_code, 403)
+        self.assertEqual(self.client.get("/not-an-app-address").status_code, 404)
+
+    def test_signed_out_addresses_redirect_and_admin_sign_in_lands_on_setup(self) -> None:
+        for path in ("/", "/chat", "/admin", "/admin/model", "/help", "/status", "/words", "/logout"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).headers.get("location"), "/login")
+        self.assertEqual(self.client.get("/login").status_code, 200)
+        self.assertEqual(self.client.get("/wording").status_code, 204)
+        self.auth.admin = True
+        self.client.get("/login")
+        result = self.client.post("/login", data={"username": "alice", "password": "correct password",
+                                                   "csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
+        self.assertEqual(result.headers.get("location"), "/admin")
+        page = self.client.get("/chat")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(_STRINGS["w2.screen.state.open"], page.text)
+        self.assertIn(_STRINGS["UI-HELP"], page.text)
+        self.assertEqual(self.client.get("/status").status_code, 200)
+        self.assertEqual(self.client.get("/help").status_code, 200)
+
     def test_no_session_and_get_host_guard(self) -> None:
         self.assertEqual(self.client.get("/chat").headers["location"], "/login")
         bad = self.client.get("/login", headers={"Host": "evil.test"})
@@ -282,6 +481,7 @@ class WebUiTests(unittest.TestCase):
                                                    "csrf_token": csrf}, headers=self.headers())
         self.assertEqual(selected.status_code, 200)
         self.assertEqual(self.answers.document_search_requests, [True])
+        self.assertIn(_STRINGS["w2.screen.my_chats"], selected.text)
 
     def test_htmx_followup_preserves_transcript_and_updates_conversation_and_history(self) -> None:
         self.login()
@@ -485,7 +685,7 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual(first.get("/chat").headers["location"], "/login")
         self.assertEqual(second.get("/chat").status_code, 200)
 
-    def test_the_saved_words_page_shows_the_persons_rows_and_forgets_one(self) -> None:
+    def test_user_words_page_and_forget_are_limited_to_the_persons_rows(self) -> None:
         calls: list[tuple[Any, ...]] = []
 
         def meanings_call(name: str, *args: Any) -> Any:
@@ -757,11 +957,14 @@ class WebUiTests(unittest.TestCase):
         self.assertNotIn(_STRINGS["UI-PASSWORD-CHANGED"], self.client.get("/login").text)
 
     def test_status_unknown_without_provider_and_uses_injected_provider(self) -> None:
+        self.auth.admin = True
         self.login()
         unknown = self.client.get("/status")
         self.assertIn("Unknown", unknown.text)
         self.assertNotIn("Ready", unknown.text)
-        app = create_app(Config(), Auth(), Sessions(), Answers(), Status())
+        provider_auth = Auth()
+        provider_auth.admin = True
+        app = create_app(Config(), provider_auth, Sessions(), Answers(), Status())
         app.state.bound_port = 8000
         provider = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
         self.login(provider)
@@ -895,7 +1098,7 @@ class WebUiTests(unittest.TestCase):
     def test_the_current_page_is_marked(self) -> None:
         self.login()
         self.assertIn('<a href="/chat" aria-current="page">', self.client.get("/chat").text)
-        self.assertIn('<a href="/status" aria-current="page">', self.client.get("/status").text)
+        self.assertEqual(self.client.get("/status").status_code, 403)
 
     def test_every_page_and_error_response_sends_same_origin_referrer_policy(self) -> None:
         """"no-referrer" made real Chromium send "Origin: null" on form posts, so every sign-in was refused (run 51457864458)."""

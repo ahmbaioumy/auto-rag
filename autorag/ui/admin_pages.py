@@ -20,11 +20,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from autorag.engine.ai_path import admin_choice, save_choices, setting_entry
-from autorag.engine import app_sources, value_store
+from autorag.engine import value_store
 from autorag.engine.auth_session import AuthError
 from autorag.ui import columns_view, links_view
 from autorag.ui.csv_import import preview_users_csv
-from autorag.ui.server import _error_response, _escape, _post_is_same_origin, _request_form, _text, _ui_setting
+from autorag.ui.server import _error_response, _escape, _post_is_same_origin, _request_form, _text, _ui_setting, step_states
 
 _BOX = "r:"  # a rights check box: name "r:<ACL path>" (unique names: the form reader refuses repeated keys)
 _SHOWN = "s:"  # hidden: one table the rights form showed
@@ -49,6 +49,7 @@ class AdminContext:
     update: Any = None  # app_update.AppUpdateService, or None when no source is configured
     sources: Any = None  # sources_pages.SourcesController
     model: Any = None  # app_model.AppModelService
+    step_state_provider: Callable[[], list[dict[str, Any]]] | None = None
 
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:
@@ -374,44 +375,23 @@ def _lines(text: str) -> list[tuple[int, list[str]]]:
 def register(app: FastAPI, ctx: AdminContext) -> None:
     """Adds the admin routes to the app made by server.create_app."""
 
-    def setup_home(principal: str) -> str:
-        source_id = ctx.sources.active_id() if ctx.sources is not None else ""
-        configured = bool(source_id)
-        selected = configured and bool(set(ctx.sources.selected_for(source_id)) - {app_sources.NO_TABLES_SELECTED})
-        built = bool(ctx.knowledge is not None and ctx.knowledge.store.active_generation() is not None)
-        review_open = False
-        paths: list[str] = []
-        if ctx.knowledge is not None and built:
-            review = ctx.knowledge.review(principal)  # open only while the page has something to confirm
-            review_open = bool(review.get("open") and (review.get("columns") or review.get("bindings")))
-            paths = [path for path, _label in ctx.knowledge.resources()]
-        rights = bool(paths and ctx.knowledge.may_see_any(principal, paths))
-        model_ready = ctx.model is not None and ctx.model.snapshot().get("state") == "ready"
-        ai_on = bool(admin_choice(ctx.config, "answers_questions"))
-        update_at = str(ctx.update.snapshot().get("daily_time") or "") if built and ctx.update is not None else ""
-        # (name, page, done, one line of help): the owner's order; every step can be opened at any time
-        steps = [
-            ("UI-SETUP-MODEL", "/admin/model", model_ready and ai_on,
-             "UI-SETUP-MODEL-SWITCHED-OFF" if model_ready and not ai_on else "UI-SETUP-MODEL-HELP"),
-            ("UI-SETUP-DATA", "/admin/sources", selected,
-             "UI-SETUP-DATA-TABLES" if configured and not selected else "UI-SETUP-DATA-HELP"),
-            ("UI-SETUP-BUILD", "/admin/sources", built, "UI-SETUP-BUILD-HELP"),
-            ("UI-SETUP-CONFIRM", "/admin/data", built and not review_open, "UI-SETUP-CONFIRM-HELP"),
-            ("UI-SETUP-RIGHTS", "/admin/users", rights, "UI-SETUP-RIGHTS-HELP"),
-            ("UI-SETUP-UPDATE", "/admin/update", bool(update_at), "UI-SETUP-UPDATE-HELP"),
-            ("UI-SETUP-ASK", "/chat", built and rights, "UI-SETUP-ASK-HELP"),
-        ]
-        def mark(key: str, complete: bool) -> str:
-            if key == "UI-SETUP-ASK":  # the chat is never "done": it can be used or not yet
-                return "UI-SETUP-READY" if complete else "UI-SETUP-NOT-READY"
-            return "UI-SETUP-DONE" if complete else "UI-SETUP-TODO"
-
-        cards = "".join('<li class="card"><h2>{} <span class="mark{}">{}</span></h2><p>{}</p>'
-                        '<p><a class="button-link" href="{}">{}</a></p></li>'.format(
-                            _t(ctx, key), " done" if complete else "", _t(ctx, mark(key, complete)),
-                            _t(ctx, note, at=update_at), href, _t(ctx, key)) for key, href, complete, note in steps)
+    def setup_home() -> str:
+        steps = (("UI-SETUP-MODEL", "/admin/model"), ("UI-SETUP-DATA", "/admin/sources"),
+                 ("UI-SETUP-BUILD", "/admin/data"), ("w2.screen.step_check", None),
+                 ("UI-SETUP-UPDATE", "/admin/update"), ("w2.screen.step_publish", "/admin/users"))
+        labels = {"open": "w2.screen.state.open", "locked": "w2.screen.state.locked",
+                  "working": "w2.screen.state.working", "done": "w2.screen.state.done",
+                  "problem": "w2.screen.state.problem"}
+        states = ctx.step_state_provider() if callable(ctx.step_state_provider) else step_states({})
+        cards = "".join('<li class="card setup-step {}"><h2>{} <span class="mark{}">{}</span></h2><p>{}</p><p>{}</p></li>'.format(
+            state["state"], _t(ctx, "w2.screen.setup_item", number=state["number"], step=_t(ctx, key)),
+            " done" if state["state"] == "done" else "", _t(ctx, labels[state["state"]]), _t(ctx, state["reason"]),
+            '<a class="button-link" href="{}">{}</a>'.format(_escape(href), _t(ctx, key)) if href else _t(ctx, "w2.screen.not_available"))
+            for (key, href), state in zip(steps, states))
         understood = '<p><a href="/admin/understood">{}</a></p>'.format(_t(ctx, "UI-UNDERSTOOD-TITLE"))
-        return "<h1>{}</h1><ol>{}</ol>{}".format(_t(ctx, "UI-ADMIN"), cards, understood)
+        works = '<p class="works" role="status">{}</p>'.format(_t(ctx, "w2.screen.it_works")) \
+            if any(state["state"] == "done" for state in states) else ""
+        return "<h1>{}</h1>{}<ol>{}</ol>{}".format(_t(ctx, "w2.screen.setup_title"), works, cards, understood)
 
     @app.get("/admin")
     async def admin_home(request: Request) -> Response:
@@ -419,7 +399,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         _principal, token, _ = checked
-        body = await run_in_threadpool(setup_home, _principal)
+        body = await run_in_threadpool(setup_home)
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")
