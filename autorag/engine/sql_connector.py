@@ -1,8 +1,10 @@
-"""Synthetic read-only SQL connector & least-privilege identity (CORE-DB-01/02, OI-13)."""
+"""Read-only SQL connector & least-privilege identity (CORE-DB-01/02, OI-13)."""
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -26,7 +28,8 @@ from autorag.engine.config import (
     is_loopback_server,
     is_owner_sql_02_verified,
 )
-from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, LoopbackForwarder
+from autorag.engine.egress_guard import RELEASE_LOCK, EgressBlockedError, EgressGuard, LoopbackForwarder
+from autorag.engine.stop_errors import ModelDeadlineError
 from autorag.engine.sql_guard import validate_and_bound_sql
 from autorag.engine.tds_tls import connect_tds_tls, get_tds_tls_protocol_version
 
@@ -45,12 +48,66 @@ EXECUTE_PERM_SQL = (
 ENCRYPT_OPTION_SQL = "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_option;"
 
 
+class Unreadable(str):
+    """A stored text that is no UTF-8: it stands here with marks for the unreadable bytes, and is counted, never stopping."""
+
+
+def _text(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return Unreadable(raw.decode("utf-8", errors="replace"))
+
+
 class ConnectorSecurityError(PermissionError):
     """Raised when a connector violates read-only, least-privilege, or disabled-feature policy."""
 
 
+def _switched_off_error(svc: ConfigService) -> ConnectorSecurityError:
+    """The refusal while SQL Server is switched off; its message id is what the daily update reports as the reason."""
+    error = ConnectorSecurityError(svc.get_message("MSG-SQL-04"))
+    error.message_id = "MSG-REP-CLI-locked"  # type: ignore[attr-defined]
+    return error
+
+
 class CredentialVaultError(RuntimeError):
     """Raised when the OS credential vault is locked or unavailable (MSG-ACC-04)."""
+
+
+_FAILURE_KINDS = {"AUTHENTICATION_FAILED": "credentials", "CERTIFICATE_VERIFY_FAILED": "certificate"}
+
+
+class QueryTooSlow(TimeoutError):
+    """A statement that was stopped because it ran longer than sources.query_timeout_sec."""
+
+
+def _on_the_clock(executor: Any, timeout: float,
+                  statement: Callable[[float, list[bool]], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Run one statement; a failure after its time limit is a slow statement, however the driver words it."""
+    deadline = time.monotonic() + float(timeout)
+    sent: list[bool] = []  # filled once the database was reached: a failure before that is not a slow statement
+    try:
+        return statement(deadline, sent)
+    except (EgressBlockedError, ConnectorSecurityError, QueryTooSlow):
+        raise
+    except Exception as exc:
+        if sent and time.monotonic() >= deadline and executor._egress_guard.is_healthy():
+            raise QueryTooSlow(executor._config_service.get_message("MSG-SQL-31")) from exc
+        raise
+
+
+def _connection_error_code(exc: Exception, config_service: ConfigService | None = None) -> str:
+    """Return a safe category for the admin source test; never return a driver message."""
+    if getattr(exc, "error_code", None):  # a refusal of this app that already says which it is
+        return str(exc.error_code)
+    cause = getattr(exc, "orig", None)
+    text_value = (str(exc) + " " + str(cause or "")).casefold()
+    svc = config_service or ConfigService()
+    if any(str(term) in text_value for term in svc.engine_setting("connection_errors", "login_markers")):
+        return "AUTHENTICATION_FAILED"
+    if any(str(word) in text_value for word in svc.engine_setting("connection_errors", "certificate_markers")):
+        return "CERTIFICATE_VERIFY_FAILED"
+    return "CONNECTION_FAILED"
 
 
 @dataclass(frozen=True)
@@ -63,6 +120,7 @@ class ConnectionStatus:
     principal_checked: bool
     message: str
     error_code: str | None = None
+    failure_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,7 +167,9 @@ def check_sqlserver_least_privilege(
                 if config_service is not None
                 else get_message("MSG-SQL-01", perm=perm)
             )
-            raise ConnectorSecurityError(msg)
+            error = ConnectorSecurityError(msg)
+            error.error_code = "WRITE_PERMISSION"  # type: ignore[attr-defined]  # the admin reads "may change data"
+            raise error
         if perm == "SELECT" and has_perm:
             saw_select = True
 
@@ -152,7 +212,7 @@ def _verify_sqlite_read_only_conn(conn: Any, config_service: ConfigService) -> b
 
 
 class SqliteSqlAlchemyExecutor:
-    """Internal executor backed by SQLAlchemy (SQLite mode=ro and synthetic SQLAlchemy mocks)."""
+    """Internal executor backed by SQLAlchemy (SQLite mode=ro and SQLAlchemy mocks)."""
 
     def __init__(
         self,
@@ -200,7 +260,11 @@ class SqliteSqlAlchemyExecutor:
         *,
         max_rows: int | None = None,
     ) -> list[dict[str, Any]]:
-        deadline = time.monotonic() + float(timeout)
+        return _on_the_clock(self, timeout, lambda deadline, sent: self._run_statement(
+            sql, params, timeout, max_rows, deadline, sent))
+
+    def _run_statement(self, sql: str, params: Mapping[str, Any] | None, timeout: float, max_rows: int | None,
+                       deadline: float, sent: list[bool]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         with self._engine.connect() as conn:
             if self._dialect != "sqlite":
@@ -215,6 +279,7 @@ class SqliteSqlAlchemyExecutor:
                     lambda: 1 if (time.monotonic() > deadline or not self._egress_guard.is_healthy()) else 0,
                     steps,
                 )
+            sent.append(True)
             try:
                 exec_conn = (
                     conn if self._dialect == "sqlite" else conn.execution_options(timeout=float(timeout))
@@ -238,7 +303,7 @@ class SqliteSqlAlchemyExecutor:
             self._egress_guard.ensure_healthy()
         if time.monotonic() > deadline:
             rows.clear()
-            raise TimeoutError(self._config_service.get_message("MSG-SQL-31"))
+            raise QueryTooSlow(self._config_service.get_message("MSG-SQL-31"))
         return rows
 
     def _execute_fixed(self, sql: str, timeout: float) -> list[dict[str, Any]]:
@@ -266,6 +331,54 @@ class SqliteSqlAlchemyExecutor:
 
     def close(self) -> None:
         self._engine.dispose()
+
+
+def bind_named_params(sql: str, names: Collection[str]) -> str:
+    """Rewrite `:name` to pytds `%(name)s` ONLY in code text.
+
+    Quoted string literals ('..'), quoted identifiers (".." and [..]), `--` and `/* */` comments are copied
+    byte for byte, so a placeholder-looking text inside them is never bound. Values are never put into the text.
+    """
+    out: list[str] = []
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"', "["):
+            close = "]" if ch == "[" else ch
+            j = i + 1
+            while j < n:
+                if sql[j] == close:
+                    if j + 1 < n and sql[j + 1] == close:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            end = min(j + 1, n)
+        elif ch == "-" and sql.startswith("--", i):
+            nl_at = sql.find("\n", i)
+            end = n if nl_at < 0 else nl_at
+        elif ch == "/" and sql.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if sql.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif sql.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            end = j
+        elif ch == ":" and (i == 0 or sql[i - 1] != ":") and not sql.startswith("::", i):
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*\b", sql[i + 1 :])
+            if m and m.group(0) in names:
+                out.append(f"%({m.group(0)})s")
+                i += 1 + m.end()
+                continue
+            end = i + 1
+        else:
+            end = i + 1
+        out.append(sql[i:end].replace("%", "%%"))
+        i = end
+    return "".join(out)
 
 
 class TdsReadOnlyExecutor:
@@ -304,11 +417,18 @@ class TdsReadOnlyExecutor:
     def _open_connection(self, timeout: float) -> Iterator[Any]:
         self._egress_guard.ensure_healthy()
         engine_host = str(self._config.get("network.engine_host"))
-        pinned_ip = (
-            self._host
-            if self._host == engine_host
-            else self._egress_guard.resolve_host_ipv4(self._host, self._port)
-        )
+        if self._host == engine_host:
+            try:
+                ipaddress.IPv4Address(self._host)
+            except ipaddress.AddressValueError:
+                pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
+            else:
+                pinned_ip = self._host
+        else:
+            pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
+        # the address the name really leads to, not the name: until OWNER-SQL-02 only a server on this computer
+        if not ipaddress.ip_address(pinned_ip).is_loopback and not is_owner_sql_02_verified(self._config_service):
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-32", server=self._host))
         with LoopbackForwarder(
             pinned_ip,
             self._port,
@@ -390,14 +510,21 @@ class TdsReadOnlyExecutor:
         *,
         max_rows: int | None = None,
     ) -> list[dict[str, Any]]:
+        return _on_the_clock(self, timeout, lambda _deadline, sent: self._run_statement(sql, params, timeout, max_rows, sent))
+
+    def _run_statement(self, sql: str, params: Mapping[str, Any] | None, timeout: float, max_rows: int | None,
+                       sent: list[bool]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         with self._open_connection(timeout) as conn:
             self._verify_connection(conn)
             self._egress_guard.ensure_healthy()
             cur = conn.cursor()
+            sent.append(True)
             try:
                 if params:
-                    cur.execute(sql, dict(params))
+                    param_dict = dict(params)
+                    bound_sql = bind_named_params(sql, param_dict)
+                    cur.execute(bound_sql, param_dict)
                 else:
                     cur.execute(sql)
                 fetched = cur.fetchmany(max_rows) if max_rows is not None else cur.fetchall()
@@ -437,6 +564,7 @@ class ReadOnlySqlConnector:
         audit_store: AuditStore | None = None,
         principal_checked: bool = False,
         executor: _SqlExecutor | None = None,
+        live_switch_off: Callable[[], bool] | None = None,
     ) -> None:
         svc = config_service or ConfigService()
         if not isinstance(config, EngineConfig):
@@ -457,11 +585,13 @@ class ReadOnlySqlConnector:
         self._allowed_tables = tuple(allowed_tables)
         self._config_service = svc
         self._config = config
+        self._live_switch_off = live_switch_off
         self._audit_store = audit_store
         # Always starts unchecked until verified against the live connection.
         self._principal_checked = False
         self._connection_verified = False
         self._egress_guard = egress_guard
+        self.statement_timeout_sec: float | None = None  # lowers the query timeout for one statement
         if executor is not None:
             self._executor: _SqlExecutor = executor
         else:
@@ -479,6 +609,18 @@ class ReadOnlySqlConnector:
     def dialect(self) -> str:
         return self._dialect
 
+    def server_switched_off(self) -> bool:
+        """A SQL Server connector while SQL Server connections are off, also when switched off after it was made."""
+        if self._dialect == "sqlite":
+            return False
+        if not bool(self._config.get("sources.sql_server_enabled")):
+            return True
+        return self._live_switch_off is not None and self._live_switch_off()
+
+    def _require_switched_on(self) -> None:
+        if self.server_switched_off():
+            raise _switched_off_error(self._config_service)
+
     @property
     def allowed_tables(self) -> tuple[str, ...]:
         return self._allowed_tables
@@ -489,8 +631,11 @@ class ReadOnlySqlConnector:
         kind: str,
         rule_id: str,
         details: dict[str, Any] | None = None,
+        before_commit: Callable[[], None] | None = None,
     ) -> None:
         if self._audit_store is None:
+            if before_commit is not None:
+                before_commit()
             return
         protocol = "SQLITE" if self._dialect == "sqlite" else "TDS"
         self._audit_store.record_event(
@@ -501,6 +646,7 @@ class ReadOnlySqlConnector:
             remote_ip=str(self._config.get("network.engine_host")),
             remote_port=int(self._config_service.engine_setting("audit", "sentinel_no_port")),
             details=details or {},
+            before_commit=before_commit,
         )
 
     @classmethod
@@ -519,12 +665,16 @@ class ReadOnlySqlConnector:
         timeout_sec = float(cfg.get("sources.query_timeout_sec"))
         resolved = Path(db_path).resolve()
         if not resolved.is_file():
-            raise FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
+            missing = FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
+            missing.failure_kind = "database_unreachable"  # the daily update names this reason and tries again
+            raise missing
 
         ro_uri = f"{resolved.as_uri()}?mode=ro"
 
         def _connect_ro() -> sqlite3.Connection:
-            return sqlite3.connect(ro_uri, uri=True, timeout=timeout_sec)
+            conn = sqlite3.connect(ro_uri, uri=True, timeout=timeout_sec)
+            conn.text_factory = _text  # one value that is no UTF-8 never stops a reading
+            return conn
 
         engine = create_engine("sqlite://", creator=_connect_ro, poolclass=NullPool)
 
@@ -588,7 +738,7 @@ class ReadOnlySqlConnector:
                         "reason": "sources.sql_server_enabled is false",
                     },
                 )
-            raise ConnectorSecurityError(svc.get_message("MSG-SQL-04"))
+            raise _switched_off_error(svc)
         if not (
             bool(cfg.get("sources.python_tds_enabled"))
             and str(cfg.get("sources.sql_driver")) == "python-tds"
@@ -658,6 +808,7 @@ class ReadOnlySqlConnector:
             audit_store=audit_store,
             principal_checked=False,
             executor=executor,
+            live_switch_off=lambda: not bool(svc.load().get("sources.sql_server_enabled")),
         )
 
     @staticmethod
@@ -704,8 +855,7 @@ class ReadOnlySqlConnector:
         self._egress_guard.ensure_healthy()
         self._connection_verified = False
         try:
-            if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
-                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+            self._require_switched_on()
 
             probe = self._executor._probe()  # noqa: SLF001
             self._egress_guard.ensure_healthy()
@@ -777,22 +927,39 @@ class ReadOnlySqlConnector:
                 read_only_enforced=False,
                 principal_checked=False,
                 message=self._config_service.get_message("MSG-SQL-07", error_type=type(exc).__name__),
-                error_code="CONNECTION_FAILED",
+                error_code=_connection_error_code(exc, self._config_service),
+                failure_kind=_FAILURE_KINDS.get(_connection_error_code(exc, self._config_service), "database_unreachable"),
             )
+
+    def database_unreachable(self) -> bool:
+        """True when the database can not be reached now (file gone, server off). Read-only probe; unlike `test_connection`
+        it leaves the verified state as it is, so the next question works as soon as the database is back."""
+        self._egress_guard.ensure_healthy()
+        try:
+            self._executor._probe()  # noqa: SLF001
+        except EgressBlockedError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - classified like the connection test
+            code = _connection_error_code(exc, self._config_service)
+            return _FAILURE_KINDS.get(code, "database_unreachable") == "database_unreachable"
+        return False
 
     def execute_query(
         self,
         sql: str,
         params: Mapping[str, Any] | None = None,
+        *,
+        deadline: float | None = None,
     ) -> list[dict[str, Any]]:
         """Validate SQL unconditionally via Step 6 sql_guard and execute read-only via one gate path."""
         self._egress_guard.ensure_healthy()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
         if not self._connection_verified:
             raise ConnectorSecurityError(
                 self._config_service.get_message("MSG-SQL-07", error_type="verification_required")
             )
-        if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
-            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+        self._require_switched_on()
         guarded = validate_and_bound_sql(
             sql,
             allowed_tables=self._allowed_tables,
@@ -801,11 +968,14 @@ class ReadOnlySqlConnector:
             config_service=self._config_service,
         )
         correlation_id = uuid.uuid4().hex
+        timeout = float(guarded.timeout_sec)
+        if self.statement_timeout_sec is not None:
+            timeout = min(timeout, self.statement_timeout_sec)  # a caller's time budget can only shorten the limit
         try:
             rows = self._executor._execute(  # noqa: SLF001
                 guarded.sql,
                 params,
-                float(guarded.timeout_sec),
+                timeout,
                 max_rows=guarded.max_rows,
             )
         except EgressBlockedError:
@@ -815,27 +985,64 @@ class ReadOnlySqlConnector:
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
             raise
-        self._audit(
-            kind="sql_query_executed",
-            rule_id="CORE-DB-02",
-            details={
-                "dialect": self._dialect,
-                "tables": list(guarded.referenced_tables),
-                "row_count": len(rows),
-                "correlation_id": correlation_id,
-            },
-        )
-        try:
-            self._egress_guard.ensure_healthy()
-        except EgressBlockedError:
+        if self.server_switched_off():  # switched off while the statement ran: its rows are not handed on
             rows.clear()
+            self._require_switched_on()
+        # The engine works on the real, typed rows. Masking happens where rows are SHOWN/EXPORTED/LOGGED/sent to a
+        # model: audit.release_rows (by column class), never inside the connector.
+        halted: EgressBlockedError | None = None
+        deadline_hit = False
+        with RELEASE_LOCK:  # ONE lock: checks -> audit (pre-commit deadline check) -> post-audit check -> return
+            if deadline is not None and time.monotonic() >= deadline:
+                deadline_hit = True
+            else:
+                try:
+                    self._egress_guard.ensure_healthy()
+                except EgressBlockedError as exc:
+                    halted = exc
+            if halted is None and not deadline_hit:
+                def _check_deadline_before_commit() -> None:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+
+                try:
+                    self._audit(
+                        kind="sql_query_executed",
+                        rule_id="CORE-DB-02",
+                        details={
+                            "dialect": self._dialect,
+                            "tables": list(guarded.referenced_tables),
+                            "row_count": len(rows),
+                            "correlation_id": correlation_id,
+                        },
+                        before_commit=_check_deadline_before_commit,
+                    )
+                except ModelDeadlineError:
+                    deadline_hit = True
+                else:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        deadline_hit = True
+                    else:
+                        try:  # post-audit check: a halt that landed during the audit write discards the rows
+                            self._egress_guard.ensure_healthy()
+                        except EgressBlockedError as exc:
+                            halted = exc
+                        else:
+                            return rows
+        rows.clear()
+        if halted is not None:
             self._audit(
                 kind="result_discarded_on_halt",
                 rule_id="CORE-DB-02",
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
-            raise
-        return rows
+            raise halted
+        self._audit(
+            kind="result_discarded_on_stop",
+            rule_id="CORE-DB-02",
+            details={"correlation_id": correlation_id, "reason": "deadline_exceeded"},
+        )
+        raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
 
     def close(self) -> None:
         """Close the underlying executor."""

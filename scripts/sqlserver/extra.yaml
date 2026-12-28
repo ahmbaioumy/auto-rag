@@ -1,0 +1,81 @@
+# Questions beyond the core check: the card of each must read the same on the SQLite file and on SQL Server.
+northwind:
+  lists:
+    - "How many orders per country?"
+    - "Total quantity by category"
+    - "Which country has the most orders?"
+    - "List the countries of the customers"
+    - "How many orders were there in 1997?"
+    - "How many orders were there in July 1996?"
+    - "When was the latest order?"
+    - "What is the average unit price of the products?"
+    - "What is the average quantity in order details?"
+    - "How many employees have no region?"
+    - "How many orders were shipped to germany?"
+    - "How many customers are in LONDON?"
+    - "How many suppliers per country?"
+    - "Top 5 products by total quantity"
+    - "What is the home phone of each employee?"
+  without: {table: Employees, denied: "How many employees?", allowed: "How many products?", allowed_sql: "SELECT COUNT(*) FROM Products"}
+  new_column:
+    table: Orders
+    where: "ShipCountry = 'Germany'"
+    new_row: "INSERT INTO Orders (OrderID, CustomerID, EmployeeID, OrderDate, ShipCountry) VALUES (99998, 'ALFKI', 1, '1998-05-16', 'France')"
+    count_sql: "SELECT COUNT(*) FROM Orders"
+    count_question: "How many orders are there?"
+    column_question: "How many orders have the channel online?"
+  many_groups: ["How many order detail lines per order?", "How many orders per customer?"]
+chinook:
+  lists:
+    - "Total invoice amount by billing country"
+    - "Which billing country has the most invoices?"
+    - "How many tracks per genre?"
+    - "List the genres"
+    - "How many invoices were there in 2010?"
+    - "What is the total invoice amount in March 2010?"
+    - "When was the latest invoice?"
+    - "What is the average total of an invoice?"
+    - "What is the average milliseconds of the tracks?"
+    - "How many customers have no company?"
+    - "How many customers are in brazil?"
+    - "How many customers are in BRAZIL?"
+    - "Top 5 albums by number of tracks"
+    - "What is the email of each customer?"
+  without: {table: Employee, denied: "How many employees?", allowed: "How many albums?", allowed_sql: "SELECT COUNT(*) FROM Album"}
+  new_column:
+    table: Invoice
+    where: "BillingCountry = 'Germany'"
+    new_row: "INSERT INTO Invoice (InvoiceId, CustomerId, InvoiceDate, BillingCountry, Total) VALUES (99998, 2, '2025-01-16 00:00:00', 'France', 50.00)"
+    count_sql: "SELECT COUNT(*) FROM Invoice"
+    count_question: "How many invoices are there?"
+    column_question: "How many invoices have the channel online?"
+  many_groups: ["How many tracks by album title?", "Total quantity of invoice lines by track name"]
+shop:
+  lists:
+    - "Total sales amount by shop name"
+    - "Total quantity by category"
+    - "Which shop name has the highest total sales amount?"
+    - "List the towns"
+    - "List the return reasons"
+    - "How many returns have no return reason?"
+    - "Total hours worked in March 2025"
+    - "When was the latest sale date?"
+    - "What is the average sales amount?"
+    - "What is the average quantity in order lines?"
+    - "What is the total sales amount for riverside?"
+    - "What is the total sales amount for RIVERSIDE in March 2025?"
+    - "Total sales amount on 30 June 2026"
+    - "Total sales amount per month in 2025"
+    - "Top 5 products by total quantity"
+    - "Total stock units on 31 March 2025"
+  without: {table: staff_pay, denied: "What is the total pay amount?", allowed: "How many shops?", allowed_sql: "SELECT COUNT(*) FROM shops"}
+  new_column:
+    table: orders
+    where: "shop_id = 2"
+    new_row: "INSERT INTO orders (order_id, shop_id, order_date) VALUES (999999, 1, '2026-06-30')"
+    count_sql: "SELECT COUNT(*) FROM orders"
+    count_question: "How many orders are there?"
+    column_question: "How many orders have the channel online?"
+  many_groups: ["Total stock units by stock date", "Total sales amount by sale date"]
+  cut: {rows: 150, limit: 100, question: "Total sales amount by shop name", count_sql: "SELECT COUNT(DISTINCT s.shop_name) FROM order_lines l JOIN orders o ON o.order_id = l.order_id JOIN shops s ON s.shop_id = o.shop_id"}
+  slow: {table: shops, timeout_sec: 5, question: "How many shops?", sql: "SELECT COUNT(*) FROM shops"}
