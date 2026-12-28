@@ -40,6 +40,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import formula_ast as fa
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
+from autorag.engine import plan_rules
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
@@ -79,6 +80,7 @@ MSG_OR, MSG_WHOSE_FILTER, MSG_AVERAGE_OF_AVERAGES, MSG_FILLED_IN = "MSG-SEM-41",
 _PROPOSED = Path(__file__).resolve().parent.parent / "ui" / "strings.proposal.yaml"
 MSG_NO_LATEST = "MSG-SEM-40"  # a latest/now question and no period applied: no number
 MSG_COMPARE_PERIODS = "MSG-SEM-27"
+MSG_WHICH_DATE = "SAY-WHICH-DATE"
 MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
 MSG_NOT_UNDERSTOOD = "MSG-SEM-66"  # {words}: a wording that is not read yet (a part of a month, a left-out member)
 MSG_NO_YEAR = "MSG-SEM-67"  # {words}: a day written without its year
@@ -1780,6 +1782,7 @@ class AnswerEngine:
                     raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             if plan is None:
                 period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
+                self._which_date(question, first, period, filters, principal_id)
             else:
                 call.group_by, filters = plan.groups, self._plan_filters(plan, first, listed)
             if filters or call.group_by:  # n11 K1: the filter and group columns the question names, before any plan
@@ -2502,6 +2505,19 @@ class AnswerEngine:
 
     def _not_understood(self, kind: str, words: str) -> Answer:
         return Answer(kind, message_id=av.MSG_REFUSED, message=get_message(MSG_NOT_UNDERSTOOD, words=self._echo(words)))
+
+    def _which_date(self, question: str, first: ar.Route, period: tuple[_dt.date, _dt.date] | None,
+                    filters: Sequence[mg.Filter], principal_id: str) -> None:
+        """A state said as what happened in a period, on a table with several dates: never read on one of them silently."""
+        if period is None or not filters:
+            return
+        tables = {d.id: d.table for d in self._catalogue.model.dimensions}
+        entries = self._plan_way._listing(self._catalogue, principal_id)  # noqa: SLF001
+        for f in filters:
+            dates = plan_rules.undated_state(question, str(f.value), tables.get(f.dimension, ""), entries)
+            if dates:
+                raise _Stop(Answer(first.kind, message_id=MSG_WHICH_DATE, message=get_message(
+                    MSG_WHICH_DATE, word=self._echo(str(f.value)), dates=", ".join(dates))))
 
     def _period_in(self, text: str, kind: str) -> tuple[tuple[_dt.date, _dt.date] | None, list[tuple[int, int]]]:
         """(the period the question states, where it stands). `text` is the question with the parameters and everything the catalogue
