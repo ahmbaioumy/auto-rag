@@ -39,7 +39,7 @@ jobs:
           for t in before .; do
             n=after; [ $t = before ] && n=before
             ask=""
-            if [ $s = contactcentre ]; then ask="how many calls per queue|how many calls are there for the queue Billing|how many answered calls by queue|how many calls by team|how many calls by contact reason|how many calls per channel|total quantity of sale items by product|how many sales by product category|how many calls by agent|average score by quality criterion"; fi
+            if [ $s = contactcentre ]; then ask="how many calls per queue|how many calls are there for the queue Billing|how many answered calls by queue|how many calls by team|how many calls by contact reason|how many calls per channel|total quantity of sale items by product|how many sales by product category|how many calls by agent|average score by quality criterion|how many agents per team|how many calls by package"; fi
             if [ $s = ivrdata ]; then ask="how many calls by application|how many transfers per queue|how many calls by language|how many calls by region"; fi
             python -u scripts/privacy36/causes.py --root $t --person6 scripts/person6 --ask "$ask" --out out/$n-$s.json $dbs
           done

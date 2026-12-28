@@ -122,11 +122,17 @@ def main() -> int:
                 if f"{column['table']}.{column['column']}" in expected.get(name, {}).get(side, {}):
                     column["label"] = label
         print(spec, len(columns), "columns", sum(bool(c["closed"]) for c in columns), "closed", flush=True)
+        if args.ask:  # as the admin does before anybody asks: "Use the recommended choices"
+            cat_world.confirm(world, everything=False)
         for question in filter(None, args.ask.split("|")):
             answer = world.engine(_auth).answer(question, "ann", conversation_id=question)
             print("ASK", name, "|", question, "|", answer.message_id or "answered", "|",
                   " ".join(str(answer.message or answer.text).split())[:200], "| choices:",
                   [c.label[:60] for c in answer.choices or ()], flush=True)
+            if len(answer.choices or ()) == 2:  # the card "Do you mean ...": one click
+                clicked = world.engine(_auth).answer(answer.choices[0].value, "ann", conversation_id=question)
+                print("ASK", name, "|", question, "| one click |", clicked.message_id or "answered", "|",
+                      " ".join(str(clicked.message or clicked.text).split())[:200], flush=True)
         world.close()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(out, indent=1), encoding="utf-8")

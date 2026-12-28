@@ -13,10 +13,16 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import answer_model as am
 from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine.config import ConfigService
 from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.tests import test_app3_rights as tr
+from autorag.tests import test_run_measures as trm
+
+setUpModule = tr.setUpModule  # noqa: N816
+tearDownModule = tr.tearDownModule  # noqa: N816
 
 _PEOPLE = ["Amina Haddad", "Omar Nasser", "Lina Karim", "Yusuf Saleh", "Maya Mansour", "Rami Farah", "Noura Khalil"]
 
@@ -108,6 +114,40 @@ class NamedAfterPersonsTest(unittest.TestCase):
             with self.subTest(table=table):
                 found = _open(self, f"CREATE TABLE {table} ({columns});", {table: [row(i) for i in range(40)]})
                 self.assertNotIn(f"{table}.{columns.split(', ')[1].split()[0]}", found)
+
+
+class NameOfAThingTest(unittest.TestCase):
+    """A name the database declares UNIQUE ("queues.name") is a group and a filter, not only a key."""
+
+    def test_calls_are_split_and_filtered_by_queue(self) -> None:
+        world = trm._World(self)  # noqa: SLF001
+        world.db = world.root / "centre.sqlite"
+        with contextlib.closing(sqlite3.connect(world.db)) as conn, conn:
+            conn.executescript("""
+            CREATE TABLE queues (queue_id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+            CREATE TABLE agents (agent_id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+            CREATE TABLE calls (call_id INTEGER PRIMARY KEY, queue_id INTEGER NOT NULL REFERENCES queues,
+                agent_id INTEGER NOT NULL REFERENCES agents, occurred_on DATE NOT NULL);
+            """)
+            conn.executemany("INSERT INTO queues VALUES (?, ?)", list(enumerate(("Billing", "Sales", "Retention"), 1)))
+            conn.executemany("INSERT INTO agents VALUES (?, ?)", list(enumerate(_PEOPLE, 1)))
+            conn.executemany("INSERT INTO calls VALUES (?, ?, ?, ?)",
+                             [(i, i % 3 + 1, i % 7 + 1, f"2026-01-{i % 28 + 1:02d}") for i in range(1, 301)])
+        world.svc = trm._service(world.db)  # noqa: SLF001
+        world.cfg, world.hidden = world.svc.load(), ()
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        am.accept_recommended(world.store, world.model, by="admin")
+        engine = world.engine(auth)
+        split = engine.answer("how many calls per queue", "ann")
+        if split.choices:  # the card "Do you mean ...": one click
+            split = engine.answer(split.choices[0].value, "ann")
+        self.assertIsNone(split.message_id, split.message)
+        for queue in ("Billing", "Sales", "Retention"):
+            self.assertIn(f"{queue}: 100", split.text)
+        columns = {(d.table, d.column) for d in world.model().model.dimensions}
+        self.assertNotIn(("agents", "name"), columns)
 
 
 if __name__ == "__main__":
