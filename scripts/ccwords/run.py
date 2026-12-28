@@ -90,7 +90,7 @@ def shows(reply: dict[str, Any], want: list[list[float]], kind: str) -> bool:
     if reply["kind"] != "result" or not want:
         return False
     text = str(reply["text"]).replace("\u2212", "-").replace(",", "")
-    text = re.sub(r"\d{4}-\d{2}(-\d{2})?|\b\d{1,2} (?=[A-Z][a-z]{2})|\b20\d\d\b", " ", text)
+    text = re.sub(r"\d{4}-\d{2}(-\d{2})?|\b\d{1,2} (?=[A-Z][a-z]{2})|(?:(?<=in )|(?<=Jan )|(?<=Feb )|(?<=Mar )|(?<=Apr )|(?<=May )|(?<=Jun )|(?<=Jul )|(?<=Aug )|(?<=Sep )|(?<=Oct )|(?<=Nov )|(?<=Dec )|(?<=January )|(?<=February )|(?<=March )|(?<=April ))20[23]\d\b", " ", text)
     found = [(float(f), len(f.partition(".")[2])) for f in re.findall(r"(?<![\w.])-?\d+(?:\.\d+)?", text)]
     stands = lambda v: any(abs(f - v) <= 0.5 * 10 ** -p + 1e-9 for f, p in found)  # noqa: E731
     for row in want:
@@ -231,6 +231,33 @@ class Words:
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def replay(bench: Any, words: Path) -> None:
+    """The words a run has learned, published again as the learning publishes them: the same questions without a model."""
+    import ast
+
+    from autorag.engine import knowledge_build as kb, knowledge_layer as kl
+
+    items = []
+    text = words.read_text(encoding="utf-8").split("## Words the model's own choice call dropped")[0]
+    for subject, names, verbs, meaning in re.findall(r"^- (.+?): names=(\[.*?\]) verbs=(None|\[.*?\]) meaning=(.*)$", text, re.M):
+        items.append(kl.suggestion_item(subject, names=ast.literal_eval(names), meaning=ast.literal_eval(meaning),
+                                        verbs=ast.literal_eval(verbs) or []))
+    store = bench.w.store
+    kb.republish(store, store.active_generation(), add_items=items)
+    print("REPLAY", len(items), "entries", flush=True)
+
+
+def yes_per_table(knowledge: Any, user: str) -> int:
+    """The "Yes to all ticked" of the understood page, one per table (which figures are added up)."""
+    from autorag.ui import understood_pages as up
+
+    done = 0
+    for doubt in (up.collect(knowledge, user) or {}).get("doubts", ()):
+        for item in doubt.get("items", ()):
+            done += up._column(knowledge, up.collect(knowledge, user), item["subject"], item["yes"]["choice"], "admin") == "saved"
+    return done
+
+
 # ------------------------------------------------------------------------------------------------ where it stopped
 WHY = ("unused", "checks", "unexplained_verbs", "undefined", "no_substitute", "cannot", "_cannot", "date_problem", "misplaced",
        "unknown", "head", "_nothing_called", "word_reason", "row_value", "asked_operations", "_dropped_verbs",
@@ -276,8 +303,10 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
     began = time.monotonic()
     bench = bench_runner.Bench(db, {"dialog_way": "on"} if mode == "led" else {})
     print(f"BUILD {name} seconds={time.monotonic() - began:.0f}", flush=True)
-    server, runner = rates.serve(bench, args.model_cache.resolve())
-    server_box.append(server)
+    server = runner = None
+    if not args.replay:
+        server, runner = rates.serve(bench, args.model_cache.resolve())
+        server_box.append(server)
 
     def components() -> tuple:
         return app_main.build_source_components(
@@ -285,26 +314,30 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
             config_service=bench.w.svc, pack=app_sources.assigned_pack(bench.w.cfg, bench.w.svc, None) or {},
             egress=bench.egress, audit=bench.w.audit, gate=af.make_gate(bench.w.svc, AuthPolicySource(bench.auth)), auth=bench.auth)
 
-    words = Words()
-    words.watch(layer_learn)
     knowledge = components()[2]
-    learner = layer_learn.Learner(lambda: knowledge, runner, bench.w.svc)
-    began = time.monotonic()
-    learner.learn_now()
-    while time.monotonic() - began < args.learn_seconds:
-        learner.step()
-        status = learner.status()
-        print("LEARN", name, status["state"], status["text"], flush=True)
-        if status["state"] == "done":
-            break
+    if args.replay:
+        replay(bench, args.replay)
+    else:
+        words = Words()
+        words.watch(layer_learn)
+        learner = layer_learn.Learner(lambda: knowledge, runner, bench.w.svc)
+        began = time.monotonic()
         learner.learn_now()
-    learned_seconds = time.monotonic() - began
-    with bench.w.store.reader_for(bench.w.store.active_generation()) as reader:
-        published = [(i.subject, i.content) for i in reader.read_items() if i.kind == kl.SUGGESTION_KIND]
-    words.write(args.out / f"words-{name}-{mode}.md", published, learned_seconds)
+        while time.monotonic() - began < args.learn_seconds:
+            learner.step()
+            status = learner.status()
+            print("LEARN", name, status["state"], status["text"], flush=True)
+            if status["state"] == "done":
+                break
+            learner.learn_now()
+        learned_seconds = time.monotonic() - began
+        with bench.w.store.reader_for(bench.w.store.active_generation()) as reader:
+            published = [(i.subject, i.content) for i in reader.read_items() if i.kind == kl.SUGGESTION_KIND]
+        words.write(args.out / f"words-{name}-{mode}.md", published, learned_seconds)
 
     # the common Yes: the recommended choices, and the name card of every table that is not about people
     print("YES recommended", knowledge.recommended(by="admin"), flush=True)
+    print("YES per table", yes_per_table(knowledge, bench.user), flush=True)
     for card in gm.list_proposals(bench.w.model()):
         if card.kind == gm.P_NAMES:
             yes = card.table.split(".")[-1].casefold() not in PEOPLE_TABLES and not card.decision
@@ -320,6 +353,8 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
             print("DEFINITION", json.dumps(d), flush=True)
     records = []
     for n, (ident, question, sql, kind) in enumerate(questions):
+        if args.only and ident not in args.only.split(","):
+            continue
         with sqlite3.connect(db) as conn:
             want = [list(r) for r in conn.execute(sql).fetchall() if r[0] is not None] if sql else []
         rets: list = []
@@ -340,8 +375,9 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
         print(f"{verdict.upper():12} {ident} {seconds}s {question} | want={want[:2]} | {read[:500]}", flush=True)
     counts = dict(collections.Counter(r["verdict"] for r in records))
     print("COUNTS", name, mode, json.dumps(counts), flush=True)
-    server.stop()
-    server_box.remove(server)
+    if server is not None:
+        server.stop()
+        server_box.remove(server)
     bench.close()
     return {"database": name, "mode": mode, "counts": counts, "definitions": typed, "records": records}
 
@@ -354,6 +390,8 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
     parser.add_argument("--learn-seconds", type=int, default=5400)
+    parser.add_argument("--replay", type=Path, help="words-*.md of a run that learned: its words, no model")
+    parser.add_argument("--only", default="", help="question ids")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     logging.getLogger("autorag").setLevel(logging.ERROR)
