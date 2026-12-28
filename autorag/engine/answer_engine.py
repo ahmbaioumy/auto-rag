@@ -1288,18 +1288,49 @@ class AnswerEngine:
         """refuse36: `value` of `column` ("table.column") is held by fewer persons than the calculation shows this person
         (`_enough_persons` with his row rules, tried alone; what cannot be tried counts as too few). Such a value is never
         offered or named unless the person typed it in full. A column without persons: never."""
-        table, _, name = column.rpartition(".")
-        catalogue = self.catalogue_now()
-        crowd = {(d.table, d.column) for d in catalogue.model.dimensions if d.persons}
-        if (table, name) not in crowd | {(t, c) for t, c, _ in catalogue.person_amounts}:
+        if column not in self._crowd_columns():
             return False
+        return self._try_persons(column, [{"column": column, "value": value}], [], principal_id).message_id is not None
+
+    def members_for_model(self, members: Sequence[tuple[str, str]], question: str, principal_id: str
+                          ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
+        """refuse37: (the members a model may be given, the values kept from it). The source of every value in a prompt: one
+        grouped trial per column of persons through `_enough_persons`, the rule of `few_persons`. A value the person typed
+        in full stays: the question holds it."""
+        crowd = self._crowd_columns()
+        columns = {d.id: f"{d.table}.{d.column}" for d in self.catalogue_now().model.dimensions}
+        enough: dict[str, set[str]] = {}
+        for dimension in dict.fromkeys(d for d, _ in members):
+            column = columns.get(dimension, dimension)
+            if column in crowd:
+                enough[dimension] = set()
+                self._try_persons(column, [], [column], principal_id, found=enough[dimension])
+        kept, few = [], []
+        for dimension, value in members:
+            if dimension not in enough or value in enough[dimension] or language.phrase_spans(question, [value]):
+                kept.append((dimension, value))
+            else:
+                few.append(value)
+        return tuple(kept), tuple(dict.fromkeys(few))
+
+    def _crowd_columns(self) -> set[str]:
+        """The columns ("table.column") that group and filter persons."""
+        catalogue = self.catalogue_now()
+        return {f"{d.table}.{d.column}" for d in catalogue.model.dimensions if d.persons} \
+            | {f"{t}.{c}" for t, c, _ in catalogue.person_amounts}
+
+    def _try_persons(self, column: str, filters: list[dict[str, str]], split: list[str], principal_id: str,
+                     found: "set[str] | None" = None) -> Answer:
+        """The count of persons of a column's table, tried on the guarded path: nothing is shown or recorded. `found`: gets
+        the groups with enough persons."""
         saved = dict(self._tls.__dict__)  # a question in work is not disturbed by the trial
         marker = vs.QUESTION.set(vs.QUESTION.get())
         self._tls.trial = self._tls.count_persons = True
+        self._tls.persons_found = found
         try:
-            form = {"operation": gm.ROWS, "column": table, "filters": [{"column": column, "value": value}], "split": [],
+            form = {"operation": gm.ROWS, "column": column.rpartition(".")[0], "filters": filters, "split": split,
                     "year": 0, "month": 0, "top": 0}
-            return self.calculate(form, principal_id).answer.message_id is not None
+            return self.calculate(form, principal_id).answer
         finally:
             vs.QUESTION.reset(marker)
             self._tls.__dict__.clear()
@@ -3537,10 +3568,16 @@ class AnswerEngine:
         for part in ("order", "limit", "having"):
             query.set(part, None)
         query.set("expressions", [*(e.copy() for e in plan.expressions[:width]), exp.Count(this=one).as_("persons_in_group")])
+        collect = getattr(self._tls, "persons_found", None)
+        if collect is not None:  # only the groups that pass are read: the row limit of a source cuts none of them off
+            query.set("having", exp.Having(this=exp.GTE(this=exp.Count(this=one.copy()), expression=exp.Literal.number(least))))
         names = (*built.decision.columns[:width], "persons_in_group")
         decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=names)  # noqa: SLF001
         found = {tuple(str(row.get(n)) for n in names[:width]): int(row.get("persons_in_group") or 0)
                  for row in self._connector.execute_query(decision.sql(self._connector.dialect))}
+        if collect is not None:  # `members_for_model`: the values that pass, read here and nowhere else
+            collect.update(value for key, n in found.items() if n >= least for value in key)
+            return [], []
         keep = [i for i, row in enumerate(raw) if found.get(tuple(str(row.get(n)) for n in names[:width]), 0) >= least]
         if not keep:
             raise too_few
