@@ -51,6 +51,7 @@ from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
 from autorag.engine import waiting_count
+from autorag.engine import wording
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
@@ -1505,8 +1506,9 @@ class AnswerEngine:
         audit record are the same. Exactly ONE rights read for every question, whether a waiting word is in it or not (the same
         work for both replies). The reply carries those tables as its resources (B1)."""
         cat = self._catalogue
+        said = self._without_offered_groups(question)
         found = [(term, name, tables) for term, name, tables in cat.pending_terms
-                 if re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", question, re.IGNORECASE)]
+                 if re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", said, re.IGNORECASE)]
         found.sort(key=lambda entry: -len(entry[0]))  # the longest (most exact) waiting word decides
         tables = found[0][2] if found else ()
         stand_in = next((t for _, _, t in cat.pending_terms if t), ()) or (cat.source_id or _STAND_IN,)
@@ -1516,6 +1518,18 @@ class AnswerEngine:
         call.resources = tuple(tables)
         shown = language.load().show_words([self._clean(found[0][1])], lambda text: text)
         return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown), resources=tuple(tables))
+
+    def _without_offered_groups(self, question: str) -> str:
+        """privacy36: "queue name" is the offered group of the queues, so its word "name" asks for no waiting name of a person.
+        Only the table's own word directly before the column is taken out: "agent name" stays and waits."""
+        forms = wording.words(self._service)
+        for d in self._catalogue.model.dimensions:
+            words = [w.casefold() for w in gm.words_of(d.table.split(".")[-1])]
+            column = gm.spoken(d.column)
+            for last in {words[-1], wording.one(words[-1], *forms)} if words else ():
+                phrase = " ".join((*words[:-1], last, column))
+                question = re.sub(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", " ", question, flags=re.IGNORECASE)
+        return question
 
     def _nothing_found(self, kind: str, question: str, principal_id: str) -> Answer:
         """The refusal never repeats the question, so a forbidden measure cannot be distinguished from an unknown one."""

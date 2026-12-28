@@ -124,13 +124,14 @@ def main() -> int:
         print(spec, len(columns), "columns", sum(bool(c["closed"]) for c in columns), "closed", flush=True)
         if args.ask:  # as the admin does before anybody asks: "Use the recommended choices"
             cat_world.confirm(world, everything=False)
+        engine = world.engine(_auth) if args.ask else None  # one engine: a card's button belongs to it
         for question in filter(None, args.ask.split("|")):
-            answer = world.engine(_auth).answer(question, "ann", conversation_id=question)
+            answer = engine.answer(question, "ann", conversation_id=question)
             print("ASK", name, "|", question, "|", answer.message_id or "answered", "|",
                   " ".join(str(answer.message or answer.text).split())[:200], "| choices:",
                   [c.label[:60] for c in answer.choices or ()], flush=True)
             if len(answer.choices or ()) == 2:  # the card "Do you mean ...": one click
-                clicked = world.engine(_auth).answer(answer.choices[0].value, "ann", conversation_id=question)
+                clicked = engine.answer(answer.choices[0].value, "ann", conversation_id=question)
                 print("ASK", name, "|", question, "| one click |", clicked.message_id or "answered", "|",
                       " ".join(str(clicked.message or clicked.text).split())[:200], flush=True)
         world.close()
