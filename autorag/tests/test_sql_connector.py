@@ -681,22 +681,21 @@ class TestSqlExecutorAndTdsPath(unittest.TestCase):
                 audit_store=self.audit_store,
                 egress_guard=guard,
             )
+            with patch("autorag.engine.sql_connector.connect_tds_tls", side_effect=_fake_connect_tds_tls), patch(
+                "autorag.engine.sql_connector.get_tds_tls_protocol_version", return_value="TLSv1.2"
+            ):
+                status = connector.test_connection()
+                self.assertTrue(status.ok)
+                self.assertTrue(status.principal_checked)
+                self.assertEqual(len(connect_calls), 1)
+                self.assertEqual(connect_calls[0]["timeout"], 17.0)
+                self.assertTrue(fake_conns[0].closed)
 
-        with patch("autorag.engine.sql_connector.connect_tds_tls", side_effect=_fake_connect_tds_tls), patch(
-            "autorag.engine.sql_connector.get_tds_tls_protocol_version", return_value="TLSv1.2"
-        ):
-            status = connector.test_connection()
-            self.assertTrue(status.ok)
-            self.assertTrue(status.principal_checked)
-            self.assertEqual(len(connect_calls), 1)
-            self.assertEqual(connect_calls[0]["timeout"], 17.0)
-            self.assertTrue(fake_conns[0].closed)
-
-            rows = connector.execute_query("SELECT COUNT(*) AS cnt FROM dim_store")
-            self.assertEqual(rows, [{"cnt": 3}])
-            self.assertEqual(len(connect_calls), 2)
-            self.assertTrue(fake_conns[1].closed)
-            self.assertTrue(any("'EXECUTE'" in s for s in executed_sql))
-            self.assertTrue(any("CONNECTIONPROPERTY('encrypt_option')" in s for s in executed_sql))
-            self.assertEqual(connector._executor.last_encrypt_option, "TRUE")  # noqa: SLF001
-            self.assertEqual(connector._executor.last_tls_version, "TLSv1.2")  # noqa: SLF001
+                rows = connector.execute_query("SELECT COUNT(*) AS cnt FROM dim_store")
+                self.assertEqual(rows, [{"cnt": 3}])
+                self.assertEqual(len(connect_calls), 2)
+                self.assertTrue(fake_conns[1].closed)
+                self.assertTrue(any("'EXECUTE'" in s for s in executed_sql))
+                self.assertTrue(any("CONNECTIONPROPERTY('encrypt_option')" in s for s in executed_sql))
+                self.assertEqual(connector._executor.last_encrypt_option, "TRUE")  # noqa: SLF001
+                self.assertEqual(connector._executor.last_tls_version, "TLSv1.2")  # noqa: SLF001
