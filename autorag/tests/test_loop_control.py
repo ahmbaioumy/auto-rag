@@ -997,7 +997,7 @@ class RightsTests(unittest.TestCase):
         handoff = w.entry.prepare("ANSWERED", "ann")
         box = lt.Toolbox(lt.ToolSession(w.engine, "ann", handoff, _TODAY, 0, 20, members=()))
         today, yesterday, week = (al._loop_text(f"LOOP-PERIOD-{key}") for key in ("TODAY", "YESTERDAY", "THIS-WEEK"))
-        with mock.patch.object(w.engine, "_asks_protected", side_effect=lambda choice, principal: choice == today):
+        with mock.patch.object(w.engine, "_asks_protected", side_effect=lambda choice, principal, built=False: choice == today):
             choices, _fallback = al.AnswerLoop._ask_choices(box, "period", "How did we do?", 2)
         self.assertEqual(choices, (yesterday, week))
 

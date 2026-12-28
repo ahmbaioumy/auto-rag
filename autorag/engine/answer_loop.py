@@ -1380,6 +1380,10 @@ class AnswerLoop:
         hidden = box.s.restricted_names
         if km.find_restricted(text, hidden) or self.e._gate.mask_output(text, hidden_names=hidden) != text:  # noqa: SLF001
             return ""
+        dimensions = {d.id: d for d in box.cat.model.dimensions}
+        if any(language.phrase_spans(text, [member]) and not box._may_name(dimensions[d], member)  # noqa: SLF001
+               for d, member in box.s.members if d in dimensions):
+            return ""  # refuse36: a note of the model never names a value too few persons hold
         return text
 
     def _restricted_names(self, box: lt.Toolbox) -> tuple[str, ...]:
