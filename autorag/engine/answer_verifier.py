@@ -424,10 +424,12 @@ def qualifiers_ok(text: str, *, period: tuple[str, str] | None, filters: Sequenc
     allowed = applied | {n.casefold() for n in names}
     fillers = set(language.load().filler_words)
     lowered = text.lower()
+    # a value that stands only INSIDE a metric name ("answered within 20 sec", "missed share") is part of that name, no filter
+    outside = language.blank(text, language.phrase_spans(text, list(names)))
     for value in map(str, known_values):
         if value.casefold() in allowed or not language.may_stand(value, text, lowered):
             continue
-        for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", text, re.IGNORECASE):
+        for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", outside, re.IGNORECASE):
             if match.group(0).islower() and match.group(0).casefold() in fillers:
                 lang = language.load()
                 prefix = text[:match.start()]

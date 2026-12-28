@@ -11,10 +11,15 @@ import argparse
 import contextlib
 import html
 import json
+import logging
 import re
+import shutil
 import sqlite3
 import sys
+import time
+import traceback
 import types
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +111,11 @@ QUESTIONS += [
     ("W10-fcr", "How many contacts were resolved on the first contact, as a share, in June 2025?",
      one(FCR, "contacts c", "2025-06"), "%", ""),
     ("W11-sum", "What was the talk time per call in March 2025?", one(TALK, QUEUE, "2025-03"), "", ""),
+    # control, not a rate: the same queue filter on a plain count
+    ("C01-count", "How many calls did Retention get in February 2025?",
+     one("COUNT(*)", QUEUE, "2025-02", where=" AND q.name='Retention'"), "count", ""),
+    ("C02-count", "How many calls for Retention in February 2025?",
+     one("COUNT(*)", QUEUE, "2025-02", where=" AND q.name='Retention'"), "count", ""),
     ("W12-nothing", "What was the abandoned share in January 2019?", "", "", ""),
 ]
 
@@ -122,10 +132,14 @@ class ServerWorld(cat_world.World):
 
         sqlsrv.load(db, "rates37")
         data = self.svc.load().to_dict()
-        data["sources"].update(sql_server_enabled=True, python_tds_enabled=True, sql_driver="python-tds")
-        data["sources"]["sql_connections"] = [{"id": cat_world.trm.SRC, "dialect": "sqlserver", "server": sqlsrv.HOST,
+        data["sources"]["sql_connections"] = [{"id": cat_world.trm.SRC, "dialect": "sql_server", "server": sqlsrv.HOST,
                                                "database": "rates37"}]
         built = self.svc._validate_and_build(data)  # noqa: SLF001
+        # the SQL Server switch is locked in this branch (app-sqlon31 has it): forced here, in the measurement only
+        forced = {"sources.sql_server_enabled": True, "sources.python_tds_enabled": True, "sources.sql_driver": "python-tds"}
+        plain = type(built)
+        object.__setattr__(built, "__class__", type("_Forced", (plain,), {
+            "get": lambda s, key, *a, **k: forced[key] if key in forced else plain.get(s, key, *a, **k)}))
 
         class _Svc(type(self.svc)):  # type: ignore[misc]
             def load(self, overrides: Any = None):  # type: ignore[override]
@@ -140,7 +154,67 @@ class ServerWorld(cat_world.World):
                 host=sqlsrv.HOST, database="rates37", username=sqlsrv.READER, password=sqlsrv.PASSWORDS[sqlsrv.READER],
                 allowed_tables=list(allowed), port=sqlsrv.PORT, tls_cafile=sqlsrv.CA, config_service=svc, audit_store=audit)
 
-        self.source = cat_world.trm.kb.KnowledgeSource(cat_world.trm.SRC, connect)
+        self.connect = connect  # the bench makes its source from this
+        catalog = tuple(str(t) for t in svc.engine_setting("discovery_catalog", "sqlserver_tables"))
+        self.source = cat_world.trm.kb.KnowledgeSource(cat_world.trm.SRC, connect, catalog)
+
+
+def serve(bench: Any, cache: Path) -> tuple[Any, Any]:
+    """llama-server with the pinned files, started by the app's own model service (as scripts/bench/runner.py does)."""
+    llama_cfg, model_cfg = bench_runner.SETTINGS["llama"], bench_runner.SETTINGS["models"]["4b"]
+    llama_zip = cache / f"llama-{llama_cfg['tag']}.zip"
+    bench_runner._fetch_verified(llama_cfg["zip_url"], llama_zip, llama_cfg["zip_sha256"])  # noqa: SLF001
+    with zipfile.ZipFile(llama_zip) as packed:
+        packed.extractall(cache / "llama_cpp")
+    shutil.copytree(next((cache / "llama_cpp").rglob("llama-server.exe")).parent, ROOT / "autorag_staging" / "llama_cpp",
+                    dirs_exist_ok=True)
+    model_file = cache / model_cfg["file"]
+    bench_runner._fetch_verified(model_cfg["url"], model_file, model_cfg["sha256"])  # noqa: SLF001
+
+    from autorag.engine.ai_path import AiRunner
+    from autorag.engine.app_model import AppModelService
+
+    work = bench.w.root / "model"
+    work.mkdir()
+    service = AppModelService(config_service=bench.w.svc, egress_guard=bench.egress, audit_store=bench.w.audit,
+                              vault=None, data_dir=work)
+    server, adapter, _ = service._local_candidate(model_file)  # noqa: SLF001
+    runner = AiRunner(types.SimpleNamespace(get_adapter=lambda: adapter, snapshot=lambda: {"state": "ready"}), bench.w.svc)
+    if not bench.engine._plan_way.model_leads(runner):  # noqa: SLF001
+        raise RuntimeError("the model does not lead: this run would measure the app without AI")
+    return server, runner
+
+
+def why_stopped() -> list[str]:
+    """For a refusal only: where inside the engine the reasons "not confirmed" and "too few persons" were raised."""
+    seen: list[str] = []
+    from autorag.engine import answer_engine as ae
+
+    old = ae._Stop.__init__  # noqa: SLF001
+
+    def noting(stop: Any, answer: Any) -> None:
+        if answer.message_id in ("MSG-SEM-01", "CAT-REFUSE-TOO-FEW"):
+            caller = sys._getframe(1).f_locals  # noqa: SLF001
+            seen.append(answer.message_id + " " + " < ".join(
+                f"{f.name}:{f.lineno}" for f in reversed(traceback.extract_stack()[-7:-1]))
+                + (f" hit={caller.get('hit')}" if "hit" in caller else ""))
+        old(stop, answer)
+
+    ae._Stop.__init__ = noting  # noqa: SLF001
+    return seen
+
+
+class Said(logging.Handler):
+    """The warning lines of the engine during one question."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        line = record.getMessage()
+        if "mark_secret" not in line:
+            self.lines.append(line[:300])
 
 
 def pages(bench: Any) -> tuple[Any, dict[str, str], Any]:
@@ -228,13 +302,28 @@ def expected(db: Path, sql: str, unit: str) -> list[str]:
         return []
     with sqlite3.connect(db) as conn:
         rows = conn.execute(sql).fetchall()
+    if unit == "count":
+        return [str(row[-1]) for row in rows]
     sign = {"%": "%", "points": " points", "": ""}[unit]
-    return [(f"{row[0]}: " if len(row) > 1 else "") + f"{row[-1]:.2f}{sign}" for row in rows]
+    return [(f"{row[0]}: " if len(row) > 1 else "") + f"{row[-1]:.6f}{sign}" for row in rows]
 
 
 def shows(reply: dict[str, Any], want: list[str]) -> bool:
-    text = str(reply["text"]).replace("\u2212", "-")
-    return bool(reply["kind"] == "result" and want and all(re.search(r"(?<![\d.-])" + re.escape(w), text) for w in want))
+    """Every expected figure stands in the answer (with its label and unit), rounded as the answer writes it."""
+    text = str(reply["text"]).replace("\u2212", "-").replace(",", "")
+    if reply["kind"] != "result" or not want:
+        return False
+    for expected_line in want:
+        label, _, figure = expected_line.rpartition(": ")
+        value, _, unit = figure.partition(" ")
+        percent = value.endswith("%")
+        value = value.rstrip("%")
+        tail = "%" if percent else (" " + unit if unit else "")
+        found = re.findall((re.escape(label) + r": " if label else r"(?<![\d.-])") + r"(-?\d+(?:\.\d+)?)" + re.escape(tail), text)
+        true = float(value)
+        if not any(abs(float(f) - true) <= 0.5 * 10 ** -len(f.partition(".")[2]) + 1e-9 for f in found):
+            return False
+    return True
 
 
 def judge(got: dict[str, Any], want: list[str]) -> tuple[str, str]:
@@ -264,31 +353,50 @@ def main() -> int:
     db = args.db.resolve()
     if args.server:
         cat_world.World = ServerWorld  # type: ignore[misc]
+    stops = why_stopped()
+    log = Said()
+    logging.getLogger("autorag").addHandler(log)
+    began = time.monotonic()
     bench = bench_runner.Bench(db, {"dialog_way": "on"} if args.mode == "led" else {})
+    print(f"BUILD seconds={time.monotonic() - began:.0f}", flush=True)
     server = None
     records: list[dict[str, Any]] = []
     try:
+        from autorag.engine import generated_measures as gm
+
+        for card in gm.list_proposals(bench.w.model()):
+            if card.kind == gm.P_NAMES:
+                yes = card.table.split(".")[-1].casefold() == "queues" and not card.decision
+                print("NAME-CARD", card.table, card.column, "yes" if yes else "left", flush=True)
+                if yes:
+                    gm.confirm_one(bench.w.store, bench.w.model(), card.subject, gm.USE, by="admin")
         definitions = type_definitions(bench)
         for d in definitions:
             print("DEFINITION", json.dumps(d), flush=True)
         ai = None
         if args.mode != "off":
-            server, _adapter, ai = bench_runner._serve(bench, "4b", args.model_cache.resolve())  # noqa: SLF001
+            server, ai = serve(bench, args.model_cache.resolve())
         chains: dict[str, str] = {}
         for ident, question, sql, unit, after in QUESTIONS:
             if args.only and ident not in args.only.split(","):
                 continue
             chains[ident] = chains.get(after, ident) if after else ident
             want = expected(db, sql, unit)
+            stops.clear()
+            log.lines.clear()
             try:
                 got = bench_runner.ask_one(bench.engine, ai, bench.user, chains[ident], question)
                 verdict, read = judge(got, want)
                 seconds = got["seconds"]
             except Exception as exc:  # noqa: BLE001 - a crash is a result
                 verdict, read, seconds = "refused", f"ERROR {type(exc).__name__}: {exc}", 0
+            if verdict != "right" and stops:
+                read += " || raised at: " + " | ".join(stops[-3:])
+            if verdict != "right" and log.lines:
+                read += " || log: " + " | ".join(log.lines[-4:])
             records.append({"id": ident, "question": question, "verdict": verdict, "want": want, "read": read,
                             "seconds": seconds})
-            print(f"{verdict.upper():8} {ident} {seconds}s want={want[:4]} read={read[:600]}", flush=True)
+            print(f"{verdict.upper():8} {ident} {seconds}s want={want[:4]} read={read[:1500]}", flush=True)
         counts = {v: sum(r["verdict"] == v for r in records) for v in ("right", "asked", "refused", "wrong")}
         name = args.mode + ("-server" if args.server else "")
         (args.out / f"rates37-{name}.json").write_text(json.dumps(
