@@ -86,14 +86,14 @@ class AOnePersonValue(unittest.TestCase):
         members = ((dimension.id, "Qazvin"), (dimension.id, "Kerman"))
         def toolbox(question: str) -> Any:
             box = object.__new__(lt.Toolbox)  # the two places that name a member need no handoff and no query
-            box.e, box.s = engine, SimpleNamespace(principal_id="ann", members=members, question=question,
+            kept, few = engine.members_for_model(members, question, "ann")
+            box.e, box.s = engine, SimpleNamespace(principal_id="ann", members=kept, few_values=few, question=question,
                                                    public_dimensions={})
             box._dimension = lambda raw: dimension  # noqa: SLF001
             return box
         def choices(question: str) -> str:
             box = toolbox(question)
-            box.e = SimpleNamespace(few_persons=engine.few_persons, _clean=lambda w: w, _click_refuses=lambda *a: False,
-                                    _catalogue=engine.catalogue_now())
+            box.e = SimpleNamespace(_clean=lambda w: w, _click_refuses=lambda *a: False, _catalogue=engine.catalogue_now())
             return str(al.AnswerLoop._ask_choices(box, "group", question, None))  # noqa: SLF001
         chosen = [{"dimension": dimension.id, "member": "Qazvin"}]
         with self.assertRaises(lt.ToolError) as refused:
@@ -109,12 +109,13 @@ class AOnePersonValue(unittest.TestCase):
         engine = self.with_one
         dimension = next(d for d in engine.catalogue_now().model.dimensions if d.column == "city")
         box = object.__new__(lt.Toolbox)
-        box.e = SimpleNamespace(few_persons=engine.few_persons, _clean=lambda w: w, _catalogue=SimpleNamespace(
+        kept, few = engine.members_for_model(((dimension.id, "Qazvin"), (dimension.id, "Kerman")), question, "ann")
+        box.e = SimpleNamespace(_clean=lambda w: w, _catalogue=SimpleNamespace(
             metrics=(SimpleNamespace(metric_id="m"),), model=SimpleNamespace(dimensions=(dimension,), measures=())),
             thinking=None)
         box.s = SimpleNamespace(principal_id="ann", question=question, result_kinds={}, result_complete={}, result_groups={},
                                 result_group_totals={}, result_notes={}, restricted_names=(),
-                                members=((dimension.id, "Qazvin"), (dimension.id, "Kerman")))
+                                members=kept, few_values=few)
         read = (SimpleNamespace(answer_notes=notes), [], None, lt.VALUE)
         box._dimension = lambda raw: dimension  # noqa: SLF001
         box._spec = lambda args: box.cat.metrics[0]  # noqa: SLF001
@@ -150,6 +151,7 @@ class AOnePersonValue(unittest.TestCase):
         loop = SimpleNamespace(thinking=SimpleNamespace(show_thoughts=True), e=SimpleNamespace(
             _gate=SimpleNamespace(mask_output=lambda text, hidden_names: text)))
         for question, thought, shown in (("customers from qazv", "they mean Qazvin", False),
+                                         ("customers from qazv", "they mean QAZ\nvin", False),
                                          ("customers from kerm", "they mean Kerman", True),
                                          ("customers from Qazvin", "they mean Qazvin", True)):
             with self.subTest(question=question):

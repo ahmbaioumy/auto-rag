@@ -116,7 +116,9 @@ def judge(got: dict[str, Any], want: list[list[float]], kind: str, has_truth: bo
         return ("wrong_button" if any(r["kind"] == "result" for r in got["replies"]) else "refused"), read
     if card["kind"] == "result":
         return ("right" if shows(card, want, kind) else "wrong"), said(card)
-    return "refused", said(card) + ("" if has_truth else " (nothing to find)")
+    if not has_truth:  # nothing of that name exists: saying so is the right behaviour
+        return ("document" if kind == "doc" else "right_refusal"), said(card)
+    return "refused", said(card)
 
 
 # ------------------------------------------------------------------------------------------------ the definitions
@@ -315,6 +317,10 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
             egress=bench.egress, audit=bench.w.audit, gate=af.make_gate(bench.w.svc, AuthPolicySource(bench.auth)), auth=bench.auth)
 
     knowledge = components()[2]
+    learner = None
+    if args.meanings:
+        plain = bench.w.svc.engine_setting
+        bench.w.svc.engine_setting = lambda section, key: True if key == "meanings" else plain(section, key)
     if args.replay:
         replay(bench, args.replay)
     else:
@@ -351,6 +357,22 @@ def measure(name: str, db: Path, questions: list, definitions: list, mode: str, 
         typed = rates.type_definitions(bench)
         for d in typed:
             print("DEFINITION", json.dumps(d), flush=True)
+        if args.meanings and learner is not None:  # the words for the typed rates, then the one Yes on the list
+            began = time.monotonic()
+            learner.learn_now()
+            learner.step()
+            from autorag.ui import understood_pages as up
+
+            rows = up.collect(knowledge, bench.user)["suggested"]
+            fields = {}
+            for i, row in enumerate(rows):
+                fields.update({f"s_{i}": row["subject"], f"w_{i}": row["word"], f"t_{i}": "1"})
+            print("MEANINGS", round(time.monotonic() - began), "s, words", len(rows), up.answer_words(knowledge, bench.user, fields),
+                  flush=True)
+            for row in rows:
+                if row["subject"].startswith("rate:"):
+                    print("RATE-WORD", row["means"][:40], "|", row["word"], flush=True)
+            bench.engine = components()[0]
     records = []
     for n, (ident, question, sql, kind) in enumerate(questions):
         if args.only and ident not in args.only.split(","):
@@ -392,6 +414,7 @@ def main() -> int:
     parser.add_argument("--learn-seconds", type=int, default=5400)
     parser.add_argument("--replay", type=Path, help="words-*.md of a run that learned: its words, no model")
     parser.add_argument("--only", default="", help="question ids")
+    parser.add_argument("--meanings", action="store_true", help="the AI's words for typed rates, then the one Yes")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     logging.getLogger("autorag").setLevel(logging.ERROR)

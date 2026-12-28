@@ -36,6 +36,12 @@ paths:
     recommended: "autorag/config/prompts/layer_thing.md"
     range: "a text file; the model gets the structure of one table with it, never a row"
     topic: "answers"
+  layer_rate_prompt:
+    name: "Instructions for learning the ways a typed rate is asked for"
+    default: "autorag/config/prompts/layer_rate.md"
+    recommended: "autorag/config/prompts/layer_rate.md"
+    range: "a text file; the model gets a rate's name and its definition with it, never a row"
+    topic: "answers"
   layer_choose_prompt:
     name: "Instructions for choosing among learned names"
     default: "autorag/config/prompts/layer_choose.md"
@@ -2254,6 +2260,13 @@ layer_learn:
     "directory", "entry", "entries", "tracking", "link", "mapping", "find", "check", "view", "look", "up", "search"]
   role_choices: ["amount", "quantity", "price_or_rate", "score", "stock", "date", "group", "yes_no", "id"]
   money_words: ["price", "cost", "fee", "tax", "revenue", "profit", "discount"]  # a learned name of another kind than the entry: dropped
+  # Plain name: "The AI suggests how people ask for your rates". After a rate is saved, the model writes a few ways to ask for
+  # it; a question that uses one gets "Do you mean ...?", never a number at once. Default false, recommended false until measured.
+  meanings: false
+  max_rate_phrases: 8
+  max_rate_words: 6
+  max_rate_length: 60
+  rate_tokens: 300
   thing_tokens_base: 500
   thing_tokens_per_figure: 180
   thing_tokens_per_event: 40   # verbs of one date or amount

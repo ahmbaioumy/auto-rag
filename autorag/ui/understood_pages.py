@@ -19,6 +19,7 @@ from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
+from autorag.engine import rates
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import layer_changes as lc
@@ -137,6 +138,7 @@ def collect(knowledge: Any, principal: str, learner: Any = None) -> dict[str, An
     data["asked"] = waiting_count.read(store)  # count31: the questions that waited for a Yes, per column
     data["rules_only"] = column_model.by_rules_only(knowledge.source_id, knowledge._svc)  # noqa: SLF001
     data["finds"] = _finds(knowledge, data, hidden, visible)
+    data["suggested"] = _suggested(data)
     data["doubts"] = _doubts(data)
     for doubt in data["doubts"]:
         doubt["questions"] = waiting_count.of(data["asked"], [i["subject"] for i in doubt.get("items", (doubt,))])
@@ -234,6 +236,35 @@ def _finds(knowledge: Any, data: Mapping[str, Any], hidden: Any, visible: Any) -
         row["columns"].append(column)
         row["subjects"].append(subject)
     return list(rows.values())
+
+
+def _suggested(data: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Every word the AI suggests and nobody has answered yet, with exactly what it means: a rate (its whole definition), a
+    figure, a date, a table. Nothing of a protected column or of persons."""
+    out = []
+    for e in data["entries"].values():
+        if e.id in data["protected"] or e.role == gm.R_PERSONAL:
+            continue
+        means = e.meaning if e.kind == gm.RATE else f"{e.table}.{e.column}: {e.meaning}" if e.column else \
+            f"{e.table}: {e.meaning}"
+        out += [{"subject": e.id, "word": word, "means": means}
+                for word, origin, state in e.names if origin == kl.AI and state == kl.DOUBTFUL]
+    return sorted(out, key=lambda row: (not row["subject"].startswith(rates.PREFIX), row["means"], row["word"]))
+
+
+def answer_words(knowledge: Any, admin: str, fields: Mapping[str, str]) -> str:
+    """One Yes for the ticked words, a No for the unticked ones; only for what was shown and is still suggested."""
+    data = collect(knowledge, admin)
+    if data is None:
+        return _CHANGED
+    open_now = {(row["subject"], row["word"]) for row in data["suggested"]}
+    records = []
+    for key, subject in fields.items():
+        word = fields.get("w_" + key[2:], "")
+        if key.startswith("s_") and (subject, word) in open_now:
+            choice = kl.NAME_USE if fields.get("t_" + key[2:]) == "1" else kl.NAME_REJECT
+            records.append(kl.name_decision(subject, word, choice, by=admin))
+    return _save(knowledge, records) if records else _CHANGED
 
 
 def look_at(knowledge: Any, admin: str, table: str, state: str, choice: str) -> str:
@@ -552,6 +583,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post(PATH + "/sums")
     async def understood_sums(request: Request) -> Response:
         return await post(request, "understood_sums", lambda admin, data: answer_sums(ctx.knowledge, admin, data),
+                          PATH + "?saved=1")
+
+    @app.post(PATH + "/words")
+    async def understood_words(request: Request) -> Response:
+        return await post(request, "understood_words", lambda admin, data: answer_words(ctx.knowledge, admin, data),
                           PATH + "?saved=1")
 
     @app.post(PATH + "/change")

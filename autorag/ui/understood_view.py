@@ -60,6 +60,7 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     if data.get("rules_only"):
         out.append('<p class="notice" role="status">{}</p>'.format(say("UI-UNDERSTOOD-RULES-ONLY")))
     out.append(view.finds())
+    out.append(view.suggested())
     meanings = data.get("meanings")
     if meanings and meanings["done"] and meanings.get("state") in (None, "done", "no_model"):
         out.append('<p class="muted">{}</p>'.format(escape(meanings["text"])))
@@ -181,6 +182,21 @@ class _View:
                     self.hidden, escape(subject), inner, self.say("UI-UNDERSTOOD-SAVE"))
 
     # ---------------------------------------------------------------------------------------------- suggested questions
+
+    def suggested(self) -> str:
+        """The AI's words, each with what it means, ticked; one button."""
+        rows = self.data.get("suggested") or []
+        if not rows:
+            return ""
+        out = ['<section id="words"><h2>{}</h2><p class="muted">{}</p>'.format(
+            self.say("UI-UNDERSTOOD-WORDS"), self.say("UI-UNDERSTOOD-WORDS-HELP")),
+            '<form method="post" action="/admin/understood/words">{}<table>'.format(self.hidden)]
+        for i, row in enumerate(rows):
+            out.append('<tr><td><label><input type="checkbox" name="t_{0}" value="1" checked> {2}</label>'
+                       '<input type="hidden" name="s_{0}" value="{1}"><input type="hidden" name="w_{0}" value="{2}"></td>'
+                       '<td>{3}</td></tr>'.format(i, escape(row["subject"]), escape(row["word"]), escape(row["means"])))
+        out.append('</table><button type="submit">{}</button></form></section>'.format(self.say("UI-UNDERSTOOD-WORDS-YES")))
+        return "".join(out)
 
     def pairs(self) -> str:
         found = self.data.get("pairs") or {}

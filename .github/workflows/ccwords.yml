@@ -55,7 +55,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: >-
           python -u scripts/ccwords/run.py --set ${{ matrix.set }} --db "$RUNNER_TEMP/cc/contactcentre.sqlite"
-          --mode ${{ matrix.mode }} --out out --model-cache .bench-models
+          --mode ${{ matrix.mode }} --meanings --out out --model-cache .bench-models
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
