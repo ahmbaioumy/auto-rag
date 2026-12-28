@@ -722,6 +722,8 @@ class Toolbox:
             except ToolError:
                 continue
             _out, claims, _used, state = self._quietly(lambda: self._figures(spec, period, filters, group_by=(dimension.id,)))
+            if any(note.kind == "persons_too_few" for note in _out.answer_notes):
+                continue  # refuse36: which members are missing because their group is too small cannot be told apart
             seen = {str(claim.label) for claim in claims}
             empty: list[str] = []
             undefined: list[str] = []
@@ -887,9 +889,12 @@ class Toolbox:
             cells.append(self._cell(ref, spec, member_filters, period, VALUE, claim.raw_value, claim.plan_certificate_id, group=ref))
             seen.add(member)
         synthesized_members = []
+        few_hidden = any(note.kind == "persons_too_few" for note in out.answer_notes)  # refuse36: a hidden group is not "none"
         for dim_id, member in self.s.members:  # a visible member without a released figure is NO DATA, never 0 (condition a)
             if dim_id == dimension.id and member not in seen:
-                synthesized_members.append(member)
+                synthesized_members.append(member)  # the result stays "not complete" also when no line is made
+                if few_hidden or not self._may_name(dimension, member):
+                    continue
                 member_filters = (*filters, mg.Filter(dimension.id, member))
                 if state == VALUE:
                     cells.append(self._cell(ref, spec, member_filters, period, NO_DATA, None, group=ref))
