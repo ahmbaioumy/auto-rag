@@ -104,8 +104,7 @@ class PluralTableNames(_Base):
     def test_the_singular_of_the_table_name_is_recognised(self) -> None:
         self.assertIn(je.table_name_score("machine_id", "machines"), je._TABLE_NAMED)  # noqa: SLF001
         self.assertIsNone(je.table_name_score("machin_tool", "machines"))
-        link = self.links()[("jobs", "machines")]
-        self.assertTrue(link.accepted and (not link.found or link.proven), link)
+        self.assertTrue(self.states()[("jobs", "machine_id", "machines")].clear, self.states())
 
 
 class StrayValueStaysOut(_Base):
@@ -129,20 +128,74 @@ class NumberCoincidenceIsNoRival(_Base):
         self.assertFalse(self.links()[("work", "technicians")].accepted)  # not before the Yes
 
 
-class RepeatingColumnDoesNotBlockTheProvenLink(_Base):
+class RepeatingSiblingGoesIntoTheCommonYes(_Base):
+    """lines.part_id also fits parts.supp_id (repeating): never used without a Yes, one common Yes, never joined over."""
     database = staticmethod(_repeating_sibling)
 
-    def test_the_question_is_answered_and_no_row_counts_twice(self) -> None:
-        engine = self.world.engine(self.auth)
+    def _ask(self) -> object:
         plan = {"operation": "rows", "column": "lines", "filters": [], "split": ["parts.part_kind"], "year": 0, "month": 0,
                 "top": 0, "per": ""}
-        result = engine.calculate(plan, "ann")
+        return self.world.engine(self.auth).calculate(plan, "ann")
+
+    def test_no_use_before_the_yes_and_right_numbers_after(self) -> None:
+        link = self.links()[("lines", "parts")]
+        self.assertFalse(link.accepted or link.proven, link)
+        self.assertIsNotNone(self._ask().answer.message_id)
+        self.assertTrue(next(s for s in self.world.model().link_states if (s.child_column, s.parent_column) == ("part_id", "part_id")).clear)
+        am.accept_recommended(self.world.store, self.world.model, by="ada")
+        result = self._ask()
         self.assertIsNone(result.answer.message_id, result.answer.message)
         with sqlite3.connect(self.world.db) as conn:
             own = conn.execute("SELECT p.part_kind, COUNT(*) FROM lines l JOIN parts p ON p.part_id = l.part_id GROUP BY 1").fetchall()
         self.assertEqual({labels[0]: int(value) for labels, value in result.rows}, dict(own))
         for link in self.world.model().model.links:
             self.assertFalse(link.accepted and link.parent_column == "supp_id", link)
+
+
+def _sparse(i: int) -> int:
+    return (i * 7919) % 100003
+
+
+def _sparse_rival(path: Path) -> Path:
+    """work.tech_id names technicians; the same unusual numbers are also the slots of shelves, under an unrelated name."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE technicians (tech_id INTEGER PRIMARY KEY, grade TEXT NOT NULL)")
+        conn.execute("CREATE TABLE shelves (slot_no INTEGER PRIMARY KEY, aisle TEXT NOT NULL)")
+        conn.execute("CREATE TABLE work (work_id INTEGER PRIMARY KEY, tech_id INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO technicians VALUES (?,?)", [(_sparse(i), _WORDS[i % 4]) for i in range(1, 41)])
+        conn.executemany("INSERT INTO shelves VALUES (?,?)", [(_sparse(i), _WORDS[i % 4]) for i in range(1, 61)])
+        conn.executemany("INSERT INTO work VALUES (?,?)", [(i, _sparse(1 + (i * i + 3 * i) % 40)) for i in range(1, 301)])
+    return path
+
+
+class RivalBeyondChanceIsAskedSingly(_Base):
+    database = staticmethod(_sparse_rival)
+
+    def test_it_leaves_the_common_yes_and_both_targets_are_asked(self) -> None:
+        states = self.states()
+        named, other = states[("work", "tech_id", "technicians")], states[("work", "tech_id", "shelves")]
+        self.assertFalse(named.clear or named.proven, states)
+        self.assertFalse(other.clear or other.proven, states)
+        self.assertTrue(am.is_asked(named) and am.is_asked(other), states)
+        self.assertEqual(am.recommended_links(self.world.model().link_states), ())
+
+
+def _fits_elsewhere(path: Path) -> Path:
+    """jobs.machine_id names machines; every value also sits in a repeating column of another table, under an unrelated name."""
+    _plural(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE stock (stock_id INTEGER PRIMARY KEY, bin_ref INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO stock VALUES (?,?)", [(i, 1 + i % 40) for i in range(1, 201)])
+    return path
+
+
+class AnotherColumnThatFitsAsksTheCommonYes(_Base):
+    database = staticmethod(_fits_elsewhere)
+
+    def test_not_without_a_yes(self) -> None:
+        link = self.links()[("jobs", "machines")]
+        self.assertFalse(link.accepted or link.proven, link)
+        self.assertTrue(self.states()[("jobs", "machine_id", "machines")].clear, self.states())
 
 
 class RowNumbersAreNoConnection(_Base):
