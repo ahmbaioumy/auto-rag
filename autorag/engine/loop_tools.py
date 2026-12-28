@@ -518,8 +518,8 @@ class Toolbox:
             if not isinstance(item, Mapping) or set(item) != {"dimension", "member"}:
                 raise ToolError(WHY_BAD_FILTERS)
             dimension, member = item["dimension"], item["member"]
-            self._dimension(dimension)
-            if (dimension, member) not in self.s.members:
+            found = self._dimension(dimension)
+            if (dimension, member) not in self.s.members or not self._may_name(found, member):
                 raise ToolError(WHY_UNKNOWN_MEMBER)  # only members this principal may see (row rule applied, hidden never listed)
             if dimension in out and out[dimension] != member:
                 from autorag.engine.answer_engine import MSG_SEVERAL_MEMBERS  # late: the core's own reason
@@ -527,6 +527,11 @@ class Toolbox:
                 raise ToolError(WHY_TWO_MEMBERS_ONE_DIMENSION, get_message(MSG_SEVERAL_MEMBERS))
             out[dimension] = member
         return tuple(mg.Filter(d, v) for d, v in out.items())
+
+    def _may_name(self, dimension: mg.Dimension, member: str) -> bool:
+        """refuse36: typed in full by the person, or held by enough persons (`AnswerEngine.few_persons`)."""
+        return bool(language.phrase_spans(self.s.question, [member])) or not self.e.few_persons(
+            f"{dimension.table}.{dimension.column}", member, self.s.principal_id)
 
     def _period(self, raw: Any, spec: mb.MetricSpec | None = None,
                 filters: tuple[mg.Filter, ...] = ()) -> Period:
@@ -717,6 +722,8 @@ class Toolbox:
             except ToolError:
                 continue
             _out, claims, _used, state = self._quietly(lambda: self._figures(spec, period, filters, group_by=(dimension.id,)))
+            if any(note.kind == "persons_too_few" for note in _out.answer_notes):
+                continue  # refuse36: which members are missing because their group is too small cannot be told apart
             seen = {str(claim.label) for claim in claims}
             empty: list[str] = []
             undefined: list[str] = []
@@ -729,6 +736,8 @@ class Toolbox:
                 one = self._quietly(lambda: self._figures(spec, period, (*filters, mg.Filter(dimension.id, member))))[3]
                 if one != VALUE:
                     (undefined if one == NOT_DEFINED else empty).append(member)
+            empty = [member for member in empty if self._may_name(dimension, member)]
+            undefined = [member for member in undefined if self._may_name(dimension, member)]
             if empty or undefined:
                 found.append((dimension.id, empty, undefined))
         return found
@@ -880,9 +889,12 @@ class Toolbox:
             cells.append(self._cell(ref, spec, member_filters, period, VALUE, claim.raw_value, claim.plan_certificate_id, group=ref))
             seen.add(member)
         synthesized_members = []
+        few_hidden = any(note.kind == "persons_too_few" for note in out.answer_notes)  # refuse36: a hidden group is not "none"
         for dim_id, member in self.s.members:  # a visible member without a released figure is NO DATA, never 0 (condition a)
             if dim_id == dimension.id and member not in seen:
-                synthesized_members.append(member)
+                synthesized_members.append(member)  # the result stays "not complete" also when no line is made
+                if few_hidden or not self._may_name(dimension, member):
+                    continue
                 member_filters = (*filters, mg.Filter(dimension.id, member))
                 if state == VALUE:
                     cells.append(self._cell(ref, spec, member_filters, period, NO_DATA, None, group=ref))

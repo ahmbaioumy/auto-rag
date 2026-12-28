@@ -529,7 +529,15 @@ class AskBack:
 
     # ---- typing mistakes ----------------------------------------------------------------------------------------------------
 
-    def _fixes(self, question: str, vocabulary: _Vocabulary) -> list[_Fix]:
+    def _few_persons(self, vocabulary: _Vocabulary, value: str, principal_id: str) -> bool:
+        """`AnswerEngine.few_persons` in every column the value stands in."""
+        e = self.engine
+        catalogue = getattr(e._tls, "catalogue", None) or e.catalogue_now()  # noqa: SLF001 - an unknown id would pass
+        layer = {d.id: f"{d.table}.{d.column}" for d in catalogue.model.dimensions}
+        return all(e.few_persons(layer.get(d, d), value, principal_id)
+                   for d, held in vocabulary.members if " ".join(held.split()) == value)
+
+    def _fixes(self, question: str, vocabulary: _Vocabulary, principal_id: str = "") -> list[_Fix]:
         """For every unknown word of the question the names it may stand for (a known word is never corrected)."""
         tokens = [(m.group(0), m.start(), m.end()) for m in _TOKEN.finditer(question)]
         threshold = float(self._set("ask_back_similarity"))
@@ -555,6 +563,9 @@ class AskBack:
                 if not edit and score < threshold:
                     continue
                 read = " ".join(entry.words)
+                if entry.kind == "member" and not language.phrase_spans(question, [read]) \
+                        and self._few_persons(vocabulary, read, principal_id):
+                    continue
                 fix = _Fix(start, end, typed, entry.words[differ[0]], read, score, edit, entry.kind, size,
                            question[window[0][1]:window[-1][2]])
                 key = (start, fix.word.casefold())
@@ -687,7 +698,7 @@ class AskBack:
             for text in dates:
                 offer(text)
         else:
-            fixes = self._fixes(question, vocabulary)
+            fixes = self._fixes(question, vocabulary, principal_id)
             if fixes:
                 variants = self._variants(question, fixes)
                 for text in variants:

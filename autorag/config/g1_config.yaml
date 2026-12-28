@@ -910,7 +910,15 @@ answer:
     # most group columns tried for one "by ..."
     splits_tried: 5
     time: ["year", "years", "month", "months", "monthly", "yearly"]
-    numbers: {"1": ["one"], "3": ["three"], "5": ["five"], "10": ["ten"]}
+    numbers: {"1": ["one"], "2": ["two"], "3": ["three"], "4": ["four"], "5": ["five"], "6": ["six"], "7": ["seven"],
+      "8": ["eight"], "9": ["nine"], "10": ["ten"]}
+    # Topic: answers. Plain name: "Rank words with the number behind them" ("top 5"). Editable words.
+    rank_before_number: ["top", "best", "worst"]
+    # Topic: answers. Plain name: "Rank words with the number before them" ("the 5 most"). Editable words.
+    rank_after_number: ["most", "least", "best", "worst", "top", "biggest", "largest", "highest", "greatest", "smallest",
+      "lowest"]
+    # Topic: answers. Plain name: "Words that may stand before such a number". Editable words.
+    number_openers: ["the", "our", "my", "which", "what", "are", "show", "list", "me", "give", "name"]
     # Topic: answers. Plain name: "Stored pairs that mean yes and no". Each entry is yes: no; the first is shown for a true/false column.
     yes_pairs: {"yes": "no", "true": "false", "y": "n"}
     # Topic: answers. Plain name: "Opening words of a yes/no column name that need not be said". Editable words.

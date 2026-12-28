@@ -627,7 +627,9 @@ class AnswerLoop:
                     box._dimension(dimension.id)  # noqa: SLF001
                 except lt.ToolError:
                     continue
-                available.extend((dimension, member) for dim_id, member in box.s.members if dim_id == dimension.id)
+                available.extend((dimension, member) for dim_id, member in box.s.members if dim_id == dimension.id
+                                 and (language.phrase_spans(question, [member]) or not box.e.few_persons(
+                                     f"{dimension.table}.{dimension.column}", member, box.s.principal_id)))
             matched = [(dimension, member) for dimension, member in available
                        if language.phrase_spans(question, [dimension.id, *box.cat.dimension_aliases.get(dimension.id, ())])]
             fallback = not bool(matched)
@@ -1378,6 +1380,10 @@ class AnswerLoop:
         hidden = box.s.restricted_names
         if km.find_restricted(text, hidden) or self.e._gate.mask_output(text, hidden_names=hidden) != text:  # noqa: SLF001
             return ""
+        dimensions = {d.id: d for d in box.cat.model.dimensions}
+        if any(language.phrase_spans(text, [member]) and not box._may_name(dimensions[d], member)  # noqa: SLF001
+               for d, member in box.s.members if d in dimensions):
+            return ""  # refuse36: a note of the model never names a value too few persons hold
         return text
 
     def _restricted_names(self, box: lt.Toolbox) -> tuple[str, ...]:
