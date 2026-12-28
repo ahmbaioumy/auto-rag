@@ -329,7 +329,7 @@ def _server_texts(snapshot: discovery.Snapshot, types: Collection[str]) -> tuple
         return ()
     found = []
     for table in snapshot.tables:
-        name = discovery.physical_name(snapshot.dialect, table.schema_name, table.name)
+        name = physical_name(snapshot.dialect, table.schema_name, table.name)
         for column in table.columns:
             base = mg._base_type(column.type_name)  # noqa: SLF001
             if base in types or base in ("char", "varchar", "nchar", "nvarchar", "text", "ntext", "sysname"):

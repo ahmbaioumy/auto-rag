@@ -396,9 +396,12 @@ class TestSqlGuard(unittest.TestCase):
         for query in (af._member_query("dbo.shops", "shop_name", "tsql"), af._member_count_query("dbo.shops", "shop_name", "tsql")):
             sql = query.sql(dialect="tsql")
             with self.subTest(sql=sql):
-                self.assertIn("COLLATE Latin1_General_100_BIN2", sql)
+                # the list itself reads under the binary collation; the count counts the bytes (no collation ignores a
+                # trailing space)
+                kept = "VARBINARY(MAX)" if "COUNT(" in sql else "COLLATE Latin1_General_100_BIN2"
+                self.assertIn(kept, sql)
                 res = validate_and_bound_sql(sql, allowed_tables=("dbo.shops",), config=self.config, dialect="tsql")
-                self.assertIn("COLLATE Latin1_General_100_BIN2", res.sql)
+                self.assertIn(kept, res.sql)
 
     def test_every_other_form_of_collate_is_refused(self) -> None:
         name = "Latin1_General_100_BIN2"
