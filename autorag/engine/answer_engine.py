@@ -1286,6 +1286,22 @@ class AnswerEngine:
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
 
+    def no_record(self, form: Mapping[str, Any], principal_id: str) -> bool:
+        """True: the filters and period of this reading find no record at all, on the guarded path; nothing is shown or
+        recorded. What cannot be counted is not called empty."""
+        saved = dict(self._tls.__dict__)  # a question in work is not disturbed by the trial
+        marker = vs.QUESTION.set(vs.QUESTION.get())
+        self._tls.quiet = True
+        try:
+            table = form["column"].rpartition(".")[0] if "." in form["column"] else form["column"]
+            counted = self.calculate({**form, "operation": gm.ROWS, "column": table, "split": [], "top": 0, "per": ""},
+                                     principal_id)
+            return counted.answer.message_id is None and all(value in (None, 0) for _, value in counted.rows)
+        finally:
+            vs.QUESTION.reset(marker)
+            self._tls.__dict__.clear()
+            self._tls.__dict__.update(saved)
+
     def few_persons(self, column: str, value: str, principal_id: str) -> bool:
         """refuse36: `value` of `column` ("table.column") is held by fewer persons than the calculation shows this person
         (`_enough_persons` with his row rules, tried alone; what cannot be tried counts as too few). Such a value is never

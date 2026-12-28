@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - part: 1
-            files: autorag/tests/test_way2_shipped.py autorag/tests/test_stable_beginning.py autorag/tests/test_result_wording.py autorag/tests/test_detail31.py -s
+            files: autorag/tests/test_inside_value.py autorag/tests/test_refuse35.py autorag/tests/test_refuse36.py autorag/tests/test_refuse37.py autorag/tests/test_stop07.py autorag/tests/test_stop09.py autorag/tests/test_stop11.py autorag/tests/test_detail31.py autorag/tests/test_plan_way.py autorag/tests/test_value_places.py -s
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"
