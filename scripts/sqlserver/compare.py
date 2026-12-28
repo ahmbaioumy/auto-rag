@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -12,7 +13,8 @@ from pathlib import Path
 def plain(text: str) -> str:
     """Without what differs by the clock or by the kind of database (clock times, the schema name)."""
     text = re.sub(r"\b\d{1,2}:\d{2}(:\d{2})?\b", "<time>", text)
-    text = re.sub(r"\b(dbo|main)\.", "", text)
+    text = re.sub(r"\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4},\s*<time>", "<day>, <time>", text)  # a run over midnight
+    text = re.sub(rf"\b(dbo|main|{os.environ.get('SQLSERVER_SCHEMA') or 'dbo'})\.", "", text)
     return " ".join(text.split())
 
 

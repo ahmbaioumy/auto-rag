@@ -18,6 +18,11 @@ jobs:
       fail-fast: false
       matrix:
         database: [northwind, chinook, shop]
+        schema: [dbo]
+        include:
+          - {database: shop, schema: sales}  # tables in a schema other than the server's own default
+    env:
+      SQLSERVER_SCHEMA: ${{ matrix.schema }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -61,7 +66,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: sqlserver-${{ matrix.database }}
+          name: sqlserver-${{ matrix.database }}-${{ matrix.schema }}
           path: out/**
           retention-days: 7
   tests:

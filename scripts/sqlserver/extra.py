@@ -65,8 +65,8 @@ def run(k: Any) -> Any:
             with contextlib.closing(sqlite3.connect(k.sqlite_path)) as conn, conn:
                 conn.execute(statement)
         if server:
-            sqlsrv.execute(k.database, f'ALTER TABLE dbo."{rule["table"]}" ADD {NEW_COLUMN} nvarchar(50) NULL')
-            sqlsrv.execute(k.database, f"UPDATE dbo.\"{rule['table']}\" SET {NEW_COLUMN} = 'online' WHERE {rule['where']}")
+            sqlsrv.execute(k.database, f'ALTER TABLE {sqlsrv.SCHEMA}."{rule["table"]}" ADD {NEW_COLUMN} nvarchar(50) NULL')
+            sqlsrv.execute(k.database, f"UPDATE {sqlsrv.SCHEMA}.\"{rule['table']}\" SET {NEW_COLUMN} = 'online' WHERE {rule['where']}")
             sqlsrv.execute(k.database, rule["new_row"])
         done = k.update()
         after = say(k.reader, spec["lists"][0])[0]  # recorded: what an update does to a question that was answered
@@ -138,7 +138,7 @@ def run(k: Any) -> Any:
         try:
             holder.autocommit = False
             with holder.cursor() as cur:
-                cur.execute(f"SELECT TOP 1 * FROM dbo.{rule['table']} WITH (TABLOCKX, HOLDLOCK)")
+                cur.execute(f"SELECT TOP 1 * FROM {sqlsrv.SCHEMA}.{rule['table']} WITH (TABLOCKX, HOLDLOCK)")
                 cur.fetchall()
             kind, _answer, whole = say(k.reader, rule["question"])
         finally:
