@@ -18,9 +18,10 @@
 "alt": null
 },
 "nt3": {
+"proof": "28 Dec 2026, northwind.db sha256 2f4f5c68dfcd33ba..., first row added up with Decimal over its Order Details rows: values as stored 53265895.2350000000023..., as the decimals written 53265895.235, both round half up to .24; the .23 came from SQL adding binary floats before round(x,2).",
 "want": [
 "C\u00f4te de Blaye",
-53265895.23,
+53265895.24,
 "Th\u00fcringer Rostbratwurst",
 24623469.23,
 "Mishi Kobe Niku",
