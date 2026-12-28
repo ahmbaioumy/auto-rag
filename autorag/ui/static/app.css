@@ -39,8 +39,9 @@ a[data-icon="logout"] .menu-icon::before { content: "↪"; }
 .app-menu { padding: 1rem .75rem; background: var(--side); border-right: 1px solid var(--line); }
 .app-menu nav { display: flex; flex-direction: column; gap: .25rem; }
 .app-menu nav:empty { display: none; }
-.app-menu nav a { display: flex; align-items: center; min-height: 2.75rem; padding: .5rem .75rem; border-radius: .5rem;
-  color: var(--muted); text-decoration: none; font-weight: 600; }
+.app-menu nav a, .app-menu nav .menu-unavailable { display: flex; align-items: center; gap: .45rem; min-height: 2.75rem;
+  padding: .5rem .75rem; border-radius: .5rem; color: var(--muted); text-decoration: none; font-weight: 600; }
+.menu-state { margin-left: auto; font-size: .85rem; }
 .app-menu nav a:hover { background: var(--soft); }
 .app-menu nav a[aria-current="page"] { background: var(--soft); color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .app-menu nav .menu-unavailable { display: flex; align-items: center; min-height: 2.75rem; padding: .5rem .75rem; color: var(--muted); }
@@ -105,7 +106,7 @@ td { font-variant-numeric: tabular-nums; }
 .setup-step.problem { background: var(--warn-soft); border: 1px solid var(--warn); border-radius: .75rem; }
 .setup-step.problem::before { content: "⚠ "; color: var(--warn); }
 .model-test-result { border-radius: .75rem; padding: .75rem 1rem; }
-.model-test-result.working { color: var(--warn); background: var(--warn-soft); }
+.model-test-result.working { color: var(--ok); background: var(--ok-soft); }
 .model-test-result.failed { color: var(--warn); background: var(--warn-soft); }
 .model-server-notice { color: var(--warn); background: var(--warn-soft); }
 .works { color: var(--ok); background: var(--ok-soft); border: 1px solid var(--ok); border-left-width: 4px;

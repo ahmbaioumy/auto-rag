@@ -203,7 +203,7 @@ class WebUiTests(unittest.TestCase):
         self.answers = Answers()
         self.app = create_app(Config(), self.auth, self.sessions, self.answers)
         self.app.state.bound_port = 8000
-        self.client = TestClient(self.app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        self.client = TestClient(self.app, base_url="http://127.0.0.1:8000", follow_redirects=False, client=("127.0.0.1", 50123))
 
     def headers(self, csrf: bool = True, origin: str = "http://127.0.0.1:8000") -> dict[str, str]:
         result = {"Host": "127.0.0.1:8000", "Origin": origin}
@@ -259,7 +259,7 @@ class WebUiTests(unittest.TestCase):
             missing = step_states(_step_facts(Config(), Sources(), Knowledge(), Model(), Update(), None, None, "alice"))
         self.assertTrue(all(item["state"] == "done" for item in states))
         self.assertEqual([item["state"] for item in pending[2:]], ["open", "locked", "locked", "locked"])
-        self.assertEqual([item["state"] for item in missing[3:]], ["open", "open", "open"])
+        self.assertEqual([item["state"] for item in missing[3:]], ["open", "locked", "locked"])
         self.assertTrue(all(item["reason"] for item in missing))
         untested_model = type("UntestedModel", (), {"snapshot": lambda self: {"state": "not_chosen"}})()
         with mock.patch("autorag.ui.server.admin_choice", return_value=True):
@@ -281,7 +281,7 @@ class WebUiTests(unittest.TestCase):
                              update_service=Update(), model_service=Model(), publish_state=Published(),
                              publish_readiness=lambda: ready)
             app.state.bound_port = 8000
-            client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+            client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False, client=("127.0.0.1", 50123))
             self.login(client)
             page = client.get("/chat").text
             setup = client.get("/admin").text
@@ -314,7 +314,7 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual([item["href"] for item in user["navigation"]],
                          ["/chat", "/chat#history-list", "/password-change", "/logout"])
         self.assertEqual([item["href"] for item in admin["navigation"][:6]],
-                         ["/admin/model", "/admin/sources", "/admin/sources", "/admin/data",
+                         ["/admin/model", "/admin/sources", "/admin/data", None,
                           "/admin/update", "/admin/users"])
         self.assertEqual([item["label"] for item in admin["navigation"][-3:]],
                          [_STRINGS["UI-CHAT"], _STRINGS["w2.screen.settings"], _STRINGS["UI-HELP"]])
@@ -373,7 +373,7 @@ class WebUiTests(unittest.TestCase):
             static_ms = (time.perf_counter() - before_static) * 1000
             self.assertEqual(static.status_code, 200)
             facts.assert_not_called()
-            polled = self.client.get("/admin/model", headers={**_HOST, "HX-Request": "true"})
+            polled = self.client.get("/admin/model", headers={"HX-Request": "true"})
             self.assertEqual(polled.status_code, 200)
             facts.assert_not_called()
             before_admin = time.perf_counter()
@@ -405,7 +405,7 @@ class WebUiTests(unittest.TestCase):
     def test_signed_out_addresses_redirect_and_admin_sign_in_lands_on_setup(self) -> None:
         for path in ("/", "/chat", "/admin", "/admin/model", "/help", "/status", "/words", "/logout"):
             with self.subTest(path=path):
-                self.assertEqual(self.client.get(path).headers.get("location"), "/login")
+                self.assertEqual(self.client.get(path, follow_redirects=False).headers.get("location"), "/login")
         self.assertEqual(self.client.get("/login").status_code, 200)
         self.assertEqual(self.client.get("/wording").status_code, 204)
         self.auth.admin = True
@@ -727,14 +727,14 @@ class WebUiTests(unittest.TestCase):
         app.state.bound_port = 8000
         expected_routes = {
             ("GET", "/first-run"), ("POST", "/first-run"), ("GET", "/login"), ("POST", "/login"),
-            ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
+            ("GET", "/password-change"), ("POST", "/password-change"), ("GET", "/logout"), ("POST", "/logout"),
             ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"), ("GET", "/help"), ("GET", "/wording"),
             ("GET", "/words"), ("POST", "/words/forget"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
                        "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/data/complete", "/admin/update/run",
-                       "/admin/update/schedule", "/admin/update/changes", "/admin/model/test", "/admin/model/settings",
+                       "/admin/update/schedule", "/admin/update/changes", "/admin/model/folder", "/admin/model/test", "/admin/model/settings",
                        "/admin/understood/ai-columns", "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/pause", "/admin/understood/sums", "/admin/understood/names",
                        "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",
                        "/admin/understood/unpublish")
@@ -753,7 +753,7 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/password-change", None), ("GET", "/words", None), ("POST", "/words/forget", {"id": "1"}),
             ("POST", "/ask", {"question": "x"}), ("POST", "/ai/without", {}),
             ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),
-            ("POST", "/logout", {}),
+            ("GET", "/logout", None), ("POST", "/logout", {}),
             ("GET", "/", None), *(("GET", path, None) for path in admin_gets), *(("POST", path, {}) for path in admin_posts),
         )
         for method, path, fields in routes:
@@ -929,7 +929,7 @@ class WebUiTests(unittest.TestCase):
             self.assertIn('class="error-card" role="alert"', result.text)
             self.assertIn(_STRINGS["UI-ERROR-WHY-SERVER"], result.text)
             self.assertNotIn(_STRINGS["UI-ERROR-WHY-GENERIC"], result.text)
-            self.assertEqual(not htmx, 'aria-label="Main navigation"><a href="/chat" aria-current="page">' in result.text)
+            self.assertEqual(not htmx, 'aria-label="Main navigation"><a href="/chat" aria-label="New chat" title="New chat" aria-current="page"' in result.text)
 
     def test_a_failed_question_leaves_no_empty_conversation_in_the_list(self) -> None:
         self.login()
@@ -1097,7 +1097,7 @@ class WebUiTests(unittest.TestCase):
 
     def test_the_current_page_is_marked(self) -> None:
         self.login()
-        self.assertIn('<a href="/chat" aria-current="page">', self.client.get("/chat").text)
+        self.assertRegex(self.client.get("/chat").text, r'<a href="/chat"[^>]*aria-current="page"')
         self.assertEqual(self.client.get("/status").status_code, 403)
 
     def test_every_page_and_error_response_sends_same_origin_referrer_policy(self) -> None:
