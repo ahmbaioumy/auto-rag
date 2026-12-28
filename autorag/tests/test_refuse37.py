@@ -40,7 +40,8 @@ class TooFewPeople(unittest.TestCase):
         form = {"operation": "rows", "column": "customers", "split": [], "year": 0, "month": 0, "top": 0,
                 "filters": [{"column": "customers.city", "value": value}]}
         target = meanings.reading_target(phrase, phrase, form)
-        self.ann._meanings.save("ann", phrase, meanings.READING, target, meanings.version_of(target, everything))  # noqa: SLF001
+        self.ann._meanings.save("ann", phrase, meanings.READING, target, meanings.version_of(target, everything),
+                                rights=self.ann._gate.rights_mark("ann"))  # noqa: SLF001
         return catalogue, everything
 
     def test_a_saved_meaning_is_shown_and_used_only_for_enough_people(self) -> None:
@@ -50,7 +51,7 @@ class TooFewPeople(unittest.TestCase):
         shown = {row["phrase"]: row for row in way.saved("ann")}
         self.assertIn("Kerman", shown["customers of my k town"]["means"])
         for phrase in ("customers of my q town", "customers of my a town"):  # one person; does not exist: the same
-            self.assertEqual((shown[phrase]["means"], shown[phrase]["state"]), ("", meanings.UNFIT), phrase)
+            self.assertNotIn(phrase, shown)  # left out whole (meanings32)
         self.assertNotIn("Qazvin", str(way.pairs("ann")))
         self.assertIsNotNone(way.known("customers of my K town", "ann", "k"))
         for phrase in ("customers of my Q town", "customers of my A town"):
@@ -61,7 +62,8 @@ class TooFewPeople(unittest.TestCase):
         catalogue, everything = way._now()  # noqa: SLF001
         for word, value in (("homeone", "Qazvin"), ("homemany", "Kerman")):
             target = {"entry": "customers.city", "value": value}
-            self.ann._meanings.save("ann", word, meanings.WORD, target, meanings.version_of(target, everything))  # noqa: SLF001
+            self.ann._meanings.save("ann", word, meanings.WORD, target, meanings.version_of(target, everything),
+                                rights=self.ann._gate.rights_mark("ann"))  # noqa: SLF001
         entries = way._listing(catalogue, "ann")  # noqa: SLF001
         for word, required in (("homeone", []), ("homemany", [("customers.city", "Kerman")])):
             question, _, got = way._saved_words(f"customers in {word}", "ann", catalogue, entries)  # noqa: SLF001

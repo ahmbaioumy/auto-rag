@@ -2195,10 +2195,10 @@ class PlanWay:
         entries = self._listing(now[0], principal_id)
         out = []
         for row in self._visible(rows, principal_id, now[0], entries):
-            sayable = self._sayable(row["target"], row["phrase"], principal_id)  # at showing
-            out.append({"id": row["id"], "phrase": row["phrase"], "means": self._said_as(row, entries) if sayable else "",
-                        "status": row["status"],
-                        "state": meanings.IN_USE if sayable and meanings.fits(row, now[1]) else meanings.UNFIT})
+            if not self._sayable(row["target"], row["phrase"], principal_id):  # at showing: left out whole, exactly as
+                continue  # an entry whose value does not exist
+            out.append({"id": row["id"], "phrase": row["phrase"], "means": self._said_as(row, entries), "status": row["status"],
+                        "state": meanings.IN_USE if meanings.fits(row, now[1]) else meanings.UNFIT})
         self.engine._tls.catalogue = None  # noqa: SLF001
         return out
 
