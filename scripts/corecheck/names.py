@@ -51,13 +51,6 @@ def run(k: Any) -> None:
             found += named(page.inner_text("body"))
         return found
 
-    def ask_by_name() -> str:
-        """A question that holds a person's name, typed by the user, in its own conversation: its title and its text above
-        the answer must be gone after either way of closing (`kept_chats` reads both)."""
-        best = rows(spec["questions"][-1]["sql"])[0]
-        kind, _answer, whole = say(reader, "What is the total for " + " ".join(str(n) for n in best[:-1]) + "?")
-        return f"typed name question: {kind}, names on it={len(named(whole))}"
-
     def right(answer: str, item: dict, whole: str = "") -> str:
         """"" = every expected name stands on a line with its number (ties: any of the tied names, the top number shown)."""
         found = rows(item["sql"])  # (name, value) or (name, other name, value)
@@ -205,14 +198,13 @@ def run(k: Any) -> None:
 
     # 5 closed again: at once, also a card from before, a follow-up and the kept answers
     t = time.monotonic()
-    typed = ask_by_name()
     say(reader, spec["questions"][-1]["text"])
     old = k.context_page(reader)  # a second tab that still holds that answer and its buttons
     old.goto(url + "/chat")
     k.ask(old, spec["questions"][0]["text"])
     layer_page()
     k.submit(admin, back)
-    notes, bad = [typed], 0
+    notes, bad = [], 0
     card_places = k.offered(old)
     if card_places:
         _k, answer, whole = k.press(old, card_places[0])
@@ -238,7 +230,6 @@ def run(k: Any) -> None:
     k.submit(admin, button)
     before_new = len(kept_chats(reader))  # answers from before the first closing stay closed
     verdict, note = asked(spec["questions"][-1], "names-7-opened-again")
-    note += "; " + ask_by_name()
     seen_open = len(kept_chats(reader))  # the new answer is kept and readable: the check below looks at something
     admin.goto(url + "/admin/data")
     admin.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")

@@ -94,7 +94,7 @@ _BIGINT = "BIGINT"
 # declared source column types (lower case, size suffix removed); any other declared type fails closed
 _INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "bit"})
 _NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
-_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "timestamp", "datetimeoffset", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier", "bool", "boolean"})
+_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "timestamp", "datetimeoffset", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
 _SUMMING = frozenset({"SUM", "AVG"})
 _COMPLETE, _SAMPLE, _UNKNOWN = "complete", "sample", "unknown"
 MSG_INCOMPLETE = "MSG-SEM-03"
@@ -205,9 +205,6 @@ class Link:
     evidenced: bool = field(default=False, compare=False)  # a name, a view or a declaration of the database points here
     chance: bool = field(default=False, compare=False)  # open, and dense running numbers explain the overlap by chance
     found: bool = field(default=False, compare=False)  # live by the link search alone: the answer names it
-    # count31: found AND proven by the data (no row without its partner, a key that never repeats, the names say the same,
-    # one target only): no Yes is needed
-    proven: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -225,25 +222,16 @@ class Filter:
     dimension: str
     value: str
     raw_values: tuple[str, ...] = ()  # exact source spellings for this canonical member, read under the user's current rights
-    number: bool = False  # the column holds numbers (or true/false): compared as a number, never as a text
-    op: str = "="  # = != < <= > >= (a row without a value meets none of them)
 
 
 class MemberListLimitExceeded(RuntimeError):
     """The principal-visible distinct member set exceeds its configured query row limit."""
 
 
-_ORDER = {"<": exp.LT, "<=": exp.LTE, ">": exp.GT, ">=": exp.GTE}
-
-
 def member_filter_predicate(column: exp.Expression, item: Filter) -> exp.Expression:
     """Match one canonical member through the exact raw spellings found in the source; keep the predicate indexable."""
     values = tuple(dict.fromkeys(item.raw_values or (item.value,)))
-    literal = exp.Literal.number if item.number else exp.Literal.string
-    if item.op in _ORDER:
-        return _ORDER[item.op](this=column.copy(), expression=literal(values[0]))
-    among = exp.In(this=column.copy(), expressions=[literal(value) for value in values])
-    return exp.Not(this=among) if item.op == "!=" else among
+    return exp.In(this=column.copy(), expressions=[exp.Literal.string(value) for value in values])
 
 
 def group_member_expression(column: exp.Expression, dimension: str,

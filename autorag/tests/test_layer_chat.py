@@ -174,17 +174,17 @@ class _Way(unittest.TestCase):
 
 
 class TheReply(_Way):
-    def test_the_models_own_word_for_a_figure_is_not_taken(self) -> None:
+    def test_the_models_own_word_for_a_figure_is_said_in_the_sentence(self) -> None:
         self.reply = _form("orders.Sales", bindings=[{"words": "takings", "entry": "orders.Sales"}])
         out = self.way.offer("What are the total takings?", "ann", "c")
-        # STOP11: no reading of a guessed word and no refusal that names it; the first refusal stands
-        self.assertIsNone(out)
+        self.assertEqual(len(out.choices), 2, out.message)  # the reading and "None of these"
+        self.assertIn("takings", out.message)
 
-    def test_a_word_nothing_stands_for_gives_no_number(self) -> None:
+    def test_a_word_nothing_stands_for_is_named_and_no_number_offered(self) -> None:
         self.reply = _form("orders.Sales")
         out = self.way.offer("What is the total gizmo sales?", "ann", "c")
-        # STOP11: no reading of a guessed word and no refusal that names it; the first refusal stands
-        self.assertIsNone(out)
+        self.assertEqual((out.message_id, out.choices), ("PLAN-SAY-WORD-LEFT", ()), out.message)
+        self.assertIn("gizmo", out.message)
 
     def test_a_personal_question_is_not_even_read(self) -> None:
         self.reply = _form("orders", "rows")

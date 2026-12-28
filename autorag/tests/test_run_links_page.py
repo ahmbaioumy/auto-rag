@@ -174,10 +174,6 @@ class WhatIsListed(unittest.TestCase):
 
 class AcceptTheListed(unittest.TestCase):
     def test_the_one_button_confirms_what_the_page_named_and_an_old_page_stores_nothing(self) -> None:
-        # count32: these links the data proves, so they wait for nothing; the button is tried on links that are not proven
-        patcher = mock.patch.object(am, "_proven", lambda links, states, *_: (links, states))
-        patcher.start()
-        self.addCleanup(patcher.stop)
         with mock.patch.object(sys.modules[__name__], "_shop", _same_names):  # found links: these are listed
             ready = _Ready(self)
         named = ready.admin.recommendation()

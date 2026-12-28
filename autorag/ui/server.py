@@ -27,7 +27,6 @@ import uvicorn
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from autorag.engine import app_update
 from autorag.engine import layer_learn
 from autorag.engine.ai_path import AiStopped
 from autorag.engine.ai_path import setting as ai_setting
@@ -667,30 +666,13 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         except Exception:
             return _text(config_service, "MSG-KRP-HIDDEN-FIELD")
 
-    def closed_conversations(principal_id: str) -> frozenset[str] | None:
-        """Conversations that used a column closed since (their questions are not shown); None: not known, so all."""
-        check = getattr(answers, "closed_conversations", None)
-        if not callable(check):
-            return frozenset()
-        try:
-            return frozenset(check(principal_id))
-        except Exception:
-            return None
-
     def chat_body(request: Request, principal_id: str, current: str = "", oob: bool = False) -> str:
         """Every turn is checked again on every display (`can_release`), the turn just answered included."""
-        closed = closed_conversations(principal_id)
-
-        def asked_in(ident: str, question: str) -> str:
-            if closed is None or ident in closed:
-                return _text(config_service, "UI-CLOSED-QUESTION")
-            return shown_question(principal_id, question)
-
         chats = []
         for ident, conv in history.for_principal(principal_id):
             if not conv.turns:  # a question that failed leaves no empty entry in the list
                 continue
-            label = asked_in(ident, conv.turns[-1].question)
+            label = shown_question(principal_id, conv.turns[-1].question)
             marked = ' aria-current="page"' if ident == current else ""
             chats.append('<li><a href="/chat?conversation_id={}"{}>{}</a></li>'.format(ident, marked, _escape(label)))
         transcript = []
@@ -709,7 +691,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         released = callable(release_check) and bool(release_check(principal_id, turn.answer))
                     except Exception:
                         released = False
-                    question = asked_in(current, turn.question)
+                    question = shown_question(principal_id, turn.question)
                     if released:
                         shown = turn.answer
                         since_getter = getattr(answers, "since_notes", None)
@@ -745,7 +727,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 except Exception as error:
                     _log_fault(error)
             transcript.append(page if page is not None else
-                              "".join(_refused_turn(asked_in(current, turn.question), config_service) for turn in conv.turns))
+                              "".join(_refused_turn(shown_question(principal_id, turn.question), config_service) for turn in conv.turns))
         if oob:
             oob_id = '<input id="conversation-id" type="hidden" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(
                 _escape(current))
@@ -766,10 +748,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             csrf, t("UI-LOGOUT"))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
                   '<script src="/static/chat.js" defer></script>' + _COPY_SCRIPT)
-        words_link = ('<p><a href="/words">{}</a></p>'.format(t("UI-MEAN-TITLE"))
-                      if callable(getattr(answers, "meanings_call", None)) else "")
-        sidebar = ('<aside><a class="button-link" href="/chat">{}</a><h2>{}</h2><ul id="history-list">{}</ul>{}{}</aside>'.format(
-            t("UI-NEW-CONVERSATION"), t("UI-HISTORY"), "".join(chats), words_link, logout_form))
+        sidebar = ('<aside><a class="button-link" href="/chat">{}</a><h2>{}</h2><ul id="history-list">{}</ul>{}</aside>'.format(
+            t("UI-NEW-CONVERSATION"), t("UI-HISTORY"), "".join(chats), logout_form))
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
         working = t("UI-WORKING")
         if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
@@ -967,60 +947,6 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         set_session_response(result, token)
         return result
 
-    def words_body(request: Request, principal_id: str) -> str:
-        def t(key: str, **values: Any) -> str:
-            return _escape(_text(config_service, key, **values))
-
-        call = getattr(answers, "meanings_call", None)
-        rows = call("saved", principal_id) if callable(call) else None
-        parts = []
-        for row in rows or ():
-            means = "<p>{}</p>".format(_escape(row["means"]).replace("\n", "<br>")) if row["means"] else ""
-            parts.append('<li class="card"><p><strong>{}</strong></p>{}<p class="muted">{}</p>'
-                         '<form method="post" action="/words/forget">{}<input type="hidden" name="id" value="{}">'
-                         '<button type="submit" class="secondary">{}</button></form></li>'.format(
-                             _escape(row["phrase"]), means, t("UI-MEAN-STATE-" + row["state"]), csrf_field(request),
-                             int(row["id"]), t("UI-MEAN-FORGET")))
-        hidden = int(call("unseen", principal_id) or 0) if callable(call) else 0
-        body = "<ul>{}</ul>".format("".join(parts)) if parts else "" if hidden else "<p>{}</p>".format(t("UI-MEAN-NONE"))
-        if hidden:  # only the number: nothing of what an entry holds
-            body += ('<form class="card" method="post" action="/words/forget">{}<input type="hidden" name="id" value="unseen">'
-                     '<button type="submit" class="secondary">{}</button></form>').format(
-                         csrf_field(request), t("UI-MEAN-UNSEEN-ONE" if hidden == 1 else "UI-MEAN-UNSEEN", number=hidden))
-        return '<h1>{}</h1><p>{}</p>{}<p><a href="/chat">{}</a></p>'.format(
-            t("UI-MEAN-TITLE"), t("UI-MEAN-HELP"), body, t("UI-MEAN-BACK"))
-
-    @app.get("/words")
-    async def words_page(request: Request) -> Response:
-        try:
-            principal, token = identity(request)
-        except AuthError:
-            return RedirectResponse("/login", status_code=303)
-        body = await run_in_threadpool(words_body, request, principal)
-        result = response_html(render_app_shell(shell(current="/chat"), body))
-        set_session_response(result, token)
-        return result
-
-    @app.post("/words/forget")
-    async def words_forget(request: Request) -> Response:
-        data = await _request_form(request, config_service)
-        if data is None:
-            return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
-        try:
-            principal, token = identity(request)
-        except AuthError:
-            return RedirectResponse("/login", status_code=303)
-        if not _post_is_same_origin(request, data, sessions):
-            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
-        call = getattr(answers, "meanings_call", None)
-        if callable(call) and data.get("id") == "unseen":
-            await run_in_threadpool(call, "forget_unseen", principal)
-        elif callable(call) and data.get("id", "").isdigit():
-            await run_in_threadpool(call, "forget", principal, int(data["id"]))  # only ever the person's own row
-        result = RedirectResponse("/words", status_code=303)
-        set_session_response(result, token)
-        return result
-
     @app.get("/help")
     async def help_page(request: Request) -> Response:
         try:
@@ -1043,14 +969,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         config_service, auth_store, sessions, identity, admin_page,
         set_session_response, from_this_computer, admin, sources=sources, update=update_service, model=model_service)
     app.state.admin_context = admin_context
-    app.state.meanings_call = getattr(answers, "meanings_call", None)  # the Confirm page: suggested questions
     admin_pages.register(app, admin_context)
     if model_service is not None and getattr(answers, "_ai", None) is not None:
         # run-layer L3: meanings and everyday names in the background; the layer page uses app.state.layer_learner
         app.state.layer_learner = layer_learn.Learner(lambda: admin_context.knowledge, answers._ai, config_service)  # noqa: SLF001
-        if update_service is not None:  # person9: a ready model looks once at the columns the rules left open
-            learner = app.state.layer_learner
-            learner.collect = lambda: app_update.collect_columns(update_service, config_service)
         app.state.layer_learner.start()
     from autorag.ui import model_pages
     model_pages.register(app, admin_context)

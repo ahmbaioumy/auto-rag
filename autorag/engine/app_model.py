@@ -19,7 +19,6 @@ from autorag.engine.config import ConfigService, _resolve_repo_path
 from autorag.engine.egress_guard import EgressBlockedError, EgressGuard
 from autorag.engine.model_adapter import LlamaServerProcess, LocalModelAdapter, ModelSlotConfig
 from autorag.tools.manifest import sha256_file, verify_manifest
-from autorag.engine.stop_errors import ModelDeadlineError
 
 _LOG = logging.getLogger(__name__)
 # ids of the screen texts (strings file)
@@ -31,8 +30,6 @@ _COMPANY_ENDPOINT = "UI-ADMIN-MODEL-COMPANY-ENDPOINT"
 _COMPANY_KEY = "UI-ADMIN-MODEL-COMPANY-KEY"
 _TEST_FAILED = "UI-ADMIN-MODEL-TEST-FAILED"
 _START_FAILED = "UI-ADMIN-MODEL-START-FAILED"
-_TEST_TIMEOUT = "UI-ADMIN-MODEL-TIMEOUT"
-_MISSING_FILE = "UI-ADMIN-MODEL-MISSING-FILE"
 _MEMORY_LOW = "UI-ADMIN-MODEL-MEMORY-LOW"
 _CRASHED = "UI-ADMIN-MODEL-CRASHED"
 _BROKEN_FILE = "UI-ADMIN-MODEL-FILE-BROKEN"
@@ -43,15 +40,6 @@ _CHANGED_FILE = "UI-ADMIN-MODEL-FILE-CHANGED"
 
 def available_memory_bytes() -> int:
     """Return available physical memory using the host OS API."""
-    return _physical_memory_bytes(total=False)
-
-
-def total_memory_bytes() -> int:
-    """Return all physical memory of this PC using the host OS API."""
-    return _physical_memory_bytes(total=True)
-
-
-def _physical_memory_bytes(total: bool) -> int:
     if os.name == "nt":
         class _MEMORYSTATUSEX(ctypes.Structure):
             _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
@@ -64,8 +52,8 @@ def _physical_memory_bytes(total: bool) -> int:
         status.dwLength = ctypes.sizeof(status)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             raise ctypes.WinError()
-        return int(status.ullTotalPhys if total else status.ullAvailPhys)
-    pages = int(os.sysconf("SC_PHYS_PAGES" if total else "SC_AVPHYS_PAGES"))
+        return int(status.ullAvailPhys)
+    pages = int(os.sysconf("SC_AVPHYS_PAGES"))
     page_size = int(os.sysconf("SC_PAGE_SIZE"))
     return pages * page_size
 
@@ -109,8 +97,6 @@ class AppModelService:
         self._choice: dict[str, Any] = {}
         self._healthy_at = 0.0
         self._unanswered = 0  # health checks in a row without an answer
-        self._test_seconds: float | None = None
-        self._test_words_per_second: float | None = None
 
     def _setting(self, key: str) -> Any:
         return self.config_service.engine_setting("app_model", key)
@@ -232,26 +218,16 @@ class AppModelService:
         return None, self.adapter_factory(slot, self.egress_guard, audit_store=self.audit_store,
                                           config_service=self.config_service)
 
-    def _test_adapter(self, adapter: Any, process: Any = None) -> tuple[int, float]:
+    def _test_adapter(self, adapter: Any, process: Any = None) -> None:
         owns_listener = getattr(process, "listener_is_ours", None)
         if callable(owns_listener) and not owns_listener():
             raise ValueError(_NOT_ANSWERING)
-        # status: nothing but the word asked for (a small model sometimes wrote another one and failed the check).
-        # text: one fixed sentence the reply must copy, so that the speed is measured over real words.
-        sentence = self._message("UI-ADMIN-MODEL-TEST-SENTENCE")
-        started = time.monotonic()
-        result = adapter.complete_json(
-            self._fixed_test_prompt() + "\n" + sentence, {"status"}, schema_name="connection_test", schema={
-                "type": "object", "properties": {"status": {"type": "string", "enum": ["ready"]},
-                                                 "text": {"type": "string", "enum": [sentence]}},
-                "required": ["status", "text"], "additionalProperties": False},
-            template_args={"enable_thinking": False})
-        seconds = time.monotonic() - started
+        # the reply may be nothing but the word asked for: a small model sometimes wrote another one and failed the check
+        result = adapter.complete_json(self._fixed_test_prompt(), {"status"}, schema_name="connection_test", schema={
+            "type": "object", "properties": {"status": {"type": "string", "enum": ["ready"]}},
+            "required": ["status"], "additionalProperties": False}, template_args={"enable_thinking": False})
         if result.get("parsed", {}).get("status") != "ready":
             raise ValueError(_TEST_FAILED)
-        words = sum(len(str(value).split()) for value in result.get("parsed", {}).values()
-                    if isinstance(value, str))
-        return words, seconds
 
     def test_choice(self, *, source: str, model_file: Path | None = None, endpoint: str | None = None,
                     api_key: str | None = None, reset_restart_count: bool = True,
@@ -271,7 +247,6 @@ class AppModelService:
         with self._lock:
             self._state, self._reason_id = "starting", None
             self._reason_values = {}
-            self._test_seconds = self._test_words_per_second = None
         old_key = None
         candidate_process = None
         fingerprint = None
@@ -296,9 +271,7 @@ class AppModelService:
                 choice = {"source": source, "endpoint": endpoint}
             else:
                 raise ValueError(_BAD_SOURCE)
-            words, seconds = self._test_adapter(candidate_adapter, candidate_process)
-            self._test_seconds = seconds
-            self._test_words_per_second = words / seconds if seconds > 0 else float(words)
+            self._test_adapter(candidate_adapter, candidate_process)
             if self._monitor_stop.is_set():
                 raise RuntimeError  # the app is closing
             update = {"model": {"source": "company_model_api" if source == "company" else "local"}}
@@ -331,7 +304,6 @@ class AppModelService:
                 _LOG.warning("model_monitor_start_failed error_type=%s", type(monitor_exc).__name__)
             return True
         except Exception as exc:
-            self._test_seconds = self._test_words_per_second = None  # no figure for a test that failed
             if candidate_process is not None:
                 candidate_process.stop()
             if source == "company" and api_key is not None:
@@ -343,9 +315,6 @@ class AppModelService:
                 except Exception as rollback_exc:
                     _LOG.error("model_key_rollback_failed error_type=%s", type(rollback_exc).__name__)
             reason = (_MEMORY_LOW if isinstance(exc, MemoryError) else
-                      _TEST_TIMEOUT if isinstance(exc, (TimeoutError, ModelDeadlineError)) else
-                      _MISSING_FILE if source == "local" and isinstance(exc, FileNotFoundError)
-                      and not Path(model_file).is_file() else
                       _COMPANY_DISABLED if isinstance(exc, PermissionError) else
                       str(exc) if isinstance(exc, ValueError) and str(exc).startswith("UI-ADMIN-MODEL-") else
                       getattr(exc, "message_id", None) or _START_FAILED)
@@ -534,7 +503,6 @@ class AppModelService:
         with self._lock:
             selected = dict(self._choice)
             state, reason = self._state, self._reason_id
-            test_seconds, test_words_per_second = self._test_seconds, self._test_words_per_second
         folder = self.data_dir / str(self._setting("model_folder"))
         files = []
         free = self.memory_probe()
@@ -547,7 +515,5 @@ class AppModelService:
                               "fits": memory_fit(size, free, reserve, float(self._setting("tight_memory_ratio"))),
                               "broken": size < smallest})
         return {"state": state, "reason_id": reason, "reason_values": dict(self._reason_values),
-                "test_seconds": test_seconds, "test_words_per_second": test_words_per_second,
                 "selected": selected, "files": tuple(files),
-                "free_memory": free, "total_memory": total_memory_bytes(), "processors": os.cpu_count() or 1,
-                "model_folder_name": str(self._setting("model_folder"))}
+                "free_memory": free, "model_folder_name": str(self._setting("model_folder"))}

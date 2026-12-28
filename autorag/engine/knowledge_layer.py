@@ -312,16 +312,13 @@ def askable(share: float | None, *, evidenced: bool, keyed: bool, chance: bool, 
 
 
 def suggestion_item(subject: str, *, names: Sequence[str] = (), meaning: str = "", one: str = "", origin: str = AI,
-                    personal: bool = False, role: str = "", learned_from: str = "",
-                    verbs: Sequence[str] = ()) -> Any:
+                    personal: bool = False, role: str = "", learned_from: str = "") -> Any:
     """An AI suggestion or learned name about one entry (`subject` = its id; "table.column=value" for a value). It is stored as
     an item of the generation and is never more than doubtful."""
     if origin not in (AI, LEARNED):
         raise ValueError(origin)
     content = {"names": [n.strip() for n in names if n and n.strip()], "meaning": meaning.strip(), "one": one.strip(),
                "origin": origin}
-    if verbs:  # what people say happened; only ever offered as a choice
-        content["verbs"] = list(verbs)
     if personal:  # an AI may only raise protection, never lower it
         content["personal"] = True
     content.update({k: v for k, v in (("role", role), ("learned_from", learned_from)) if v})  # role: only ever shown
@@ -404,13 +401,6 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                 words.add(d.name, ADMIN, CONFIRMED if d.choice == NAME_USE else REJECTED)
         return tuple(words.found.values())
 
-    def verbs_of(subject: str, personal: bool = False) -> tuple[str, ...]:
-        refused = {d.name.casefold() for key, d in named.items()
-                   if key.rsplit("|", 1)[0] == subject and d.choice != NAME_USE}
-        return () if personal else tuple(dict.fromkeys(
-            v for content in suggested.get(subject, ()) for v in content.get("verbs") or ()
-            if v.casefold() not in refused and clean(v) == v))
-
     def meaning_of(subject: str, comment: str | None, fallback: str, personal: bool = False) -> tuple[str, str]:
         """(sentence, its origin): the admin's, else the database's own description, else the AI's, else from the name."""
         if (Q_MEANING, subject) in said_text:
@@ -487,7 +477,7 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                          and (entry.table, c.name) in columns), "")
         base = [(gm.spoken(entry.column), DATABASE, SURE), (entry.name, CODE, SURE)]
         return finish(entry, meaning=meaning, meaning_from=meaning_from, origin=origin, state=state, evidence=f"{why} {counted}".strip(),
-                      names=names_of(entry.id, base, personal), depends_on=(entry.table,), verbs=verbs_of(entry.id, personal),
+                      names=names_of(entry.id, base, personal), depends_on=(entry.table,),
                       fingerprint=_digest(info.type_name, declared, info.comment, place in keys,
                                           link.parent_table if link is not None else ""),
                       unit=clean(say("LAYER-UNIT-PER-ROW", column=currency)) if currency else "",
@@ -518,7 +508,6 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
         return finish(entry, meaning=meaning, meaning_from=meaning_from, row=clean(row), row_from=row_from, shape=shape,
                       origin=ADMIN if own_row else DATABASE if key else CODE,
                       state=CONFIRMED if own_row else SURE if key else DOUBTFUL, names=names_of(entry.id, base),
-                      verbs=verbs_of(entry.id),
                       evidence=say("LAYER-EV-TABLE-KEY", column=clean(key)) if key else say("LAYER-EV-NO-KEY"),
                       fingerprint=_digest([(c.name, c.type_name) for c in info.columns], info.primary_key, info.comment),
                       date=f"{entry.table}.{date}" if date in {c.name for c in info.columns} else "")
@@ -591,11 +580,9 @@ def enrich(build: Any, snapshot: Any, items: Sequence[Any], decisions: Sequence[
                              date=f"{spec.table}.{date}" if date else "", fingerprint=_digest(spec.formula, source.fingerprint),
                              version=version))
 
-    dimensions = {(d.table, d.column) for d in build.model.dimensions}
     for subject in sorted(set(suggested) | {k.rsplit("|", 1)[0] for k in named}):
         owner, _, value = subject.partition("=")
-        source = next((e for e in entries if e.id == owner and e.kind == gm.COLUMN
-                       and (e.role == gm.R_GROUP or (e.table, e.column) in dimensions)), None)
+        source = next((e for e in entries if e.id == owner and e.kind == gm.COLUMN and e.role == gm.R_GROUP), None)
         if value and source is not None:  # only the names of a value of a group column; the values stay in the value store
             words = names_of(subject, [])
             if words:

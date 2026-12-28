@@ -3,9 +3,6 @@
 
 settings:
   learn_limit_seconds: 480  # keeps one database under 20 minutes
-  # the summary is red below these, for AI off and for AI on each: sentences answered of 60, follow-ups of 15
-  lowest_sentences_answered: 57
-  lowest_followups_answered: 15
 
 northwind:
   source_yaml: scripts/result/tuning/northwind/source.yaml

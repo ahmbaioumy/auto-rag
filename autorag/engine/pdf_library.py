@@ -36,20 +36,6 @@ class PdfSelection:
     resource: str
     label: str
     paths: frozenset[Path]
-    problem: str = ""  # why there is nothing to search: CANNOT_READ, NOTHING_READ or ""
-
-
-CANNOT_READ, NOTHING_READ = "UI-PDF-CANNOT-READ", "UI-PDF-NOTHING-READ"
-_NO_READER = "No module named"  # Python's own words in the reader's report: a part of this installation is missing
-
-
-def _problem(state: dict[str, Any]) -> str:
-    """What the last reading left: no document at all, and whether because this installation cannot read PDF files."""
-    if state.get("pdf_indexed"):
-        return ""
-    if _NO_READER in json.dumps([state.get("pdf_warnings"), state.get("reason")]):
-        return CANNOT_READ
-    return NOTHING_READ if "pdf_indexed" in state else ""
 
 
 def pdf_selection(store_root: Path, svc: ConfigService) -> PdfSelection | None:
@@ -66,7 +52,7 @@ def pdf_selection(store_root: Path, svc: ConfigService) -> PdfSelection | None:
     if not folder or not names:
         return None
     return PdfSelection(pdf_resource(folder), svc.get_message("UI-PDF-RESOURCE", folder=Path(folder).name or folder),
-                        frozenset((Path(folder) / name).resolve(strict=False) for name in names), _problem(state))
+                        frozenset((Path(folder) / name).resolve(strict=False) for name in names))
 
 
 def pdf_resource(folder: str) -> str:

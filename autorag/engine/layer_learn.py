@@ -23,13 +23,11 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine import answer_model as am
-from autorag.engine import column_model
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
-from autorag.engine import plan_rules
 from autorag.engine import value_store as vs
 from autorag.engine.ai_path import admin_choice
 
@@ -38,8 +36,6 @@ STATE_FILE = "layer_learn_state.json"
 _SECTION = "layer_learn"
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _FIGURE_ROLES = (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK)
-_EVENT_ROLES = (gm.R_DATE, gm.R_AMOUNT)  # what a verb can mean: something happened on that day, or with that money
-ROW = ""  # in "events": one row of the table itself ("sold", "ordered")
 _AROUND = " .,;:\"'`[]{}"
 _LOG = logging.getLogger(__name__)
 
@@ -125,20 +121,13 @@ def thing_input(item: Mapping[str, Any]) -> tuple[str, list[str]]:
 
     sent = item["sent"]
     body: dict[str, Any] = {"thing": sent["table"], "fields": fields(sent["columns"])}
-    if event_columns(item):
-        body["events"] = event_columns(item)
     if sent.get("linked_tables"):
         body["linked"] = [{"by": x["link"], "thing": x["table"], "fields": fields(x["columns"])} for x in sent["linked_tables"]]
     return (json.dumps(body, ensure_ascii=False),
             [n for n, e in item["columns"].items() if e.role in _FIGURE_ROLES])
 
 
-def event_columns(item: Mapping[str, Any]) -> list[str]:
-    """The dates and amounts of a table a verb may be learned for; none: the table is asked for no verb."""
-    return [n for n, e in item["columns"].items() if e.role in _EVENT_ROLES]
-
-
-def thing_schema(figures: Sequence[str], limits: Mapping[str, Any], events: Sequence[str] = ()) -> dict[str, Any]:
+def thing_schema(figures: Sequence[str], limits: Mapping[str, Any]) -> dict[str, Any]:
     def words(most: int, long: int) -> dict[str, Any]:
         return {"type": "array", "maxItems": int(most), "items": {"type": "string", "minLength": 1, "maxLength": int(long)}}
 
@@ -149,11 +138,6 @@ def thing_schema(figures: Sequence[str], limits: Mapping[str, Any], events: Sequ
                                                 "questions": words(3, limits["max_meaning"]), "words": words(most, long)},
                "required": ["column", "questions", "words"], "additionalProperties": False}
         properties["figures"] = {"type": "array", "minItems": len(figures), "maxItems": len(figures), "items": row}
-    if events:
-        event = {"type": "object", "properties": {"column": {"type": "string", "enum": [ROW, *events]},
-                                                  "words": words(limits["max_verbs"], long)},
-                 "required": ["column", "words"], "additionalProperties": False}
-        properties["events"] = {"type": "array", "maxItems": len(events) + 1, "items": event}
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
@@ -195,11 +179,6 @@ class Checks:
             if e.kind == gm.TABLE:
                 found.update(gm.table_forms(e.table.split(".")[-1], settings))
             self.own[e.id] = {" ".join(str(n).split()).casefold() for n in found if n}
-        plain = language.load().filler_words
-        self.empty = frozenset(w.casefold() for w in (*plain, *words.get("harmless", ()),
-                                                      *config_service.engine_setting("answer", "pure_relationship_verbs")))
-        self.never = frozenset(w.casefold() for w in (*self.blocked, *language.load().months))
-        self.states = frozenset(w.casefold() for w in config_service.engine_setting("answer", "state_words"))
         self.personal = tuple({n for e in build.entries if e.role == gm.R_PERSONAL for n in self.own[e.id]})
         self.money = frozenset(self.one(str(w)) for w in self.limits["money_words"])
         self.own_one = {i: {self.one(n) for n in names} for i, names in self.own.items()}
@@ -247,40 +226,6 @@ class Checks:
                 or (self.hidden and km.redact_hidden(clean, self.hidden) != clean)):
             return ""
         return clean
-
-    def verb(self, word: Any) -> str:
-        """A verb as it is kept, or "": one or two plain words that are no value, no name, no hidden or personal word and
-        none of the question words ("only", "last"). A state word ("paid") may be one: a stored value never is."""
-        clean = " ".join(word.split()).strip(_AROUND).casefold() if isinstance(word, str) else ""
-        tokens = clean.split()
-        if (not tokens or len(tokens) > 2 or len(clean) > int(self.limits["max_length"])
-                or not all(t.isalpha() and len(t) > 2 for t in tokens)
-                or any(t in self.empty or (t in self.never and t not in self.states) for t in tokens)
-                or any(self.one(clean) in names for names in self.own_one.values())
-                or any(_contains(clean, bad) for bad in self.personal)
-                or clean in self.stored
-                or (self.hidden and km.redact_hidden(clean, self.hidden) != clean)):
-            return ""
-        return clean
-
-    def verbs(self, item: Mapping[str, Any], reply: Any) -> dict[str, list[str]]:
-        """Column ("" = one row of the table) -> its verbs. A verb that the name of ONE date column of the table says
-        ("shipped" - shipped date) belongs to that date and to nothing else; its value of a state column changes nothing."""
-        allowed = [ROW, *event_columns(item)]
-        dates = {n: {plan_rules._verb_stem(w) for w in gm.words_of(n)} for n, e in item["columns"].items() if e.role == gm.R_DATE}
-        out: dict[str, list[str]] = {}
-        for row in reply if isinstance(reply, list) else ():
-            if not isinstance(row, Mapping) or row.get("column") not in allowed or not isinstance(row.get("words"), list):
-                continue
-            for word in row["words"]:
-                named = [n for n, stems in dates.items() if isinstance(word, str) and plan_rules._verb_stem(word.casefold()) in stems]
-                column = named[0] if len(named) == 1 else row["column"]
-                stored, self.stored = self.stored, () if len(named) == 1 else self.stored
-                clean = self.verb(word)
-                self.stored = stored
-                if clean and clean not in out.setdefault(column, []) and len(out[column]) < int(self.limits["max_verbs"]):
-                    out[column].append(clean)
-        return {c: v for c, v in out.items() if v}
 
     def sentence(self, text: Any) -> str:
         clean = " ".join(text.split()) if isinstance(text, str) else ""
@@ -391,9 +336,6 @@ class Learner:
         self._failed: set[str] = set()  # marks whose reply was bad; kept with the state, asked again by "Learn now"
         # kept beside the work file: paused, the failed marks, the replies of the unfinished table, seconds and number of calls
         self._memory: dict[str, Any] | None = None
-        # person9: `collect()` = (dialect, tables with the open columns the model may be asked about); None = no source
-        self.collect: Callable[[], Any] | None = None
-        self._collected: tuple[str, Any] | None = None  # (structure, collect()) of the round that is not finished
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -415,75 +357,9 @@ class Learner:
             if self._stopped.is_set():
                 return
             try:
-                self.judge_columns()
                 self.step()
             except Exception:  # noqa: BLE001 - meanings are never needed to answer; the next round tries again
                 _LOG.warning("layer_learn_failed", exc_info=True)
-
-    def ask_columns(self, prompt: str, system: str, schema: Mapping[str, Any], tokens: int) -> Any:
-        """`column_model.judge_table`: one table's columns, asked like every other learning call. None = stop, people wait."""
-        if self._stopped.is_set() or not self._ai.idle() or not self._may():
-            return None
-        began = getattr(self._ai, "gave_way", 0)
-        reply = self._ai.learn_form(prompt, system_prompt=system, schema=schema, think=False,
-                                    seconds=float(self._svc.engine_setting("generated_measures", "person_model_timeout_seconds")),
-                                    max_tokens=tokens)
-        if reply is None and getattr(self._ai, "gave_way", 0) != began:
-            return None
-        return reply if isinstance(reply, Mapping) else {}
-
-    def judge_columns(self) -> None:
-        """Each structure once: table by table the model is asked about the open columns. What it finds is listed for the
-        admin at once, and closed at once when the admin's switch says so."""
-        knowledge = self._knowledge()
-        if knowledge is None:
-            return
-        self._apply_found(knowledge)
-        generation = knowledge.store.active_generation()
-        snapshot = None if generation is None else kb.read_structure(knowledge.store, generation, knowledge.source_id)
-        if self.collect is None or snapshot is None or not column_model.ready(self._svc):
-            return
-        source = knowledge.source_id
-        structure = hashlib.sha256(json.dumps(sorted(
-            [t.schema_name, t.name, c.name, c.type_name] for t in snapshot.tables for c in t.columns)).encode("utf-8")).hexdigest()
-        if column_model.judged(source, structure):
-            return
-        self._state(knowledge)
-        if not (self._ai.idle() and self._may()):
-            return
-        if self._collected is None or self._collected[0] != structure:
-            self._collected = (structure, self.collect())
-        dialect, tables = self._collected[1]
-        for item in tables:
-            answers = column_model.judge_table(item, self._svc, self.ask_columns)
-            if answers is None:
-                return  # people first: the answered tables are kept
-            held = column_model.found(source)
-            table = am.physical_name(dialect, item["schema"], item["table"])
-            for column, answer in answers.items():
-                points = item["persons"] or bool(item["shared"])
-                subject = f"{table}.{column}"
-                if subject not in held and (answer == column_model.ONE_PERSON or answer == column_model.UNSURE and points):
-                    column_model.note(source, subject, table=table, column=column, answer=answer, state=column_model.SUGGESTED)
-            self._apply_found(knowledge)  # in force as soon as the table is judged
-        column_model.set_judged(source, structure)
-        self._collected = None
-
-    def _apply_found(self, knowledge: Any) -> None:
-        """With the admin's switch on, what is listed is closed by the ordinary "Keep hidden" decision."""
-        if admin_choice(self._svc, "closes_columns") is not True:
-            return
-        waiting = [s for s, i in column_model.found(knowledge.source_id).items() if i.get("state") == column_model.SUGGESTED]
-        generation = knowledge.store.active_generation()
-        if not waiting or generation is None:
-            return
-        with knowledge.store.reader_for(generation) as reader:  # what a person has decided stays theirs
-            held = {c.subject for c in kb.confirmations_from_items(reader.read_items())
-                    if c.kind == gm.Q_MEASURE and c.choice not in (gm.WITHDRAWN, gm.TAKEN)}
-        for subject in waiting:
-            if subject not in held and knowledge.choose(
-                    subject, gm.HIDDEN, by=column_model.BY_AI, name="", words=(), time_column="") == "saved":
-                column_model.note(knowledge.source_id, subject, state=column_model.CLOSED)
 
     def learn_now(self, *, again: bool = False) -> None:
         """The page's "Learn now" / "Learn again"."""
@@ -728,10 +604,8 @@ class Learner:
         given, figures = thing_input(item)
         tokens = min(int(self._setting("thing_tokens_base")) + int(self._setting("thing_tokens_per_figure")) * len(figures),
                      int(self._setting("tokens_max")))
-        events = event_columns(item)
-        tokens = min(tokens + int(self._setting("thing_tokens_per_event")) * len(events), int(self._setting("tokens_max")))
         going, second = self._call(given, self._svc.load_prompt("layer_thing_prompt"),
-                                   thing_schema(figures, checks.limits, events), tokens)
+                                   thing_schema(figures, checks.limits), tokens)
         if not going:
             return False
         second = second if isinstance(second, Mapping) else {}  # no usable reply: the first prompt's names stand alone
@@ -742,10 +616,6 @@ class Learner:
         if not going:
             return False
         rows = {r.get("column"): r.get("words") for r in second.get("figures") or () if isinstance(r, Mapping)}
-        verbs = checks.verbs(item, second.get("events"))
-        table["verbs"] = verbs.get(ROW, [])
-        for column, suggestion in zip([r["column"] for r in reply["columns"]], suggestions[1:]):
-            suggestion["verbs"] = verbs.get(column, [])
         later, ready = {}, [table]
         for column, suggestion in zip([r["column"] for r in reply["columns"]], suggestions[1:]):
             if column in figures:
@@ -792,7 +662,7 @@ class Learner:
             if subject not in fresh and not all(keeps(subject, w) for w in content.get("names") or ()):
                 fresh[subject] = {"subject": subject, "names": content["names"], "meaning": content.get("meaning", ""),
                                   "one": content.get("one", ""), "role": content.get("role", ""),
-                                  "learned_from": content.get("learned_from", ""), "verbs": content.get("verbs", [])}
+                                  "learned_from": content.get("learned_from", "")}
         items = [kl.suggestion_item(**{**s, "names": [w for w in s["names"] if keeps(subject, w)]})
                  for subject, s in fresh.items()]
         made = kb.republish(knowledge.store, generation, add_items=items)  # raced: kept, next round

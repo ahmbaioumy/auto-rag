@@ -265,7 +265,6 @@ class _RawCatalog:
     unique: dict[tuple[str, str], list[tuple[str, ...]]] = field(default_factory=dict)
     indexes: dict[tuple[str, str], list[tuple[str, ...]]] = field(default_factory=dict)
     fks: list[ForeignKeyInfo] = field(default_factory=list)
-    unseen_target: list[tuple[str, str]] = field(default_factory=list)  # tables with a declared key to a table not told to us
     comments_supported: bool = False
     truncated: bool = False
     denied: list[str] = field(default_factory=list)
@@ -576,8 +575,6 @@ class _Scanner:
         for parts in grouped.values():
             parent, ref = by_oid.get(int(parts[0]["oid"])), by_oid.get(int(parts[0]["roid"]))
             if parent is None or ref is None:
-                if parent is not None:
-                    raw.unseen_target.append((parent.schema, parent.name))
                 continue
             ordered = sorted(parts, key=lambda p: int(p["ord"]))
             raw.fks.append(
@@ -1318,11 +1315,7 @@ class _Scanner:
         person_evidence.judge(tables, values, [((fk.schema_name, fk.table, fk.columns[0]), (fk.ref_schema, fk.ref_table, fk.ref_columns[0]))
                                                for fk in raw.fks if len(fk.columns) == 1], self.svc,
                               lambda t, wanted, top: self._run(conn, self._top(
-                                  top, f"FROM {self._ref(t.schema_name, t.name)}", ", ".join(self._q(c) for c in wanted))),
-                              # count35: every declared key, also to a table that was not read
-                              declared=[((fk.schema_name, fk.table), (fk.ref_schema, fk.ref_table)) for fk in raw.fks]
-                              + [(place, ("", "")) for place in raw.unseen_target],
-                              told={place: [c.name for c in cols] for place, cols in raw.columns.items()})
+                                  top, f"FROM {self._ref(t.schema_name, t.name)}", ", ".join(self._q(c) for c in wanted))))
         self.drop_personal_values(tables)
         self._report_bad_values(tables)
         return exempt

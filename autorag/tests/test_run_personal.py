@@ -74,8 +74,8 @@ class TradesTest(unittest.TestCase):
     def test_a_german_clinic_with_abbreviations_and_no_keys(self) -> None:
         found = _judge(_table("pat_stamm", {"vn": ("TEXT", _FIRST), "nn": ("TEXT", _LAST), "geb": ("DATE", _BIRTH),
                                             "wohnort": ("TEXT", _OWN_CITY), "bem": ("TEXT", _TEXT), "kk": ("TEXT", _CITY)}))
-        self.assert_protected(found, "pat_stamm.vn", "pat_stamm.nn", "pat_stamm.geb", "pat_stamm.wohnort", "pat_stamm.bem",
-                              "pat_stamm.kk")  # in a table of persons an unlisted word waits for the admin, however few the values
+        self.assert_protected(found, "pat_stamm.vn", "pat_stamm.nn", "pat_stamm.geb", "pat_stamm.wohnort", "pat_stamm.bem")
+        self.assertEqual(found["pat_stamm.kk"], "")  # four values, each used ten times: a small shared list
 
     def test_the_postcode_of_a_shop_stays_open_although_staff_point_at_it(self) -> None:
         shops = _table("shop", {"id": ("INTEGER", list(range(12))), "shop_name": ("TEXT", _HOSPITALS),
@@ -184,7 +184,7 @@ class EveryWayToTheUserTest(unittest.TestCase):
         catalogue = self.catalogue()
         listed = {e["id"] for e in cg.layer(catalogue, lambda t, c: True)}
         self.assertFalse(listed & {f"kartei.{c}" for c in secret})
-        self.assertIn("kartei.nr", listed)
+        self.assertIn("kartei.station", listed)
         self.assertFalse({d.column for d in catalogue.model.dimensions} & secret)
         self.assertEqual(catalogue.model.tables[0].time_column, None)
         said = json.dumps([listed, question_plan.list_text(cg.listing(catalogue, lambda t, c: True))], default=list)

@@ -28,7 +28,7 @@ def _app_words(words: Mapping[str, Any]) -> list[str]:
 
 def _layer_words(entries: Sequence[Mapping[str, Any]]) -> list[str]:
     texts = [t for e in entries for t in (e["name"], e["table"], " ".join(gm.words_of(e["id"].split(".")[-1])),
-                                          *(n[0] for n in e.get("names", ())), *e.get("verbs", ()))]
+                                          *(n[0] for n in e.get("names", ())))]
     return [t for text in texts for t in (*_WORD.findall(text.casefold()), *(w.casefold() for w in gm.words_of(text)))]
 
 

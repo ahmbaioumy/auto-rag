@@ -43,7 +43,6 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
-from autorag.engine import meanings
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -51,7 +50,6 @@ from autorag.engine import dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
-from autorag.engine import waiting_count
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
@@ -373,8 +371,7 @@ def _excel_source_details(service: ConfigService, source_id: str,
 
 
 def _filters_text(out: Answer) -> str:
-    said = tuple(f"{sign} " for op, sign in cg.COMPARISONS.items() if op != "=")  # "stock > 100", never "stock = > 100"
-    return ", ".join(f"{k} {v}" if str(v).startswith(said) else f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
+    return ", ".join(f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
 
 
 def _period_text(out: Answer) -> str:
@@ -666,10 +663,9 @@ def _admin_text(message_id: str, fields: Mapping[str, str]) -> str:
 def _model_for(spec: mb.MetricSpec, model: mg.Model) -> mg.Model:
     """A figure the Build made itself and a link the search found itself are two guesses: the planner then treats that link as
     one that waits for the administrator (refused with the true reason; confirmed = used). The company's figures are unchanged."""
-    if not spec.built_by_app or not any(link.found and not link.proven for link in model.links):
+    if not spec.built_by_app or not any(link.found for link in model.links):
         return model
-    return replace(model, links=tuple(replace(link, accepted=False) if link.found and not link.proven else link
-                                      for link in model.links))
+    return replace(model, links=tuple(replace(link, accepted=False) if link.found else link for link in model.links))
 
 
 _CARD_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
@@ -770,8 +766,6 @@ class AnswerEngine:
         language.load()  # start check: a missing or broken language file stops here with a clear message, never an empty list
         self._ask_back = ask_back.AskBack(self)
         self._plan_way = plan_way.PlanWay(self)
-        root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
-        self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
         self._dialog_way = dialog_way.DialogWay(self, self._plan_way)  # dialog31: switch, default off
 
     @property
@@ -976,9 +970,6 @@ class AnswerEngine:
         confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
         if confirmed is None:
             confirmed = self._plan_way.follow(question, principal_id, conversation_id, last)
-        self._tls.stale_meaning = ""
-        if confirmed is None:
-            confirmed = self._plan_way.known(question, principal_id, conversation_id)
         if confirmed is not None:
             return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
@@ -1014,7 +1005,7 @@ class AnswerEngine:
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
             if not_used and not out.choices:  # the calculated path answered: one line why, once ask back has decided
                 out = self._ai_not_used(out, not_used[-1])
-            if self._plan_way.applies(out, question, principal_id) or self._plan_way.applies_by_column(out, question, principal_id):  # run-ask-plan: no exact answer - our own reading, for a click
+            if self._plan_way.applies(out):  # run-ask-plan: no exact answer - our own reading, for a click
                 reading = self._plan_way.offer(question, principal_id, conversation_id, out.message_id)
                 if reading is not None and (reading.choices or not out.choices):  # a bare reason never takes buttons away
                     out, extra = reading, {**extra, "plan_shown": bool(reading.choices), "word_reader": out.message_id}
@@ -1026,9 +1017,6 @@ class AnswerEngine:
                     raise
             if getting_ready:
                 out = self._ai_not_used(out, ai_reasons.WHY_GETTING_READY)
-            if self._tls.stale_meaning:  # a saved word a Build made unfit is not used, and that is said
-                said = get_message("MEAN-NOTE-UNFIT", words=self._clean(self._tls.stale_meaning))
-                out = replace(out, note_texts=(*out.note_texts, said))
             led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
             self._record(principal_id, out, call or _Call(), {**extra, **led})
             if conversation_id and call is not None and call.claims and not out.message_id and not out.choices:
@@ -1192,7 +1180,7 @@ class AnswerEngine:
             rows=data, period=line.period if line else "", source=line.source if line else "",
             verifier_settings=av.VerifierSettings.from_config(self._config),
             periods=(str(plan.year),) if plan.year else (), measures=(name,),
-            filters=tuple(value for _, value in prepared.shown_filters), groups=groups, row_limited=out.row_limited,
+            filters=tuple(value for _, value in plan.filters), groups=groups, row_limited=out.row_limited,
             cut=cut or bool(plan.top), partial=_unfinished({note.kind for note in out.answer_notes}), dated=dated)
 
     # ---- a calculation from the catalogue (run-catalog) ----------------------------------------------------------------------
@@ -1201,10 +1189,6 @@ class AnswerEngine:
         """The catalogue of the active generation."""
         generation = self._store.active_generation() if self._catalogue_for is not None else None
         return self._catalogue_for(generation) if generation is not None else self._base_catalogue
-
-    def forget_conversation(self, principal_id: str, conversation_id: str) -> None:
-        """Nothing said before in this conversation is continued (it used information closed since)."""
-        self._plan_way.forget_conversation(principal_id, conversation_id)
 
     def calculate(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
         """One plan {operation, column, filters, split, year, month, top} through the SAME guarded path as a question. What the
@@ -1953,20 +1937,13 @@ class AnswerEngine:
         """The plan's filters with the exact spellings of the data; a value this person can not see is refused by name."""
         out = []
         for dimension, value in plan.filters:
-            op = plan.compare.get(dimension, "=")
-            if dimension in plan.literal:  # named by its column: true/false or a number, not looked up as a member
-                raw, number = plan.literal[dimension]
-                spelled = tuple(dict.fromkeys(found for d, found in listed
-                                              if d == dimension and found.strip().casefold() == raw.strip().casefold()))
-                out.append(mg.Filter(dimension, cg.shown(value, op), spelled or (raw,), number, op))
-                continue
             raws = tuple(dict.fromkeys(raw for found, raw in listed
                                        if found == dimension and raw.strip().casefold() == value.strip().casefold()))
             if not raws:
                 column = next((d.column for d in self._catalogue.model.dimensions if d.id == dimension), dimension)
                 raise _Stop(Answer(route.kind, message_id=cg.VALUE, message=get_message(
                     cg.VALUE, value=self._clean(value), name=self._clean(column))))
-            out.append(mg.Filter(dimension, cg.shown(raws[0].strip(), op), raws, op=op))
+            out.append(mg.Filter(dimension, raws[0].strip(), raws))
         return tuple(out)
 
     def _plan_rows(self, built: mb.Built, raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
@@ -2238,12 +2215,6 @@ class AnswerEngine:
         links, nearest first. One: it is taken and named. Several: the person is asked, never one picked."""
         dims = {d.id: (d.table, d.column) for d in self._catalogue.model.dimensions}
         tables = {i: (dims.get(i) or (i.rpartition(".")[0], ""))[0] for i in found}
-        # a column that points at a key says the same as the key: the value stands in one place, the nearer one
-        columns = {i: dims.get(i) or (i.rpartition(".")[0], i.rpartition(".")[2]) for i in found}
-        repeated = {(k.parent_table, k.parent_column) for k in self._catalogue.model.links
-                    if k.accepted and not k.private and k.child_table != k.parent_table
-                    and (k.child_table, k.child_column) in columns.values()}
-        found = {i for i in found if columns[i] not in repeated}
         own = sorted(i for i in found if tables[i] == counted)
         if own:
             return True, own
@@ -3104,8 +3075,7 @@ class AnswerEngine:
             self._loop_plan_guards(route, question, specs, filters, call)
         elif call.plan is None:  # the words of a question are all accounted for; a plan has none
             self._parsed_plan_guards(route, question, span, filters, applied, call, names, values, specs)
-        typed = call.plan.literal if call.plan is not None else {}  # named by its column: no member of a list
-        if any(str(f.value if f.op == "=" else f.raw_values[0].strip()) not in values for f in filters if f.dimension not in typed):
+        if any(str(f.value) not in values for f in filters):
             # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
             # never answer without it
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
@@ -3541,8 +3511,6 @@ class AnswerEngine:
             return
         if getattr(self._tls, "quiet", False):  # an answer already given and recorded, read again for a follow-up
             return
-        if out.message_id == MSG_UNCONFIRMED and out.resources:  # count31: what the admin's Yes is waited for, by number
-            waiting_count.add(self._store, out.resources)
         notices = {"admin_notices": [km.redact_restricted(item, call.restricted_names)
                                      for item in self._catalogue.admin_notices]} if self._catalogue.admin_notices else {}
         self._write(_REFUSED if out.message_id else _RELEASED,

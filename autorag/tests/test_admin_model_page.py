@@ -7,12 +7,10 @@ import secrets
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from fastapi.testclient import TestClient
 
 from autorag.engine.ai_path import stored_choice
-from autorag.engine.config import ConfigService
 from autorag.tests.test_app8_admin_users import AdminWorld, _EVIL, _HOST, _PASSWORD, _POST
 from autorag.ui.server import create_app
 
@@ -82,73 +80,6 @@ class ModelPageTests(unittest.TestCase):
         self.assertEqual(self.client.post("/admin/model/settings", data=bad, headers=_POST).status_code, 400)
         self.assertIs(stored_choice(service, "answers_questions"), True)  # all or nothing
 
-    def _own_settings_file(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.world.app.svc.user_config_path = Path(folder.name) / "settings.yaml"
-        self.sign_in("ada")
-        return {"answers_questions": "on", "plan_thinking": "always", "plan_wait_seconds": "90",
-                "plan_think_wait_seconds": "45", "csrf_token": self.client.cookies["csrf"]}
-
-    def _get(self):
-        return self.client.get("/admin/model", headers=_HOST).text
-
-    def test_ai_profile_values_are_saved_and_read_again_after_a_restart(self):
-        form = dict(self._own_settings_file(), profile="strong", turn_seconds="60", model_seconds="40",
-                    out_tokens="300", profile_middle_memory_gb="20",
-                    slow_words_per_second="5")
-        self.assertEqual(self.client.post("/admin/model/settings", data=form, headers=_POST).status_code, 303)
-        again = ConfigService()
-        again.user_config_path = self.world.app.svc.user_config_path
-        keys = ("profile", "turn_seconds", "model_seconds", "out_tokens", "profile_middle_memory_gb",
-                "slow_words_per_second")
-        self.assertEqual([stored_choice(again, key) for key in keys], ["strong", 60, 40, 300, 20, 5])
-        page = self._get()
-        self.assertIn('value="strong" selected', page)
-        for text in ('value="60"', 'value="40"', 'value="300"', "Show details", "Back to recommended"):
-            self.assertIn(text, page)
-
-    def test_save_is_the_only_button_of_the_settings_form(self):
-        self.sign_in("ada")
-        form = self._get().split('action="/admin/model/settings"')[1].split("</form>")[0]
-        self.assertEqual(form.count("<button"), 1)  # the core check and a person pressing Enter meet "Save", nothing else
-
-    def test_wrong_ai_profile_values_are_refused_and_nothing_is_saved(self):
-        base = self._own_settings_file()
-        for key, value in (("profile", "huge"), ("turn_seconds", "-1"), ("turn_seconds", "4"), ("turn_seconds", "601"),
-                           ("model_seconds", "ten"), ("out_tokens", "1"), ("out_tokens", ""),
-                           ("profile_middle_memory_gb", "0")):
-            answer = self.client.post("/admin/model/settings", data=dict(base, **{key: value}), headers=_POST)
-            self.assertEqual(answer.status_code, 400, (key, value))
-            self.assertIn("nothing was changed", answer.text)
-            self.assertIsNone(stored_choice(self.world.app.svc, "answers_questions"))
-
-    def test_recommendation_for_a_small_pc_a_big_pc_and_a_company_server(self):
-        self.sign_in("ada")
-        gb, mb = 2 ** 30, 2 ** 20
-        for memory, processors, size, source, wanted in (
-                (16, 8, 2500, "local", "Weak"), (64, 32, 2500, "local", "Weak"), (16, 8, 4500, "local", "Middle"),
-                (64, 32, 9000, "local", "Strong"), (64, 4, 9000, "local", "Middle"), (8, 4, 9000, "local", "Weak"),
-                (64, 32, None, "", "Strong"), (8, 4, None, "company", "Strong")):
-            files = () if size is None else ({"name": "model.gguf", "size": size * mb, "fits": "yes"},)
-            chosen = {} if not source else {"source": source, "model_file": "model.gguf", "endpoint": "x"}
-            self.model.extra = {"total_memory": memory * gb, "processors": processors, "files": files,
-                                "selected": chosen}
-            self.assertIn("Recommended now: {}.".format(wanted), self._get(), (memory, processors, size, source))
-
-    def test_a_value_says_used_by_the_new_chat_only_when_that_is_on(self):
-        self.sign_in("ada")
-        page = self._get()
-        self.assertNotIn("Used by the new chat.", page)
-        self.assertIn("Not used yet: the new chat is switched off.", page)
-        service = self.world.app.svc
-        real = service.engine_setting
-        with mock.patch.object(service, "engine_setting", lambda section, key: "on" if key == "dialog_way"
-                               else real(section, key)):
-            page = self._get()
-        self.assertIn("Used by the new chat.", page)
-        self.assertNotIn("Not used yet", page)
-
     def test_model_test_is_audited_and_key_field_is_not_echoed(self):
         self.sign_in("ada")
         typed = secrets.token_urlsafe()
@@ -160,37 +91,18 @@ class ModelPageTests(unittest.TestCase):
         actions = [details for kind, details in self.world.audit() if kind == "admin_action"]
         self.assertTrue(any(item.get("action") == "model_test" for item in actions))
 
-    def test_slow_test_shows_measurements_and_recommendation_without_changing_ai_switch(self):
-        self.sign_in("ada")
-        self.model.slow = True
-        response = self.client.post("/admin/model/test", data={"source": "local", "model_file": "model.gguf",
-                                      "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
-        self.assertEqual(response.status_code, 303)
-        page = self.client.get("/admin/model", headers=_HOST).text
-        self.assertIn("Test: 12.0 seconds; 0.5 words per second.", page)
-        self.assertIn("This PC is slow for this model. Answers without the AI are recommended here.", page)
-        self.assertIn('<option value="off" selected>', page)
-        self.assertFalse(self.model.ai_answers_changed)
-
 
 class _ModelService:
     def __init__(self):
         self.calls = 0
-        self.slow = False
-        self.ai_answers_changed = False
-        self.extra = {}
 
     def snapshot(self):
         return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local", "model_file": "model.gguf"},
                 "files": ({"name": "model.gguf", "size": 1024, "fits": "yes"},),
-                "free_memory": 4096, "model_folder_name": "models", "test_seconds": 12 if self.slow else 2,
-                "test_words_per_second": 0.5 if self.slow else 3.0, **self.extra}
+                "free_memory": 4096, "model_folder_name": "models"}
 
     def company_allowed(self):
         return False
-
-    def model_file_path(self, name):
-        return Path("models") / name
 
     def test_choice(self, **_values):
         self.calls += 1

@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping
 
-from autorag.engine import column_model
 from autorag.engine import layer_changes as lc
 from autorag.engine import answer_model as am
 from autorag.engine import discovery
@@ -655,20 +654,6 @@ def build_source_runner(source: kb.KnowledgeSource, store: KnowledgeStore, confi
         return coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                    str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
     return capture
-
-
-def collect_columns(service: AppUpdateService, config_service: ConfigService) -> tuple[str, list[dict[str, Any]]]:
-    """person9: one scan that writes nothing and notes, per table, the open columns the model may be asked about.
-    (dialect of the source, tables)."""
-    source = service.source
-    if source is None:
-        return "", []
-    with column_model.collecting() as found, source.network():
-        catalog = source.connect(list(source.catalog_tables))
-        config = config_service.load()
-        snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=config,
-                                  selected_tables=config.get("sources.selected_tables") or None, write_output=False)
-    return snapshot.dialect, found
 
 
 def create_update_service(*, store: KnowledgeStore, source: kb.KnowledgeSource | None, pack: Mapping[str, Any] | None,

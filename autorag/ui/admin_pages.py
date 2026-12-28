@@ -128,14 +128,13 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
     allowed = {(role, res) for role, res, effect in rules if effect == "allow"}
     source_id, tables = _source_tables(ctx, resources)
     rights = []
-    others = _pdfs(ctx)  # a box like a table's, but not one of "all tables": without it no role can be given the files
     for index, role in enumerate(roles):
         whole = (role, source_id) in allowed  # an older right on the whole source: every table is ticked; saving keeps the tables only
         shown = "".join(_hidden(_SHOWN + path, "1") for path, _label in tables)  # "all tables" means these
         boxes = "".join(
             '<p><label class="check" for="box-{0}-{1}"><input id="box-{0}-{1}" type="checkbox" name="{2}"{3}>{4}</label></p>'.format(
-                index, number, _escape(_BOX + path), " checked" if (whole and number < len(tables)) or (role, path) in allowed else "", _escape(label))
-            for number, (path, label) in enumerate(tables + others))
+                index, number, _escape(_BOX + path), " checked" if whole or (role, path) in allowed else "", _escape(label))
+            for number, (path, label) in enumerate(tables))
         each = "".join('<button class="secondary" name="grant_table" value="{}">{}</button>'.format(
             _escape(path), _escape(_text(ctx.config, "UI-ADMIN-ALLOW-TABLE", table=label))) for path, label in tables)
         everything = '<p><button name="all_source" value="{}">{}</button></p>'.format(
@@ -190,12 +189,8 @@ def _new_tables(ctx: AdminContext, source_id: str, tables: list[tuple[str, str]]
 def _resources(ctx: AdminContext) -> list[tuple[str, str]]:
     """Everything a role can be given: the tables of the data source, then the PDF source."""
     tables = ctx.knowledge.resources() if ctx.knowledge is not None else []
-    return list(tables) + _pdfs(ctx)
-
-
-def _pdfs(ctx: AdminContext) -> list[tuple[str, str]]:
     pdfs = getattr(ctx.sources, "pdf_resources", None)
-    return list(pdfs()) if callable(pdfs) else []
+    return list(tables) + (list(pdfs()) if callable(pdfs) else [])
 
 
 def rights_notice(ctx: AdminContext) -> str:

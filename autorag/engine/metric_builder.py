@@ -276,7 +276,7 @@ def _shape(plan: exp.Expression) -> dict[str, Any]:
         "widened": _widened(plan),
         "guarded_divisions": sum(isinstance(d.expression, exp.Nullif) for d in divisions),
         "divisions": len(divisions),
-        "predicates": sorted(node.sql() for node in plan.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE, exp.EQ, exp.In, exp.Not)),
+        "predicates": sorted(node.sql() for node in plan.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE, exp.EQ, exp.In)),
     }
 
 
