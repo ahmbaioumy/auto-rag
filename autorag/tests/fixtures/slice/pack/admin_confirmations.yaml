@@ -1,0 +1,19 @@
+# What the (invented) admin has confirmed for the slice. Evidence only; nothing here is invented by the AI model.
+confirmed_by: admin_demo
+confirmed_on: "2026-12-22"
+member_matches:
+  - {dimension: site, member: "Dubai Site", same_as: {dimension: survey_site, member: "Dubai-Site"}, source: admin}
+  - {dimension: site, member: "Abu Dhabi Site", same_as: {dimension: survey_site, member: "Abu-Dhabi-Site"}, source: admin}
+  - {dimension: site, member: "Sharjah Site", same_as: {dimension: survey_site, member: "Sharjah-Site"}, source: admin}
+  - {dimension: site, member: "Doha Site", same_as: {dimension: survey_site, member: "Doha-Site"}, source: admin}
+code_aliases:
+  # a code is matched only because the admin said so (DXB is never matched automatically)
+  - {dimension: site, member: "Dubai Site", alias: "DXB", source: admin}
+measures_confirmed:
+  - {id: SERVICE_LEVEL, table: queue_intervals, additivity: non_additive}
+  - {id: NPS, table: surveys, additivity: non_additive}
+links_confirmed:
+  - {child: "queue_intervals.site_id", parent: "sites.site_id"}
+note_document:
+  file_stem: dubai_billing_note
+  covers: {site: "Dubai Site", queue: Billing}
