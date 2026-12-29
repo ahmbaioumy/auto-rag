@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ class TopicFacts:
     ready: Readiness
     ids: dict[str, str]  # column name -> column id
     scales: dict[tuple[str, str], int]  # (table, column name) -> decimals of a whole number
+    named: dict[str, str] = field(default_factory=dict)  # id column -> the approved column that is the NAME of that thing
 
     def require(self, prepared: Any, period: tuple[dt.date, dt.date] | None) -> None:
         """Refused unless every column the plan reads is proven over the asked days (all days of the data when none)."""
@@ -55,12 +56,17 @@ def facts(path: str | Path) -> TopicFacts:
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         group_id, table = db.execute("SELECT group_id,table_name FROM topic_tables").fetchone()
         described = db.execute("SELECT column_id,name,scale FROM topic_columns WHERE group_id=?", (group_id,)).fetchall()
+        pairs = db.execute("SELECT via,named FROM topic_lookups WHERE group_id=?", (group_id,)).fetchall() \
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_lookups'").fetchone() else []
+        # only a name OF the thing the column points at: "queue name" for "queue id", never "team name" for "agent id"
         return TopicFacts(table, read_readiness(db), {name: column_id for column_id, name, _s in described},
-                          {(table, name): int(scale) for _i, name, scale in described if scale})
+                          {(table, name): int(scale) for _i, name, scale in described if scale},
+                          {via: name for via, name in pairs if cg._names_a_row(via, [name])})
 
 
 _FACTS = ("topic_tables", "topic_columns", "topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
-          "topic_coverage", "topic_blocks", "topic_code_coverage")
+          "topic_coverage", "topic_blocks", "topic_code_coverage",
+          "topic_lookups")
 
 
 def write_files(copy_path: str | Path, folder: str | Path, table: str) -> tuple[Path, Path]:
@@ -73,6 +79,8 @@ def write_files(copy_path: str | Path, folder: str | Path, table: str) -> tuple[
         db.execute("ATTACH ? AS src", (str(copy_path),))
         for name in _FACTS:
             found = db.execute("SELECT sql FROM src.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+            if found is None and name == "topic_lookups":
+                continue  # a copy made before the pairs were kept: its ids have no names
             if found is None:
                 raise ValueError(f"topic_copy_incomplete:{name}")
             db.execute(found[0])

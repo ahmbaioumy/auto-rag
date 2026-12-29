@@ -18,8 +18,11 @@ THE STATEMENT
 - "The most", "the fewest", "the N largest": GROUP BY the thing, then ORDER BY the figure DESC (smallest: ASC) LIMIT N
   (LIMIT 1 when no number is asked). Use ORDER BY and LIMIT for nothing else.
 - Several months in a row: date_column >= '2019-01-01' AND date_column < '2019-04-01'. One day: date_column = '2019-01-15'.
-- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING, UNION, a second SELECT, CASE, CAST,
-  ROUND or a calculation other than the ones above.
+- Comparing two periods or two values: the same SELECT twice, once for each, joined by UNION ALL.
+- A share or percentage of rows: SELECT COUNT(CASE WHEN column = value THEN 1 END) * 100.0 / COUNT(*); the WHERE holds
+  only the conditions of both the part and the whole.
+- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING, a UNION for anything else, CASE anywhere else, CAST,
+  ROUND or a calculation other than the ones above. Nothing after the statement; end it with ;
 - Put every condition of the question into the statement. Never leave one out to make the statement fit.
 
 INSTEAD OF A STATEMENT
@@ -34,5 +37,9 @@ QUESTION: How many visits were made in 2019 at clubs in Northside?
 SELECT COUNT(*) FROM visits v JOIN members m ON m.member_id = v.member_id JOIN clubs c ON c.club_id = m.club_id WHERE c.district = 'Northside' AND YEAR(v.visit_date) = 2019
 QUESTION: How many different members visited, per tier?
 SELECT m.tier, COUNT(DISTINCT v.member_id) FROM visits v JOIN members m ON m.member_id = v.member_id GROUP BY m.tier
+QUESTION: What percentage of the visits in 2018 were short, under 30 minutes?
+SELECT COUNT(CASE WHEN minutes < 30 THEN 1 END) * 100.0 / COUNT(*) FROM visits WHERE YEAR(visit_date) = 2018;
+QUESTION: Were there more visits in May 2019 than in May 2018?
+SELECT COUNT(*) FROM visits WHERE YEAR(visit_date) = 2019 AND MONTH(visit_date) = 5 UNION ALL SELECT COUNT(*) FROM visits WHERE YEAR(visit_date) = 2018 AND MONTH(visit_date) = 5;
 QUESTION: How warm is the sauna?
 MISSING: temperature of the sauna

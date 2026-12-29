@@ -888,7 +888,8 @@ class AnswerEngine:
 
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
-    def _asks_protected(self, question: str, principal_id: str, built: bool = False) -> bool:
+    def _asks_protected(self, question: str, principal_id: str, built: bool = False,
+                        named_by: "set[str] | None" = None) -> bool:
         """Whether the question names a protected column (its stored name, its words, a slip of the pen), by a person who may
         see its table. Words that also name something open do not count, unless the protected table stands beside them.
         `built`: the text is a button this server wrote; words in it that are exactly the name of an open column or table
@@ -919,6 +920,7 @@ class AnswerEngine:
         def whole(word: str, target: str) -> bool:  # the whole word: "driven" is no "driver", "dates" no "birth_date"
             return word == target or (len(target) >= 5 and word == target + "s")
 
+        hit = False
         for table, column, everyday in cat.protected:
             named = self._open_name_places(said, open_, cat, principal_id, table=table)
             words = split(column)
@@ -939,16 +941,22 @@ class AnswerEngine:
                         joined = "".join(window)
                         same = alike(joined, target) if len(parts) > 1 else whole(joined, target)
                         found = found or (not fits_open and same)
+                        if named_by is not None and not fits_open and same:
+                            named_by.update(window)
             # one word of the name ("phone"): only when no open column, table or value fits that word
-            found = found or any(whole(word, part) for part in words if len(part) >= 3 for at, word in enumerate(said)
-                                 if word not in known and at not in named)
+            single = {word for part in words if len(part) >= 3 for at, word in enumerate(said)
+                      if whole(word, part) and word not in known and at not in named}
+            found = found or bool(single)
             if found and self._may_see_column(principal_id, table, column, source):
                 if cat.member_reader is not None:  # a word that is a value this person may see is that value
                     values = {w for _, value in cat.member_reader(principal_id) for w in split(str(value))}
                     if values & {w for w in said if w not in known} and not {w for w in said if w not in known} - values:
                         continue
-                return True
-        return False
+                if named_by is None:
+                    return True
+                hit = True
+                named_by.update(single)
+        return hit
 
     def _open_name_places(self, said: list[str], open_: list[Any], cat: Any, principal_id: str,
                           table: str = "") -> set[int]:
@@ -1012,8 +1020,21 @@ class AnswerEngine:
         self._tls.call = None
         self._tls.generation = generation
         self._tls.made = self._tls.asked = None
+        confirming = self._confirm_way.on()
+        closed: set[str] = set()
+        if confirming:  # a button of the way with confirmation is the app's own sentence, never typed text
+            pressed = self._confirm_answer(question, principal_id, conversation_id, None)
+            if pressed is not None:
+                return pressed
         if self._asks_protected(question, principal_id, built=self._plan_way.is_button(question, principal_id,
-                                                                                       conversation_id)):
+                                                                                       conversation_id),
+                                named_by=closed if confirming else None):
+            if confirming and ai is not None and not without_ai and self._plan_way.model_leads(ai):
+                # the COLUMN the plan uses decides, not a word: the way with confirmation gives the figure or refuses
+                self._tls.planner, self._tls.thinking = ai, thinking
+                shown = self._confirm_answer(question, principal_id, conversation_id, ai, tuple(closed))
+                if shown is not None:
+                    return shown
             out = Answer(ar.REFUSAL, message_id=cg.PROTECTED, message=get_message(cg.PROTECTED))
             self._record(principal_id, out, _Call())
             return out
@@ -1137,13 +1158,14 @@ class AnswerEngine:
             self._tls.planner = None
             self._tls.thinking = None
 
-    def _confirm_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any) -> Answer | None:
+    def _confirm_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
+                        closed: tuple[str, ...] = ()) -> Answer | None:
         """core3: the chat on top of the layer, with confirmation. None: the way below answers."""
         try:
             try:
                 out = self._confirm_way.clicked(question, principal_id, conversation_id)
                 if out is None and ai is not None:
-                    out = self._confirm_way.answer(question, principal_id, conversation_id, ai)
+                    out = self._confirm_way.answer(question, principal_id, conversation_id, ai, closed)
             except Exception as error:
                 self._record_failure(principal_id, error, _Call())
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
@@ -1504,6 +1526,9 @@ class AnswerEngine:
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE)), _Call()
             if prepared.overlap and out.message_id is None:
                 notes = (*out.answer_notes, AnswerNote("groups_overlap", (), MSG_GROUPS_OVERLAP))
+                out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
+            if prepared.unnamed and out.message_id is None:
+                notes = (*out.answer_notes, AnswerNote("only_number", (), "CAT-NOTE-ONLY-NUMBER"))
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             if prepared.automatic and out.message_id is None:  # the status goes with the number, also into history
                 notes = (*out.answer_notes, AnswerNote("found_automatically", (("name", prepared.name),), MSG_FOUND_ALONE))

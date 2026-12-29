@@ -257,7 +257,11 @@ def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done
     parts += [get_message("PLAN-SAY-FILTER", column=name(f["column"]), value=cg.shown(f["value"], f.get("op", "=")))
               for f in form["filters"]]
     parts += [get_message("PLAN-SAY-SPLIT", column=name(s)) for s in form["split"]]
-    if form["month"]:
+    if form.get("from"):
+        first, last = str(form["from"]), str(form.get("to", ""))
+        parts.append(get_message("PLAN-SAY-FROM-TO", first=first, last=last) if first != last
+                     else get_message("PLAN-SAY-ON-DAY", day=first))
+    elif form["month"]:
         month = language.load().months[form["month"] - 1].capitalize()
         parts.append(get_message("PLAN-SAY-IN-MONTH", month=month, year=form["year"]))
     elif form["year"]:
@@ -271,7 +275,7 @@ def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done
         if form.get("date") or edge or len([e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]) > 1:
             said_date = known.get(f"{at}.{dated}") if used else selected_date
             parts.append(get_message("PLAN-SAY-DATE-BY", column=(said_date or {}).get("name", dated)))
-        if _up_to_today(form, edge):
+        if _up_to_today(form, edge) and not form.get("from"):
             parts.append(get_message("PLAN-SAY-UP-TO-TODAY"))
     if form["top"]:
         parts.append(get_message("PLAN-SAY-BOTTOM" if form.get("low") else "PLAN-SAY-TOP", top=form["top"]))

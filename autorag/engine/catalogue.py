@@ -211,6 +211,26 @@ def _naming_key(catalogue: Any, known: Mapping[str, Any], table: str) -> Any:
     return next((e for e in catalogue.entries if e.table == table and e.kind == gm.COLUMN and e.role == gm.R_ID), None)
 
 
+def name_column(catalogue: Any, known: Mapping[str, Any], entry: Any) -> Any:
+    """The entry of the approved NAME of the thing `entry` points at (a list of the published table, or a whole link to a
+    table with one name column); None when there is none."""
+    if entry.kind != gm.COLUMN:
+        return None
+    topic = getattr(catalogue, "topic", None)
+    pairs = getattr(topic, "named", None) or {}
+    if entry.table == getattr(topic, "table", None) and entry.column in pairs:
+        found = known.get(f"{entry.table}.{pairs[entry.column]}")
+        return found if found is not None and found.role != gm.R_PERSONAL else None
+    for link in catalogue.model.links:
+        if link.accepted and not link.private and not link.orphans and not link.noted \
+                and (link.child_table, link.child_column) == (entry.table, entry.column) and link.parent_table != entry.table:
+            names = [e for e in catalogue.entries if e.table == link.parent_table and e.kind == gm.COLUMN
+                     and e.role != gm.R_PERSONAL and e.column != link.parent_column and _names_a_row(e.table, [e.column])]
+            if len(names) == 1:
+                return names[0]
+    return None
+
+
 @dataclass(frozen=True)
 class Prepared:
     """A plan turned into what the guarded path reads: one figure, its measures, the group ids and the filters."""
@@ -237,6 +257,7 @@ class Prepared:
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
     scale: int = 0  # decimals of a figure that is stored as a whole number
+    unnamed: bool = False  # a group is an id without an approved name: only the number is known
 
     @property
     def shown_filters(self) -> tuple[tuple[str, str], ...]:
@@ -472,14 +493,38 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=other.name)
         return found
 
-    groups = tuple(numbered_group(place, known[name]) if known[name].numbered else dimension(name)
-                   for place, name in enumerate(plan.groups))
+    dimension_of = {(d.table, d.column): d.id for d in catalogue.model.dimensions}
+    said_by: dict[str, Any] = {}  # an id that is grouped by -> the name it is shown with
+    unnamed = False
+    for name in plan.groups:
+        other = known[name]
+        if other.numbered:
+            unnamed = True
+            continue
+        shown_as = name_column(catalogue, known, other)
+        if shown_as is not None and (shown_as.table, shown_as.column) in dimension_of and shown_as.id not in plan.groups:
+            said_by[name] = shown_as
+        elif other.role in (gm.R_ID, gm.R_LINK):
+            unnamed = True
+    groups = tuple(numbered_group(place, known[name]) if known[name].numbered
+                   else dimension(said_by[name].id if name in said_by else name) for place, name in enumerate(plan.groups))
     keyed: list[int] = []
     open_keys: list[int] = []
+    for name, shown_as in said_by.items():
+        needed.append((shown_as.table, shown_as.column))
     split_tables: dict[str, list[str]] = {}
     for name in plan.groups:
         if known[name].kind == gm.COLUMN:
             split_tables.setdefault(known[name].table, []).append(known[name].column)
+    topic_table = getattr(getattr(catalogue, "topic", None), "table", None)
+    for name, shown_as in said_by.items():  # by the NAME and the number: two things with one name stay two
+        own = known[name]
+        if own.table == topic_table or own.table != shown_as.table:
+            keys.append(mg.Dimension(f"gm_key_{len(groups)}", own.table, own.column, own.column_type))
+            keyed.append(len(groups))
+            open_keys.append(len(groups))
+            groups = (*groups, keys[-1].id)
+            needed.append((own.table, own.column))
     for table, mine in split_tables.items():  # by a thing's NAME = by its KEY: two "Maria Lopez" are two, never one sum
         key = _naming_key(catalogue, known, table) if _names_a_row(table, mine) else None
         if key is None or key.column in mine:
@@ -651,4 +696,4 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                     numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
                     text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
-                    automatic=operation in entry.automatic, dated=dated, scale=scale)
+                    automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed)

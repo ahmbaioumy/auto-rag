@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import collections
 import datetime as _dt
+import difflib
 import re
+from decimal import Decimal
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
-from autorag.engine import ask_back, language, plan_list, plan_way, sql_notation
+from autorag.engine import answer_verifier as av
+from autorag.engine import ask_back, compound, language, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
@@ -61,8 +64,9 @@ class Layer:
     """What the person may see of the layer: tables, columns, links; and which of their names a question says."""
 
     def __init__(self, catalogue: Any, entries: Sequence[Mapping[str, Any]], question: str,
-                 values: Sequence[tuple[str, str]] = ()) -> None:
+                 values: Sequence[tuple[str, str]] = (), members: Sequence[tuple[str, str]] = ()) -> None:
         self.catalogue, self.entries, self.question, self.values = catalogue, entries, question, list(values)
+        self.members = list(members)  # every stored value the person may see (not only those the question holds)
         self.raw = {e.id: e for e in catalogue.entries}
         self.shown = {e["id"]: e for e in entries}
         self.tables = {e["id"]: e for e in entries if e["kind"] == gm.TABLE}
@@ -73,7 +77,37 @@ class Layer:
         words = [stem(w) for w in _TOKEN.findall(question)]
         self.said = set(words) | {a + b for a, b in zip(words, words[1:])}
         self.numbers = set(re.findall(r"\d+(?:\.\d+)?", question))
+        lang = language.load()  # numbers written as words, of the app's own language file ("one" is also no number)
+        for word in (w.casefold() for w in _TOKEN.findall(question)):
+            if word in lang.units[2:]:
+                self.numbers.add(str(lang.units.index(word)))
+            elif word in lang.tens:
+                self.numbers.add(str((lang.tens.index(word) + 2) * 10))
         self.table_compacts = {t: "".join(name_stems(t)) for t in self.tables}
+
+    def kept_in_parts(self) -> dict[str, list[str]]:
+        """Tables with the same columns and a common word of their names are one table kept in parts: name -> table ids."""
+        alike: dict[frozenset, list[str]] = {}
+        for table in self.tables:
+            columns = frozenset((e.column, str(e.column_type).lower()) for e in self.catalogue.entries
+                                if e.table == table and e.kind == gm.COLUMN)
+            if len(columns) >= 3:
+                alike.setdefault(columns, []).append(table)
+        out: dict[str, list[str]] = {}
+        shorts = {t.rsplit(".", 1)[-1].casefold() for t in self.tables}
+        for members in alike.values():
+            if len(members) < 2:
+                continue
+            words = [[w.casefold() for w in gm.words_of(t.rsplit(".", 1)[-1])] for t in members]
+            name = "_".join(w for w in words[0] if all(w in other for other in words[1:]))
+            if name and name not in shorts:
+                out[name] = members
+        return out
+
+    def stored(self, column: str) -> list[str]:
+        """The stored values of one column that the person may see."""
+        columns_of = {d.id: f"{d.table}.{d.column}" for d in self.catalogue.model.dimensions}
+        return list(dict.fromkeys(v for d, v in (*self.members, *self.values) if columns_of.get(d, d) == column))
 
     def table_of(self, identifier: str) -> str:
         entry = self.raw.get(identifier)
@@ -216,6 +250,12 @@ class Layer:
             elif self.raw[table].numbered and shown["group"]:
                 said[table] = table
         keys: dict[str, str] = {}
+        topic = getattr(self.catalogue, "topic", None)
+        for c in columns:  # an id of the published table with an approved list of names
+            entry = self.raw.get(c.id)
+            found = cg.name_column(self.catalogue, self.raw, entry) if entry is not None and topic is not None else None
+            if found is not None and found.id in self.shown:
+                keys[c.id] = found.id
         for table, name in said.items():
             key = cg._naming_key(self.catalogue, self.raw, table)  # noqa: SLF001
             if key is None:
@@ -269,17 +309,28 @@ class Layer:
         for table in list(order):
             order.update(dict.fromkeys(e for k in self.links for e in (k.child, k.parent) if table in (k.child, k.parent)))
         order.update(dict.fromkeys(best))
+        parts = self.kept_in_parts()
+        later = {t for members in parts.values() for t in members[1:]}
+        whole_of = {members[0]: (name, members) for name, members in parts.items()}
+        order = dict.fromkeys(next((m[0] for m in parts.values() if t in m), t) for t in order)
         chosen: list[str] = []
         blocks: dict[str, str] = {}
         for table in order:
             block = self.card(table, examples, periods)
+            if table in whole_of:
+                name, members = whole_of[table]
+                said = ", ".join(f'"{m.split(".")[-1]}"' for m in members)
+                block = block.replace(f'TABLE "{table.split(".")[-1]}" (', f'TABLE "{name}" (all rows of {said} together; '
+                                      "one of these names instead selects that part alone; ", 1)
             if chosen and count("\n".join([*(blocks[t] for t in chosen), block])) > budget:
                 continue
             chosen.append(table)
             blocks[table] = block
         chosen = [t for t in self.tables if t in blocks]  # the layer's own order: the same start for the model's cache
-        links = [f'"{k.child.split(".")[-1]}"."{k.column}" = "{k.parent.split(".")[-1]}"."{k.parent_column}"'
-                 for k in self.links if k.child in blocks and k.parent in blocks]
+        called = {t: (whole_of[t][0] if t in whole_of else t.split(".")[-1]) for t in blocks}
+        links = [f'"{called[k.child]}"."{k.column}" = "{called[k.parent]}"."{k.parent_column}"'
+                 for k in self.links if k.child in blocks and k.parent in blocks and k.child not in later
+                 and k.parent not in later]
         return "\n".join([*(blocks[t] for t in chosen), "LINKS:", *dict.fromkeys(links)])
 
 
@@ -318,7 +369,42 @@ def _month_before(end: Any) -> str:
 
 
 def _says_value(layer: Layer, value: str) -> bool:
-    return bool(language.phrase_spans(layer.question, [value]))
+    """The value in the question, also in the other number ("cans" for Can, "plane" for Planes)."""
+    forms = [value, f"{value}s", f"{value}es"]
+    if len(value) >= 5 and value.casefold().endswith("s"):
+        forms.append(value[:-1])
+    return bool(language.phrase_spans(layer.question, forms))
+
+
+def _near(one: str, other: str) -> bool:
+    return difflib.SequenceMatcher(None, one.casefold(), other.casefold()).ratio() >= 0.9
+
+
+def _slipped(layer: Layer, column: str, value: str) -> bool:
+    """The question holds the value with a slip of the pen, and no other stored value of the column is as near."""
+    words = _TOKEN.findall(layer.question)
+    size = len(_TOKEN.findall(value))
+    stored = layer.stored(column)
+    if len(value) < 5 or not size or value.casefold() not in {v.casefold() for v in stored}:
+        return False
+    windows = [" ".join(words[at:at + size]) for at in range(len(words) - size + 1)]
+    others = [v for v in stored if v.casefold() != value.casefold()]
+    return any(_near(w, value) and not any(_near(w, v) for v in others) for w in windows)
+
+
+def _meant(layer: Layer, column: str, value: str) -> str:
+    """The stored value a filter value that is NOT stored is a slip for; "" when it is stored or nothing is near enough."""
+    stored = layer.stored(column)
+    if not stored or value.casefold() in {v.casefold() for v in stored}:
+        return ""
+    found = [v for v in stored if _near(v, value)]
+    return found[0] if len(found) == 1 else ""
+
+
+def _month_word(layer: Layer, value: str, form: Mapping[str, Any]) -> bool:
+    """The value is the month the plan's period already stands for: one word cannot be both."""
+    return bool(form.get("year") or form.get("from")) and value.casefold() in {m.casefold() for m in language.load().months} \
+        and len(language.phrase_spans(layer.question, [value])) < 2
 
 
 def _period_said(layer: Layer, year: int, month: int) -> bool:
@@ -340,7 +426,8 @@ def used_tables(layer: Layer, form: Mapping[str, Any]) -> set[str]:
     return used
 
 
-def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] | None = None) -> list[str]:
+def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] | None = None,
+            left_out: bool = True) -> list[str]:
     """Every part of the plan the question does not carry, and every name or value of the question the plan does not use."""
     marks: list[str] = []
     entry = layer.raw.get(form["column"])
@@ -374,7 +461,9 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
             continue
         if value.casefold() in _YES_NO:
             said = layer.names_column(column)
-        elif _says_value(layer, value) or value in layer.numbers:
+        elif _month_word(layer, value, form):
+            said = False
+        elif _says_value(layer, value) or value in layer.numbers or _slipped(layer, column, value):
             said = True
         else:
             said = False
@@ -403,6 +492,8 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
             marks.append(get_message("CONFIRM-M-GROUP", column=title(split)))
     if form["top"] > 1 and str(form["top"]) not in layer.numbers and form["top"] != kept.get("top"):
         marks.append(get_message("CONFIRM-M-TOP", top=form["top"]))
+    if not left_out:
+        return marks
     return marks + [get_message("CONFIRM-M-UNUSED", word=word) for word, *_ in unused(layer, form)]
 
 
@@ -426,7 +517,7 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
         if low in values or low in seen or value.casefold() in _YES_NO or value.isdigit() or len(value) < 2:
             continue
         stems = {stem(w) for w in _TOKEN.findall(value)}
-        if stems & taken or not _says_value(layer, value) or column not in layer.shown:
+        if stems & taken or not _says_value(layer, value) or column not in layer.shown or _month_word(layer, value, form):
             continue
         seen.add(low)
         found.append((value, "value", column))
@@ -436,8 +527,10 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
     def part_of_used(word: str) -> bool:
         return any(word in compact for compact in compacts)
 
+    whole_parents = {k.parent for k in layer.links if k.whole and k.child == layer.table_of(form["column"])}
+    spread = form["operation"] in (gm.OP_SUM, gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)
     for table in layer.tables:
-        if table not in used and layer.names_table(table) and not set(name_stems(table)) & (taken | spoken_values) \
+        if table not in used and not (spread and table in whole_parents) and layer.names_table(table) and not set(name_stems(table)) & (taken | spoken_values) \
                 and not part_of_used(layer.table_compacts[table]):
             found.append((layer.title(table), "table", table))
     reachable = set(used)
@@ -486,6 +579,25 @@ def _day_reading(layer: Layer, form: Mapping[str, Any], number: str) -> dict[str
     return {**form, "year": 0, "month": 0, "from": day, "to": day}
 
 
+def _distances(layer: Layer, table: str) -> dict[str, int]:
+    """How many links up each table stands from the counted one; a table that is not above it is not listed."""
+    found = {table: 0}
+    edge = [table]
+    while edge:
+        here = edge.pop(0)
+        for link in layer.parents(here):
+            if link.parent not in found:
+                found[link.parent] = found[here] + 1
+                edge.append(link.parent)
+    return found
+
+
+def day_readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The plan with the day the question says and the statement left out."""
+    found = [_day_reading(layer, form, what) for _w, kind, what in unused(layer, form) if kind == "number"]
+    return [f for f in found if f is not None]
+
+
 def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The model's plan and the other plans the layer allows for the same question, the likeliest first."""
     first = dict(form)
@@ -517,7 +629,17 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
             (lead if layer.names_table(link.parent) else others).append(other)
     marks_columns = {f["column"] for f in form["filters"]
                      if not (_says_value(layer, f["value"]) or f["value"] in layer.numbers
-                             or layer.names_column(f["column"]))}
+                             or layer.names_column(f["column"]) or _slipped(layer, f["column"], f["value"]))}
+    for place, item in enumerate(form["filters"]):  # a value that is not stored and one stored value is a slip away
+        meant = _meant(layer, item["column"], item["value"])
+        if meant:
+            filters = [dict(f) for f in form["filters"]]
+            filters[place]["value"] = meant
+            lead.append({**form, "filters": filters})
+    for product in layer.catalogue.entries:  # the price of one piece: also times how many pieces
+        if product.kind == gm.PRODUCT and product.id in layer.shown and len(product.parts) == 2 \
+                and product.table == table and form["column"] == f"{table}.{product.parts[0][0]}":
+            others.append({**form, "column": product.id})
     if marks_columns:
         others.append({**form, "filters": [f for f in form["filters"] if f["column"] not in marks_columns]})
     if form["year"] and not _period_said(layer, form["year"], form["month"]):
@@ -527,9 +649,11 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
         if layer.names_column(item["column"]):
             continue
         chosen = layer.table_of(item["column"])
+        near = _distances(layer, table)
         for dimension, value in layer.values:
             column = columns_of.get(dimension, dimension)
             if value.casefold() == item["value"].casefold() and column != item["column"] and column in layer.shown \
+                    and near.get(layer.table_of(column), 99) <= near.get(chosen, 99) \
                     and not (layer.names_table(chosen) and not layer.names_table(layer.table_of(column))):
                 filters = [dict(f) for f in form["filters"]]
                 filters[place]["column"] = column
@@ -558,12 +682,102 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _all_named(layer: Layer) -> bool:
+    """Every word of the question is a name of a table or column, or a stored value."""
+    words = [w for w in _TOKEN.findall(layer.question) if len(w) >= 3]
+    names = {s for t in layer.tables for s in name_stems(t)}
+    names |= {s for i in layer.shown if i in layer.raw and layer.raw[i].kind == gm.COLUMN for s in layer.own_words(i)}
+    names |= {stem(w) for _d, value in layer.values for w in _TOKEN.findall(value)}
+    return bool(words) and len(words) <= 4 and all(stem(w) in names for w in words)
+
+
+def _explained(layer: Layer, statements: Sequence[tuple[Mapping[str, Any], Any]], closed: Sequence[str]) -> bool:
+    """Every word of the question that also names protected information is a word of an open table or column that the
+    plan really uses (the thing counted, a condition, a group), or of the one row of such a table."""
+    said: set[str] = set()
+    for form, _joins in statements:
+        named = [form["column"], *(f["column"] for f in form["filters"]), *form["split"], form.get("per", "")]
+        tables = used_tables(layer, form)
+        tables |= {k.parent for t in tuple(tables) for k in layer.parents(t)}
+        for table in tables:
+            said |= set(name_stems(table)) | {stem(w) for w in _TOKEN.findall(layer.row_words(table))}
+        for identifier in named:
+            if identifier in layer.raw:
+                said |= set(name_stems(identifier))
+                said |= {stem(w) for w in _TOKEN.findall(str(layer.shown.get(identifier, {}).get("name", "")))}
+        said |= {stem(w) for f in form["filters"] for w in _TOKEN.findall(f["value"])}
+    return all(stem(word) in said for word in closed)
+
+
+def _reseated(layer: Layer, statement: str) -> str:
+    """A column written for a table that does not hold it: taken from the one table above, over its link."""
+    columns = {t.rsplit(".", 1)[-1]: {c[len(t) + 1:] for c in layer.columns(t)} for t in layer.tables}
+    links = [(k.child.rsplit(".", 1)[-1], k.column, k.parent.rsplit(".", 1)[-1], k.parent_column) for k in layer.links]
+    return compound.reseated(statement, columns, links)
+
+
+def _priced(layer: Layer, statement: str) -> str:
+    """A price of one piece added up: written as the price times how many, which the layer holds as one figure. The
+    question does not say "times": the reading is marked and waits for a click."""
+    for product in layer.catalogue.entries:
+        if product.kind == gm.PRODUCT and product.id in layer.shown and len(product.parts) == 2:
+            one, two = (name for name, _ in product.parts)
+            found = re.search(rf"\bSUM\(\s*(\w+\.)?\"?{re.escape(one)}\"?\s*\)", statement, re.IGNORECASE)
+            if found:
+                alias = found.group(1) or ""
+                return f'{statement[:found.start()]}SUM({alias}"{one}" * {alias}"{two}"){statement[found.end():]}'
+    return ""
+
+
 @dataclass(frozen=True)
 class Reading:
     form: dict[str, Any]
     joins: tuple[tuple[str, str, str, str], ...]
     sentence: str
     marks: tuple[str, ...]
+    kind: str = compound.ONE
+    parts: tuple[tuple[dict[str, Any], tuple], ...] = ()  # (plan, joins) of each statement of the other kinds
+    top: int = 0
+    low: bool = False
+
+
+_PERIOD = ("year", "month", "from", "to")
+
+
+def period_words(form: Mapping[str, Any]) -> str:
+    months = language.load().months
+
+    def one(text: str) -> str:
+        year, month, *day = text.split("-")
+        return " ".join([*(str(int(d)) for d in day), months[int(month) - 1].capitalize(), year])
+
+    if form.get("from"):
+        first, last = one(form["from"]), one(form["to"])
+        return first if first == last else f"{first} - {last}"
+    if form["month"]:
+        return one(f"{form['year']:04d}-{form['month']:02d}")
+    return str(form["year"] or "")
+
+
+def _start(form: Mapping[str, Any]) -> str:
+    return str(form.get("from") or f"{form['year']:04d}-{form['month'] or 1:02d}")
+
+
+def differences(one: Mapping[str, Any], two: Mapping[str, Any]) -> tuple[str, str] | None:
+    """What the two plans of a comparison are called: their periods, or the one value they differ in. None: they differ in
+    more, or in nothing."""
+    rest = [{k: v for k, v in f.items() if k not in (*_PERIOD, "filters")} for f in (one, two)]
+    if rest[0] != rest[1] or one.get("top"):
+        return None
+    periods = [tuple(f.get(k) for k in _PERIOD) for f in (one, two)]
+    if periods[0] != periods[1]:
+        if one["filters"] != two["filters"] or not all(f.get("from") or f["year"] for f in (one, two)):
+            return None
+        return period_words(one), period_words(two)
+    changed = [(a, b) for a, b in zip(one["filters"], two["filters"]) if a != b]
+    if len(one["filters"]) != len(two["filters"]) or len(changed) != 1 or changed[0][0]["column"] != changed[0][1]["column"]:
+        return None
+    return changed[0][0]["value"], changed[0][1]["value"]
 
 
 @dataclass
@@ -621,14 +835,82 @@ class ConfirmWay:
 
     def _figure(self, principal_id: str, key: tuple[str, str], question: str, reading: Reading, sql: str) -> Any:
         e = self.engine
-        e._tls.catalogue = None  # noqa: SLF001
-        calculation = e.calculate(reading.form, principal_id, reading.joins)
-        out = calculation.answer
-        self.last[key] = {**self.last.get(key, {}), "form": reading.form, "rows": calculation.rows, "sentence": reading.sentence}
+        out, rows = self.figures(reading, principal_id)
+        self.last[key] = {**self.last.get(key, {}), "form": reading.form, "rows": rows, "sentence": reading.sentence}
         if out.message_id is None:
             self._keep(self._confirmed, key, (question, sql, reading.form))
             return replace(out, read_note=reading.sentence)
         return out
+
+    def figures(self, reading: Reading, principal_id: str) -> tuple[Any, tuple]:
+        """(the answer, its rows) of one reading; every figure goes through the engine's guarded calculation."""
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        if reading.kind == compound.ONE:
+            calculation = e.calculate(reading.form, principal_id, reading.joins)
+            return calculation.answer, calculation.rows
+        from autorag.engine import answer_engine as ae
+
+        access = e._ask_back._access(principal_id)  # noqa: SLF001
+        before = e._store.active_generation()  # noqa: SLF001
+        found = []
+        for form, joins in reading.parts:
+            e._tls.catalogue = None  # noqa: SLF001
+            got = e.calculate(form, principal_id, joins)
+            if got.answer.message_id and not (got.answer.message_id == ae.MSG_NO_DATA and reading.kind != compound.COMPARE):
+                return got.answer, ()
+            if any(note.kind == "group_rows_limited" for note in got.answer.answer_notes):
+                return self._refuse(principal_id, "CAT-REFUSE-TOO-MANY"), ()
+            found.append(got)
+        after = e._store.active_generation()  # noqa: SLF001
+        if access != e._ask_back._access(principal_id) or (before != after  # noqa: SLF001
+                                                          and not e._store.only_words_since(before, after)):  # noqa: SLF001
+            return self._refuse(principal_id, "PLAN-SAY-CHANGED"), ()
+        good = [f for f in found if not f.answer.message_id]
+        if not good:
+            return found[0].answer, ()
+        settings = av.VerifierSettings.from_config(e._config)  # noqa: SLF001
+        exact = [{labels: av.exact_number(value) for labels, value in f.rows} for f in found]
+        note = None
+        if reading.kind == compound.SHARE:
+            part, whole = exact
+            shares = [(labels, part.get(labels, Decimal(0)) / total) for labels, total in whole.items() if total]
+            if not shares:
+                return self._refuse(principal_id, "CONFIRM-SHARE-NOTHING"), ()
+            rows = ae.cg_top(shares, reading.top, lambda row: row[1], reading.low)
+            shown = e._combined(good[-1].answer, [(labels, value * 100) for labels, value in rows], percent=True)  # noqa: SLF001
+            if len(rows) == 1:
+                labels = rows[0][0]
+                note = ae.AnswerNote("share_of", (("part", av.number_text(part.get(labels, Decimal(0)), settings, None)),
+                                                  ("whole", av.number_text(whole[labels], settings, None))),
+                                     "CONFIRM-NOTE-SHARE")
+        elif reading.kind == compound.COMPARE:
+            one, two = (f for f, _ in reading.parts)
+            names = differences(one, two)
+            order = [0, 1]
+            if any(one.get(k) != two.get(k) for k in _PERIOD):  # the earlier period first
+                order.sort(key=lambda at: _start(reading.parts[at][0]))
+            rows = [((*labels, names[at]), value) for at in order for labels, value in exact[at].items()]
+            shown = e._combined(good[-1].answer, rows)  # noqa: SLF001
+            if len(rows) == 2:
+                first, second = rows[0][1], rows[1][1]
+                percent = f" ({av.number_text((second - first) * 100 / abs(first), settings, settings.display_percent_decimals)}%)" \
+                    if first else " " + get_message("CONFIRM-NO-PERCENT")
+                note = ae.AnswerNote("change", (("first", names[order[0]]), ("second", names[order[1]]),
+                                                ("change", av.number_text(second - first, settings, None)), ("percent", percent)),
+                                     "CONFIRM-NOTE-CHANGE")
+        else:  # one table kept in parts
+            operation = reading.form["operation"]
+            joined: dict[tuple, Decimal] = {}
+            take = {gm.OP_MIN: min, gm.OP_MAX: max}.get(operation, lambda a, b: a + b)
+            for values in exact:
+                for labels, value in values.items():
+                    joined[labels] = take(joined[labels], value) if labels in joined else value
+            rows = ae.cg_top(list(joined.items()), reading.top, lambda row: row[1], reading.low)
+            shown = e._combined(good[-1].answer, rows)  # noqa: SLF001
+        if note is not None:
+            shown = ae._noted(shown, note)  # noqa: SLF001
+        return shown, tuple(rows)
 
     def _refuse(self, principal_id: str, message_id: str, **fields: str) -> Any:
         from autorag.engine.answer_engine import Answer, _Call
@@ -673,8 +955,10 @@ class ConfirmWay:
         self._periods[key] = found
         return found
 
-    def answer(self, question: str, principal_id: str, conversation_id: str, ai: Any) -> Any:
-        """None: this way has nothing to say (no layer); the app's other way answers."""
+    def answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
+               closed: Sequence[str] = ()) -> Any:
+        """None: this way has nothing to say (no layer); the app's other way answers. `closed`: words of the question that
+        name protected information; the figure is given only when the plan's own open columns and tables explain them."""
         e, key = self.engine, (principal_id, conversation_id)
         self._pending.pop(key, None)
         self.last.pop(key, None)
@@ -692,7 +976,7 @@ class ConfirmWay:
         finally:
             vs.QUESTION.reset(marker)
         said = list(values)  # already (column id, value)
-        layer = Layer(catalogue, entries, dated, said)
+        layer = Layer(catalogue, entries, dated, said, members)
         if not layer.tables:
             return None
         periods = self._periods_of(catalogue, entries, principal_id)
@@ -721,9 +1005,17 @@ class ConfirmWay:
             reply = again
             made = self._read(layer, reply)
         self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1]}
+        if closed and (made[0] != "plan" or not _explained(layer, made[2], closed)):
+            return self._refuse(principal_id, cg.PROTECTED)
         if made[0] == "plan":
-            return self._offer(layer, question, principal_id, key, made[1], made[2], reply,
+            kind, statements, group = made[1], made[2], made[3]
+            if kind != compound.ONE:
+                return self._offer_several(layer, question, principal_id, key, kind, statements, group, reply,
+                                           earlier[2] if earlier else None)
+            return self._offer(layer, question, principal_id, key, statements[0][0], statements[0][1], reply,
                                earlier[2] if earlier else None)
+        if made[0] == "UNSUPPORTED" and _all_named(layer):  # a few words that are all names or values: which of these?
+            return self._ask_which(layer, question, principal_id, key)
         if made[0] == "CLARIFY":
             return self._ask_which(layer, question, principal_id, key)
         if made[0] == "MISSING":
@@ -736,8 +1028,8 @@ class ConfirmWay:
                            schema_name="statement", free_text="reply")
         return str(got["reply"]) if got and got.get("reply") else None
 
-    def _read(self, layer: Layer, reply: str) -> tuple[str, Any, Any]:
-        """("plan", form, joins) | ("refused", why, "") | (a status of the model, "", "")."""
+    def _read(self, layer: Layer, reply: str) -> tuple:
+        """("plan", kind, [(form, joins)], group) | ("refused", why, "") | (a status of the model, "", "")."""
         text = re.sub(r"<think>.*?</think>", " ", reply, flags=re.DOTALL).strip().strip("`").strip()
         status = re.match(rf"({'|'.join(STATUSES)})\s*:", text, re.IGNORECASE)
         if status:
@@ -746,12 +1038,38 @@ class ConfirmWay:
         if not start:
             return "refused", get_message("CONFIRM-NO-STATEMENT"), ""
         sql = text[start.start():].split("```")[0].split(";")[0].strip()
-        table = re.search(r"\bFROM\s+((?:\"[^\"]+\"|\[[^\]]+\]|`[^`]+`|[\w.]+))", sql, re.IGNORECASE)
-        card = layer.relation(table.group(1) if table else "")
-        translated = sql_notation.translate(sql, card, max_chars=len(sql))
-        if not translated.accepted:
-            return "refused", translated.refusal.sentence, ""
-        return "plan", _form(translated.plan), translated.joins
+        groups = layer.kept_in_parts()
+        taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()})
+        found = []
+        for statement in taken.statements:
+            translated = self._translate(layer, statement)
+            if not translated.accepted:
+                return "refused", translated.refusal.sentence, ""
+            found.append((_form(translated.plan), translated.joins))
+        if taken.kind == compound.COMPARE and differences(found[0][0], found[1][0]) is None:
+            return "refused", get_message("CONFIRM-NOT-TOGETHER"), ""
+        if taken.kind == compound.PARTS and found[0][0]["operation"] not in (gm.ROWS, gm.OP_SUM, gm.OP_MIN, gm.OP_MAX):
+            return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""
+        group = next((name for name, members in groups.items() if len(found) == len(members)
+                      and layer.table_of(found[0][0]["column"]) in members), "") if taken.kind == compound.PARTS else ""
+        return "plan", taken.kind, found, group
+
+    def _translate(self, layer: Layer, statement: str) -> Any:
+        def made(sql: str) -> Any:
+            table = re.search(r"\bFROM\s+((?:\"[^\"]+\"|\[[^\]]+\]|`[^`]+`|[\w.]+))", sql, re.IGNORECASE)
+            card = layer.relation(table.group(1) if table else "")
+            return sql_notation.translate(sql, card, max_chars=len(sql))
+
+        translated = made(statement)
+        if translated.accepted:
+            return translated
+        for repair in (_reseated, _priced):
+            other = repair(layer, statement)
+            if other and other != statement:
+                again = made(other)
+                if again.accepted:
+                    return again
+        return translated
 
     def _reading(self, layer: Layer, form: dict[str, Any], joins: Any, confirmed: Mapping[str, Any] | None,
                  principal_id: str) -> Reading | None:
@@ -782,10 +1100,61 @@ class ConfirmWay:
                 return out
         if not found:
             return self._refuse(principal_id, "CONFIRM-UNSURE")
-        if len(found) == 1 and not found[0].marks:
+        # one reading carried whole and every other one with an "I assumed": nothing to choose when it is the plan of the
+        # statement itself, or that plan with the day the question says
+        whole = not found[0].marks and all(r.marks for r in found[1:]) \
+            and (found[0].form == form or found[0].form in day_readings(layer, form))
+        if whole or (len(found) == 1 and not found[0].marks):
             return self._figure(principal_id, key, question, found[0], reply)
         return self._buttons(principal_id, key, question, found[: self._set("confirm_choices")], reply,
                              get_message("CONFIRM-ASK"))
+
+    def _offer_several(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], kind: str,
+                       statements: Sequence[tuple[dict[str, Any], Any]], group: str, reply: str,
+                       confirmed: Mapping[str, Any] | None) -> Any:
+        e = self.engine
+        top, low = statements[0][0].get("top", 0), bool(statements[0][0].get("low"))
+        forms = [{k: v for k, v in form.items() if k != "low"} for form, _ in statements]
+        if kind != compound.COMPARE:  # the first n are taken after the figures are put together
+            forms = [{**form, "top": 0} for form in forms]
+        for form, (_, joins) in zip(forms, statements):
+            e._tls.catalogue = layer.catalogue  # noqa: SLF001
+            try:
+                plan = cg.read_plan(form)
+                e._plan_rights(layer.catalogue, plan, principal_id)  # noqa: SLF001
+                cg.prepare(layer.catalogue, plan, operation_words=plan.operation)
+            except cg.Refused:
+                e._tls.catalogue = None  # noqa: SLF001
+                return e.calculate(form, principal_id, joins).answer  # the true reason
+        checked = forms[:1] if kind != compound.COMPARE else forms
+        marks = [m for form in checked for m in assumed(layer, form, confirmed, left_out=False)]
+        lost = [{(word, what) for word, _kind, what in unused(layer, form)} for form in checked]
+        same = lost[0].intersection(*lost[1:])
+        members = layer.kept_in_parts().get(group, ())
+        marks += [get_message("CONFIRM-M-UNUSED", word=word) for word, what in sorted(same, key=str) if what not in members]
+        if top > 1 and str(top) not in layer.numbers:
+            marks.append(get_message("CONFIRM-M-TOP", top=top))
+        said = [qp.plan_words(form, layer.entries) for form in forms]
+        if kind == compound.COMPARE:
+            sentence = get_message("CONFIRM-COMPARE", first=said[0], second=said[1])
+        elif kind == compound.SHARE:
+            sentence = get_message("CONFIRM-SHARE", part=said[0], whole=said[1])
+        else:
+            table = layer.table_of(forms[0]["column"])
+            names = ", ".join(layer.title(m) for m in members or [layer.table_of(f["column"]) for f in forms])
+            sentence = get_message("CONFIRM-PARTS", reading=said[0].replace(layer.title(table), group or layer.title(table)),
+                                   parts=names)
+        if top:
+            sentence += ", " + get_message("PLAN-SAY-BOTTOM" if low else "PLAN-SAY-TOP", top=top)
+        sentence += f" ({layer.row_words(layer.table_of(forms[0]['column']))})"
+        marks = tuple(dict.fromkeys(marks))
+        if marks:
+            sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
+        reading = Reading(forms[0], tuple(statements[0][1]), sentence, marks, kind,
+                          tuple((form, tuple(joins)) for form, (_, joins) in zip(forms, statements)), top, low)
+        if not marks:
+            return self._figure(principal_id, key, question, reading, reply)
+        return self._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"))
 
     def _ask_which(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str]) -> Any:
         """The model cannot tell what is meant: up to three calculations out of the layer that the question names."""
@@ -797,6 +1166,14 @@ class ConfirmWay:
                 forms.append({"operation": gm.OP_SUM, "column": identifier, **blank})
         forms += [{"operation": gm.ROWS, "column": t, **blank} for t in layer.tables if layer.names_table(t)]
         narrowed = []
+        for identifier in layer.shown:  # a yes/no column the question names: the rows that say yes
+            found_entry = layer.raw.get(identifier)
+            if found_entry is None or found_entry.kind != gm.COLUMN or found_entry.role != gm.R_YESNO \
+                    or not layer.names_column(identifier):
+                continue
+            yes = next((v for v in layer.stored(identifier) if v.casefold() in ("1", "true", "y", "yes", "t")), "1")
+            narrowed.append({"operation": gm.ROWS, "column": found_entry.table, **blank,
+                             "filters": [{"column": identifier, "value": yes, "op": "="}]})
         for form in forms:
             home = layer.table_of(form["column"])
             near = {home, *(k.parent for k in layer.parents(home))}

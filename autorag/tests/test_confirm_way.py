@@ -180,3 +180,44 @@ def test_grouped_by_a_key_is_said_with_the_name(shop):
     rows = shop[1]._confirm_way.last[(shop[2], "i")]["rows"]  # noqa: SLF001
     assert figures == [_plain(shop[0], "SELECT COUNT(*) c FROM jobs GROUP BY workshop_id ORDER BY c DESC LIMIT 1")]
     assert str(rows[0][0][0]).startswith("Yard "), rows
+
+
+def test_two_periods_stand_side_by_side(shop):
+    sql = ("SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019 UNION ALL "
+           "SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2018")
+    out, last, _model = _ask(shop, "How did the jobs of 2019 compare with 2018?", sql, "j")
+    assert _result(shop, out, "j") == [
+        _plain(shop[0], f"SELECT COUNT(*) FROM jobs WHERE opened LIKE '{year}%'") for year in (2018, 2019)]
+
+
+def test_a_comparison_of_two_different_things_is_refused(shop):
+    sql = "SELECT COUNT(*) FROM jobs WHERE state = 'Finished' UNION ALL SELECT SUM(hours) FROM jobs"
+    out, _last, _model = _ask(shop, "Finished jobs and hours?", sql, "k")
+    assert out.message_id and not out.choices
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT COUNT(CASE WHEN state = 'Finished' THEN 1 END) * 100.0 / COUNT(*) FROM jobs WHERE YEAR(opened) = 2019;",
+    "SELECT SUM(CASE WHEN state = 'Finished' THEN 1 ELSE 0 END) / COUNT(*) FROM jobs WHERE YEAR(opened) = 2019",
+    "SELECT AVG(CASE WHEN state = 'Finished' THEN 100.0 ELSE 0 END) FROM jobs WHERE YEAR(opened) = 2019",
+    "SELECT COUNT(*) * 100.0 / (SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019) FROM jobs "
+    "WHERE YEAR(opened) = 2019 AND state = 'Finished'"])
+def test_a_share_is_the_part_of_the_whole(shop, sql):
+    out, _last, _model = _ask(shop, "What share of jobs were Finished in 2019?", sql, "l")
+    whole = _plain(shop[0], "SELECT COUNT(*) FROM jobs WHERE opened LIKE '2019%'")
+    part = _plain(shop[0], "SELECT COUNT(*) FROM jobs WHERE opened LIKE '2019%' AND state = 'Finished'")
+    assert _result(shop, out, "l") == [pytest.approx(part / whole, abs=1e-12)]
+
+
+def test_a_day_is_said_in_the_sentence(shop):
+    out, _last, _model = _ask(shop, "How many jobs were opened on 13 January 2018?",
+                              "SELECT COUNT(*) FROM jobs WHERE opened = '2018-01-13'", "m")
+    assert "2018-01-13" in (out.read_note or _offered(out)[0])
+
+
+def test_a_number_written_as_a_word_is_carried(shop):
+    out, _last, _model = _ask(shop, "Which three towns of the workshops have the most jobs?",
+                              "SELECT w.town, COUNT(*) FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id "
+                              "GROUP BY w.town ORDER BY COUNT(*) DESC LIMIT 3", "n")
+    text = out.read_note or " ".join(_offered(out))
+    assert get_message("CONFIRM-M-TOP", top=3) not in text
