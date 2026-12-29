@@ -108,7 +108,7 @@ def read_pdf(path: str | Path, *, max_bytes: int, max_pages: int, margin_share: 
     table_choices = choices.get("tables") or {}
     content, fingerprint = file_bytes(path, max_bytes)
     tables: list[Table] = []
-    drafts: list[tuple[int, str, list[tuple[float, float, str]], list[str], bool]] = []
+    drafts: list[tuple[int, bool, bool, list[tuple[float, float, str]], list[str], bool]] = []
     notes: list[str] = []
     try:
         with pdfplumber.open(io.BytesIO(content)) as document:
@@ -137,11 +137,8 @@ def read_pdf(path: str | Path, *, max_bytes: int, max_pages: int, margin_share: 
                     name = f"page{number}_table{index}"
                     names.append(name)
                     tables.append(_table(name, number, box, matrix, table_choices.get(name) or {}, total_words))
-                if not page.chars:
-                    state = "no_text" if page.images or page.curves or page.rects or page.lines else "blank"
-                else:
-                    state = "read"
-                drafts.append((number, state, marked, names, two))
+                drawn = bool(page.images or page.curves or page.rects or page.lines)
+                drafts.append((number, bool(page.chars), drawn, marked, names, two))
                 page.close()
     except ReadError:
         raise
@@ -152,14 +149,14 @@ def read_pdf(path: str | Path, *, max_bytes: int, max_pages: int, margin_share: 
         return bottom <= margin_share or top >= 1 - margin_share
 
     seen: dict[str, set[int]] = {}
-    for number, _state, lines, _names, _two in drafts:
+    for number, _chars, _drawn, lines, _names, _two in drafts:
         for top, bottom, text in lines:
             if in_margin(top, bottom):
                 seen.setdefault(re.sub(r"\d+", "#", text), set()).add(number)
     needed = max(2, (len(drafts) + 1) // 2)
     repeated = {key for key, pages in seen.items() if len(pages) >= needed}
     pages = []
-    for number, state, lines, names, two in drafts:
+    for number, chars, drawn, lines, names, two in drafts:
         blocks: list[TextBlock] = []
         body: list[str] = []
         head: list[TextBlock] = []
@@ -171,6 +168,11 @@ def read_pdf(path: str | Path, *, max_bytes: int, max_pages: int, margin_share: 
                 body.append(text)
         if body:
             blocks.append(TextBlock("\n".join(body), Place(page=number)))
+        # a picture with nothing but a head or foot line is a scanned page, not a page that was read
+        if drawn and not body and not names:
+            state = "no_text"
+        else:
+            state = "read" if chars else "blank"
         pages.append(PdfPage(number, state, tuple(head + blocks + foot), tuple(names), two))
         if _RIGHT_TO_LEFT.search(" ".join(text for _t, _b, text in lines)):
             notes.append("right_to_left_text_order_unproven")

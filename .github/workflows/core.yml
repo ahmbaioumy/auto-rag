@@ -28,7 +28,6 @@ env:
     autorag/tests/test_app8_requirements.py
     autorag/tests/test_app8_settings_file.py
     autorag/tests/test_web_ui.py
-    autorag/tests/test_core_purity.py
 jobs:
   unit:
     if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') }}

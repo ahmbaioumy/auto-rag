@@ -119,9 +119,12 @@ def tesseract(made: list) -> dict:
 
 
 def rapid(made: list, language: str) -> dict:
-    from rapidocr import LangRec, RapidOCR
+    from rapidocr import LangRec, OCRVersion, RapidOCR
 
-    engine = RapidOCR(params={"Rec.lang_type": getattr(LangRec, language)})
+    params = {"Rec.lang_type": getattr(LangRec, language)}
+    if language == "ARABIC":  # the newest default model has no Arabic; this generation has one
+        params["Rec.ocr_version"] = OCRVersion.PPOCRV5
+    engine = RapidOCR(params=params)
     result = {"pages": {}}
     for name, path, truth in made:
         started = time.perf_counter()

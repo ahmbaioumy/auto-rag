@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from autorag.engine.source_rows import Broken, Place, ReadError, Table, TextBlock, finish_table
 
-USER_AGENT = "autorag-source-reader"
+CLIENT_NAME = "autorag-source-reader"
 _PORTS = {"http": 80, "https": 443}
 _TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
 _SIGN_IN_PATHS = ("login", "signin", "sign-in", "logon", "sso", "authenticate")
@@ -60,7 +60,7 @@ class WebRead:
 
 
 def _parts(url: str) -> tuple[str, str, int, str, str]:
-    """(scheme, host, port, path, query) with dot segments resolved; refuses anything that hides a target."""
+    """(scheme, host, port, path, query) with dot pieces resolved; refuses anything that hides a target."""
     if any(ord(ch) <= 32 or ch == "\\" for ch in url):
         raise ReadError("address_not_valid")
     split = urllib.parse.urlsplit(url)
@@ -73,18 +73,18 @@ def _parts(url: str) -> tuple[str, str, int, str, str]:
         port = split.port or _PORTS[scheme]
     except ValueError as exc:
         raise ReadError("address_not_valid") from exc
-    segments: list[str] = []
+    pieces: list[str] = []
     raw = split.path or "/"
-    for segment in raw.split("/")[1:]:
-        plain = urllib.parse.unquote(segment)
+    for piece in raw.split("/")[1:]:
+        plain = urllib.parse.unquote(piece)
         if "/" in plain or "\\" in plain:
             raise ReadError("address_not_valid")
         if plain == "..":
-            if segments:
-                segments.pop()
+            if pieces:
+                pieces.pop()
         elif plain != ".":
-            segments.append(segment)
-    path = "/" + "/".join(segments)
+            pieces.append(piece)
+    path = "/" + "/".join(pieces)
     if raw.endswith(("/.", "/..")) and not path.endswith("/"):
         path += "/"
     return scheme, split.hostname.lower().rstrip("."), port, path, split.query
@@ -163,7 +163,7 @@ class WebReader:
                 connection.request("GET", urllib.parse.quote(path, safe="/%:@!$&'()*+,;=-._~")
                                    + ("?" + query if query else ""),
                                    headers={"Host": host if port == _PORTS[scheme] else f"{host}:{port}",
-                                            "User-Agent": USER_AGENT, "Accept-Encoding": "identity",
+                                            "User-Agent": CLIENT_NAME, "Accept-Encoding": "identity",
                                             "Connection": "close"})
                 response = connection.getresponse()
                 headers = {key.lower(): value for key, value in response.getheaders()}
@@ -204,7 +204,7 @@ class WebReader:
             else:
                 raise ReadError("robots_rules_unreadable")
             self._robots[key] = parser
-        return self._robots[key].can_fetch(USER_AGENT, url)
+        return self._robots[key].can_fetch(CLIENT_NAME, url)
 
     def fetch(self, url: str) -> tuple[str, int, dict[str, str], bytes]:
         """(final address, status, headers, body). Every step is checked like the first one."""
@@ -266,7 +266,7 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
     if status in (404, 410):
         return refused("page_does_not_exist", "missing")
     if status != 200:
-        return refused(f"server_answered_{status}")
+        return refused(f"server_status_{status}")
     kind = headers.get("content-type", "").split(";")[0].strip().lower()
     if kind not in _TEXT_TYPES:
         return refused("content_type_not_read")
