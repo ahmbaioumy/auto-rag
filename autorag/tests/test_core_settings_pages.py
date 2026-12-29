@@ -141,6 +141,50 @@ class Pages(unittest.TestCase):
         self.assertNotIn("Columns read in one go", found)
         self.assertIn("Settings found: 0", self.get("?q=min_persons_in_group"))
 
+    def test_share_settings_are_percent_and_round_trip_without_rounding(self):
+        page = self.get("/group/checks")
+        self.assertIn('name="v:generated_measures.person_value_share" type="number"', page)
+        self.assertIn("%", page)
+        self.assertIn("From 0 to 100 %", page)
+        field = "v:generated_measures.person_value_share"
+        response = self.send("/group/checks", {field: "5"})
+        self.assertAlmostEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.8)
+        self.assertEqual(self.send("/confirm", {"marker": self.marker(response)}).status_code, 303)
+        self.assertEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.05)
+        self.assertIn('value="5"', self.get("/group/checks"))
+        response = self.send("/group/checks", {field: "5.1234567"})
+        self.assertAlmostEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.05)
+        self.assertEqual(self.send("/confirm", {"marker": self.marker(response)}).status_code, 303)
+        self.assertAlmostEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.051234567)
+        self.assertIn('value="5.1234567"', self.get("/group/checks"))
+        for bad in ("abc", "101"):
+            response = self.send("/group/checks", {field: bad})
+            self.assertEqual(response.status_code, 400)
+            self.assertAlmostEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.051234567)
+
+    def test_protection_warning_is_once_and_confirmation_is_still_required(self):
+        page = self.get("/group/checks")
+        self.assertEqual(page.count("CORE-PROTECTED-WARNING"), 0)
+        self.assertEqual(page.count("privacy of people"), 1)
+        self.assertIn("protects people's privacy", page)
+        first = self.send("/group/checks", {"v:generated_measures.min_persons_in_group": "3"})
+        marker = self.marker(first)
+        self.assertEqual(self.svc.engine_setting("generated_measures", "min_persons_in_group"), 5)
+        self.assertEqual(self.send("/confirm", {"marker": marker}).status_code, 303)
+        self.assertEqual(self.svc.engine_setting("generated_measures", "min_persons_in_group"), 3)
+
+    def test_chat_settings_are_grouped_and_search_link_opens_the_closed_group(self):
+        page = self.get("/group/chat")
+        self.assertEqual(page.split('<details class="more', 1)[0].count('<article class="opt"'), 8)
+        self.assertGreater(page.count('<details class="more'), 0)
+        found = self.get("?q=whole question")
+        match = re.search(r'href="(/admin/core-settings/group/chat\?open=1#[^"]+)"', found)
+        self.assertIsNotNone(match)
+        opened = self.get(match.group(1).removeprefix(BASE))
+        self.assertIn('<details class="more" open>', opened)
+        self.assertIn('<details class="more chat-more" open>', opened)
+        self.assertIn('id="o-s-answer-read-whole-sentence"', opened)
+
     def test_only_an_administrator_with_the_form_token_changes_something(self):
         user = self.world.signed_in("ann")
         self.assertEqual(user.get(BASE, headers=_HOST).status_code, 403)

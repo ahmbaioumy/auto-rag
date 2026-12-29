@@ -76,6 +76,11 @@ class Facts(unittest.TestCase):
         say = lambda key, **values: _text(N(get_message=_missing), key, **values)  # noqa: E731
         page = links_view.finished_layer_section(found, say)
         self.assertEqual(page.count('class="layer-column"'), 120)
+        self.assertIn('class="layer-table"', page)
+        self.assertIn('data-table="Orders"', page)
+        self.assertIn('data-column-count="120"', page)
+        self.assertIn('type="search"', page)
+        self.assertNotIn('<details class="layer-table" open', page)
         self.assertIn("إجمالي المبيعات", page)
         self.assertNotIn("<b>", page)
         first = page[page.index('data-column="Order figure 0"'):]

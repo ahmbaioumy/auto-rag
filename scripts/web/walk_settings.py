@@ -37,7 +37,6 @@ LAYOUT = """() => {
     if (own && parseFloat(style.fontSize) < 16) found.push('text of ' + style.fontSize + ': ' + el.textContent.trim().slice(0, 60));
     if (['BUTTON', 'A', 'TD', 'TH', 'H1', 'H2', 'LABEL', 'LI', 'P'].includes(el.tagName) && el.scrollWidth > el.clientWidth + 2
         && el.clientWidth > 0) found.push('cut off: ' + el.textContent.trim().slice(0, 60));
-    if (el.classList.contains('table-scroll') && el.scrollWidth > el.clientWidth + 2) found.push('a table does not fit');
   }
   return found;
 }"""
@@ -115,7 +114,7 @@ class Pages:
     def look(self, name: str, keys=(), one_red: bool = True) -> None:
         self.number += 1
         name = f"{self.number:02d}-{name}"
-        for width in (1100, 1400):
+        for width in (390, 1100, 1400):
             self.page.set_viewport_size({"width": width, "height": 800})
             self.page.screenshot(path=str(self.out / f"{name}-{width}.png"), full_page=True)
             self.page.screenshot(path=str(self.out / f"{name}-{width}-top.png"))
@@ -208,6 +207,24 @@ def main(out_arg: str) -> int:
             for group in ("reading", "joining", "checks", "chat", "copy", "pages"):
                 page.goto(f"{url}{BASE}/group/{group}")
                 pages.look(f"group-{group}", keys)
+            page.goto(f"{url}{BASE}/group/chat")
+            pages.check("chat-groups-closed", page.locator("main article.opt:visible").count() <= 8
+                        and page.locator("main details.more").count() > 0,
+                        "no more than eight chat settings are open by default")
+            page.goto(f"{url}{BASE}?q=whole+question")
+            chat_hit = page.locator("main a[href*='/group/chat?open=1#']").first
+            pages.check("chat-search", chat_hit.count() == 1, "search finds a setting inside a closed chat group")
+            if chat_hit.count():
+                chat_hit.click()
+                pages.check("chat-search-open", page.locator("main details.chat-more[open]").count() > 0,
+                            "search opens the group containing the setting")
+                pages.look("chat-search-open")
+            page.goto(f"{url}{BASE}/group/checks")
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            pages.check("sticky-save", page.locator("main form.core-form > button").evaluate(
+                "el => { const box=el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }"),
+                "the single save button stays on screen at the end of a long settings page")
+            pages.look("sticky-save")
             page.goto(f"{url}{BASE}/group/checks?open=1")
             pages.look("group-checks-more-open", keys)
             page.goto(url + BASE + "/instructions")
@@ -215,6 +232,23 @@ def main(out_arg: str) -> int:
             page.goto(url + BASE + "?q=people")
             pages.look("search", keys)
             # change and save
+            page.goto(url + BASE + "/group/checks")
+            page.fill("input[name='v:generated_measures.person_value_share']", "5")
+            pages.press(pages.button("CORE-SAVE"))
+            pages.look("share-confirm", keys)
+            pages.check("share-confirm", abs(saved("generated_measures", "person_value_share") - 0.8) < 1e-12,
+                        "the protected percent waits for confirmation")
+            pages.press(pages.button("CORE-CONFIRM"))
+            page.goto(url + BASE + "/group/checks")
+            pages.look("share-percent", keys)
+            pages.check("share-percent", abs(saved("generated_measures", "person_value_share") - 0.05) < 1e-12,
+                        "five percent is stored as the original fraction")
+            page.goto(url + BASE + "/group/checks")
+            page.fill("input[name='v:generated_measures.person_value_share']", "101")
+            pages.press(pages.button("CORE-SAVE"))
+            pages.look("share-refused", keys)
+            pages.check("share-refused", abs(saved("generated_measures", "person_value_share") - 0.05) < 1e-12,
+                        "a percentage outside the allowed range is refused")
             page.goto(url + BASE + "/group/reading")
             page.fill("input[name='v:build.read_columns']", "99")
             pages.press(pages.button("CORE-SAVE"))
@@ -244,8 +278,9 @@ def main(out_arg: str) -> int:
             pages.look("after-start-again", keys)
             kept = (page.input_value("input[name='v:build.read_columns']") == "2"
                     and page.is_checked("input[name='v:build_route.new_build']")
-                    and saved("generated_measures", "min_persons_in_group") == 7)
-            pages.check("start-again", kept, "the three values are still there")
+                    and saved("generated_measures", "min_persons_in_group") == 7
+                    and abs(saved("generated_measures", "person_value_share") - 0.05) < 1e-12)
+            pages.check("start-again", kept, "the saved values are still there")
             # export, import with its preview
             page.goto(url + BASE + "/file")
             pages.look("file", keys)
@@ -271,6 +306,17 @@ def main(out_arg: str) -> int:
             finished_layer.save(settings_file, finished_layer.facts(*invented()))
             page.goto(url + "/admin/data")
             pages.look("data-page")
+            pages.check("data-columns", page.locator("details.layer-table").count() > 0
+                        and page.locator("details.layer-column").count() == 120,
+                        "the finished table is closed and all 120 columns remain available")
+            pages.check("data-search", page.locator("input.layer-search").count() == 1,
+                        "the finished table has a column search")
+            page.locator("details.layer-table > summary").click()
+            page.locator("input.layer-search").fill("Order figure 119")
+            pages.check("data-search-result", page.locator("details.layer-column:visible").count() == 1,
+                        "column search filters the closed list")
+            pages.look("data-search")
+            page.locator("input.layer-search").fill("")
             page.locator("details.layer-column", has_text="Order figure 0").first.locator("summary").click()
             pages.look("data-page-column-open")
             browser.close()

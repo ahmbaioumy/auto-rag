@@ -1,6 +1,13 @@
 web:
   max_request_body_bytes: 1024
   max_question_chars: 200
+  chat_open_settings:
+    name: "Chat settings shown at the start"
+    default: 8
+    recommended: 8
+    range: [1, 8]
+    topic: "Chat settings"
+    help: "The first few common chat choices are open; the rest stay grouped until needed."
   # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536

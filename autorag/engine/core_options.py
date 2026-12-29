@@ -42,7 +42,7 @@ class Rule:
     choices: tuple[str, ...] = ()
     protects: str = ""  # "numbers" or "privacy": a warning, and a second confirmation before a change
     rare: bool = False  # closed under "more"
-    scale: int = 1  # the page shows value / scale
+    scale: float = 1  # the page shows value / scale
     unit: str = ""
 
     @property
@@ -71,7 +71,7 @@ def rules() -> dict[str, Rule]:
         else:
             kind = "float" if isinstance(default, float) or spec.get("decimal") else "int"
         out[dotted] = Rule(section, key, kind, default, spec.get("min"), spec.get("max"), choices,
-                           spec.get("protects", ""), bool(spec.get("rare")), int(spec.get("scale", 1)), spec.get("unit", ""))
+                           spec.get("protects", ""), bool(spec.get("rare")), float(spec.get("scale", 1)), spec.get("unit", ""))
     return out
 
 
