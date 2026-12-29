@@ -385,6 +385,19 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
         lines.append(t("UI-SOURCE-PDF-INDEXED", count=len(indexed)))
         lines.extend(escape(name) for name in indexed)
     lines.extend(escape(str(warning)) for warning in state.get("pdf_warnings", ()))
+    for review in state.get("ocr_reviews", ()):
+        if not isinstance(review, Mapping):
+            continue
+        image_data = str(review.get("image_data", ""))
+        if not image_data.startswith("data:image/png;base64,") or not image_data.removeprefix("data:image/png;base64,") or not all(
+            char.isalnum() or char in "+/=_-" for char in image_data.removeprefix("data:image/png;base64,")
+        ):
+            continue
+        prompt = t("UI-SOURCE-OCR-NUMBER-QUESTION", number=review.get("number", ""),
+                   confidence=review.get("confidence", ""), page=review.get("page", ""), file=review.get("file", ""))
+        alt = t("UI-SOURCE-OCR-CROP-ALT", number=review.get("number", ""))
+        lines.append('<figure class="source-ocr-review"><img src="{}" alt="{}"><figcaption>{}</figcaption></figure>'.format(
+            image_data, alt, prompt))
     lines.extend(t("UI-PDF-CHANGED-ADMIN", file=str(name)) for name in state.get("pdf_changed", ()))
     notice = update_notice(state, messages)
     if notice:

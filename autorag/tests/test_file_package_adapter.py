@@ -83,6 +83,49 @@ def test_pdf_unread_page_is_not_omitted_from_coverage(tmp_path: Path):
     assert any(unit.state == "unreadable" and unit.locator.page == 2 for unit in result.coverage.units)
 
 
+def test_picture_source_uses_ocr_span_and_withholds_uncertain_number(tmp_path: Path, monkeypatch):
+    from autorag.engine import ocr_reader
+
+    monkeypatch.setattr(ocr_reader, "recognize_image_file", lambda *_args, **_kwargs: (
+        ocr_reader.OCRWord("Total", 10, 10, 40, 12, 96), ocr_reader.OCRWord("904", 60, 10, 24, 12, 45),
+    ))
+    path = tmp_path / "scan.png"
+    path.write_bytes(b"synthetic page supplied by this test")
+    result = ingest_file(path, registry=RegistryFixture(), context=_context())
+    span = result.packages[0].payload.spans[0]
+    assert span.method == "ocr" and span.locator.page == 1
+    assert span.text == "Total [number needs review]"
+    assert any("ocr_number:904;confidence:45.0;usable:False" == value for value in span.limitations)
+
+
+def test_picture_source_emits_admin_review_question_with_cropped_scan_evidence(tmp_path: Path, monkeypatch):
+    from autorag.engine import ocr_reader
+
+    monkeypatch.setattr(ocr_reader, "recognize_image_file", lambda *_args, **_kwargs: (
+        ocr_reader.OCRWord("Total", 10, 10, 40, 12, 96),
+        ocr_reader.OCRWord("904", 60, 10, 24, 12, 45, "data:image/png;base64,Y3JvcA=="),
+    ))
+    path = tmp_path / "scan.png"
+    path.write_bytes(b"synthetic page supplied by this test")
+    result = ingest_file(path, registry=RegistryFixture(), context=_context())
+    assert result.ocr_reviews == ({"page": "Page 1", "number": "904", "confidence": 45,
+                                   "image_data": "data:image/png;base64,Y3JvcA=="})
+
+
+def test_ocr_table_is_attached_as_a_proposal_not_a_table_package(tmp_path: Path, monkeypatch):
+    from autorag.engine import ocr_reader
+
+    lines = ((10, "Queue", "Calls"), (30, "North", "12"), (50, "South", "8"))
+    words = tuple(ocr_reader.OCRWord(text, left, top, 24, 12, 91)
+                  for top, first, second in lines for left, text in ((10, first), (200, second)))
+    monkeypatch.setattr(ocr_reader, "recognize_image_file", lambda *_args, **_kwargs: words)
+    path = tmp_path / "table.png"
+    path.write_bytes(b"synthetic table image supplied by this test")
+    result = ingest_file(path, registry=RegistryFixture(), context=_context())
+    assert [package.payload_kind for package in result.packages] == ["TEXT"]
+    assert any(value.startswith("ocr_table_proposal:") for value in result.packages[0].payload.spans[0].limitations)
+
+
 def test_invalid_csv_encoding_returns_incomplete_coverage(tmp_path: Path):
     path = tmp_path / "bad.csv"
     path.write_bytes(b"name,value\nA,\xff\n")

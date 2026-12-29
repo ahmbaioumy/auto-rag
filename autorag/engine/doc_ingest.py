@@ -75,6 +75,11 @@ class ExtractedSection:
     table_regions_lines: tuple[tuple[int, int, int], ...] = ()
     repeats_head_of: int | None = None
     unreadable: bool = False  # fixed "not read" marker page: kept out of keyword search, shown in parent text
+    method: str = "native"
+    numeric_proposals: tuple[Any, ...] = ()
+    ocr_words: tuple[Any, ...] = ()
+    ocr_table_proposals: tuple[Any, ...] = ()
+    unreadable_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1009,7 +1014,7 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService, *, limit: int) -> 
                     pass
 
 
-def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[ExtractedSection, ...], tuple[int, ...]]:
+def _extract_pdf(path: Path, raw: bytes, svc: ConfigService, *, stop: Callable[[], bool] | None = None) -> tuple[tuple[ExtractedSection, ...], tuple[int, ...]]:
     import pypdfium2
 
     pdf = None
@@ -1032,12 +1037,47 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[Extr
                 textpage = page.get_textpage()
                 txt = str(textpage.get_text_range() or "").strip()
                 label = f"{page_prefix}{idx + 1}"
-                if txt:
+                has_objects = next(iter(page.get_objects()), None) is not None
+                has_body_text = bool(txt)
+                if txt and has_objects:
+                    margin = float(svc.engine_setting("sources_admin", "pdf_margin_percent")) / 100
+                    page_height = page.get_height()
+                    has_body_text = any(
+                        (box := textpage.get_charbox(char_index))[1] > margin * page_height
+                        and box[3] < (1 - margin) * page_height
+                        for char_index in range(textpage.count_chars())
+                    )
+                if txt and has_body_text:
                     sections.append(ExtractedSection(label=label, text=txt))
-                elif next(iter(page.get_objects()), None) is not None:
-                    # An image, path or form without text is never dropped silently.
-                    sections.append(ExtractedSection(label=label, text=marker, unreadable=True))
-                    unread.append(idx + 1)
+                elif has_objects:
+                    # Keep a scan page in the same page-scoped evidence flow as native PDF text.
+                    try:
+                        from autorag.engine.ocr_reader import OCRUnavailable, recognize_pdf_page, table_proposals, text_from_words
+
+                        words = recognize_pdf_page(page, svc=svc, stop=stop)
+                        if words:
+                            text, proposals = text_from_words(
+                                words, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
+                                minimum_confidence=float(svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
+                                unverified_number=svc.get_message("UI-SOURCE-OCR-UNVERIFIED-NUMBER"),
+                                verified_number=svc.get_message("UI-SOURCE-OCR-VERIFIED-NUMBER"))
+                            proposed_tables = table_proposals(
+                                words, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
+                                column_tolerance=int(svc.engine_setting("sources_admin", "ocr_table_column_tolerance_px")),
+                                minimum_rows=int(svc.engine_setting("sources_admin", "ocr_table_minimum_rows")))
+                            sections.append(ExtractedSection(label=label, text=text, method="ocr", numeric_proposals=proposals,
+                                                             ocr_words=tuple(words), ocr_table_proposals=proposed_tables))
+                        else:
+                            sections.append(ExtractedSection(label=label, text=marker, unreadable=True,
+                                                             unreadable_reason=svc.get_message("UI-SOURCE-OCR-PAGE-UNREADABLE", page=idx + 1)))
+                            unread.append(idx + 1)
+                    except OCRUnavailable as exc:
+                        message_id = "UI-SOURCE-OCR-PAGE-MISSING" if exc.program_unavailable else "UI-SOURCE-OCR-PAGE-UNREADABLE"
+                        sections.append(ExtractedSection(label=label, text=marker, unreadable=True,
+                                                         unreadable_reason=svc.get_message(message_id, page=idx + 1)))
+                        unread.append(idx + 1)
+                elif txt:
+                    sections.append(ExtractedSection(label=label, text=txt))
             finally:
                 if textpage is not None:
                     textpage.close()
@@ -1051,6 +1091,9 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[Extr
             pdf.close()
 
     if not any(not sec.unreadable for sec in sections):
+        page_warning = next((sec.unreadable_reason for sec in sections if sec.unreadable_reason), None)
+        if page_warning:
+            raise DocRefusal("UI-SOURCE-OCR-PAGE-UNREADABLE", page_warning)
         refuse(svc, "MSG-DOC-02", name=path.name)
     return tuple(sections), tuple(unread)
 
@@ -1180,6 +1223,7 @@ def extract_document(
     *,
     config: EngineConfig,
     svc: ConfigService | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> ExtractedDocument:
     """Pure document extractor for txt/md/docx/pdf/xlsx. Stores nothing."""
     svc = svc or ConfigService()
@@ -1189,7 +1233,30 @@ def extract_document(
     office_ext = [str(e).lower() for e in _setting(svc, "office_extensions")]
     image_ext = [str(e).lower() for e in _setting(svc, "image_extensions")]
     if suffix in image_ext:
-        refuse(svc, "MSG-DOC-02", name=path.name)
+        from autorag.engine.ocr_reader import OCRUnavailable, recognize_image_file, table_proposals, text_from_words
+
+        try:
+            words = recognize_image_file(path, svc=svc, stop=stop)
+        except OCRUnavailable as exc:
+            message_id = "UI-SOURCE-OCR-PAGE-MISSING" if exc.program_unavailable else "UI-SOURCE-OCR-PAGE-UNREADABLE"
+            raise DocRefusal(message_id, svc.get_message(message_id, page=1))
+        if not words:
+            raise DocRefusal("UI-SOURCE-OCR-PAGE-UNREADABLE",
+                             svc.get_message("UI-SOURCE-OCR-PAGE-UNREADABLE", page=1))
+        text, proposals = text_from_words(
+            words, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
+            minimum_confidence=float(svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
+            unverified_number=svc.get_message("UI-SOURCE-OCR-UNVERIFIED-NUMBER"),
+            verified_number=svc.get_message("UI-SOURCE-OCR-VERIFIED-NUMBER"))
+        proposed_tables = table_proposals(
+            words, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
+            column_tolerance=int(svc.engine_setting("sources_admin", "ocr_table_column_tolerance_px")),
+            minimum_rows=int(svc.engine_setting("sources_admin", "ocr_table_minimum_rows")))
+        label = f"{_setting(svc, 'pdf_page_label_prefix')}1"
+        return ExtractedDocument(source_path=path, format_name="image", sections=(ExtractedSection(
+            label=label, text=text, method="ocr", numeric_proposals=proposals, ocr_words=tuple(words),
+            ocr_table_proposals=proposed_tables),), text=text,
+            raw_sha256=digest)
     allowed = text_ext + office_ext
     if suffix not in allowed:
         refuse(svc, "MSG-DOC-01", name=path.name, supported=", ".join(allowed))
@@ -1224,7 +1291,7 @@ def extract_document(
     elif suffix == ".xlsx":
         secs = _extract_xlsx(path, raw, svc, limit=int(config.get("retrieval.parent_max_words")))
     else:
-        secs, unread_pages = _extract_pdf(path, raw, svc)
+        secs, unread_pages = _extract_pdf(path, raw, svc, stop=stop)
         return ExtractedDocument(
             source_path=path,
             format_name=suffix.lstrip("."),

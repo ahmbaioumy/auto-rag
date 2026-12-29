@@ -6,7 +6,7 @@ import datetime as dt
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, Mapping, Protocol, Sequence
+from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
@@ -54,6 +54,7 @@ class FilePackageContext:
     max_unpacked_bytes: int = 500_000_000
     pdf_max_pages: int = 1000
     pdf_margin_share: float = 0.1
+    stop_requested: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,8 @@ class FilePackageResult:
     coverage: Coverage
     artifacts: tuple[RetainedText, ...]
     limitations: tuple[str, ...]
+    ocr_warnings: tuple[str, ...] = ()
+    ocr_reviews: tuple[Mapping[str, Any], ...] = ()
 
 
 def _path_key(path: Path) -> tuple[str, ...]:
@@ -138,7 +141,8 @@ def _loc(path: Path, context: FilePackageContext, *, sheet: str | None = None, p
 
 def _text_package(*, path: Path, registry: IdentityRegistry, context: FilePackageContext, source_id: str,
                   text: str, text_parts: tuple[str, ...], title: str, locators: tuple[Locator, ...], headings: tuple[tuple[str, ...], ...],
-                  coverage: Coverage, package_suffix: tuple[str, ...], linked_tables: tuple[str, ...] = ()) -> tuple[Envelope, RetainedText]:
+                  coverage: Coverage, package_suffix: tuple[str, ...], linked_tables: tuple[str, ...] = (),
+                  methods: tuple[str, ...] = (), limitations: tuple[tuple[str, ...], ...] = ()) -> tuple[Envelope, RetainedText]:
     if len(text_parts) != len(locators) or len(text_parts) != len(headings) or "\n\n".join(text_parts) != text:
         raise AdapterError("text_span_inventory_mismatch")
     document_path = (*_path_key(path), "document")
@@ -152,9 +156,11 @@ def _text_package(*, path: Path, registry: IdentityRegistry, context: FilePackag
     for index, (piece, locator, heading) in enumerate(zip(text_parts, locators, headings)):
         start = cursor
         end = start + len(piece)
+        method = methods[index] if methods else "native"
+        span_limits = limitations[index] if limitations else ()
         spans.append(Span(id=_id(registry, "span", *document_path, *package_suffix, str(index)), locator=locator,
                           heading_path=heading, order=index, artifact_content_id=artifact_id, start=start, end=end,
-                          text=piece, method="native", limitations=(), rights=_rights(context.rights, source_id, document.id)))
+                          text=piece, method=method, limitations=span_limits, rights=_rights(context.rights, source_id, document.id)))
         cursor = end + len("\n\n")
     payload = TextPayload(document=document, title=title, spans=tuple(spans), linked_table_ids=linked_tables,
                           extraction_limitations=coverage.reasons)
@@ -166,13 +172,14 @@ def _text_package(*, path: Path, registry: IdentityRegistry, context: FilePackag
     return envelope, RetainedText(content_id=artifact_id, text=text)
 
 
-def _failure(path: Path, registry: IdentityRegistry, context: FilePackageContext, reason: str) -> FilePackageResult:
+def _failure(path: Path, registry: IdentityRegistry, context: FilePackageContext, reason: str, *, ocr_warning: bool = False) -> FilePackageResult:
     source_id = _id(registry, "source", *_path_key(path))
     source_resource = _resource(registry, (*_path_key(path), "source"), "document", _safe_text(context, path.name), source_id, _loc(path, context))
     unit = CoverageUnit(resource_id=source_resource.id, locator=_loc(path, context), selected=True, state="unreadable", reason=reason,
                         exclusion_decision_id=None)
     coverage = _coverage((unit,), inventory_complete=False, schema_complete=False, reasons=(reason,))
-    return FilePackageResult(packages=(), coverage=coverage, artifacts=(), limitations=(reason,))
+    ocr_warnings = (reason,) if ocr_warning else ()
+    return FilePackageResult(packages=(), coverage=coverage, artifacts=(), limitations=(reason,), ocr_warnings=ocr_warnings)
 
 
 def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePackageContext,
@@ -217,8 +224,8 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
     policy = context.policy
     read_from, path = path, origin or path  # identity and locators are those of the admin's file
     try:
-        extracted = doc_ingest.extract_document(read_from, config=context.config, svc=context.svc)
-        page_count = _pdf_page_count(path) if extracted.format_name == "pdf" else 0
+        extracted = doc_ingest.extract_document(read_from, config=context.config, svc=context.svc, stop=context.stop_requested)
+        page_count = _pdf_page_count(path) if extracted.format_name == "pdf" else 1 if extracted.format_name == "image" else 0
         gated = doc_ingest.gate_extracted_document(extracted, gate=policy.mask_text, policy=policy, svc=context.svc)
         source_id = _id(registry, "source", *_path_key(path))
         document_id = _id(registry, "document", *_path_key(path))
@@ -229,11 +236,14 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
             admin_only=context.rights.admin_only, authoritative=False,
         )
     except doc_ingest.DocRefusal as exc:
-        return _failure(path, registry, context, f"reader_refusal:{exc.message_id}")
+        reason = exc.message if exc.message_id in ("UI-SOURCE-OCR-PAGE-MISSING", "UI-SOURCE-OCR-PAGE-UNREADABLE") else f"reader_refusal:{exc.message_id}"
+        return _failure(path, registry, context, reason,
+                        ocr_warning=exc.message_id in ("UI-SOURCE-OCR-PAGE-MISSING", "UI-SOURCE-OCR-PAGE-UNREADABLE"))
     except OSError:
         return _failure(path, registry, context, "source_unreadable")
 
     limitations = []
+    limitations.extend(section.unreadable_reason for section in extracted.sections if section.unreadable_reason)
     if extracted.format_name in ("md", "markdown"):
         limitations.append("markdown_full_heading_path_not_returned_by_reader")
     if any(section.table_regions_lines or section.table_head_lines
@@ -249,12 +259,12 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
                                   reason="typed_table_adapter_not_available_for_document_region", exclusion_decision_id=None))
     groups: dict[str, list[Any]] = {}
     for parent in cut.parents:
-        page_number = _page_number(parent.section_label, context.svc) if extracted.format_name == "pdf" else None
+        page_number = _page_number(parent.section_label, context.svc) if extracted.format_name in ("pdf", "image") else None
         if page_number in extracted.unread_pages:
             continue  # the reader's "not read" marker is not source content
-        groups.setdefault(parent.section_label if extracted.format_name == "pdf" else "document", []).append(parent)
-    read_pages = {_page_number(group, context.svc) for group in groups} if extracted.format_name == "pdf" else {None}
-    for page_number in (range(1, page_count + 1) if extracted.format_name == "pdf" else (None,)):
+        groups.setdefault(parent.section_label if extracted.format_name in ("pdf", "image") else "document", []).append(parent)
+    read_pages = {_page_number(group, context.svc) for group in groups} if extracted.format_name in ("pdf", "image") else {None}
+    for page_number in (range(1, page_count + 1) if extracted.format_name in ("pdf", "image") else (None,)):
         unread = page_number in extracted.unread_pages
         blank = not unread and page_number not in read_pages
         units.append(CoverageUnit(resource_id=document_id, locator=_loc(path, context, page=page_number), selected=True,
@@ -271,14 +281,35 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
     for group_name, parents in groups.items():
         pieces = tuple(parent.text for parent in parents)
         artifact_text = "\n\n".join(pieces)
-        locators = tuple(_loc(path, context, page=_page_number(group_name, context.svc) if extracted.format_name == "pdf" else None) for _parent in parents)
+        locators = tuple(_loc(path, context, page=_page_number(group_name, context.svc) if extracted.format_name in ("pdf", "image") else None) for _parent in parents)
         headings = tuple((parent.section_label,) for parent in parents)
         package, artifact = _text_package(path=path, registry=registry, context=context, source_id=source_id,
                                           text=artifact_text, text_parts=pieces, title=_safe_text(context, path.stem), locators=locators, headings=headings,
-                                          coverage=coverage, package_suffix=(group_name,), linked_tables=linked_tables)
+                                          coverage=coverage, package_suffix=(group_name,), linked_tables=linked_tables,
+                                          methods=tuple(next((section.method for section in extracted.sections if section.label == parent.section_label), "native") for parent in parents),
+                                          limitations=tuple(tuple(
+                                                                  [f"ocr_word:{_safe_text(context, item.text)};left:{item.left};top:{item.top};width:{item.width};height:{item.height};confidence:{item.confidence}"
+                                                                   for item in section.ocr_words]
+                                                                  + [f"ocr_number:{_safe_text(context, item.text)};confidence:{item.confidence};usable:{item.usable}"
+                                                                     for item in section.numeric_proposals]
+                                                                  + ["ocr_table_proposal:" + ";".join(
+                                                                      " ".join(_safe_text(context, cell.text) for cell in row)
+                                                                      for row in table.rows)
+                                                                     for table in section.ocr_table_proposals])
+                                                            for parent in parents for section in extracted.sections
+                                                            if section.label == parent.section_label))
         packages.append(package)
         artifacts.append(artifact)
-    return FilePackageResult(packages=tuple(packages), coverage=coverage, artifacts=tuple(artifacts), limitations=tuple(limitations))
+    ocr_warnings = tuple(section.unreadable_reason for section in extracted.sections if section.unreadable_reason)
+    from autorag.engine.ocr_reader import low_confidence_number_reviews
+
+    ocr_reviews = tuple(review for section in extracted.sections if section.method == "ocr"
+                        for review in low_confidence_number_reviews(
+                            section.ocr_words,
+                            minimum_confidence=float(context.svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
+                            page=section.label))
+    return FilePackageResult(packages=tuple(packages), coverage=coverage, artifacts=tuple(artifacts),
+                             limitations=tuple(limitations), ocr_warnings=ocr_warnings, ocr_reviews=ocr_reviews)
 
 
 def _pdf_page_count(path: Path) -> int:

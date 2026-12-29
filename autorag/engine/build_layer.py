@@ -78,22 +78,26 @@ def source_packages(source: KnowledgeSource, *, svc: Any, config: Any, registry:
         getattr(reader, "close", lambda: None)()
 
 
-def document_packages(paths: Sequence[Path], *, svc: Any, config: Any, registry: SourceRegistry) -> tuple[tuple, list[str]]:
+def document_packages(paths: Sequence[Path], *, svc: Any, config: Any, registry: SourceRegistry,
+                      stopped: Callable[[], bool] = lambda: False) -> tuple[tuple, list[str], list[dict[str, Any]]]:
     """(packages of the files that could be read, names of those that could not)."""
     context = FilePackageContext(
         config=config, svc=svc, rights=_rights("documents"), policy=build_policy(config, svc), total_words=(),
         max_rows=int(svc.engine_setting(SECTION, "file_max_rows")),
         max_columns=int(svc.engine_setting(SECTION, "file_max_columns")),
         max_bytes=int(svc.engine_setting(SECTION, "file_max_bytes")),
-        preview_rows=int(svc.engine_setting(SECTION, "file_preview_rows")))
+        preview_rows=int(svc.engine_setting(SECTION, "file_preview_rows")), stop_requested=stopped)
     packages: list = []
     failed: list[str] = []
+    ocr_reviews: list[dict[str, Any]] = []
     for path in paths:
         result = ingest_file(path, registry=registry, context=context)
         packages += result.packages
-        if not result.packages:
+        ocr_reviews.extend(dict(review, file=Path(path).name) for review in result.ocr_reviews)
+        if not result.packages and not result.ocr_warnings:
             failed.append(Path(path).name)
-    return tuple(packages), failed
+        failed.extend(f"{Path(path).name}: {warning}" for warning in result.ocr_warnings)
+    return tuple(packages), failed, ocr_reviews
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,7 @@ class LayerBuild:
     failed_units: int
     calls: int
     unread_files: tuple[str, ...]
+    ocr_reviews: tuple[dict[str, Any], ...] = ()
 
 
 def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, data_root: Path, adapter: Any,
@@ -115,7 +120,10 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
             raise ModelFailure("cancelled")
         with source.network():
             packages += source_packages(source, svc=svc, config=config, registry=registry, audit=audit)
-    documents, unread = document_packages(files, svc=svc, config=config, registry=registry) if files else ((), [])
+    documents, unread, ocr_reviews = document_packages(files, svc=svc, config=config, registry=registry,
+                                                        stopped=stopped) if files else ((), [], [])
+    if stopped():
+        raise ModelFailure("cancelled")
     packages += documents
 
     characters = int(svc.engine_setting("w2.ai", "chars_per_token_estimate"))
@@ -131,4 +139,4 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
                 model=model, instructions=Instructions(), settings=settings(), tokenizer=tokens, stats=stats,
                 stopped=stopped)
     outcome = build_chain(work, tuple(packages))
-    return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread))
+    return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread), tuple(ocr_reviews))
