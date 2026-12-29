@@ -6,6 +6,9 @@ the PLAN must change or be refused.
 The yardstick declares its text columns COLLATE NOCASE (as SQL Server compares by default; the calculation does the same).
 All dates lie in the past: the calculation never counts rows dated after today, and says so.
 
+Joins go up one or two approved links (sales -> shops -> brands), written from any of the tables. In some databases a row
+without its parent is added AFTER the Build: every joined query must then be refused when the figure is made.
+
 Size by environment: NOTATION_SHARD / NOTATION_SHARDS, NOTATION_DATABASES and NOTATION_QUERIES (per database).
 """
 from __future__ import annotations
@@ -24,6 +27,7 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +42,7 @@ QUERIES = int(os.environ.get("NOTATION_QUERIES", "60"))
 OUT = os.environ.get("NOTATION_OUT", "")
 
 REGIONS = ("North", "South", "East", "West")
+TIERS = ("Gold", "Silver", "Basic")
 CHANNELS = ("Web", "Shop", "Téléphone", "Ünit 7", "Phone order")
 NAMES = ("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliet")
 YEARS = (2023, 2024)  # a split by month is calculated month by month (about a second each)
@@ -67,7 +72,8 @@ def shape(number: int) -> dict[str, Any]:
             "negative": number % 2 == 0,
             "same_names": number % 4 == 2,
             "region_empty": number % 5 == 3,
-            "two_links": number % 6 == 3}
+            "two_links": number % 6 == 3,
+            "late_orphan": number % 6 == 5}
 
 
 def make_database(path: Path, seed: int, form: dict[str, Any]) -> None:
@@ -76,12 +82,16 @@ def make_database(path: Path, seed: int, form: dict[str, Any]) -> None:
     shops = []
     for number in range(1, 11):
         name = NAMES[(number - 1) % (6 if form["same_names"] else 10)]
-        shops.append((number, name, rng.choice(REGIONS), f"{rng.choice(YEARS) - 3}-{rng.randint(1, 12):02d}-15"))
+        shops.append((number, name, rng.choice(REGIONS), f"{rng.choice(YEARS) - 3}-{rng.randint(1, 12):02d}-15",
+                      rng.randint(1, 40)))
     second = ", backup_shop_id INTEGER NOT NULL REFERENCES shops(id)" if form["two_links"] else ""
     with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE brands (id INTEGER PRIMARY KEY, tier TEXT NOT NULL COLLATE NOCASE)")
+        conn.executemany("INSERT INTO brands VALUES (?, ?)", [(n, TIERS[(n - 1) % len(TIERS)]) for n in range(1, 41)])
         conn.execute("CREATE TABLE shops (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, "
-                     "region TEXT NOT NULL COLLATE NOCASE, opened_date DATE NOT NULL)")
-        conn.executemany("INSERT INTO shops VALUES (?, ?, ?, ?)", shops)
+                     "region TEXT NOT NULL COLLATE NOCASE, opened_date DATE NOT NULL, "
+                     "brand_id INTEGER NOT NULL REFERENCES brands(id))")
+        conn.executemany("INSERT INTO shops VALUES (?, ?, ?, ?, ?)", shops)
         conn.execute(
             "CREATE TABLE sales (id INTEGER PRIMARY KEY, "
             f"shop_id INTEGER {'' if empty_link else 'NOT NULL'} REFERENCES shops(id){second}, "
@@ -137,14 +147,16 @@ def _name(text: str, rng: random.Random) -> str:
 
 def make_query(rng: random.Random) -> dict[str, Any]:
     """The parts of one query; `write` puts them into SQL. A change of one part is a changed query."""
-    join = rng.random() < 0.3
+    join = rng.choice((0, 0, 0, 0, 0, 1, 1, 2))  # how many links up
     figure = rng.choice((*("COUNT(*)", "SUM", "AVG") * 4, "SUM", "MIN", "MAX", "MIN", "MAX", "COUNT", "COUNT",
                          "PRODUCT", "PRODUCT", "DISTINCT"))
     column = rng.choice(("amount", "amount", "quantity", "unit_price", "montant été"))
     if figure == "COUNT":
         column = rng.choice(("quantity", "amount", "channel"))
     if figure == "DISTINCT":
-        column = rng.choice(("channel", "region", "shop_id"))
+        column = rng.choice(("channel", "region", "shop_id", "shop_id"))
+        if join and rng.random() < 0.4:
+            column = rng.choice(("sh.id", "sh.id", "sh.name", "br.id") if join == 2 else ("sh.id", "sh.id", "sh.name"))
     conditions: list[tuple[str, str, str]] = []  # (left, comparison, right)
     year = rng.choice(YEARS)
     period = rng.choice((*("none",) * 8, *("year", "month", "bounds_year", "bounds_month") * 4, "bounds_odd",
@@ -183,12 +195,16 @@ def make_query(rng: random.Random) -> dict[str, Any]:
             conditions.append(("channel", "=", _value(rng.choice(CHANNELS), rng)))
         elif join and kind == "shop_region":
             conditions.append(("sh.region", rng.choice(("=", "=", "<>")), _value(rng.choice(REGIONS), rng)))
+        elif join == 2 and rng.random() < 0.6:
+            conditions.append(("br.tier", rng.choice(("=", "=", "<>")), _value(rng.choice(TIERS), rng)))
         elif join:
             conditions.append(("sh.name", "=", _value(rng.choice(NAMES), rng)))
     groups = rng.choice((*([],) * 14, *(["region"], ["channel"], ["channel", "region"]) * 3, *(["YEAR(sold_date)"],) * 3,
                          *(["MONTH(sold_date)"],) * 3, *([],) * 14, ["YEAR(sold_date)", "MONTH(sold_date)"], ["YEAR(sold_date)", "channel"]))
     if join and rng.random() < 0.5:
         groups = rng.choice((["sh.region"], ["sh.name"], ["sh.region", "channel"], ["sh.region", "region"]))
+    if join == 2 and rng.random() < 0.5:
+        groups = rng.choice((["br.tier"], ["br.tier", "channel"], ["br.tier", "sh.region"]))
     return {"figure": figure, "column": column, "join": join, "conditions": conditions, "groups": list(groups),
             "seed": rng.randrange(1 << 30)}
 
@@ -201,12 +217,19 @@ def write(query: dict[str, Any]) -> str:
         if item.startswith(("YEAR(", "MONTH(")):
             function, inner = item[:-1].split("(")
             return f"{rng.choice((function, function.lower()))}({ref(inner)})"
-        if item.startswith("sh."):
-            return f"sh.{_name(item[3:], rng)}"
+        if item.startswith(("sh.", "br.")):
+            return f"{item[:2]}.{_name(item[3:], rng)}"
         if item[0] == "'" or item.lstrip("-")[0].isdigit():
             return item
         prefix = "s." if join else rng.choice(("", "", "s."))
         return prefix + _name(item, rng)
+
+    def condition(left: str, op: str, right: str) -> str:
+        if op == "=" and left.startswith(("YEAR(", "MONTH(")) and right.isdigit() and rng.random() < 0.35:
+            function, inner = left[:-1].split("(")
+            form, value = ("%Y", f"{int(right):04d}") if function == "YEAR" else ("%m", f"{int(right):02d}")
+            return f"strftime('{form}', {ref(inner)}) = '{value}'"
+        return f"{ref(left)} {op} {ref(right)}"
 
     figure, column = query["figure"], query["column"]
     if figure == "COUNT(*)":
@@ -219,21 +242,53 @@ def write(query: dict[str, Any]) -> str:
         said = f"{figure}({ref(column)})"
     if rng.random() < 0.3:
         said += " AS total"
-    selected = [ref(group) for group in query["groups"]]
-    uses_alias = True
-    sql = f"SELECT {', '.join([*selected, said])} FROM {_name('sales', rng)}" + (" AS s" if uses_alias else "")
-    if join:
-        sides = ["s.shop_id", "sh.id"]
+    groups = list(query["groups"])
+    written: list[str] = []
+    if groups[:2] == ["YEAR(sold_date)", "MONTH(sold_date)"] and rng.random() < 0.4:
+        written = [f"strftime('%Y-%m', {ref('sold_date')})", *(ref(group) for group in groups[2:])]
+    else:
+        for group in groups:
+            if group.startswith(("YEAR(", "MONTH(")) and rng.random() < 0.35:
+                function, inner = group[:-1].split("(")
+                written.append(f"strftime('{'%Y' if function == 'YEAR' else '%m'}', {ref(inner)})")
+            else:
+                written.append(ref(group))
+    sql = f"SELECT {', '.join([*written, said])} FROM "
+    steps = [("sales", "s")] + [("shops", "sh"), ("brands", "br")][:join]
+    links = [("s.shop_id", "sh.id"), ("sh.brand_id", "br.id")][:join]
+    order = list(range(len(steps)))
+    if join and rng.random() < 0.5:
+        order.reverse()
+    sql += f"{_name(steps[order[0]][0], rng)} AS {steps[order[0]][1]}"
+    for before, place in zip(order, order[1:]):
+        sides = list(links[min(before, place)])
         rng.shuffle(sides)
-        sql += f" {rng.choice(('JOIN', 'INNER JOIN'))} {_name('shops', rng)} AS sh ON {sides[0]} = {sides[1]}"
+        sql += f" {rng.choice(('JOIN', 'INNER JOIN'))} {_name(steps[place][0], rng)} AS {steps[place][1]} " \
+               f"ON {sides[0]} = {sides[1]}"
     if query["conditions"]:
-        parts = [f"{ref(left)} {op} {ref(right)}" for left, op, right in query["conditions"]]
+        parts = [condition(*item) for item in query["conditions"]]
         if len(parts) > 1 and rng.random() < 0.2:
             parts[0] = f"({parts[0]})"
         sql += " WHERE " + " AND ".join(parts)
-    if query["groups"]:
-        sql += " GROUP BY " + ", ".join(ref(group) for group in query["groups"])
+    if written:
+        sql += " GROUP BY " + ", ".join(written)
     return sql
+
+
+def _columns_of(sql_groups: list[str], row: tuple[Any, ...]) -> list[tuple[str, Any]]:
+    """(kind, value) of every group column of a result row; one '%Y-%m' column is the year and the month."""
+    if len(row) - 1 == len(sql_groups) - 1:  # written as strftime('%Y-%m', ...)
+        first = None if row[0] is None else str(row[0])
+        row = (first and first[:4], first and first[5:7], *row[1:])
+    labels = []
+    for group, value in zip(sql_groups, row):
+        if group.startswith("YEAR("):
+            labels.append(("year", None if value is None else int(value)))
+        elif group.startswith("MONTH("):
+            labels.append(("month", None if value is None else int(value)))
+        else:
+            labels.append(("value", value))
+    return labels
 
 
 def changed(query: dict[str, Any], rng: random.Random) -> tuple[str, dict[str, Any]] | None:
@@ -296,14 +351,7 @@ def yardstick(database: Path, sql: str, groups: list[str]) -> dict[tuple[str, ..
         figure = row[-1]
         if figure is None:
             continue
-        labels = []
-        for group, value in zip(groups, row):
-            if group.startswith("YEAR("):
-                labels.append(("year", value))
-            elif group.startswith("MONTH("):
-                labels.append(("month", value))
-            else:
-                labels.append(("value", value))
+        labels = _columns_of(groups, row)
         out[_labels(labels)] = figure
     return out
 
@@ -371,7 +419,17 @@ class NotationProof(unittest.TestCase):
                     cat_world.confirm(bench.w, everything=True)
                     bench.reload()
                     print(f"database {number} built after {time.monotonic() - started:.0f} s", flush=True)
-                    self._compare(checker, bench, path, number, tallies, faults)
+                    card = checker._relation(bench.engine, bench.engine.catalogue_now(), bench.user, path, "sales",
+                                             bench.w.model().link_states)  # noqa: SLF001
+                    late = form["late_orphan"] and form["link"] != "orphans"
+                    if late:  # after the Build, as an update of the source would
+                        with contextlib.closing(sqlite3.connect(path)) as conn:
+                            names = [r[1] for r in conn.execute("PRAGMA table_info(sales)")]
+                            row = list(conn.execute("SELECT * FROM sales LIMIT 1").fetchone())
+                            row[names.index("id")], row[names.index("shop_id")] = 100_000, 999
+                            conn.execute(f"INSERT INTO sales VALUES ({', '.join('?' * len(row))})", row)
+                            conn.commit()
+                    self._compare(checker, bench, card, path, number, late, tallies, faults)
                 finally:
                     bench.close()
         report = {"shard": SHARD, "tallies": dict(sorted(tallies.items())), "faults": faults[:200]}
@@ -382,11 +440,9 @@ class NotationProof(unittest.TestCase):
         self.assertEqual(len(faults), 0, f"{len(faults)} accepted queries give other figures:\n{shown}")
         self.assertGreater(tallies["same"], tallies["queries"] // 5, "too few figures were compared to prove anything")
 
-    def _compare(self, checker: Any, bench: Any, path: Path, number: int, tallies: collections.Counter,
-                 faults: list[dict[str, Any]]) -> None:
+    def _compare(self, checker: Any, bench: Any, card: notation.Relation, path: Path, number: int, late: bool,
+                 tallies: collections.Counter, faults: list[dict[str, Any]]) -> None:
         engine, user = bench.engine, bench.user
-        card = checker._relation(engine, engine.catalogue_now(), user, path, "sales",
-                                 bench.w.model().link_states)  # noqa: SLF001
         engine._tls.catalogue = None  # noqa: SLF001
         rng = random.Random(7_000 + number)
         for _ in range(QUERIES):
@@ -402,7 +458,10 @@ class NotationProof(unittest.TestCase):
                 faults.append({"database": number, "sql": sql, "fault": "accepted although the database cannot run it"})
                 continue
             engine._tls.catalogue = None  # noqa: SLF001
-            calculation = engine.calculate(checker._plan_form(translated.plan), user)  # noqa: SLF001
+            calculation = engine.calculate(checker._plan_form(translated.plan), user, translated.joins)  # noqa: SLF001
+            if late and any(link[0] == "sales" for link in translated.joins) and not calculation.answer.message_id:
+                faults.append({"database": number, "sql": sql, "fault": "a figure over a link with a row without parent"})
+                continue
             if calculation.answer.message_id:
                 tallies[f"engine refused {calculation.answer.message_id}"] += 1
                 continue
@@ -416,6 +475,12 @@ class NotationProof(unittest.TestCase):
                 tallies["same"] += 1
                 if not want:
                     tallies["same: empty"] += 1
+                if translated.joins:
+                    tallies[f"same: {len(translated.joins)} links"] += 1
+                if query["figure"] == "DISTINCT":
+                    tallies["same: distinct"] += 1
+                if "strftime" in sql:
+                    tallies["same: strftime"] += 1
 
     def test_a_changed_query_changes_the_plan_or_is_refused(self):
         checker = _checker()
@@ -467,9 +532,13 @@ def _card(checker: Any) -> notation.Relation:
                column("sales", "delivery_date", "DATE", date=True),
                column("sales", "quantity*unit_price", "REAL", product_columns=("sales.quantity", "sales.unit_price")),
                column("shops", "id", "INTEGER"), column("shops", "name", "TEXT", group=True),
-               column("shops", "region", "TEXT", group=True))
-    return notation.Relation("sales", columns, "sale", (notation.ApprovedLink("shop_id", "shops", "id", True, True),),
-                             "sales")
+               column("shops", "region", "TEXT", group=True), column("shops", "brand_id", "INTEGER"),
+               column("brands", "id", "INTEGER"), column("brands", "tier", "TEXT", group=True))
+    columns = tuple(replace(c, operations=c.operations | {"different"}) for c in columns)
+    links = (notation.ApprovedLink("shop_id", "shops", "id", True, True),
+             notation.ApprovedLink("brand_id", "brands", "id", True, True, True, "shops"))
+    return notation.Relation("sales", columns, "sale", links, "sales",
+                             (("shops", "shops", "shop"), ("brands", "brands", "brand")))
 
 
 class ReadingProof(unittest.TestCase):
