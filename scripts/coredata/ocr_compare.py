@@ -101,8 +101,11 @@ def run() -> None:
     results = {}
     for name, image, truth in make_pages(output):
         started = time.perf_counter()
+        plain = Path(image).with_suffix(".ppm")  # the program is built without picture libraries
+        with Image.open(image) as drawn:
+            drawn.convert("RGB").save(plain, format="PPM")
         completed = subprocess.run(
-            [str(EXECUTABLE), str(image), "stdout", "-l", "eng+ara", "--tessdata-dir", str(DATA), "--oem", "1", "--psm", "3"],
+            [str(EXECUTABLE), str(plain), "stdout", "-l", "eng+ara", "--tessdata-dir", str(DATA), "--oem", "1", "--psm", "3"],
             check=False, capture_output=True, timeout=60,
         )
         text = completed.stdout.decode("utf-8", errors="replace")

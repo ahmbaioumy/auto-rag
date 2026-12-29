@@ -1,4 +1,4 @@
-﻿"""Offline Tesseract reader for raster pages and picture files."""
+"""Offline Tesseract reader for raster pages and picture files."""
 
 from __future__ import annotations
 
@@ -219,7 +219,8 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
         for reading in others:
             same_place = sorted((item for item in reading if _overlap(word, item)), key=lambda item: item.left)
             if [value for item in same_place for value in _NUMBER_RE.findall(item.text)] != found:
-                unsure.setdefault(id(word), "readings_differ")
+                if unsure.get(id(word), "low_confidence") == "low_confidence":
+                    unsure[id(word)] = "readings_differ"
     for reading in others:
         for item in reading:
             if not _NUMBER_RE.search(item.text):
@@ -462,6 +463,47 @@ def judge_settings(svc) -> dict[str, object]:
             "sum_confirms": bool(_setting(svc, "ocr_sum_confirms"))}
 
 
+def _ink_in(pixels, box, others, dark: int) -> bool:
+    """Is there a stroke in this strip that no word accounts for? A thin full-height ruling line does not count."""
+    left, top, right, bottom = box
+    height = bottom - top
+    if right <= left or height <= 0:
+        return False
+    strokes = 0
+    for x in range(left, right):
+        found = 0
+        for y in range(top, bottom):
+            if pixels[x, y] < dark and not any(a <= x < c and b <= y < d for a, b, c, d in others):
+                found += 1
+        if 0.25 * height <= found < height:
+            strokes += 1
+    return strokes >= max(3, round(0.15 * height))
+
+
+def mark_ink_beside(image, words: Iterable[OCRWord], *, reach: float, dark: int = 128) -> tuple[OCRWord, ...]:
+    """A number with unread ink directly left or right of it may have lost digits or its sign: it is not used."""
+    words = tuple(words)
+    if not reach:
+        return words
+    gray = image.convert("L")
+    pixels = gray.load()
+    boxes = [(w.left - 1, w.top - 1, w.left + w.width + 1, w.top + w.height + 1) for w in words]
+    marked = []
+    for number, word in enumerate(words):
+        if not word.unsure and _NUMBER_RE.search(word.text):
+            top = max(0, word.top + word.height // 8)
+            bottom = min(gray.height, word.top + word.height - word.height // 8)
+            span = max(1, round(reach * word.height))
+            others = [box for n, box in enumerate(boxes) if n != number and box[1] < bottom and box[3] > top]
+            left = (max(0, word.left - span), top, max(0, word.left - 2), bottom)
+            right = (min(gray.width, word.left + word.width + 2), top, min(gray.width, word.left + word.width + span), bottom)
+            if _ink_in(pixels, left, others, dark) or _ink_in(pixels, right, others, dark):
+                word = replace(word, unsure="ink_beside", confirmed=False)
+        marked.append(word)
+    gray.close()
+    return tuple(marked)
+
+
 def skew_angle(image, maximum: float, step: float = 0.25) -> float:
     """The small turn that makes the printed lines level: the one where dark and light rows differ most. 0 = level."""
     from PIL import Image, ImageOps
@@ -499,6 +541,7 @@ def recognize_picture(image, *, svc, stop: Callable[[], bool] | None = None) -> 
     first = read_once(image, svc=svc, page_mode=int(_setting(svc, "ocr_page_segmentation")), stop=stop)
     others = [read_scaled(image, svc=svc, percent=size, page_mode=mode, stop=stop) for size, mode in further]
     words = judge_words(first, others, **settings)
+    words = mark_ink_beside(image, words, reach=float(_setting(svc, "ocr_ink_reach_ratio")))
     return _attach_review_crops(words, image, settings["minimum_confidence"],
                                 int(_setting(svc, "ocr_review_crop_max_pixels")))
 

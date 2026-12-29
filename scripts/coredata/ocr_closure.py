@@ -82,7 +82,12 @@ def problems(folder: Path) -> list[str]:
         data = (folder / name).read_bytes()
         found += [f"copyleft mark in {name}: {mark.decode()}" for mark in COPYLEFT if mark in data]
         if name.endswith((".exe", ".dll")):
-            found += [f"{name} loads {library}, which is neither Windows nor listed" for library in imports(folder / name)
+            try:
+                loaded = imports(folder / name)
+            except (struct.error, ValueError):
+                found.append(f"not a readable program: {name}")
+                continue
+            found += [f"{name} loads {library}, which is neither Windows nor listed" for library in loaded
                       if library.casefold() not in SYSTEM and library not in listed]
     return found
 

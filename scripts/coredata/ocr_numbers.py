@@ -141,14 +141,48 @@ def score(words, truth, limit: float) -> tuple[list[tuple[str, str]], set[int]]:
     return wrong, right
 
 
+DEV = (("clean 300 dpi straight", 8000, 150), ("medium", 8200, 60), ("bad", 8300, 60))  # pages to choose on
+CANDIDATES = {"75:6": (75, 6), "150:4": (150, 4), "60:3": (60, 3), "50:6": (50, 6), "100:4": (100, 4), "75:4": (75, 4),
+              "50:3": (50, 3)}
+
+
+def dump(output: Path) -> None:
+    """Every reading of the development pages as it came, for choosing the judging rules."""
+    svc = ConfigService()
+    mode = int(svc.engine_setting("sources_admin", "ocr_page_segmentation"))
+    slant = float(svc.engine_setting("sources_admin", "ocr_straighten_degrees"))
+    reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
+    pages = []
+    for kind, first_page, count in DEV:
+        for index in range(first_page, first_page + count):
+            image, truth = page(index, kind)
+            image, angle = ocr_reader.straightened(image, slant)
+            truth = turn(truth, angle) if angle else truth
+            readings = {"first": ocr_reader.read_once(image, svc=svc, page_mode=mode)}
+            for name, (percent, page_mode) in CANDIDATES.items():
+                readings[name] = ocr_reader.read_scaled(image, svc=svc, percent=percent, page_mode=page_mode)
+            beside = {name: [bool(word.unsure) for word in ocr_reader.mark_ink_beside(image, words, reach=reach)]
+                      for name, words in readings.items() if name == "first"}
+            pages.append({"kind": kind, "index": index, "truth": truth, "ink": beside["first"],
+                          "readings": {name: [[w.text, w.left, w.top, w.width, w.height, w.confidence] for w in words]
+                                       for name, words in readings.items()}})
+            if index % 25 == 0:
+                print(f"page {index}", flush=True)
+    (output / "ocr_readings.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
+
+
 def run() -> None:
     output = Path(sys.argv[1])
+    if sys.argv[2:] == ["dump"]:
+        output.mkdir(exist_ok=True)
+        return dump(output)
     svc = ConfigService()
     settings = ocr_reader.judge_settings(svc)
     mode = int(svc.engine_setting("sources_admin", "ocr_page_segmentation"))
     slant = float(svc.engine_setting("sources_admin", "ocr_straighten_degrees"))
     chosen_names = tuple(str(svc.engine_setting("sources_admin", "ocr_extra_readings")).split(","))
     chosen_limit = int(settings["minimum_confidence"])
+    reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
     report, wrong_lines, seconds, pages_done = {}, [], 0.0, 0
     for kind, first_page, count in QUALITIES:
         totals: dict[str, dict[str, int]] = {}
@@ -171,6 +205,7 @@ def run() -> None:
                         judged = ocr_reader.judge_words(
                             readings["first"], [readings[name] for name in names],
                             **{**settings, "minimum_confidence": limit, "sum_confirms": sums})
+                        judged = ocr_reader.mark_ink_beside(image, judged, reach=reach)
                         label = f"{'+'.join(names)}, limit {limit}{', total confirms' if sums else ''}"
                         wrong, right = score(judged, truth, limit)
                         asked = [item for item in judged if ocr_reader._is_unsure(item, limit)

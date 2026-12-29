@@ -802,6 +802,14 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-STRAIGHTEN
+  ocr_ink_reach_ratio:
+    name: "How far beside a number unread marks are looked for (times the letter height)"
+    default: 0.7
+    recommended: 0.7
+    range: [0, 3]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-INK-BESIDE
   ocr_total_words:
     name: "Words that name a total line in a scanned table"
     default: "total,sum,المجموع,الإجمالي,إجمالي"

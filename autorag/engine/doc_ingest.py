@@ -1014,6 +1014,9 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService, *, limit: int) -> 
                     pass
 
 
+_PDF_PICTURE = 3  # the PDF library's number for a picture object
+
+
 def _ocr_section(words: tuple[Any, ...], label: str, svc: ConfigService) -> ExtractedSection:
     """One page read from a scan. That it was read from a scan is carried beside the text, never inside it."""
     from autorag.engine.ocr_reader import table_proposals, text_from_words
@@ -1038,8 +1041,8 @@ def _extract_picture(path: Path, svc: ConfigService, *, stop: Callable[[], bool]
     count = picture_page_count(path)
     limit = int(svc.engine_setting("sources_admin", "ocr_max_picture_pages"))
     if count > limit:
-        raise DocRefusal("UI-SOURCE-OCR-TOO-MANY-PAGES",
-                         svc.get_message("UI-SOURCE-OCR-TOO-MANY-PAGES", count=count, limit=limit))
+        message_id = "UI-SOURCE-OCR-TOO-MANY-PAGES"
+        raise DocRefusal(message_id, svc.get_message(message_id, count=count, limit=limit))
     marker = str(_setting(svc, "pdf_unreadable_marker"))
     prefix = str(_setting(svc, "pdf_page_label_prefix"))
     sections: list[ExtractedSection] = []
@@ -1060,7 +1063,8 @@ def _extract_picture(path: Path, svc: ConfigService, *, stop: Callable[[], bool]
                                              unreadable_reason=svc.get_message(message_id, page=index + 1)))
             unread.append(index + 1)
     if len(unread) == count:
-        raise DocRefusal("UI-SOURCE-OCR-PAGE-UNREADABLE", sections[0].unreadable_reason)
+        message_id = "UI-SOURCE-OCR-PAGE-UNREADABLE"
+        raise DocRefusal(message_id, sections[0].unreadable_reason)
     return tuple(sections), tuple(unread)
 
 
@@ -1091,7 +1095,7 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService, *, stop: Callable[[
                 has_objects = bool(objects)
                 has_body_text = bool(txt)
                 # Text only in head and foot: a scan under a printed head, when the page also holds a picture.
-                if txt and any(getattr(item, "type", 3) == 3 for item in objects):
+                if txt and any(getattr(item, "type", _PDF_PICTURE) == _PDF_PICTURE for item in objects):
                     margin = float(svc.engine_setting("sources_admin", "pdf_margin_percent")) / 100
                     page_height = page.get_height()
                     has_body_text = any(
@@ -1137,7 +1141,8 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService, *, stop: Callable[[
     if not any(not sec.unreadable for sec in sections):
         page_warning = next((sec.unreadable_reason for sec in sections if sec.unreadable_reason), None)
         if page_warning:
-            raise DocRefusal("UI-SOURCE-OCR-PAGE-UNREADABLE", page_warning)
+            message_id = "UI-SOURCE-OCR-PAGE-UNREADABLE"
+            raise DocRefusal(message_id, page_warning)
         refuse(svc, "MSG-DOC-02", name=path.name)
     return tuple(sections), tuple(unread)
 

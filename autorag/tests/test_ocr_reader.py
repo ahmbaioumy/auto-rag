@@ -496,7 +496,7 @@ def test_the_reading_program_holds_only_permissively_licensed_files(tmp_path):
     (folder / "licences" / "files.json").write_text(json.dumps(listed), encoding="utf-8")
     assert ocr_closure.problems(folder) == []
     (folder / "libjbig-0.dll").write_bytes(b"JBIG-KIT")
-    assert ocr_closure.problems(folder) == ["not in the licence list: libjbig-0.dll"]
+    assert "not in the licence list: libjbig-0.dll" in ocr_closure.problems(folder)
     for licence in ("GPL-2.0", "LGPL-2.1", "AGPL-3.0"):
         listed["libjbig-0.dll"] = {"licence": licence, "sha256": ocr_closure._sha256(folder / "libjbig-0.dll")}
         (folder / "licences" / "files.json").write_text(json.dumps(listed), encoding="utf-8")

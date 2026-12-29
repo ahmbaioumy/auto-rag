@@ -33,7 +33,7 @@ LIMIT_KEYS = ("excel_max_file_bytes", "excel_max_rows", "excel_max_columns", "ex
               "ocr_table_minimum_rows", "ocr_table_column_tolerance_px", "ocr_max_picture_pages",
               "ocr_review_max_numbers", "ocr_split_gap_ratio",
               "ocr_cell_gap_ratio", "ocr_text_confidence",
-              "ocr_sum_confirms", "ocr_straighten_degrees")
+              "ocr_straighten_degrees", "ocr_ink_reach_ratio")
 _SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "g1_config.yaml"
 
 

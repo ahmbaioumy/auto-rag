@@ -167,6 +167,7 @@ left_out:
       - build_route.journal_file
       - build_route.registry_file
       - build_route.copy_file
+      - build_route.scan_file
       - build_route.packages_file
       - build_route.run_file
       - build_route.ready_file

@@ -31,7 +31,8 @@ class SourceRegistry:
     """Small SQLite registry. Caller marks a scope before replacing its active inventory."""
 
     KINDS = frozenset({"source", "server", "database", "schema", "table", "column", "document", "sheet", "region",
-                       "decision", "package", "copy-table", "assembly", "key", "link", "time", "capture"})
+                       "decision", "package", "copy-table", "assembly", "key", "link", "time", "capture",
+                       "incarnation", "content", "span"})  # the last three: what a file adapter names
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
