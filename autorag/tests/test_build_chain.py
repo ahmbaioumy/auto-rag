@@ -218,3 +218,14 @@ def test_minutes_called_different_are_still_asked_as_a_unit(tmp_path, months):
     family = next(q for q in outcome.questions if "differently named" in q.wording and "wait_minutes" in q.wording)
     assert unit.choices[0].effect.values[0].value == "60" and unit.dependencies[0].id == family.id
     assert report["right"] == report["columns"] and report["failed_units"] == 0 and report["wrong_executable"] == 0
+
+
+def test_the_read_units_ask_the_conversion_when_the_values_alone_do_not_show_it(tmp_path, months, monkeypatch):
+    """With the real model the typical waiting times drifted just past the tolerance of the value check."""
+    from autorag.engine import build_connect
+    from autorag.engine.group_candidates import UnitJumpFlag
+    monkeypatch.setattr(build_connect, "detect_unit_jump",
+                        lambda *_: UnitJumpFlag(True, False, None, None, None, None, 0, 0, "no_configured_factor_near_ratio"))
+    _report, outcome = scripted.run(months, tmp_path, "units", ApartOnUnit())
+    units = [q for q in outcome.questions if q.kind == "unit" and "wait_minutes" in q.wording]
+    assert len(units) == 1 and units[0].choices[0].effect.values[0].value == "60"
