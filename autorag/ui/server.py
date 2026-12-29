@@ -415,7 +415,12 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
                admin: Any = None, sources: Any = None, update_service: Any = None, model_service: Any = None,
-               publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None) -> FastAPI:
+               publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None,
+               build_review_service: Any = None, build_review_run_dir: Path | None = None,
+               build_review_packages: Any = (),
+               build_review_figures_for_question: Callable[..., Any] | None = None,
+               build_review_copy_runner: Callable[..., Any] | None = None,
+               build_review_copy_note: Callable[[], str | None] | None = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -438,6 +443,19 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         publish_readiness = guarded_readiness
     app.state.publish_state = publish_state
     app.state.publish_readiness = publish_readiness  # read by the publish page of setup_pages
+    if build_review_service is None and build_review_run_dir is not None:
+        from autorag.engine.build_review_service import BuildReviewService
+
+        def build_setting(name: str) -> Any:
+            if name == "example_count":
+                return _ui_setting(config_service, "build_review", name)
+            return config_service.engine_setting("topic_table", name)
+
+        build_review_service = BuildReviewService.from_run_dir(
+            build_review_run_dir, packages=build_review_packages, knowledge=admin, settings=build_setting,
+            figures_for_question=build_review_figures_for_question, retry_copy=build_review_copy_runner,
+            copy_note=build_review_copy_note)
+    app.state.build_review = build_review_service
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
@@ -1327,6 +1345,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     model_pages.register(app, admin_context)
     from autorag.ui import understood_pages
     understood_pages.register(app, admin_context)
+    from autorag.ui import build_review_pages
+    build_review_pages.register(app, admin_context)
     return app
 
 
