@@ -24,7 +24,7 @@ Sources: [V6_SKILL_INVOCATION_MATRIX.md](file:///C:/Users/lenovo/Desktop/Auto_RA
 9. `evaluation` — Frozen dev/held-out split, retrieval/SQL metrics, negative controls, and no-tuning-on-held-out rules.
 10. `generic-core-boundary` — Keeps core engine/connector domain-free (P2) and isolates domain packs behind contracts.
 11. `knowledge-lifecycle` — Source refresh/delete, atomic generation promotion, freshness watermarks, and rollback (G5).
-12. `local-llm-ops` `[K1-upgraded]` — Loopback-only (`127.0.0.1`) user-supplied local model API, no-egress, and fail-closed checks.
+12. `local-llm-ops` `[K1-upgraded]` — Loopback-only (`127.0.0.1`) local model API (the built-in runner is the default from the S1-N build on, `OWN-24`; a user-supplied local program stays as an admin-switchable option), no-egress, and fail-closed checks.
 13. `non-tech-ux` `[K1-upgraded]` — Plain-English connect → test → build → ask UX, error recovery, and usability targets (G8).
 14. `plugin-security` `[K1-upgraded]` — Third-party/pack plugin hash, license, dependency, AST import, and isolation controls.
 15. `prd-guardian` `[K1-upgraded]` — Traces requirement/decision changes through owners, tests, and v6.4 G0–G10 gates.
