@@ -101,6 +101,7 @@ button.secondary:disabled { cursor: not-allowed; background: var(--surface); bor
 .source-workflow button, .admin-data-page button:not(.source-primary) { background: var(--surface); color: var(--accent); border-color: var(--edge); }
 .source-workflow button.source-primary, .admin-data-page button.source-primary { background: var(--button); color: var(--on-accent); border-color: var(--button); }
 .source-workflow .source-options, .source-workflow details { margin-top: 1rem; }
+.source-workflow small { font-size: 1rem; }
 .source-build { border-bottom: 1px solid var(--line); padding-bottom: 1rem; margin-bottom: 1rem; }
 .source-build form { max-width: 32rem; }
 summary { min-height: 2.75rem; padding: .6rem 0; cursor: pointer; color: var(--accent); }

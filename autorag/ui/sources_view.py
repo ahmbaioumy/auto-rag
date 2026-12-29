@@ -293,16 +293,19 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         escape(str(row.get("name") or "")), escape(str(row.get("name") or "")),
         " checked" if str(row.get("name") or "") in selected_set else "", escape(str(row.get("name") or "")),
         escape(str(row.get("columns") or ""))) for row in tables)
-    next_prev = ('<a href="/admin/sources?connection={}&search={}&page={}">{}</a>'.format(
-        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page - 1, t("UI-SOURCE-PREVIOUS")) if page > 0 else "")
-    next_link = ('<a href="/admin/sources?connection={}&search={}&page={}">{}</a>'.format(
-        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page + 1, t("UI-SOURCE-NEXT"))
+    edit_query = "&amp;edit_tables=1" if edit_tables else ""
+    next_prev = ('<a href="/admin/sources?connection={}&search={}&page={}{}">{}</a>'.format(
+        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page - 1, edit_query,
+        t("UI-SOURCE-PREVIOUS")) if page > 0 else "")
+    next_link = ('<a href="/admin/sources?connection={}&search={}&page={}{}">{}</a>'.format(
+        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page + 1, edit_query, t("UI-SOURCE-NEXT"))
         if page + 1 < page_count else "")
-    select_all = '<a href="/admin/sources?connection={}&search={}&page={}&select=all">{}</a>'.format(
-        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page, t("UI-SOURCE-SELECT-ALL"))
-    select_none = '<a href="/admin/sources?connection={}&search={}&page={}&select=none">{}</a>'.format(
-        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page, t("UI-SOURCE-SELECT-NONE"))
+    select_all = '<a href="/admin/sources?connection={}&search={}&page={}&select=all{}">{}</a>'.format(
+        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page, edit_query, t("UI-SOURCE-SELECT-ALL"))
+    select_none = '<a href="/admin/sources?connection={}&search={}&page={}&select=none{}">{}</a>'.format(
+        escape(quote_plus(selected_connection)), escape(quote_plus(search)), page, edit_query, t("UI-SOURCE-SELECT-NONE"))
     choice_count = t("UI-SOURCE-CHOSEN-COUNT", chosen=chosen_count, total=total_count)
+    edit_field = '<input type="hidden" name="edit_tables" value="1">' if edit_tables else ""
     pdf_selection = set(str(name) for name in pdf_selected)
     pdf_rows = "".join(
         '<label class="check"><input type="hidden" name="pdf_visible:{}" value="1">'
@@ -325,11 +328,11 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     choose = ("<p>{}</p>".format(t("UI-SOURCE-TABLES-NEED-CONNECTION")) if not connections else (
         '<form method="get" action="/admin/sources">'
         '<label for="table-connection">{}</label><select id="table-connection" name="connection">{}</select>'
-        '<label for="table-search">{}</label><input id="table-search" name="search" type="search" value="{}">'
+        '<label for="table-search">{}</label><input id="table-search" name="search" type="search" value="{}">{}'
         '<button class="secondary">{}</button></form><p>{}</p><form method="post" action="/admin/sources/choice">{}'
         '<input type="hidden" name="id" value="{}">{}<button class="source-primary">{}</button></form>{} {} {} {}{}').format(
             t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"),
-            escape(search), t("UI-SOURCE-SEARCH-BUTTON"), choice_count, csrf, escape(selected_connection), table_rows,
+            escape(search), edit_field, t("UI-SOURCE-SEARCH-BUTTON"), choice_count, csrf, escape(selected_connection), table_rows,
             t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
             '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     if connections and not (add or kind or edit_id):

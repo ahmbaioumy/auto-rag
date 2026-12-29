@@ -193,6 +193,7 @@ def main(out_dir: str) -> int:
             for name, target in (("step2-choose", "?add=1"), ("step2-database", "?kind=sqlite")):
                 page.goto(url + "/admin/sources" + target)
                 shot(page, out, name)
+            page.locator("details.source-options summary").click()
             rs.fill_connection(page, url, "depot", database)
             shot(page, out, "step2-tables")
             if not page.locator("form[action='/admin/sources/choice'] button").count():

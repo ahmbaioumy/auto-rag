@@ -130,7 +130,7 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
             page.fill("#password", passwords)
             page.fill("#confirm", passwords)
             with page.expect_navigation():
-                page.click("form[action='/password-change'] button[type=submit]")
+                page.click("form[action='/first-run'] button[type=submit]")
             rs.sign_in_on(page, url, rs.ADMIN_USER, passwords)
             clicks.append(("sign in", 1))
 

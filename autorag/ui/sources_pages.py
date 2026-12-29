@@ -586,7 +586,8 @@ class SourcesController:
         connections.append(entry)
         was_active = bool(previous is not None and str(previous.get("id") or "") == active_before)
         same_database = bool(previous is not None and self.same_database(previous, entry))
-        pending_replacement = bool(was_active and not same_database)
+        pending_replacement = bool(was_active and not same_database and self.store is not None
+                                  and self.store.active_generation() is not None)
         try:
             selected = list(self.svc.load().get("sources.selected_tables") or [])
             if (not had_connections and not selected) or pending_replacement:
@@ -654,7 +655,8 @@ class SourcesController:
         entry.pop("domain_pack", None)
         if name:
             entry["domain_pack"] = name
-        if ident == self.active_id():
+        has_generation = self.store is not None and self.store.active_generation() is not None
+        if ident == self.active_id() and has_generation:
             pending.update({"connections": connections, "selected_tables": pending.get(
                 "selected_tables", self.svc.load().get("sources.selected_tables") or [])})
             self._state["pending_source"] = pending
@@ -750,17 +752,28 @@ class SourcesController:
             chosen = [str(name) for name in names]
             active = self.active_id()
             changed = source_id == active and self.selected_for(source_id) != chosen
-            if source_id and source_id == active and (changed or self._state.get("pending_source")):
+            has_generation = self.store is not None and self.store.active_generation() is not None
+            if source_id and source_id == active and self._state.get("pending_source"):
                 pending = dict(self._state.get("pending_source") or {})
-                if not pending:
-                    pending = {"connections": self.svc.load().get("sources.sql_connections") or []}
                 pending["selected_tables"] = chosen or [app_sources.NO_TABLES_SELECTED]
                 self._state["pending_source"] = pending
+            elif source_id and source_id == active and changed and has_generation:
+                pending = {"connections": self._configured_connections(),
+                           "selected_tables": chosen or [app_sources.NO_TABLES_SELECTED]}
+                self._state["pending_source"] = pending
+                self.pending_source_change = True
+                self._state["source_change_pending"] = True
+                if self.publish_state is not None:
+                    self.publish_state.reopen("UI-PUBLISH-STEP-3")
+            elif source_id and source_id == active and changed:
+                cfg = self.svc.load()
+                self.svc.save({"sources": {"sql_connections": cfg.get("sources.sql_connections") or [],
+                                            "selected_tables": chosen or [app_sources.NO_TABLES_SELECTED]}})
             choices = dict(self._state.get("table_choices") or {})
             choices[source_id] = chosen
             self._state["table_choices"] = choices
             self._write_state()
-            if changed:
+            if changed and has_generation:
                 self.pending_source_change = True
                 self._state["source_change_pending"] = True
                 self._write_state()
@@ -1053,8 +1066,10 @@ class SourcesController:
             last_source = None
             chosen = list(pending_source.get("selected_tables", cfg.get("sources.selected_tables") or []))
             if pending_source:
-                sources = cfg.sources.model_copy(update={"sql_connections": entries, "selected_tables": chosen})
-                cfg = cfg.model_copy(update={"sources": sources})
+                merged = cfg.model_dump()
+                merged["sources"] = {**merged.get("sources", {}), "sql_connections": entries,
+                                     "selected_tables": chosen}
+                cfg = self.svc._validate_and_build(merged)
             table_total = 0 if chosen == [app_sources.NO_TABLES_SELECTED] else len(chosen)
             if not chosen and entries:
                 table_total = len(self.list_tables(str(entries[0].get("id") or "")))
@@ -1290,7 +1305,8 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             active_id=active_id, chosen_count=preview["chosen_count"], total_count=preview["total"],
             form_values=form_values, form_error=form_error, page=preview["page"], page_count=preview["page_count"],
             search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds,
-            kind=str(query.get("kind") or ""), add=bool(query.get("add")), edit_tables=bool(query.get("edit_tables")),
+            kind=str(query.get("kind") or ""), add=bool(query.get("add")),
+            edit_tables=bool(query.get("edit_tables") or query.get("select") or search),
             pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
             pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
         result = ctx.page(html, 200)

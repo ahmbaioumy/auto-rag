@@ -54,7 +54,7 @@ class ModelPageTests(unittest.TestCase):
         page = self.client.get("/admin/model", headers=_HOST)
         self.assertEqual(page.status_code, 200)
         self.assertIn("model.gguf", page.text)
-        self.assertIn("Fits into this PC's available memory: yes", page.text)
+        self.assertIn("Fits into this PC's available memory: yes", html.unescape(page.text))
         self.assertIn('value="model.gguf" selected', page.text)
         for field in ("answers_questions", "plan_thinking", "plan_wait_seconds", "plan_think_wait_seconds"):
             self.assertIn('name="{}"'.format(field), page.text)  # every AI setting has its field here
@@ -92,7 +92,7 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn('action="/admin/model/folder"', page.text)
         self.assertRegex(page.text, r'<form method="post" action="/admin/model/folder">.*?<button class="secondary">')
         self.assertEqual(page.text.count('<option value="new.gguf"'), 1)
-        self.assertIn("Fits into this PC's available memory: yes", page.text)
+        self.assertIn("Fits into this PC's available memory: yes", html.unescape(page.text))
         browser = page.text.split('class="model-browser-list">', 1)[1].split("</div>", 1)[0]
         self.assertNotIn("<li", browser)
         self.assertIn('action="/admin/model/folder"', page.text)

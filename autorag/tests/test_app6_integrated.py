@@ -32,6 +32,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -94,7 +95,7 @@ _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?(?![\w.])")
 
 def _db(path: Path) -> Path:
     """Invented data: two tables, so table-only rights can be told apart."""
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("CREATE TABLE sale (id INTEGER PRIMARY KEY, zone TEXT, amount INTEGER)")
         conn.executemany("INSERT INTO sale VALUES (?, ?, ?)",
                          [(i, ("West", "East", "North")[i % 3], (i * 7) % 50 + 1) for i in range(1, 31)])
@@ -105,6 +106,12 @@ def _db(path: Path) -> Path:
         conn.executemany("INSERT INTO invoice VALUES (?, ?, ?, ?)",
                          [(i, (i * 13) % 70 + 10, (i * 3) % 9 + 1, (i * 13) % 70 + 10 + (i * 3) % 9 + 1) for i in range(1, 31)])
     return path
+
+
+def _candidate_db(case: unittest.TestCase, name: str) -> Path:
+    folder = tempfile.TemporaryDirectory()
+    case.addCleanup(folder.cleanup)
+    return _db(Path(folder.name) / name)
 
 
 def _settings(root: Path, db: Path) -> cfg_mod.ConfigService:
@@ -312,7 +319,7 @@ class IntegratedApp(unittest.TestCase):
         _sign_in(self, self.client, "ann")
         old_total = self.app.total("sale", "amount")
         old_choice = self.app.svc.load().get("sources.selected_tables")
-        other = _db(self.app.root / "other.sqlite")
+        other = _candidate_db(self, "other.sqlite")
         with sqlite3.connect(other) as db:
             db.execute("UPDATE sale SET amount = amount + 1000")
         changed = mock.Mock()
@@ -348,7 +355,7 @@ class IntegratedApp(unittest.TestCase):
     def test_pending_database_with_missing_previous_file_disconnects_answers_after_restart(self) -> None:
         from autorag.ui.sources_pages import SourcesController
 
-        other = _db(self.app.root / "other-missing-check.sqlite")
+        other = _candidate_db(self, "other-missing-check.sqlite")
         disconnected = mock.Mock()
         controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
                                        audit=self.app.audit, on_unavailable=disconnected, data_root=self.app.root)
@@ -363,7 +370,7 @@ class IntegratedApp(unittest.TestCase):
     def test_pending_replacement_lists_candidate_tables_as_ticked_until_choice_is_saved(self) -> None:
         from autorag.ui.sources_pages import SourcesController
 
-        other = _db(self.app.root / "candidate-tables.sqlite")
+        other = _candidate_db(self, "candidate-tables.sqlite")
         with sqlite3.connect(other) as db:
             db.execute("CREATE TABLE bonus (id INTEGER PRIMARY KEY, amount INTEGER)")
             db.executemany("INSERT INTO bonus VALUES (?, ?)", [(1, 31), (2, 47)])
@@ -379,7 +386,7 @@ class IntegratedApp(unittest.TestCase):
     def test_pending_build_crash_gap_recovers_the_last_published_generation(self) -> None:
         from autorag.ui.sources_pages import SourcesController
 
-        other = _db(self.app.root / "candidate-crash-gap.sqlite")
+        other = _candidate_db(self, "candidate-crash-gap.sqlite")
         with sqlite3.connect(other) as db:
             db.execute("UPDATE sale SET amount = amount + 1000")
         controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
@@ -411,7 +418,7 @@ class IntegratedApp(unittest.TestCase):
     def test_chat_answers_old_pinned_pair_during_pending_source_settings_commit(self) -> None:
         from autorag.ui.sources_pages import SourcesController
 
-        other = _db(self.app.root / "candidate-chat-lock.sqlite")
+        other = _candidate_db(self, "candidate-chat-lock.sqlite")
         with sqlite3.connect(other) as db:
             db.execute("UPDATE sale SET amount = amount + 1000")
         controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,

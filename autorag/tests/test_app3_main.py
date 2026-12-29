@@ -121,7 +121,7 @@ class AppMainTests(unittest.TestCase):
     def test_first_generation_is_not_read_or_built_without_storage_yes(self) -> None:
         db = self.root.parent / (self.root.name + "-no-consent.sqlite")
         self.addCleanup(lambda: db.unlink(missing_ok=True))
-        with sqlite3.connect(db) as conn:
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, handled INTEGER)")
         entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
@@ -135,7 +135,7 @@ class AppMainTests(unittest.TestCase):
     def test_existing_generation_survives_startup_without_a_new_storage_yes(self) -> None:
         db = self.root.parent / (self.root.name + "-existing.sqlite")
         self.addCleanup(lambda: db.unlink(missing_ok=True))
-        with sqlite3.connect(db) as conn:
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, handled INTEGER)")
         entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})

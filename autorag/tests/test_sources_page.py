@@ -326,7 +326,9 @@ class SourcesControllerTests(unittest.TestCase):
         changed = Mock()
         with tempfile.TemporaryDirectory() as folder, patch("autorag.ui.sources_pages.app_sources.knowledge_source",
                                                              return_value=object()):
-            controller = SourcesController(service, on_published=changed, data_root=Path(folder))
+            store = Mock()
+            store.active_generation.return_value = 1
+            controller = SourcesController(service, on_published=changed, store=store, data_root=Path(folder))
             from autorag.engine.publish_state import PublishState
             state = PublishState(Path(folder) / "publish.json")
             self.assertTrue(state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
@@ -342,6 +344,26 @@ class SourcesControllerTests(unittest.TestCase):
             self.assertEqual(current["sources.selected_tables"], ["orders"])
             self.assertEqual(controller._state["pending_source"]["selected_tables"], ["orders", "returns"])
         changed.assert_not_called()
+
+    def test_first_table_choice_is_saved_directly_before_a_generation_exists(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        current = {"sources.sql_connections": [{"id": "sales", "dialect": "sqlite", "database": "sales.sqlite"}],
+                   "sources.selected_tables": []}
+        service = Mock()
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: current.get(key, [])
+        service.load.return_value = loaded
+        service.save.side_effect = lambda updates: current.update(
+            {"sources.selected_tables": updates["sources"].get("selected_tables", current["sources.selected_tables"])})
+        controller = SourcesController(service)
+
+        controller.save_tables(["orders"], "sales")
+
+        service.save.assert_called_once_with({"sources": {"sql_connections": current["sources.sql_connections"],
+                                                           "selected_tables": ["orders"]}})
+        self.assertFalse(controller.pending_source_change)
+        self.assertNotIn("pending_source", controller._state)
 
     def test_pdf_folder_preview_lists_only_pdfs_and_saved_choice_is_bound_to_that_folder(self) -> None:
         from pathlib import Path
@@ -824,18 +846,20 @@ class SourcesControllerTests(unittest.TestCase):
             "sources.selected_tables": updates["sources"].get("selected_tables", current["sources.selected_tables"]),
         })
         published, unavailable, source = Mock(), Mock(), Mock()
-        controller = SourcesController(service, vault=vault, probe=Mock(return_value={"ok": True}),
+        store = Mock()
+        store.active_generation.return_value = 1
+        controller = SourcesController(service, vault=vault, probe=Mock(return_value={"ok": True}), store=store,
                                        on_published=published, on_unavailable=unavailable)
         controller._state["tables_saved"] = True
         values = {"id": "sales", "name": "Sales renamed", "dialect": "sql_server", "server": "db",
                   "database": "sales", "username": "reader", "password": CHANGED_WORD, "tls_cafile": "cert"}
         with patch.object(sources_pages.app_sources, "knowledge_source", return_value=source):
             controller.test_and_save(values)
-            published.assert_called_once_with(source, None)
+            published.assert_called_once_with(source, 1)
             unavailable.assert_not_called()
             unchanged = dict(values, name="Sales renamed", password="")
             controller.test_and_save(unchanged)
-            published.assert_called_once_with(source, None)
+            published.assert_called_once_with(source, 1)
             unavailable.assert_not_called()
             self.assertFalse(controller.pending_source_change)
             values["database"] = "other"

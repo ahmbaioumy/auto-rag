@@ -19,7 +19,7 @@ from autorag.engine import knowledge_refresh as kr
 from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService
-from autorag.engine.knowledge_store import KnowledgeStore
+from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError
 from autorag.engine.refresh_scheduler import (SCHEDULE_DAILY, RefreshRun, RefreshScheduler, Schedule, next_daily_due, next_due,
                                               previous_due)
 
@@ -597,7 +597,7 @@ class AppUpdateService:
                 raw = reader.read_file(kb.READ_TIMES_FILE)
             value = json.loads(raw.decode("utf-8")).get(source_id)
             return datetime.fromisoformat(value).astimezone() if value else None
-        except (OSError, ValueError, AttributeError, TypeError):
+        except (OSError, ValueError, AttributeError, TypeError, StoreRefusedError):
             return None
 
     def _startup_due(self, now: datetime, source_id: str, active_read_at: datetime | None = None) -> bool:

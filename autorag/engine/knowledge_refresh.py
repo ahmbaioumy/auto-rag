@@ -2004,6 +2004,7 @@ class AnswerOrchestrator:
         hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
         resource_ids: Sequence[str] = (),
+        generation: int | None = None,
     ) -> tuple[rc.AnswerHandoff | None, list[km.KnowledgeItem], set[str], str | None, str | None, bool, frozenset[str]]:
         if trace is not None:
             trace.append("acl_check")
@@ -2014,7 +2015,7 @@ class AnswerOrchestrator:
             # GATE OUT (a): the ACL decision comes first and reads no item. The reply is the same for every data state.
             self._audit_privacy_for_denial(reader, source_ids, hidden_names)
             return None, [], set(), None, _MSG_ACL_DENIED, True, frozenset()
-        gen_id = reader.gen_id if reader is not None else 0
+        gen_id = generation if generation is not None else (reader.gen_id if reader is not None else 0)
         pin = rc.GenerationPin(generation=gen_id, token=uuid.uuid4().hex)
         marks = self.store.watermarks(gen_id) if gen_id else {}
         relevant_marks = tuple(sorted((k, v) for k, v in marks.items() if k in source_ids)) if source_ids else ()
@@ -2125,6 +2126,7 @@ class AnswerOrchestrator:
                 hidden_names=hidden_names,
                 trace=trace,
                 resource_ids=resource_ids,
+                generation=active,
             )
             if handoff is None:  # a denied caller (MSG-ACL-01) gets no handoff either
                 message_id = blocked_msg or _MSG_PRIVACY
@@ -2246,6 +2248,7 @@ class AnswerOrchestrator:
                 max_age_hours=max_age_hours,
                 hidden_names=hidden_names,
                 trace=trace,
+                generation=active,
             )
             if handoff is None:
                 if blocked_msg == _MSG_ACL_DENIED:
