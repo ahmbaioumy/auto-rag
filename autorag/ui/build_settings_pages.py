@@ -221,7 +221,7 @@ def _layout(group: str) -> tuple[list[Rule], list[tuple[str, list[Rule]]], list[
         heading = next((label for prefix, label in _CHAT_PARTS.items() if rule.key.startswith(prefix)),
                        "CORE-CHAT-OTHER")
         parts.setdefault(heading, []).append(rule)
-    return regular[:count], list(parts.items()), rare
+    return regular[:count], sorted(parts.items(), key=lambda part: part[0] == "CORE-CHAT-OTHER"), rare
 
 
 def spot(dotted: str) -> tuple[str, str]:
@@ -258,7 +258,7 @@ def group_page(ctx: AdminContext, request: Request, group: str, errors: Mapping[
         body.append('<p class="error-card" role="alert">{}</p>'.format(_t(ctx, "CORE-REFUSED")))
     body.append('<form class="core-form" method="post" action="{}/group/{}" novalidate>{}'.format(
         _BASE, group, _csrf(request)))
-    body.append('<button type="submit">{}</button>'.format(_t(ctx, "CORE-SAVE")))
+    body.append('<div class="save-bar"><button type="submit">{}</button></div>'.format(_t(ctx, "CORE-SAVE")))
     body.append(block(first))
     body.extend(closed_list("more chat-more", "{} ({})".format(_t(ctx, heading), len(members)), members)
                 for heading, members in parts)

@@ -60,6 +60,11 @@ class OneList(unittest.TestCase):
                 self.assertIn(choice, pages.texts()["choices"], rule.dotted)
         self.assertEqual(set(pages.texts()["settings"]), set(core_options.rules()))
 
+    def test_every_share_is_shown_as_percent(self):
+        for rule in core_options.rules().values():
+            if rule.unit == "share":
+                self.assertEqual(rule.scale, 0.01, rule.dotted)
+
     def test_which_sections_can_be_changed_stands_in_one_place(self):
         self.assertEqual(sorted(s for _title, sections in pages.GROUPS.values() for s in sections),
                          sorted(core_options.SECTIONS))
@@ -168,7 +173,7 @@ class Pages(unittest.TestCase):
         page = self.get("/group/checks")
         self.assertEqual(page.count("CORE-PROTECTED-WARNING"), 0)
         self.assertEqual(page.count("privacy of people"), 1)
-        self.assertIn("protects people's privacy", page)
+        self.assertIn("protects people's privacy", html.unescape(page))
         first = self.send("/group/checks", {"v:generated_measures.min_persons_in_group": "3"})
         marker = self.marker(first)
         self.assertEqual(self.svc.engine_setting("generated_measures", "min_persons_in_group"), 5)

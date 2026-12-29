@@ -29,7 +29,7 @@ shown:
   build.period_tables_min: {min: 1, max: 100, rare: true, unit: tables}
   build.take_over: {protects: numbers, rare: true}
   build.reread_ratio: {min: 1.5, max: 100, decimal: true, protects: numbers, rare: true}
-  build.reread_empty_share: {min: 0.01, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.reread_empty_share: {min: 1, max: 100, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
   build.clear_list_group_from: {min: 2, max: 10000, rare: true, unit: columns}
   build.profile_rows: {min: 100, max: 1000000, rare: true, unit: rows}
   build.profile_values: {min: 2, max: 1000, rare: true, unit: values}

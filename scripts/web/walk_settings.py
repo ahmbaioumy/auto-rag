@@ -224,11 +224,11 @@ def main(out_arg: str) -> int:
                 pages.look("chat-search-open")
             # an error inside a closed list: open, in view, nothing lost
             page.goto(f"{url}{BASE}/group/chat")
-            hidden = page.locator("main details.chat-more input[type=number]").first
-            field = hidden.get_attribute("name")
-            page.locator("main details.chat-more > summary").first.click()
+            group = page.locator("main details.chat-more:has(input[type=number])").first
+            field = group.locator("input[type=number]").first.get_attribute("name")
+            group.locator("summary").first.click()
             page.locator(f"input[name='{field}']").fill("100000000")
-            page.locator("main details.chat-more > summary").first.click()
+            group.locator("summary").first.click()
             pages.press(pages.button("CORE-SAVE"))
             wrong = page.locator(f"input[name='{field}']")
             page.wait_for_timeout(300)
@@ -255,7 +255,7 @@ def main(out_arg: str) -> int:
             plain.context.close()
             page.goto(f"{url}{BASE}/group/checks")
             page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            pages.check("sticky-save", page.locator("main form.core-form > button").evaluate(
+            pages.check("sticky-save", page.locator("main form.core-form .save-bar > button").evaluate(
                 "el => { const box=el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }"),
                 "the single save button stays on screen at the end of a long settings page")
             pages.look("sticky-save")
