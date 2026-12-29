@@ -28,6 +28,7 @@ import yaml  # noqa: E402
 from autorag.engine.build_runner import ModelFailure, ModelReply, build_chain, supported_claims  # noqa: E402
 from autorag.engine.build_read import read_table  # noqa: E402
 from autorag.engine.package_render import tables_of  # noqa: E402
+from scripts.coredata import step2_score as score  # noqa: E402
 from scripts.coredata import step2_scripted as scripted  # noqa: E402
 from scripts.coredata import step2_world as truth  # noqa: E402
 
@@ -92,7 +93,7 @@ class Server:
 
     def complete(self, instruction, evidence, schema, limits):
         body = {"messages": [{"role": "system", "content": instruction}, {"role": "user", "content": evidence}],
-                "temperature": 0, "max_tokens": limits["max_tokens"], "chat_template_kwargs": {"enable_thinking": False},
+                "temperature": 0, "cache_prompt": True, "max_tokens": limits["max_tokens"], "chat_template_kwargs": {"enable_thinking": False},
                 "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}}
         try:
             got = self.post("/v1/chat/completions", body, limits["timeout"])
@@ -173,7 +174,9 @@ def measure_read(world, claims) -> dict:
 
 
 def finish_report(world, outcome, work, out: Path, seconds: float, partial: bool) -> None:
-    report = {"read": measure_read(world, outcome.claims)}
+    report = {"read": measure_read(world, outcome.claims), "strict": score.claims(world, outcome.claims),
+              "strict_codes": score.pages(world, outcome.findings)}
+    report["decided"] = decided(world, outcome, out)
     chain = scripted.evaluate(world, outcome)
     report["same_column"] = {k: chain[k] for k in ("columns", "found", "right", "wrong", "asked_one_by_one", "wrong_executable")}
     report["questions"] = chain["questions"]
@@ -195,8 +198,55 @@ def finish_report(world, outcome, work, out: Path, seconds: float, partial: bool
                                  "evidence": [e.quote for e in q.evidence]} for q in outcome.questions]
     report["partial"] = partial
     (out / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
-    print(json.dumps({k: report[k] for k in ("read", "same_column", "questions", "clicks", "connect_proposals", "stats")},
+    print(json.dumps({k: report[k] for k in ("strict", "strict_codes", "decided", "same_column", "questions", "clicks",
+                                              "stats")},
                      indent=1)[:12000], flush=True)
+
+
+def decided(world, outcome, out: Path) -> dict:
+    """The scripted admin answers the questions the app really asked; the result against the hand-written map."""
+    from autorag.engine.build_decide import decide
+    from autorag.tests import test_build_decide as check
+    from autorag.tests import topic_calls as tc
+    from autorag.tests.topic_support import copy_sqlite
+    folder = out / "decide"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    try:
+        answers = check.answers_of(world, outcome)
+        approved = decide(outcome, answers, world.packages, world, actor="admin", at=check.WHEN)
+        ids = {where: (table_id, {n: i for i, (owner, n) in world.column_name.items() if owner == table_id})
+               for table_id, where in world.where.items()}
+        found = copy_sqlite(world.files, folder / "copy.sqlite", private=frozenset({tc.PRIVATE}), ids=ids)
+        differences = check.differences(world, (outcome, found, folder / "copy.sqlite"), folder, approved)
+    except Exception as error:  # the measurement says what went wrong; it does not stop the report
+        return {"failed": f"{type(error).__name__}: {error}"[:600]}
+    finally:
+        for path in folder.glob("*.sqlite"):
+            path.unlink()
+    return {"differences_to_hand_written": differences,
+            "answered_other": sum(a.choice_id == "other" for a in answers.values())}
+
+
+def topic_report(args, out: Path) -> None:
+    world = truth.ParcelWorld(out / "parcels")
+    work, server = work_and_server(args, out, "topic")
+    began = time.monotonic()
+    try:
+        outcome = build_chain(work, world.packages, world)
+    finally:
+        if server:
+            server.stop()
+    found = outcome.findings
+    report = {"seconds": round(time.monotonic() - began), "calls": work.stats.calls,
+              "failed_units": work.stats.failed_units,
+              "claims": sorted({f"{world.column_name[c.subject_ids[0]][1]} {c.field}: {c.value.value if c.value else None}"
+                                for c in outcome.claims if c.subject_ids[0] in world.column_name}),
+              "groups": [[sorted({m.name for m in g.members})[:3], len(g.members), g.series] for g in outcome.groups],
+              "questions": [f"{q.kind}: {q.wording}" for q in outcome.questions],
+              "date_columns": len(found.date_columns) if found else 0}
+    (out / "topic.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(report, indent=1)[:12000], flush=True)
 
 
 def call_figures(folders) -> dict:
@@ -228,7 +278,7 @@ def join(journal_path: Path, shares) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("prepare", "small", "read", "finish"))
+    parser.add_argument("stage", choices=("prepare", "small", "read", "finish", "topic"))
     parser.add_argument("--world", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--reads", type=Path)
@@ -241,6 +291,12 @@ def main() -> int:
     if args.stage == "prepare":
         truth.World(out, CALLS)
         return 0
+    if args.stage == "topic":
+        topic_report(args, out)
+        figures = call_figures([out])
+        (out / "calls.json").write_text(json.dumps(figures, indent=1), encoding="utf-8")
+        print(json.dumps(figures, indent=1), flush=True)
+        return 0
     folder = out / "world"
     shutil.copytree(args.world, folder, dirs_exist_ok=True)  # the identities of the shared world
     world = truth.World(folder, CALLS, months=SMALL if args.stage == "small" else None)
@@ -248,6 +304,7 @@ def main() -> int:
     began = time.monotonic()
     name = f"read-{args.shard}" if args.stage == "read" else args.stage
     work, server = work_and_server(args, out, name)
+    began = time.monotonic()  # the model is loaded once; the figures are the Build's own time
     try:
         if args.stage == "read":
             tables = {p.resource_id: p for p in tables_of(world.packages)}
@@ -261,7 +318,7 @@ def main() -> int:
                       "repairs": work.stats.repairs}
             (out / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
         else:
-            if args.stage == "finish":
+            if args.stage == "finish" and args.reads:
                 join(out / f"{name}.sqlite", sorted(args.reads.rglob("read-*.sqlite")))
             outcome = build_chain(work, world.packages, world, read_scope=frozenset(months))
             finish_report(world, outcome, work, out, time.monotonic() - began, args.stage == "small")

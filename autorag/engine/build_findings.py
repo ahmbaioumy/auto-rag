@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from autorag.engine.build_connect import Canonical, ConnectedGroup
+from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meanings
 from autorag.engine.source_package import Envelope
 
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
@@ -69,6 +69,7 @@ class Findings:
     missing_months: tuple[str, ...] = ()
     overlaps: tuple[Overlap, ...] = ()
     brought: tuple[Brought, ...] = ()
+    taken: int = 0  # columns not read by the AI again, because they are demonstrably the same as a read one
     used_lists: set[str] = field(default_factory=set)  # names of lists whose content stands on a page
 
 
@@ -129,18 +130,20 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
 
 
 def _dates(topic: ConnectedGroup, facts, markers) -> tuple[str, ...]:
-    """A column that is there in every month with days inside that month."""
+    """A column that is there in every month with days inside that month; lists whose names say no month (weekly
+    ones) only have to hold days in it."""
     result = []
     dated = [m for m in topic.members if m.period]
     for canonical in topic.canonicals:
-        if canonical.private or len(canonical.members) < len(topic.members) or not dated:
+        if canonical.private or len(canonical.members) < len(topic.members):
             continue
         if any(c.type.kind not in ("date", "datetime", "text") for c in canonical.members.values()):
             continue
-        for member in dated:
+        for member in dated or topic.members:
             span = facts.date_range(member.id, canonical.members[member.id].resource.id)
-            first, after = month_span(member.period)
-            if span is None or not (first <= span[0] and span[1] < after):
+            if span is None:
+                break
+            if member.period and not (month_span(member.period)[0] <= span[0] and span[1] < month_span(member.period)[1]):
                 break
         else:
             result.append(canonical.id)
@@ -214,13 +217,6 @@ def _match(seen, periods, rows, month, key, text, only):
             return None
         used.update(where)
     return meanings, used
-
-
-def stated_meanings(code: str, text: str) -> str | None:
-    """`B = business`, `B: business`, `B means business` in a comment or a passage."""
-    match = re.search(rf"(?<![\w]){re.escape(code)}(?![\w])[\"']?\s*(?:=|:|\bmeans\b|\bstands for\b)\s*[\"']?([^,;.\"'\n]+)",
-                      text)
-    return match[1].strip() if match else None
 
 
 def _code_page(topic, canonical: Canonical, facts, lists, settings, statements) -> CodePage | None:

@@ -353,6 +353,6 @@ def copy_template(package: Envelope, columns: tuple[CopyColumn, ...], *, data_ti
     return CopyTable(table_id=package.payload.copy_table_id, schema_hash=package.payload.schema_hash,
         source_column_ids=tuple(column.id for column in columns if not column.private and not column.reason),
         canonical_column_ids=(), group_id=None, map_hash=None,
-        counts=Counts(source=0, accepted=0, superseded=0, rejected=0, excluded=0), rows_hash="0" * 64,
+        counts=Counts(source=0, accepted=0, superseded=0, rejected=0, excluded=0), rows_hash=sha256_hex(b""),  # no row is copied yet
         coverage=package.coverage.model_copy(update={"copy_complete": False}), rights=package.rights,
         data_time_id=data_time_id)

@@ -89,7 +89,8 @@ def reconcile(copy_path: str | Path, approved: ApprovedMap, *, service: ConfigSe
         for mapping in group.mappings:  # the source column again, straight from the copy
             key = (mapping.table_id, mapping.canonical_column_id)
             place = layout.get(mapping.table_id, {}).get(mapping.source_column_id)
-            if key not in converted or place is None or mapping.codes:
+            # a mapping that was not approved puts nothing into the table (mapped_relation), so there is nothing to compare
+            if key not in converted or place is None or mapping.codes or mapping.decision.state != "approved":
                 continue
             physical, short, storage, scale = place
             if sum(m.table_id == key[0] and m.canonical_column_id == key[1] for m in group.mappings) > 1:

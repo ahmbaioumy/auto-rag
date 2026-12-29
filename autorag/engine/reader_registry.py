@@ -12,6 +12,7 @@ from typing import Any, Mapping
 import yaml
 
 from autorag.engine.config import ConfigService
+from autorag.engine.config import SETTINGS_FILE
 from autorag.engine.source_rows import ReadError
 from autorag.engine.text_source import file_bytes
 
@@ -45,7 +46,7 @@ def reader_for(name: str) -> str:
 
 def setting_specs() -> dict[str, dict[str, Any]]:
     """Default, recommended, range and help of every limit, as written in the settings file."""
-    section = yaml.safe_load(_SETTINGS_FILE.read_text(encoding="utf-8"))[SECTION]
+    section = yaml.safe_load(SETTINGS_FILE.read_text(encoding="utf-8"))[SECTION]
     return {key: section[key] for key in LIMIT_KEYS}
 
 

@@ -296,9 +296,11 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             no = next(c for c in question.choices if c.id == "no")
             if no.effect.values:  # a rename: already applied above
                 continue
+            kept = given.answers[question.id].selected_ids if question.id in given.answers else None
+            listed = set(no.effect.target_ids)
             for column in columns:
-                if column.ids() & set(no.effect.target_ids):
-                    if state == "answered" and chosen.id == "yes":
+                if column.ids() & listed:
+                    if state == "answered" and chosen.id == "yes" and (kept is None or column.ids() & listed <= set(kept)):
                         column.yes.append(question)
                     else:
                         column.refused = True
@@ -442,7 +444,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         links=(), rights=rights,
         dependencies=tuple(Dependency(kind="content", id=p.package_id, revision=p.package_hash) for p in used),
         decision=(decisions.yes(members_question) if members_yes and not group_blocked else decisions.open("group")),
-        content_hash="0" * 64)
+        content_hash=sha256_hex(b""))  # set below, over everything else
     group = group.model_copy(update={"content_hash": group_hash(group)})
 
     order_ids = set(order)
@@ -456,7 +458,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             repeat_action=repeat, precedence_keys=order, missing_marker_policy="distinct", null_marker_policy="distinct",
             tie_action="block", decision_ids=(correction_decision.id,)),
         numeric_encodings=tuple(encodings), coverage_rules=tuple(coverage), relationship_rules=())
-    execution = ExecutionMap(**parts, hash="0" * 64)
+    execution = ExecutionMap(**parts, hash=sha256_hex(b""))
     execution = execution.model_copy(update={"hash": map_hash(execution)})
     lookups = _lookups(findings, given, decisions, columns, topic, by_table, {c.name.casefold() for c in columns})
     made = ApprovedMap(map=execution, lookups=lookups, table_name=name)
