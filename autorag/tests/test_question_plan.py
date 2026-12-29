@@ -38,6 +38,13 @@ WRONG = {
 
 
 class TheSentenceShowsEveryPartOfThePlan(unittest.TestCase):
+    def test_typed_filter_shows_stored_value_and_type(self) -> None:
+        form = {**RIGHT, "filters": [{"column": "Invoice.Country", "value": "Canada", "op": "=",
+                                      "kind": "number", "raw": "12"}]}
+        said = qp.plan_words(form, ENTRIES)
+        self.assertIn("stored as 12", said)
+        self.assertIn("type number", said)
+
     def test_date_column_is_a_checked_optional_plan_field(self) -> None:
         from autorag.engine import catalogue as cg, generated_measures as gm
 
