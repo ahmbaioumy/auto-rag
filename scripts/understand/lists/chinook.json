@@ -1,0 +1,416 @@
+{
+ "database": "chinook",
+ "confirmed_by_recommended": 3,
+ "figures": [
+  {
+   "id": "gf_album_rows",
+   "name": "number of album",
+   "table": "Album",
+   "meaning": "Number of rows in Album. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_album_artistid_keys",
+   "name": "number of different artist id in album",
+   "table": "Album",
+   "meaning": "Number of different values of ArtistId in Album.",
+   "date": ""
+  },
+  {
+   "id": "gf_artist_rows",
+   "name": "number of artist",
+   "table": "Artist",
+   "meaning": "Number of rows in Artist. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_customer_rows",
+   "name": "number of customer",
+   "table": "Customer",
+   "meaning": "Number of rows in Customer. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_customer_supportrepid_keys",
+   "name": "number of different support rep id",
+   "table": "Customer",
+   "meaning": "Number of different values of SupportRepId in Customer.",
+   "date": ""
+  },
+  {
+   "id": "gf_employee_rows",
+   "name": "number of employee",
+   "table": "Employee",
+   "meaning": "Number of rows in Employee. All rows count. All dates: the administrator has not chosen a date column yet (BirthDate, HireDate).",
+   "date": ""
+  },
+  {
+   "id": "gf_employee_reportsto_keys",
+   "name": "number of different reports to",
+   "table": "Employee",
+   "meaning": "Number of different values of ReportsTo in Employee. All dates: the administrator has not chosen a date column yet (BirthDate, HireDate).",
+   "date": ""
+  },
+  {
+   "id": "gf_employee_hiredate_min",
+   "name": "earliest hire date",
+   "table": "Employee",
+   "meaning": "Smallest value of HireDate in Employee.",
+   "date": ""
+  },
+  {
+   "id": "gf_employee_hiredate_max",
+   "name": "maximum hire date",
+   "table": "Employee",
+   "meaning": "Largest value of HireDate in Employee.",
+   "date": ""
+  },
+  {
+   "id": "gf_genre_rows",
+   "name": "number of genre",
+   "table": "Genre",
+   "meaning": "Number of rows in Genre. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_invoice_rows",
+   "name": "number of invoice",
+   "table": "Invoice",
+   "meaning": "Number of rows in Invoice. All rows count. Dates from InvoiceDate.",
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "gf_invoice_customerid_keys",
+   "name": "number of different customer id in invoice",
+   "table": "Invoice",
+   "meaning": "Number of different values of CustomerId in Invoice. Dates from InvoiceDate.",
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "gf_invoice_invoicedate_min",
+   "name": "earliest invoice date",
+   "table": "Invoice",
+   "meaning": "Smallest value of InvoiceDate in Invoice.",
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "gf_invoice_invoicedate_max",
+   "name": "maximum invoice date",
+   "table": "Invoice",
+   "meaning": "Largest value of InvoiceDate in Invoice.",
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "gf_invoice_total_min",
+   "name": "smallest total",
+   "table": "Invoice",
+   "meaning": "Smallest value of Total in Invoice.",
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "gf_invoice_total_max",
+   "name": "largest total",
+   "table": "Invoice",
+   "meaning": "Largest value of Total in Invoice.",
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "gf_invoice_total_sum",
+   "name": "total in invoice",
+   "table": "Invoice",
+   "meaning": "Sum of Total over the rows of Invoice. Dates from InvoiceDate.",
+   "date": "InvoiceDate"
+  },
+  {
+   "id": "gf_invoiceline_rows",
+   "name": "number of invoice line",
+   "table": "InvoiceLine",
+   "meaning": "Number of rows in InvoiceLine. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_invoiceline_invoiceid_keys",
+   "name": "number of different invoice id in invoice line",
+   "table": "InvoiceLine",
+   "meaning": "Number of different values of InvoiceId in InvoiceLine.",
+   "date": ""
+  },
+  {
+   "id": "gf_invoiceline_trackid_keys",
+   "name": "number of different track id in invoice line",
+   "table": "InvoiceLine",
+   "meaning": "Number of different values of TrackId in InvoiceLine.",
+   "date": ""
+  },
+  {
+   "id": "gf_mediatype_rows",
+   "name": "number of media type",
+   "table": "MediaType",
+   "meaning": "Number of rows in MediaType. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_playlist_rows",
+   "name": "number of playlist",
+   "table": "Playlist",
+   "meaning": "Number of rows in Playlist. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_playlisttrack_rows",
+   "name": "number of playlist track",
+   "table": "PlaylistTrack",
+   "meaning": "Number of rows in PlaylistTrack. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_track_rows",
+   "name": "number of track",
+   "table": "Track",
+   "meaning": "Number of rows in Track. All rows count.",
+   "date": ""
+  },
+  {
+   "id": "gf_track_albumid_keys",
+   "name": "number of different album id in track",
+   "table": "Track",
+   "meaning": "Number of different values of AlbumId in Track.",
+   "date": ""
+  },
+  {
+   "id": "gf_track_genreid_keys",
+   "name": "number of different genre id in track",
+   "table": "Track",
+   "meaning": "Number of different values of GenreId in Track.",
+   "date": ""
+  },
+  {
+   "id": "gf_track_mediatypeid_keys",
+   "name": "number of different media type id in track",
+   "table": "Track",
+   "meaning": "Number of different values of MediaTypeId in Track.",
+   "date": ""
+  }
+ ],
+ "groups": [
+  {
+   "id": "album_title",
+   "name": "Title",
+   "table": "Album",
+   "column": "Title",
+   "meaning": "Title of the Album"
+  },
+  {
+   "id": "artist_name",
+   "name": "Name",
+   "table": "Artist",
+   "column": "Name",
+   "meaning": "Name of the Artist"
+  },
+  {
+   "id": "customer_firstname",
+   "name": "First Name",
+   "table": "Customer",
+   "column": "FirstName",
+   "meaning": "First Name of the Customer"
+  },
+  {
+   "id": "customer_lastname",
+   "name": "Last Name",
+   "table": "Customer",
+   "column": "LastName",
+   "meaning": "Last Name of the Customer"
+  },
+  {
+   "id": "company",
+   "name": "Company",
+   "table": "Customer",
+   "column": "Company",
+   "meaning": "Company of the Customer"
+  },
+  {
+   "id": "customer_address",
+   "name": "Address",
+   "table": "Customer",
+   "column": "Address",
+   "meaning": "Address of the Customer"
+  },
+  {
+   "id": "customer_city",
+   "name": "City",
+   "table": "Customer",
+   "column": "City",
+   "meaning": "City of the Customer"
+  },
+  {
+   "id": "customer_state",
+   "name": "State",
+   "table": "Customer",
+   "column": "State",
+   "meaning": "State of the Customer"
+  },
+  {
+   "id": "customer_country",
+   "name": "Country",
+   "table": "Customer",
+   "column": "Country",
+   "meaning": "Country of the Customer"
+  },
+  {
+   "id": "customer_postalcode",
+   "name": "Postal Code",
+   "table": "Customer",
+   "column": "PostalCode",
+   "meaning": "Postal Code of the Customer"
+  },
+  {
+   "id": "employee_lastname",
+   "name": "Last Name",
+   "table": "Employee",
+   "column": "LastName",
+   "meaning": "Last Name of the Employee"
+  },
+  {
+   "id": "employee_firstname",
+   "name": "First Name",
+   "table": "Employee",
+   "column": "FirstName",
+   "meaning": "First Name of the Employee"
+  },
+  {
+   "id": "employee_title",
+   "name": "Title",
+   "table": "Employee",
+   "column": "Title",
+   "meaning": "Title of the Employee"
+  },
+  {
+   "id": "employee_address",
+   "name": "Address",
+   "table": "Employee",
+   "column": "Address",
+   "meaning": "Address of the Employee"
+  },
+  {
+   "id": "employee_city",
+   "name": "City",
+   "table": "Employee",
+   "column": "City",
+   "meaning": "City of the Employee"
+  },
+  {
+   "id": "employee_state",
+   "name": "State",
+   "table": "Employee",
+   "column": "State",
+   "meaning": "State of the Employee"
+  },
+  {
+   "id": "employee_country",
+   "name": "Country",
+   "table": "Employee",
+   "column": "Country",
+   "meaning": "Country of the Employee"
+  },
+  {
+   "id": "employee_postalcode",
+   "name": "Postal Code",
+   "table": "Employee",
+   "column": "PostalCode",
+   "meaning": "Postal Code of the Employee"
+  },
+  {
+   "id": "genre_name",
+   "name": "Name",
+   "table": "Genre",
+   "column": "Name",
+   "meaning": "Name of the Genre"
+  },
+  {
+   "id": "billingaddress",
+   "name": "Billing Address",
+   "table": "Invoice",
+   "column": "BillingAddress",
+   "meaning": "Billing Address of the Invoice"
+  },
+  {
+   "id": "billingcity",
+   "name": "Billing City",
+   "table": "Invoice",
+   "column": "BillingCity",
+   "meaning": "Billing City of the Invoice"
+  },
+  {
+   "id": "billingstate",
+   "name": "Billing State",
+   "table": "Invoice",
+   "column": "BillingState",
+   "meaning": "Billing State of the Invoice"
+  },
+  {
+   "id": "billingcountry",
+   "name": "Billing Country",
+   "table": "Invoice",
+   "column": "BillingCountry",
+   "meaning": "Billing Country of the Invoice"
+  },
+  {
+   "id": "billingpostalcode",
+   "name": "Billing Postal Code",
+   "table": "Invoice",
+   "column": "BillingPostalCode",
+   "meaning": "Billing Postal Code of the Invoice"
+  },
+  {
+   "id": "mediatype_name",
+   "name": "Name",
+   "table": "MediaType",
+   "column": "Name",
+   "meaning": "Name of the Media Type"
+  },
+  {
+   "id": "playlist_name",
+   "name": "Name",
+   "table": "Playlist",
+   "column": "Name",
+   "meaning": "Name of the Playlist"
+  },
+  {
+   "id": "track_name",
+   "name": "Name",
+   "table": "Track",
+   "column": "Name",
+   "meaning": "Name of the Track"
+  },
+  {
+   "id": "composer",
+   "name": "Composer",
+   "table": "Track",
+   "column": "Composer",
+   "meaning": "Composer of the Track"
+  }
+ ],
+ "periods": [
+  {
+   "id": "year",
+   "meaning": "calendar year of the figure's date"
+  },
+  {
+   "id": "month",
+   "meaning": "calendar month of the figure's date"
+  }
+ ],
+ "links": [
+  "Employee.ReportsTo -> Employee",
+  "Track.MediaTypeId -> MediaType",
+  "PlaylistTrack.TrackId -> Track",
+  "PlaylistTrack.PlaylistId -> Playlist",
+  "Invoice.CustomerId -> Customer",
+  "InvoiceLine.TrackId -> Track",
+  "Customer.SupportRepId -> Employee",
+  "Track.AlbumId -> Album",
+  "Album.ArtistId -> Artist",
+  "Track.GenreId -> Genre",
+  "InvoiceLine.InvoiceId -> Invoice"
+ ]
+}
