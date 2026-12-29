@@ -83,6 +83,13 @@ class DialogWay:
     def _set(self, key: str) -> Any:
         return self.engine._service.engine_setting("answer", key)  # noqa: SLF001
 
+    def _trace_crash(self, error: Exception) -> None:
+        from autorag.engine.ai_path import AiStopped
+        if not isinstance(error, AiStopped):
+            trace = getattr(self.engine._tls, "bench_trace", None)  # noqa: SLF001
+            if isinstance(trace, list):
+                trace.append({"stage": "crash", "error": type(error).__name__})
+
     def profile(self) -> dict[str, Any]:
         """The preset of the admin's profile, with what the admin changed (0 = as the profile says)."""
         from autorag.engine.ai_path import admin_choice  # it imports the engine, which imports this module
@@ -125,7 +132,12 @@ class DialogWay:
         profile = self.profile()
         today = None
         if state is None:
-            today = code()
+            try:
+                today = code()
+            except Exception as error:
+                self._trace_crash(error)
+                _LOG.exception("DIALOG unexpected code failure=%s", type(error).__name__)
+                raise
             if today is None or not hasattr(today, "message_id") or not hasattr(today, "choices"):
                 _LOG.warning("DIALOG invalid code answer type=%s", type(today).__name__)
                 return self._said(get_message("DIALOG-SAY-UNCLEAR"), "DIALOG-SAY-UNCLEAR"), "ai"
@@ -142,9 +154,14 @@ class DialogWay:
         try:
             out = self._turn_of(state, question, principal_id, conversation_id, planner, profile, today, began)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+            self._trace_crash(error)
             _LOG.exception("DIALOG unexpected turn failure=%s", type(error).__name__)
             self._open.pop(key, None)
             return self._said(get_message("DIALOG-SAY-UNCLEAR"), "DIALOG-SAY-UNCLEAR"), "ai"
+        except Exception as error:
+            self._trace_crash(error)
+            _LOG.exception("DIALOG unexpected turn failure=%s", type(error).__name__)
+            raise
         if out is None:  # the code's answer stands: agreed with the model, or the model ran out of time
             return today, "code"
         return out, "ai"
@@ -303,8 +320,12 @@ class DialogWay:
                            ask_back.Choice(without, without), ask_back.Choice(none, none))
                 return e._hidden_now_pass(Answer(ar.REFUSAL, message_id=stop.message_id, message=message,
                                                  choices=buttons))  # noqa: SLF001
-            message = (get_message(stop.message_id, **{k: e._clean(v) for k, v in stop.fields.items()})
-                       if stop.fields else stop.text or get_message(stop.message_id))  # noqa: SLF001
+            stop_fields = {k: e._clean(v) for k, v in stop.fields.items()}  # noqa: SLF001
+            if stop.word:
+                stop_words = stop.word if isinstance(stop.word, str) else ", ".join(stop.word)
+                stop_fields.setdefault("word", e._clean(stop_words))  # noqa: SLF001
+                stop_fields.setdefault("words", e._clean(stop_words))  # noqa: SLF001
+            message = stop.text or get_message(stop.message_id, **stop_fields)  # noqa: SLF001
             if stop.ask:
                 state.asked, state.word = message, stop.word
                 state.offered = stop.fields.get("part", "")
@@ -314,9 +335,14 @@ class DialogWay:
             _LOG.warning("DIALOG stop=%s ask=%s", stop.message_id, stop.ask)
             return self._said(message, stop.message_id)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+            self._trace_crash(error)
             _LOG.exception("DIALOG unexpected input failure=%s", type(error).__name__)
             self._open.pop(key, None)
             return self._said(get_message("DIALOG-SAY-UNCLEAR"), "DIALOG-SAY-UNCLEAR")
+        except Exception as error:
+            self._trace_crash(error)
+            _LOG.exception("DIALOG unexpected input failure=%s", type(error).__name__)
+            raise
 
     def _fresh_question(self, question: str, principal_id: str) -> bool:
         """A new complete calculation question starts a fresh reading instead of filling the open slot."""
@@ -333,7 +359,8 @@ class DialogWay:
         """Classify talk, app facts, and data in one call; answer only with checked text, app facts, or a checked plan."""
         e = self.engine
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
-        values = self.way._values(catalogue, entries, question, principal_id)  # noqa: SLF001
+        first = plan_way.dated(question, e._wall().date(), first=True)  # noqa: SLF001
+        values = self.way._values(catalogue, entries, first, principal_id)  # noqa: SLF001
         if planner is None or not callable(getattr(planner, "plan_form", None)):
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
         app = get_message("w2.chat.app_name")
@@ -341,12 +368,12 @@ class DialogWay:
         if not qp.listed(seen):
             return self._talk_fallback(principal_id, catalogue, entries, guarded=True, reason=reason)
         prompt = e._service.load_prompt("dialog_way_prompt")  # noqa: SLF001
-        fitted = plan_list.fit(question, seen, planner.count_tokens, int(self._set("dialog_list_tokens")),
+        fitted = plan_list.fit(first, seen, planner.count_tokens, int(self._set("dialog_list_tokens")),
                                values=values, prompt=prompt)
         if fitted is None:
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason, followup=True)
         listed, shown = fitted
-        data_schema = self._schema(seen, shown, values, question, question, True)
+        data_schema = self._schema(seen, shown, values, first, first, True)
         talk = [{"type": "object", "properties": {"action": {"type": "string", "enum": ["talk"]},
                                                      "text": {"type": "string"}},
                  "required": ["action", "text"], "additionalProperties": False}]
@@ -378,14 +405,15 @@ class DialogWay:
         if access != e._ask_back._access(principal_id) or mark != plan_way._mark(catalogue):  # noqa: SLF001
             return self._said(get_message("PLAN-SAY-CHANGED"), "PLAN-SAY-CHANGED")
         entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
-        values = self.way._values(catalogue, entries, question, principal_id)  # noqa: SLF001
+        first = plan_way.dated(question, e._wall().date(), first=True)  # noqa: SLF001
+        values = self.way._values(catalogue, entries, first, principal_id)  # noqa: SLF001
         if reply is None or time.monotonic() > deadline or not fits_form(reply, schema):
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
         action = reply.get("action")
         if action in (QUERY, ASK_USER):
             state = _Open(question, access, mark, began=began)
             return self._turn(state, (principal_id, conversation_id), principal_id, catalogue, planner, profile,
-                              prefetched=(reply, schema))
+                              prefetched=(reply, schema, shown))
         if action == "capabilities":
             return self._talk_fallback(principal_id, catalogue, entries, capabilities=True)
         if action == "date_time":
@@ -482,7 +510,8 @@ class DialogWay:
     # ---- one turn ----------------------------------------------------------------------------------------------------------
 
     def _turn(self, state: _Open, key: tuple[str, str], principal_id: str, catalogue: Any, planner: Any,
-              profile: Mapping[str, Any], prefetched: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None) -> Any:
+              profile: Mapping[str, Any], prefetched: tuple[Mapping[str, Any], Mapping[str, Any],
+                                                           Sequence[Mapping[str, Any]]] | None = None) -> Any:
         e, way = self.engine, self.way
         entries = way._listing(catalogue, principal_id)  # noqa: SLF001
         everything = way._everything(catalogue)  # noqa: SLF001
@@ -577,7 +606,7 @@ class DialogWay:
             read_ids = list(dict.fromkeys((*fields["column"]["enum"], *fields["operation"]["enum"],
                                            *(item["id"] for item in shown), "adds_nothing")))
             read = {"type": "array", "minItems": len(unread), "maxItems": len(unread), "items": {
-                "type": "object", "properties": {"word": {"type": "string", "enum": list(unread)},
+                "type": "object", "properties": {"word": {"type": "string", "enum": list(unread) or [cg.NONE]},
                                                      "as": {"type": "string", "enum": read_ids}},
                 "required": ["word", "as"], "additionalProperties": False}}
             ordered = {"operation": fields["operation"], "column": fields["column"], "filters": filters,
@@ -605,7 +634,8 @@ class DialogWay:
     def _read(self, state: _Open, principal_id: str, planner: Any, profile: Mapping[str, Any],
               seen: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]], first: str, replies: Sequence[str],
               meant: Mapping[str, str], note: str,
-              prefetched: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None) -> dict[str, Any]:
+              prefetched: tuple[Mapping[str, Any], Mapping[str, Any],
+                                Sequence[Mapping[str, Any]]] | None = None) -> dict[str, Any]:
         """The model's plan; its question back, or no usable form, ends the turn."""
         e = self.engine
         prompt = e._service.load_prompt("dialog_way_prompt")  # noqa: SLF001
@@ -623,22 +653,24 @@ class DialogWay:
         if note:
             said.append(f"YOUR LAST FORM WAS NOT ACCEPTED: {note}")
         limit = int(self._set("dialog_list_tokens"))
-        fitted = plan_list.fit(" ".join((first, *replies)), seen, planner.count_tokens, limit, values=values,
-                               prompt=prompt)
-        if fitted is None:  # over the limit: what the question names does not fit; asked, never cut text
-            raise _Stop("PLAN-SAY-TOO-BIG", ask=True)
-        listed, shown = fitted
+        if prefetched is None:
+            fitted = plan_list.fit(" ".join((first, *replies)), seen, planner.count_tokens, limit, values=values,
+                                   prompt=prompt)
+            if fitted is None:  # over the limit: what the question names does not fit; asked, never cut text
+                raise _Stop("PLAN-SAY-TOO-BIG", ask=True)
+            listed, shown = fitted
+            schema = self._schema(seen, shown, values, first, " ".join((first, *replies)), not state.turns)
+        else:
+            reply, schema, shown = prefetched
+            listed = ""
         deadline = state.began + float(profile["turn_seconds"])  # one deadline from arrival
         seconds = min(float(profile["model_seconds"]), deadline - time.monotonic())
         if seconds <= 0:
             raise _Stop(_LATE, ask=True)
-        schema = self._schema(seen, shown, values, first, " ".join((first, *replies)), not state.turns)
         if prefetched is None:
             reply = planner.plan_form("\n".join(said), principal_id, system_prompt=prompt + "\n" + listed, schema=schema,
                                       think=False, seconds=seconds, max_tokens=int(profile["out_tokens"]),
                                       schema_name="dialog", deadline=deadline)
-        else:
-            reply, schema = prefetched
         e._tls.catalogue = None  # noqa: SLF001
         current = e.catalogue_now()
         e._tls.catalogue = None  # noqa: SLF001

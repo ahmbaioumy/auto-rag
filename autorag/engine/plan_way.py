@@ -488,6 +488,7 @@ def accepted(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[s
 def uncovered_words(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
                     words: Mapping[str, Any], explained: Sequence[str] = ()) -> tuple[str, ...]:
     """The shared word accounting for code and dialogue: names, synonyms, operations, periods, and explained words."""
+    form = plan_list.filled({"column": "", "operation": "", **form})
     entry = next((item for item in entries if item["id"] == form.get("column")), {})
     accounted = (*explained, *words["roles"].get(entry.get("role", ""), ()),
                  *_event_keys(question, entries, words).get(form.get("column", ""), ()),

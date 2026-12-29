@@ -384,7 +384,7 @@ def _none_label() -> str:
     return get_message("PLAN-SAY-NONE")
 
 
-def _reply(out: Any, seconds: float, *, is_button: bool) -> dict[str, Any]:
+def _reply(out: Any, seconds: float, *, is_button: bool, error: bool = False) -> dict[str, Any]:
     """What the card shows. A number counts as offered only on a released answer (no message id)."""
     released = out.message_id is None and not out.choices
     text = str(out.text or "") if released else ""
@@ -392,8 +392,8 @@ def _reply(out: Any, seconds: float, *, is_button: bool) -> dict[str, Any]:
     choices = [c.value for c in out.choices if c.value != none]
     return {"text": text, "visible": text, "card": text, "message": str(out.message or ""),
             "message_id": str(out.message_id or ""), "choices": choices, "is_button": is_button,
-            "asked_back": bool(out.choices), "refused": not released and not out.choices,
-            "kind": "result" if released else "", "error": False, "seconds": round(seconds, 3)}
+            "asked_back": bool(out.choices), "refused": not released and not out.choices and not error,
+            "kind": "result" if released else "", "error": error, "seconds": round(seconds, 3)}
 
 
 def _trace_schema_ids(schema: Any) -> list[str]:
@@ -487,9 +487,11 @@ def ask_one(engine: Any, runner: Any, user: str, conversation: str, sentence: st
         engine_tls.bench_trace = product_events
     try:
         began = time.monotonic()
+        event_start = len(product_events)
         out = engine.answer(sentence, user, conversation_id=conversation, ai=runner)
         offer = time.monotonic() - began
-        card = _reply(out, offer, is_button=False)
+        crashed = any(item.get("stage") == "crash" for item in product_events[event_start:])
+        card = _reply(out, offer, is_button=False, error=crashed)
         if not card["choices"]:
             replies = [card]
             seconds = offer
@@ -500,8 +502,10 @@ def ask_one(engine: Any, runner: Any, user: str, conversation: str, sentence: st
                 for name, value in kept.items():
                     setattr(way, name, copy.deepcopy(value))
                 began = time.monotonic()
+                event_start = len(product_events)
                 pressed = engine.answer(card["choices"][index], user, conversation_id=conversation, ai=runner)
-                replies[index] = _reply(pressed, time.monotonic() - began, is_button=True)
+                crashed = any(item.get("stage") == "crash" for item in product_events[event_start:])
+                replies[index] = _reply(pressed, time.monotonic() - began, is_button=True, error=crashed)
             seconds = offer + replies[0]["seconds"]
     finally:
         runner.plan_form = original
@@ -521,7 +525,8 @@ def ask_one(engine: Any, runner: Any, user: str, conversation: str, sentence: st
                              for call in trace_calls],
              "preflight_stop": card["message_id"] if not trace_calls and card["refused"] else "",
              "rejected_checks": rejected, "product_checks": product_events}
-    return {"replies": replies, "card": card, "seconds": round(seconds, 3), "trace": trace}
+    return {"replies": replies, "card": card, "seconds": round(seconds, 3), "trace": trace,
+            "fault": any(reply["error"] for reply in replies)}
 
 
 def _watch_whole_sentence(way: Any, readings: list[Any]) -> None:
@@ -666,8 +671,11 @@ def cmd_ask(args: argparse.Namespace) -> int:
                             question = {"sentence": row["sentence"],
                                         "expected": str(row.get("sql") or row.get("expected")),
                                         "protected_name": bool(row.get("protected_name"))}
-                            record.update(judge.judge_sentence(question, got["replies"],
-                                                               [key_rows] * len(got["replies"]), STRINGS))
+                            judged = judge.judge_sentence(question, got["replies"],
+                                                          [key_rows] * len(got["replies"]), STRINGS)
+                            if got["fault"]:
+                                judged["verdict"] = STRINGS["fault"]
+                            record.update(judged)
                             record.update(seconds=got["seconds"], card=got["card"], replies=got["replies"],
                                           readings=list(readings), trace=got["trace"])
                     except Exception as exc:  # noqa: BLE001 - one broken sentence is shown as such, the rest still runs

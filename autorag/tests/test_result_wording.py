@@ -48,7 +48,8 @@ def _calculated(operation, lines, values, *, per="", formula="SUM(x)", shown_ope
     inner = shown_operation or (ae.gm.OP_SUM if per else operation)
     prepared = SimpleNamespace(
         plan=SimpleNamespace(operation=operation, split=("country",), time_split="", top=0, per=per, year=0, filters=()),
-        edge="", text=False, overlap=overlap, operation=inner, name="invoice total", spec=SimpleNamespace(formula=formula),
+        edge="", text=False, overlap=overlap, operation=inner, name="invoice total", shown_filters=(),
+        spec=SimpleNamespace(formula=formula),
         measures=tuple(SimpleNamespace(additivity=kind, column_type="REAL") for kind in additivity))
     return _engine()._calculated_input(ae.Answer("data", text=lines), prepared, tuple(((), v) for v in values), False)
 

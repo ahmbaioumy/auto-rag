@@ -85,6 +85,31 @@ class BenchTraceTests(unittest.TestCase):
         self.assertEqual({"action": "plan", "column": "main.calls.wait_seconds"},
                          got["trace"]["model_calls"][0]["raw"])
 
+    def test_product_crash_is_a_fault_marker_not_a_refusal(self) -> None:
+        class StubRunner:
+            def plan_form(self, _question, _principal, **_kwargs):
+                return {"action": "plan"}
+
+        class StubEngine:
+            _plan_way = SimpleNamespace()
+
+            def __init__(self):
+                self._tls = SimpleNamespace()
+
+            @staticmethod
+            def _hidden():
+                return []
+
+            def answer(self, _question, _user, *, conversation_id, ai):
+                self._tls.bench_trace.append({"stage": "crash", "error": "RuntimeError"})
+                return SimpleNamespace(text="", message="unclear", message_id="DIALOG-SAY-UNCLEAR", choices=())
+
+        got = runner.ask_one(StubEngine(), StubRunner(), "user", "conversation", "Count calls")
+        self.assertTrue(got["fault"])
+        self.assertTrue(got["replies"][0]["error"])
+        self.assertFalse(got["replies"][0]["refused"])
+        self.assertEqual("RuntimeError", got["trace"]["product_checks"][0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,7 +22,10 @@ import world as cat_world  # noqa: E402
 
 from autorag.engine import metric_builder as mb  # noqa: E402
 from autorag.engine import plan_list  # noqa: E402
-from autorag.engine.dialog_way import _Stop  # noqa: E402
+from autorag.engine import plan_way  # noqa: E402
+from autorag.engine import question_plan as qp  # noqa: E402
+from autorag.engine.dialog_way import _Open, _Stop  # noqa: E402
+from autorag.engine.egress_guard import EgressBlockedError  # noqa: E402
 from autorag.engine.config import get_message  # noqa: E402
 
 
@@ -127,7 +130,7 @@ class DialogWay(unittest.TestCase):
                            "MSG-SEM-115"):
             self.assertIn(message_id, self.engine._dialog_way._set("dialog_code_final"))  # noqa: SLF001
 
-    def test_stop_fields_render_even_when_the_stop_has_raw_template_text(self) -> None:
+    def test_raw_stop_text_is_never_formatted_again(self) -> None:
         dialog = self.engine._dialog_way  # noqa: SLF001
         stop = _Stop("PLAN-SAY-NOT-CONFIRMED", text="{word} is not confirmed yet.", word="Unlisted")
         events = []
@@ -138,8 +141,7 @@ class DialogWay(unittest.TestCase):
                                       self.ai, {"reads_first": "code"}, None, 0)  # noqa: SLF001
         finally:
             del self.engine._tls.bench_trace  # noqa: SLF001
-        self.assertIn("Unlisted is not confirmed yet", out.message)
-        self.assertNotIn("{word}", out.message)
+        self.assertEqual("{word} is not confirmed yet.", out.message)
         self.assertEqual([{"stage": "post_check", "check": "PLAN-SAY-NOT-CONFIRMED"}], events)
 
     def test_slow_ai_keeps_a_certain_code_answer(self) -> None:
@@ -364,6 +366,7 @@ class AmbiguousDateDialog(unittest.TestCase):
         cls.amount = next(e["id"] for e in entries if e["role"] == "amount")
         cls.channel = next(e["id"] for e in entries if "channel" in e["id"].casefold())
         cls.table = next(e["id"] for e in entries if e["kind"] == "table")
+        cls.every = [e["id"] for e in entries]
         cls.date_names = tuple(e["name"] for e in entries if e["role"] == "date")
         cls.engine._tls.catalogue = None  # noqa: SLF001
         cls.turn = 0
@@ -375,6 +378,13 @@ class AmbiguousDateDialog(unittest.TestCase):
 
     def say(self, text):
         return self.engine.answer(text, cat_world.USER, conversation_id=self.conversation, ai=self.ai)
+
+    def id(self, end=None):
+        if end is None:
+            return super().id()
+        suffix = end.lstrip(".").casefold()
+        return next((identifier for identifier in self.every
+                     if identifier.casefold() in (suffix, "main." + suffix)), None) or self.fail(self.every)
 
     def test_talk_answer_uses_only_safe_text_and_has_no_sources(self) -> None:
         self.ai.forms = [{"action": "talk", "text": "Hello. I can help with a question."}]
@@ -402,18 +412,134 @@ class AmbiguousDateDialog(unittest.TestCase):
 
     def test_unclassified_data_question_uses_one_model_call(self) -> None:
         self.ai.forms = [plan(column=self.id(".customers"))]
-        out = self.say("Who shops here?")
+        with self.assertLogs("autorag.dialog_way", level="WARNING") as logged:
+            out = self.say("Who shops here?")
         self.assertTrue(out.choices, out.message)
         self.assertNotIn("40", out.text + out.message)
         self.assertEqual(1, len(self.ai.asked))
+        self.assertFalse(any("DIALOG unexpected" in item.getMessage() for item in logged.records))
+
+    def test_uncovered_words_accepts_a_missing_plan(self) -> None:
+        entries = self.engine._plan_way._everything(self.engine.catalogue_now())  # noqa: SLF001
+        self.engine._tls.catalogue = None  # noqa: SLF001
+        words = qp.words_of_the_app(self.engine._service)  # noqa: SLF001
+        found = plan_way.uncovered_words("How many riders are there?", {}, entries, words)
+        self.assertIn("riders", found)
+
+    def test_question_back_reply_reads_one_unread_word_in_one_call(self) -> None:
+        customer = self.id(".customers")
+        self.ai.forms = [
+            {"action": "ask_user", "words": "flimmies", "options": [customer]},
+            lambda schema: plan(column=customer, read=[
+                {"word": word, "as": customer}
+                for word in next(item for item in schema["anyOf"]
+                                 if item["properties"]["action"]["enum"] == ["plan"])
+                ["properties"]["read"]["items"]["properties"]["word"]["enum"]]),
+        ]
+        with self.assertLogs("autorag.dialog_way", level="WARNING") as first_log:
+            question = self.say("How many flimmies are there?")
+        self.assertEqual(1, len(self.ai.asked))
+        self.assertTrue(question.choices, question.message)
+        self.assertFalse(any("DIALOG unexpected" in item.getMessage() for item in first_log.records))
+        with self.assertLogs("autorag.dialog_way", level="WARNING") as second_log:
+            card = self.say(question.choices[0].value)
+        self.assertEqual(2, len(self.ai.asked))
+        self.assertTrue(card.choices, card.message)
+        self.assertNotIn("40", card.text + card.message)
+        self.assertFalse(any("DIALOG unexpected" in item.getMessage() for item in second_log.records))
+
+    def test_unexpected_dialog_failure_is_written_to_bench_trace(self) -> None:
+        dialog = self.engine._dialog_way  # noqa: SLF001
+        trace = []
+        self.engine._tls.bench_trace = trace  # noqa: SLF001
+
+        def broken_code():
+            raise RuntimeError("broken code")
+
+        try:
+            with mock.patch.object(dialog, "_turn_of") as turn:
+                with self.assertRaisesRegex(RuntimeError, "broken code"):
+                    dialog.answer("Count customers", cat_world.USER, self.conversation, self.ai, broken_code)
+                turn.assert_not_called()
+        finally:
+            del self.engine._tls.bench_trace  # noqa: SLF001
+        self.assertEqual([{"stage": "crash", "error": "RuntimeError"}], trace)
+
+    def test_unexpected_turn_failure_is_written_to_bench_trace(self) -> None:
+        dialog = self.engine._dialog_way  # noqa: SLF001
+        catalogue = self.engine.catalogue_now()
+        self.engine._tls.catalogue = None  # noqa: SLF001
+        state = _Open("How many customers are there?", self.engine._ask_back._access(cat_world.USER),
+                      plan_way._mark(catalogue))  # noqa: SLF001
+        trace = []
+        self.engine._tls.bench_trace = trace  # noqa: SLF001
+        try:
+            with mock.patch.object(dialog, "_turn", side_effect=RuntimeError("broken turn")):
+                with self.assertRaisesRegex(RuntimeError, "broken turn"):
+                    dialog._turn_of(state, state.question, cat_world.USER, self.conversation, self.ai,
+                                    dialog.profile(), None, 0.0)  # noqa: SLF001
+        finally:
+            del self.engine._tls.bench_trace  # noqa: SLF001
+        self.assertEqual([{"stage": "crash", "error": "RuntimeError"}], trace)
+
+    def test_narrow_turn_failure_returns_plain_reply_and_trace(self) -> None:
+        dialog = self.engine._dialog_way  # noqa: SLF001
+        trace = []
+        self.engine._tls.bench_trace = trace  # noqa: SLF001
+        try:
+            with mock.patch.object(dialog, "_turn", side_effect=KeyError("form")):
+                out = self.say("How many shoppers are there?")
+        finally:
+            del self.engine._tls.bench_trace  # noqa: SLF001
+        self.assertEqual("DIALOG-SAY-UNCLEAR", out.message_id)
+        self.assertEqual([{"stage": "crash", "error": "KeyError"}], trace)
+
+    def test_stopped_model_call_propagates_without_crash_marker(self) -> None:
+        from autorag.engine.ai_path import AiStopped
+        self.ai.plan_form = mock.Mock(side_effect=AiStopped())
+        trace = []
+        self.engine._tls.bench_trace = trace  # noqa: SLF001
+        try:
+            with self.assertRaises(AiStopped):
+                self.say("Who shops here?")
+        finally:
+            del self.engine._tls.bench_trace  # noqa: SLF001
+        self.assertFalse(trace)
+
+    def test_egress_block_from_model_propagates(self) -> None:
+        self.ai.plan_form = mock.Mock(side_effect=EgressBlockedError("blocked"))
+        with self.assertRaises(EgressBlockedError):
+            self.say("Who shops here?")
+
+    def test_database_failure_from_code_reaches_caller(self) -> None:
+        dialog = self.engine._dialog_way  # noqa: SLF001
+        with self.assertRaises(sqlite3.OperationalError):
+            dialog.answer("Count customers", cat_world.USER, self.conversation, self.ai,
+                          mock.Mock(side_effect=sqlite3.OperationalError("database unavailable")))
+
+    def test_braced_unread_word_returns_card_without_crash_trace(self) -> None:
+        target = self.id(".customers")
+        self.ai.forms = [lambda schema: plan(column=target, read=[
+            {"word": word, "as": target} for word in schema["anyOf"][0]["properties"]["read"]["items"]
+            ["properties"]["word"]["enum"]])]
+        trace = []
+        self.engine._tls.bench_trace = trace  # noqa: SLF001
+        try:
+            card = self.say("How many {abc} customers are there?")
+        finally:
+            del self.engine._tls.bench_trace  # noqa: SLF001
+        self.assertTrue(card.choices, card.message)
+        self.assertFalse(any(item.get("stage") == "crash" for item in trace))
 
     def test_unread_word_is_read_in_the_same_call_and_click_uses_held_form(self) -> None:
         target = self.id(".customers")
         self.ai.forms = [lambda schema: plan(column=target, read=[
             {"word": word, "as": target} for word in schema["anyOf"][0]["properties"]["read"]["items"]
             ["properties"]["word"]["enum"]])]
-        card = self.say("How many riders are there?")
+        with self.assertLogs("autorag.dialog_way", level="WARNING") as logged:
+            card = self.say("How many riders are there?")
         self.assertEqual(1, len(self.ai.asked))
+        self.assertFalse(any("DIALOG unexpected" in item.getMessage() for item in logged.records))
         self.assertTrue(card.choices, card.message)
         self.assertNotIn("40", card.text + card.message)
         self.assertIn("riders", card.message.casefold())
@@ -705,16 +831,30 @@ class AmbiguousDateDialog(unittest.TestCase):
                 self.assertIn(f"{expected:.2f}", out.text)
 
     def test_every_w2_chat_text_formats_with_its_fields(self) -> None:
-        prefixes = ("PLAN-SAY-", "DIALOG-SAY-", "w2.chat.")
         keys = set()
         for name in ("dialog_way.py", "plan_way.py"):
             source = (ROOT / "autorag" / "engine" / name).read_text(encoding="utf-8")
             tree = ast.parse(source)
-            keys.update(node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
-                        and isinstance(node.value, str) and node.value.startswith(prefixes))
-            keys.update(call.args[0].value for call in ast.walk(tree) if isinstance(call, ast.Call)
-                        and isinstance(call.func, ast.Name) and call.func.id == "get_message" and call.args
-                        and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str))
+            constants = {target.id: node.value.value for node in ast.walk(tree)
+                         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                         and isinstance(node.value.value, str)
+                         for target in node.targets if isinstance(target, ast.Name)}
+            for call in ast.walk(tree):
+                if not isinstance(call, ast.Call) or not call.args:
+                    continue
+                message_key = call.args[0]
+                if isinstance(call.func, ast.Name) and call.func.id == "get_message":
+                    if isinstance(message_key, ast.Constant) and isinstance(message_key.value, str):
+                        keys.add(message_key.value)
+                    elif isinstance(message_key, ast.Name) and message_key.id in constants:
+                        keys.add(constants[message_key.id])
+                elif isinstance(call.func, ast.Name) and call.func.id == "_Stop" \
+                        and ((isinstance(message_key, ast.Constant) and isinstance(message_key.value, str))
+                             or (isinstance(message_key, ast.Name) and message_key.id in constants)) \
+                        and not any(item.arg == "text" for item in call.keywords):
+                    key = message_key.value if isinstance(message_key, ast.Constant) else constants[message_key.id]
+                    if key not in {"DIALOG-SAY-AGREED", "DIALOG-SAY-OPTIONS", "PLAN-SAY-WHICH-DATE"}:
+                        keys.add(key)
         proposals = yaml.safe_load((ROOT / "autorag" / "ui" / "strings.proposal.yaml").read_text(encoding="utf-8"))
         for key in sorted(keys):
             with self.subTest(key=key):
