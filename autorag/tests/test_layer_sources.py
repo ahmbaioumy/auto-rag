@@ -137,6 +137,7 @@ class ReplacedDatabaseTest(unittest.TestCase):
         egress = EgressGuard.from_config(world.svc.load(), config_service=world.svc, audit_db_path=world.root / "e.sqlite",
                                          last_block_path=world.root / "block.json")
         sources = SourcesController(world.svc, store=world.store, audit=world.audit, egress=egress,
+                                    on_published=lambda *_: None,  # a replacement is taken over only by a running app
                                     data_root=world.root / "appdata")
 
         def tick_all_and_build() -> list[str]:

@@ -216,7 +216,8 @@ def test_real_answer_engine_setup_checks_leave_meanings_pending_and_history_unch
         app.state.bound_port = 8000
         app.state.flow_checks = checks
         headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
-        with TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False) as client:
+        with TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                        client=("127.0.0.1", 50123)) as client:  # admin pages answer this computer only
             client.get("/login", headers=headers)
             client.post("/login", data={"username": "alice", "password": "correct password",
                                         "csrf_token": client.cookies["csrf"]}, headers=headers)

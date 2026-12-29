@@ -42,7 +42,7 @@ def _service(db: Path) -> cfg_mod.ConfigService:
         def load(self, overrides: Any = None):  # type: ignore[override]
             return built
 
-    return _Svc()
+    return _Svc(user_config_path=db.parent / "settings.yaml")  # a saved table choice needs a settings file
 
 
 class BuildKnowledge(unittest.TestCase):

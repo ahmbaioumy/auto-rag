@@ -1333,12 +1333,17 @@ def _escape(value: Any) -> str:
     return escape(str(value), quote=True)
 
 
+_FAULT_FRAMES = 8  # places named in the log line of a fault
+
+
 def _log_fault(error: BaseException) -> str:
     """A reference number for the user and the log (kind and place only, never the question or a value)."""
     reference = secrets.token_hex(8)
-    frame = traceback.extract_tb(error.__traceback__)[-1] if error.__traceback__ else None
-    logging.getLogger(__name__).error("Answer request failed ref=%s type=%s at=%s:%s", reference, type(error).__name__,
-                                      frame.name if frame else "unknown", frame.lineno if frame else "unknown")
+    frames = traceback.extract_tb(error.__traceback__) if error.__traceback__ else []
+    own = [frame for frame in frames if "autorag" in frame.filename] or list(frames)
+    place = " < ".join("{}:{}:{}".format(Path(frame.filename).name, frame.name, frame.lineno)
+                       for frame in reversed(own[-_FAULT_FRAMES:])) or "unknown"
+    logging.getLogger(__name__).error("Answer request failed ref=%s type=%s at=%s", reference, type(error).__name__, place)
     return reference
 
 

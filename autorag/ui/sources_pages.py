@@ -1088,7 +1088,7 @@ class SourcesController:
                         raise RuntimeError("build_cancelled")
                     label = {"scan": "UI-SOURCE-BUILD-READING", "joins": "UI-SOURCE-BUILD-CHECKING",
                              "import": "UI-SOURCE-BUILD-PROVING", "publish": "UI-SOURCE-BUILD-PROVING",
-                             "bindings": "UI-SOURCE-BUILD-PROVING", "done": "UI-SOURCE-BUILD-READY"}.get(
+                             "bindings": "UI-SOURCE-BUILD-PROVING", "done": "UI-SOURCE-BUILD-PROVING"}.get(  # "ready" only when published
                         step, "UI-SOURCE-BUILD-CHECKING")
                     with self._lock:
                         self._state.update({"state": "running", "step": step, "step_text": label,

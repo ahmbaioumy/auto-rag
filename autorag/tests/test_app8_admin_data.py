@@ -67,7 +67,13 @@ class ConfirmData(unittest.TestCase):
         self.assertNotIn("main.sale/rare", page.text)
         self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DECIDE"), page.text)
         self.assertIn(_text(self.world.app.svc, "UI-ADMIN-PROTECTED-COLUMN", number=1), page.text)
-        self.assertIn(f'value="{review["fingerprint"]}"', page.text)
+        # one red button: what is recommended is accepted first, only then the proposal can be confirmed
+        self.assertIn('action="/admin/data/recommended"', page.text)
+        shown = self.world.knowledge.recommendation()["shown"]
+        generation = str(self.store.active_generation())
+        self.assertEqual(self.world.post(admin, "/admin/data/recommended",
+                                         {"generation": generation, "shown": shown}).status_code, 303)
+        self.assertIn(f'value="{self._review()["fingerprint"]}"', admin.get("/admin/data", headers=_HOST).text)
         for value in ("West", "East", "North"):  # data values of the source never appear
             self.assertNotIn(value, page.text)
 
@@ -145,7 +151,7 @@ class ConfirmData(unittest.TestCase):
             self.assertIn(name, page)
         for start, goal in named["ways"]:
             self.assertIn(f"from {links_view.words(start)} to {links_view.words(goal)}", page)
-        self.assertIn(f"See all {sum(len(named[kind]) for kind in ('columns', 'links', 'ways'))} by name", page)
+        self.assertIn("Look at the details", page)  # one closed fold holds every item, no second fold inside it
         self.assertIn(f'name="shown" value="{named["shown"]}"', page)
 
     def test_the_one_button_for_everything_is_at_the_top_of_the_page_once(self) -> None:

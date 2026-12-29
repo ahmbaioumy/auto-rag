@@ -170,7 +170,7 @@ def _schedule_form(ctx: AdminContext, request: Request, schedule: Schedule) -> s
             '<label for="schedule-kind">{}</label><select id="schedule-kind" name="schedule_kind">{}</select>{}'
             '{}{}{}{}'
             '<fieldset><legend>{}</legend><input type="hidden" name="days_listed" value="1">{}{}</fieldset>'
-            '<div class="button-row"><button>{}</button><button name="reset" value="true">{}</button></div></form>').format(
+            '<div class="button-row"><button class="secondary">{}</button><button class="secondary" name="reset" value="true">{}</button></div></form>').format(
         _escape(request.cookies.get("csrf", "")), _t(ctx, "UI-ADMIN-UPDATE-TIME-HELP"),
         _t(ctx, "UI-ADMIN-UPDATE-KIND"), kinds, _about(ctx, "schedule_kind"),
         _input(ctx, "daily_time", "UI-ADMIN-UPDATE-TIME", schedule.daily_time, time_attributes),

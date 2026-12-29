@@ -8,6 +8,8 @@ import json
 import tempfile
 import threading
 from unittest.mock import Mock
+import contextlib
+import sqlite3
 
 from autorag.engine.config import ConfigService
 from autorag.ui.sources_view import build_page, build_section, connection_result
@@ -206,7 +208,7 @@ class SourcesViewTests(unittest.TestCase):
             page = build_section(state, messages, has_source=True)
             self.assertEqual(page.count('class="source-primary"'), 1)
             self.assertIn('action="/admin/sources/{}"'.format(action), page)
-        existing = build_section({}, messages, has_source=True, has_generation=True)
+        existing = build_section({"local_storage_consent": True}, messages, has_source=True, has_generation=True)  # Yes first
         self.assertIn('action="/admin/sources/build"', existing)
         self.assertIn('class="secondary"', existing)
         self.assertNotIn('action="/admin/sources/storage-consent"', existing)
@@ -296,6 +298,8 @@ class SourcesControllerTests(unittest.TestCase):
         service, store = Mock(), Mock()
         store.root = Path.cwd()
         store.active_generation.return_value = "last-good"
+        store.coordination_lock.return_value = contextlib.nullcontext()
+        service.engine_setting.return_value = 1
         service.load.return_value.get.side_effect = lambda key: (
             [{"id": "sales", "dialect": "sqlite", "database": "old.sqlite"}]
             if key == "sources.sql_connections" else ["orders"])
@@ -320,6 +324,7 @@ class SourcesControllerTests(unittest.TestCase):
         current = {"sources.sql_connections": [{"id": "sales", "dialect": "sqlite", "database": "sales.sqlite"}],
                    "sources.selected_tables": ["orders"]}
         service = Mock()
+        service.engine_setting.return_value = 1
         loaded = Mock()
         loaded.get.side_effect = lambda key: current.get(key, [])
         service.load.return_value = loaded
@@ -329,6 +334,8 @@ class SourcesControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch("autorag.ui.sources_pages.app_sources.knowledge_source",
                                                              return_value=object()):
             store = Mock()
+            store.coordination_lock.return_value = contextlib.nullcontext()
+            store.root = Path(folder) / "store"
             store.active_generation.return_value = 1
             controller = SourcesController(service, on_published=changed, store=store, data_root=Path(folder))
             from autorag.engine.publish_state import PublishState
@@ -353,6 +360,7 @@ class SourcesControllerTests(unittest.TestCase):
         current = {"sources.sql_connections": [{"id": "sales", "dialect": "sqlite", "database": "sales.sqlite"}],
                    "sources.selected_tables": []}
         service = Mock()
+        service.engine_setting.return_value = 1
         loaded = Mock()
         loaded.get.side_effect = lambda key: current.get(key, [])
         service.load.return_value = loaded
@@ -458,17 +466,17 @@ class SourcesControllerTests(unittest.TestCase):
             controller.open_file_dialog = Mock(return_value=None)
             self.assertIsNone(controller.choose_excel_file("admin"))
             self.assertEqual(controller.state(), before)
-            with self.assertRaisesRegex(SourceOperationError, "UI-SOURCE-EXCEL-REPLACE-REQUIRED"):
-                controller.confirm_excel("admin", {"pending_id": preview["pending_id"], "include_0": "1",
-                    "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
-            saved = controller.confirm_excel("admin", {"pending_id": preview["pending_id"], "replace_source": "1", "include_0": "1",
-                "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
+            saved = controller.confirm_excel("admin", {"pending_id": preview["pending_id"], "include_0": "1",
+                "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})  # nothing to replace yet
             from autorag.engine.app_sources import managed_workbook_status
             metadata = managed_workbook_status(Path(saved["database"]))
             self.assertEqual(metadata["original_path"], str(source.resolve()))
             self.assertNotIn(str(source), str(controller.state()))
             source.write_text("name,amount\nA,18\n", encoding="utf-8")
             changed = controller.preview_excel_path("admin", str(source))
+            with self.assertRaisesRegex(SourceOperationError, "UI-SOURCE-EXCEL-REPLACE-REQUIRED"):
+                controller.confirm_excel("admin", {"pending_id": changed["pending_id"], "include_0": "1",
+                    "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
             refreshed = controller.confirm_excel("admin", {"pending_id": changed["pending_id"], "include_0": "1",
                 "replace_source": "1", "header_0": "1", "table_name_0": "selected", "type_0_0": "text", "type_0_1": "number"})
             self.assertEqual(refreshed["database"], saved["database"])
@@ -849,7 +857,11 @@ class SourcesControllerTests(unittest.TestCase):
         })
         published, unavailable, source = Mock(), Mock(), Mock()
         store = Mock()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store.root = folder.name
         store.active_generation.return_value = 1
+        store.coordination_lock.return_value = contextlib.nullcontext()
         controller = SourcesController(service, vault=vault, probe=Mock(return_value={"ok": True}), store=store,
                                        on_published=published, on_unavailable=unavailable)
         controller._state["tables_saved"] = True
@@ -882,7 +894,7 @@ class SourcesControllerTests(unittest.TestCase):
             root = Path(folder)
             old, new = root / "old.sqlite", root / "new.sqlite"
             for path, amount in ((old, 10), (new, 90)):
-                with sqlite3.connect(path) as db:
+                with contextlib.closing(sqlite3.connect(path)) as db, db:
                     db.execute("CREATE TABLE facts (amount INTEGER)")
                     db.execute("INSERT INTO facts VALUES (?)", (amount,))
             current = {"sources.sql_connections": [{"id": "facts", "name": "Facts", "dialect": "sqlite",
@@ -902,7 +914,7 @@ class SourcesControllerTests(unittest.TestCase):
             with patch.object(controller, "validate_sqlite_path", side_effect=lambda value: Path(value)):
                 controller.test_and_save({"id": "facts", "name": "Facts", "dialect": "sqlite", "database": str(new)})
                 restarted = SourcesController(service, store=store, data_root=root)
-            with sqlite3.connect(current["sources.sql_connections"][0]["database"]) as db:
+            with contextlib.closing(sqlite3.connect(current["sources.sql_connections"][0]["database"])) as db, db:
                 self.assertEqual(db.execute("SELECT SUM(amount) FROM facts").fetchone()[0], 10)
             self.assertEqual(current["sources.sql_connections"][0]["password"], "old-secret")
             self.assertTrue(restarted.pending_source_change)
@@ -1022,7 +1034,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         database = Path(folder.name) / "sales.sqlite"
-        with sqlite3.connect(database) as conn:
+        with contextlib.closing(sqlite3.connect(database)) as conn, conn:
             conn.execute("CREATE TABLE sales (sale_id INTEGER PRIMARY KEY, amount INTEGER)")
         conn.close()
         current = self.controller._configured_connections()
@@ -1058,7 +1070,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         database = Path(folder.name) / "orders.sqlite"
-        with sqlite3.connect(database) as conn:
+        with contextlib.closing(sqlite3.connect(database)) as conn, conn:
             conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY)")
         conn.close()
         current = self.controller._configured_connections()
@@ -1086,7 +1098,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         database = Path(folder.name) / "orders.sqlite"
-        with sqlite3.connect(database) as conn:
+        with contextlib.closing(sqlite3.connect(database)) as conn, conn:
             conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY)")
             conn.execute("CREATE TABLE returns (return_id INTEGER PRIMARY KEY)")
         conn.close()
@@ -1112,7 +1124,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         database = Path(folder.name) / "orders.sqlite"
-        with sqlite3.connect(database) as conn:
+        with contextlib.closing(sqlite3.connect(database)) as conn, conn:
             conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY)")
         current = self.controller._configured_connections()
         entry_id = str(current[0].get("id") or "") if current else ""

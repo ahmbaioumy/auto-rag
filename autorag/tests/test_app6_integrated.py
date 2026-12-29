@@ -205,7 +205,7 @@ class _App:
         return TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
 
     def total(self, table: str, column: str) -> Decimal:
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             return Decimal(str(conn.execute(f"SELECT SUM({column}) FROM {table}").fetchone()[0]))  # noqa: S608 - fixed names
 
 
@@ -320,7 +320,7 @@ class IntegratedApp(unittest.TestCase):
         old_total = self.app.total("sale", "amount")
         old_choice = self.app.svc.load().get("sources.selected_tables")
         other = _candidate_db(self, "other.sqlite")
-        with sqlite3.connect(other) as db:
+        with closing(sqlite3.connect(other)) as db, db:
             db.execute("UPDATE sale SET amount = amount + 1000")
         changed = mock.Mock()
         controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack, audit=self.app.audit,
@@ -341,6 +341,8 @@ class IntegratedApp(unittest.TestCase):
         restarted_client = self.app.web(answers)
         _sign_in(self, restarted_client, "ann")
         self.assertIn(old_total, _numbers(_last_answer(_ask(self, restarted_client, _AMOUNT_Q))))
+        restarted.on_published = changed  # as the running app wires it
+        restarted.confirm_local_storage("admin")
         restarted.save_tables(["sale", "refund", "invoice"], SRC)
         restarted._run_build_locked()
         self.assertTrue(changed.called)
@@ -371,7 +373,7 @@ class IntegratedApp(unittest.TestCase):
         from autorag.ui.sources_pages import SourcesController
 
         other = _candidate_db(self, "candidate-tables.sqlite")
-        with sqlite3.connect(other) as db:
+        with closing(sqlite3.connect(other)) as db, db:
             db.execute("CREATE TABLE bonus (id INTEGER PRIMARY KEY, amount INTEGER)")
             db.executemany("INSERT INTO bonus VALUES (?, ?)", [(1, 31), (2, 47)])
         controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
@@ -387,12 +389,13 @@ class IntegratedApp(unittest.TestCase):
         from autorag.ui.sources_pages import SourcesController
 
         other = _candidate_db(self, "candidate-crash-gap.sqlite")
-        with sqlite3.connect(other) as db:
+        with closing(sqlite3.connect(other)) as db, db:
             db.execute("UPDATE sale SET amount = amount + 1000")
         controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
                                        audit=self.app.audit, on_published=mock.Mock(), data_root=self.app.root)
         controller.test_and_save({"id": SRC, "name": "Candidate", "dialect": "sqlite", "database": str(other)})
         controller.save_tables(["sale", "refund", "invoice"], SRC)
+        controller.confirm_local_storage("admin")
         previous = self.app.store.active_generation()
         at_settings_commit, release_commit = threading.Event(), threading.Event()
         real_save = self.app.svc.save
@@ -419,12 +422,13 @@ class IntegratedApp(unittest.TestCase):
         from autorag.ui.sources_pages import SourcesController
 
         other = _candidate_db(self, "candidate-chat-lock.sqlite")
-        with sqlite3.connect(other) as db:
+        with closing(sqlite3.connect(other)) as db, db:
             db.execute("UPDATE sale SET amount = amount + 1000")
         controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
                                        audit=self.app.audit, on_published=mock.Mock(), data_root=self.app.root)
         controller.test_and_save({"id": SRC, "name": "Candidate", "dialect": "sqlite", "database": str(other)})
         controller.save_tables(["sale", "refund", "invoice"], SRC)
+        controller.confirm_local_storage("admin")
         _gate, _entry, answers = self.app.parts()
         answer_started, at_settings_commit, release_commit = threading.Event(), threading.Event(), threading.Event()
         real_ask, real_save = answers.ask, self.app.svc.save
@@ -474,7 +478,8 @@ class IntegratedApp(unittest.TestCase):
         old_refund = self.app.total("refund", "refund_amount")
         published = mock.Mock()
         controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack, audit=self.app.audit,
-                                       on_published=published, data_root=self.app.root)
+                                       on_published=published,
+                                       data_root=self.app.root / "appdata")  # the database is not in the app's own folder
         controller.save_tables(["sale"], SRC)
         self.assertEqual(self.app.svc.load().get("sources.selected_tables"), [])
         self.assertIn(old_refund, _numbers(_last_answer(_ask(self, self.client, _REFUND_Q))))
@@ -519,7 +524,7 @@ class IntegratedApp(unittest.TestCase):
         self.assertIn(self.app.total("sale", "amount"), _numbers(answer), answer)
 
     def test_after_a_refresh_files_survive_and_the_new_number_is_right(self) -> None:
-        with sqlite3.connect(self.app.db) as conn:  # the data changes, then the source is refreshed
+        with closing(sqlite3.connect(self.app.db)) as conn, conn:  # the data changes, then the source is refreshed
             conn.executemany("INSERT INTO sale VALUES (?, ?, ?)", [(i, "West", i % 9 + 2) for i in range(31, 41)])
         names_before = set(self.app.store.active_file_names())
         self.app.refresh()
@@ -605,7 +610,7 @@ class StoredAnswers(unittest.TestCase):
 
     def test_a_refresh_with_the_same_classification_keeps_the_history(self) -> None:
         before = self.app.total("sale", "amount")
-        with sqlite3.connect(self.app.db) as conn:  # the daily refresh: new rows, same columns and tags
+        with closing(sqlite3.connect(self.app.db)) as conn, conn:  # the daily refresh: new rows, same columns and tags
             conn.executemany("INSERT INTO sale VALUES (?, ?, ?)", [(i, "East", i % 7 + 1) for i in range(31, 36)])
         self.app.refresh()
         page = _reopen(self.client, self.conversation)
@@ -696,7 +701,7 @@ class BindingProofAfterRefresh(unittest.TestCase):
         return answers.ask("ann", "c", _GROSS_Q), self.app.total("invoice", "gross")
 
     def _break_the_rule(self) -> None:
-        with sqlite3.connect(self.app.db) as conn:  # half of the rows no longer hold gross = net + tax
+        with closing(sqlite3.connect(self.app.db)) as conn, conn:  # half of the rows no longer hold gross = net + tax
             conn.execute("UPDATE invoice SET gross = gross + 5 WHERE id % 2 = 0")
 
     def test_generation_one_answers_on_the_proof(self) -> None:
@@ -722,14 +727,14 @@ class BindingProofAfterRefresh(unittest.TestCase):
         self.assertNotIn(total, _numbers(out.text), out)
 
     def test_new_rows_that_keep_the_rule_are_measured_again_and_answered(self) -> None:
-        with sqlite3.connect(self.app.db) as conn:
+        with closing(sqlite3.connect(self.app.db)) as conn, conn:
             conn.executemany("INSERT INTO invoice VALUES (?, ?, ?, ?)", [(i, i + 20, i % 4 + 2, i + 20 + i % 4 + 2) for i in range(31, 36)])
         self.app.refresh(prove=True)
         out, total = self._gross()
         self.assertIn(total, _numbers(out.text), out)
 
     def test_an_unchanged_table_keeps_its_proof(self) -> None:
-        with sqlite3.connect(self.app.db) as conn:  # only the sale table changes
+        with closing(sqlite3.connect(self.app.db)) as conn, conn:  # only the sale table changes
             conn.executemany("INSERT INTO sale VALUES (?, ?, ?)", [(i, "North", i % 5 + 1) for i in range(31, 34)])
         self.app.refresh(prove=True)  # B4: kept because it is measured again (the production refresh), never by digest
         out, total = self._gross()

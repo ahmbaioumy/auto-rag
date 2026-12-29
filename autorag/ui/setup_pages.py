@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from autorag.ui.admin_pages import AdminContext, guard
-from autorag.ui.server import _escape, _local_time, _text
+from autorag.ui.server import _escape, _local_time, _log_fault, _text
 
 
 def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] | None = None,
@@ -62,7 +62,7 @@ def publish_status(config: Any, readiness: dict[str, bool], steps: list[dict[str
     if published:
         detail = _escape(_text(config, "UI-PUBLISH-OPENED-DETAIL", at=published_at, users=users_with_rights))
         users_link = _escape(_text(config, "UI-ADMIN-USERS"))
-        return '<p role="status">{}</p><p><a href="/admin/users">{}</a></p>'.format(detail, users_link)
+        return '<p role="status">{}</p><p><a class="button-link" href="/admin/users">{}</a></p>'.format(detail, users_link)
     step_states = {step.get("step"): step.get("state", "open") for step in steps}
     requirements = (("ai_tested", "ai", "UI-PUBLISH-NEEDS-AI_TESTED", "/admin/model"),
                     ("data_built_read", "build", "UI-PUBLISH-NEEDS-DATA_BUILT_READ", "/admin/data"),
@@ -74,7 +74,10 @@ def publish_status(config: Any, readiness: dict[str, bool], steps: list[dict[str
         _escape(step_states.get(step, "open")), href, _escape(_text(config, text))) for step, text, href in missing)
     button = '<form method="post" action="/admin/publish"><input type="hidden" name="csrf_token" value="{}"><button{}>{}</button></form>'.format(
         _escape(csrf), " disabled" if missing else "", _escape(_text(config, "w2.screen.step_publish")))
-    return "<ul>{}</ul>{}".format(items, button)
+    # while the button is closed, the one red button leads to the first thing that is still missing
+    lead = '<p><a class="button-link" href="{}">{}</a></p>'.format(
+        missing[0][2], _escape(_text(config, missing[0][1]))) if missing else ""
+    return "<ul>{}</ul>{}{}".format(items, lead, button)
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
@@ -86,7 +89,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         _admin, token, _data = checked
         csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(_escape(request.cookies.get("csrf", "")))
         body = '<h2>{}</h2><p>{}</p><form method="post" action="/admin/setup/check">{}<button>{}</button></form>' \
-               '<h2>{}</h2><p>{}</p><form method="post" action="/admin/setup/own-number">{}{}{}{}<button>{}</button></form>'.format(
+               '<h2>{}</h2><p>{}</p><form method="post" action="/admin/setup/own-number">{}{}{}{}<button class="secondary">{}</button></form>'.format(
             _escape(_text(ctx.config, "UI-FLOW-CHECK-HEADING")), _escape(_text(ctx.config, "UI-FLOW-CHECK-HELP")),
             csrf, _escape(_text(ctx.config, "UI-FLOW-BUTTON-THREE")),
             _escape(_text(ctx.config, "UI-FLOW-OWN-HEADING")), _escape(_text(ctx.config, "UI-FLOW-OWN-HELP")), csrf,
@@ -131,6 +134,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                           data.get("known_number", ""), data.get("unit", ""), data.get("reading_question", ""))
                       if checks is not None else {"status": "not_checked", "message_id": "UI-SETUP-NOT-READY"})
         except Exception as error:
+            _log_fault(error)
             logging.getLogger(__name__).error("setup_own_number_failed error_type=%s", type(error).__name__)
             result = {"status": "not_checked", "message": _text(ctx.config, "UI-FLOW-OWN-NUMBER-ERROR",
                                                                   reason=type(error).__name__)}

@@ -61,10 +61,11 @@ def _hidden(name: str, value: str) -> str:
     return '<input type="hidden" name="{}" value="{}">'.format(_escape(name), _escape(value))
 
 
-def form(ctx: AdminContext, request: Request, action: str, inner: str, button: str) -> str:
-    """One POST form with the CSRF token of this session."""
-    return '<form method="post" action="{}">{}{}<button type="submit">{}</button></form>'.format(
-        _escape(action), _hidden("csrf_token", request.cookies.get("csrf", "")), inner, _t(ctx, button))
+def form(ctx: AdminContext, request: Request, action: str, inner: str, button: str, *, quiet: bool = False) -> str:
+    """One POST form with the CSRF token of this session. `quiet`: not the page's one red button."""
+    return '<form method="post" action="{}">{}{}<button type="submit"{}>{}</button></form>'.format(
+        _escape(action), _hidden("csrf_token", request.cookies.get("csrf", "")), inner,
+        ' class="secondary"' if quiet else "", _t(ctx, button))
 
 
 def field(ctx: AdminContext, name: str, label: str, kind: str = "text", autocomplete: str = "off") -> str:
@@ -122,11 +123,11 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
     create = form(ctx, request, "/admin/users/create", field(ctx, "username", "UI-USERNAME") + role_select +
                   field(ctx, "temporary_password", "UI-ADMIN-TEMP-PASSWORD", "password", "new-password"), "UI-ADMIN-CREATE-USER")
     reset = form(ctx, request, "/admin/users/reset", field(ctx, "username", "UI-USERNAME") +
-                 field(ctx, "temporary_password", "UI-ADMIN-TEMP-PASSWORD", "password", "new-password"), "UI-ADMIN-RESET")
-    block = form(ctx, request, "/admin/users/block", field(ctx, "username", "UI-USERNAME"), "UI-ADMIN-BLOCK")
+                 field(ctx, "temporary_password", "UI-ADMIN-TEMP-PASSWORD", "password", "new-password"), "UI-ADMIN-RESET", quiet=True)
+    block = form(ctx, request, "/admin/users/block", field(ctx, "username", "UI-USERNAME"), "UI-ADMIN-BLOCK", quiet=True)
     csv_form = form(ctx, request, "/admin/users/import", '<label for="admin-csv">{}</label><textarea id="admin-csv" name="csv" '
-                    'required></textarea>'.format(_t(ctx, "UI-CSV-HEADER")), "UI-ADMIN-IMPORT")
-    new_role = form(ctx, request, "/admin/roles/create", field(ctx, "role", "UI-ROLE"), "UI-ADMIN-CREATE-ROLE")
+                    'required></textarea>'.format(_t(ctx, "UI-CSV-HEADER")), "UI-ADMIN-IMPORT", quiet=True)
+    new_role = form(ctx, request, "/admin/roles/create", field(ctx, "role", "UI-ROLE"), "UI-ADMIN-CREATE-ROLE", quiet=True)
     resources = _resources(ctx)
     allowed = {(role, res) for role, res, effect in rules if effect == "allow"}
     source_id, tables = _source_tables(ctx, resources)
