@@ -5,13 +5,15 @@ import json
 import logging
 import sqlite3
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
+from autorag.engine.build_connect import text_pairs
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_prompts import KINDS, Instructions, schema, settings
 from autorag.engine.build_questions import count_clicks, make_questions, question_states
-from autorag.engine.build_read import Work, read_text
+from autorag.engine.build_read import Statement, Work, read_text
 from autorag.engine.build_runner import ModelFailure, Stats, build_chain
 from autorag.engine.package_render import table_slices, text_slices
 from autorag.engine.source_package import Profile, Scalar, package_hash
@@ -151,6 +153,19 @@ def test_a_layout_note_of_the_reader_does_not_unverify_an_exact_quote(tmp_path):
         run.journal.create_run(expected, "a" * 64)
         claims, _statements = read_text(run, package)
         assert claims[0].validation == expected
+
+
+def test_a_statement_is_compared_only_where_it_can_contradict_a_reading():
+    column = lambda i, name: SimpleNamespace(id=i, private=False, names=(name,),
+                                             members={"t": SimpleNamespace(resource=SimpleNamespace(id=i))})
+    group = SimpleNamespace(canonicals=(column("a", "f1"), column("b", "nights"), column("c", "ward")))
+    claims = {"a": {"meaning": "school identifier"}, "b": {"meaning": "length in nights", "unit": "night"}, "c": {}}
+    said = lambda kind, text, period=None: Statement(text, "d", kind, text, period, "supported")
+    pairs = text_pairs([said("definition", "f1 is the pupil number, nights is the length of the stay"),
+                        said("unit", "A stay is counted in nights"), said("definition", "ward is the station"),
+                        said("definition", "In f1, A = acute"), said("unit", "nights are entered in hours", "from May 2025")],
+                       group, claims)
+    assert [(p[1].id, p[2], p[3]) for p in pairs] == [("a", "meaning", "school identifier")]
 
 
 @pytest.fixture(scope="module")

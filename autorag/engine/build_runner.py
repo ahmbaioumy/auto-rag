@@ -302,7 +302,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
         group = registry.handler("CONNECT_COLUMNS")(work, tables, candidate.member_ids, facts, meanings, identity,
                                                     differs)
         if statements:
-            links = registry.handler("CONNECT_TEXT")(work, statements, group)
+            links = registry.handler("CONNECT_TEXT")(work, statements, group, meanings)
             group = replace(group, text_links=links)
         groups.append(group)
 

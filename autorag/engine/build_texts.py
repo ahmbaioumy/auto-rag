@@ -212,14 +212,17 @@ def text_findings(findings: Any, claims: Mapping[str, Mapping[str, str]], found:
         if (link["relation"] != "conflicts" or canonical is None or statement is None or canonical.id in differing
                 or any(d.canonical_id == canonical.id for d in findings.dated)):
             continue
-        passage = next((p for p in found if p.document_id == statement.document_id
-                        and any(mention(n, p.text) is not None for n in canonical.names)), None)
+        # the question quotes the sentences of the document that name the column, never the AI's words for them
+        passage, quote = next(((p, " ".join(s for s in sentences(p.text)
+                                            if any(mention(n, s) is not None for n in canonical.names)))
+                               for p in found if p.document_id == statement.document_id
+                               and any(mention(n, p.text) is not None for n in canonical.names)), (None, ""))
         if passage is None:
             continue
         ids = [c.resource.id for c in canonical.members.values()]
         unit = next((claims[i][link["affected_field"]] for i in ids if claims.get(i, {}).get(link["affected_field"])), None)
         differing.add(canonical.id)
-        findings.disagreements.append(Disagreement(canonical.id, canonical.name, unit or "-", passage.text[:_QUOTE], passage))
+        findings.disagreements.append(Disagreement(canonical.id, canonical.name, unit or "-", quote[:_QUOTE], passage))
 
 
 _NUMBERED = re.compile(r"^(.*?[^\d])(\d+)$")
