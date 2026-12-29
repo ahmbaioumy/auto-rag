@@ -1,0 +1,170 @@
+"""Rendering, instructions, READ -> CONNECT -> ASK with scripted models: coverage, secrets, stop and go on, settings."""
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+
+from autorag.engine.build_journal import BuildJournal
+from autorag.engine.build_prompts import KINDS, Instructions, schema, settings
+from autorag.engine.build_questions import count_clicks, make_questions, question_states
+from autorag.engine.build_read import Work, read_text
+from autorag.engine.build_runner import ModelFailure, Stats, build_chain
+from autorag.engine.package_render import table_slices, text_slices
+from autorag.engine.source_package import Profile, Scalar, package_hash
+from autorag.tests.test_source_package_contract import _package, _text_package, _type
+from scripts.coredata import step2_scripted as scripted
+from scripts.coredata import step2_world
+
+SECRET = "tag-SECRET-7731"
+
+
+def tokens(text):
+    return range((len(text) + 2) // 3)
+
+
+def work(tmp_path, model, name="run", **overrides):
+    return Work(run_id=name, journal=BuildJournal(tmp_path / f"{name}.sqlite"), model=model, instructions=Instructions(),
+                settings=settings(overrides), tokenizer=tokens, stats=Stats())
+
+
+def with_secret():
+    profile = Profile(column_id="table-col-0", scope_hash="a" * 64, method="sample", examined_rows=2, population_rows=None,
+                      truncated=True, null_count=None, distinct_count=2, minimum=None, maximum=None,
+                      examples=(Scalar(type=_type(), lexical="12"),), limitations=())
+    package = _package(count=3, profiles=(profile,))
+    columns = list(package.payload.columns)
+    columns[1] = columns[1].model_copy(update={"privacy": "private", "comment": SECRET})
+    columns[2] = columns[2].model_copy(update={"privacy": "unclassified", "comment": "please confirm " + SECRET})
+    package = package.model_copy(update={"payload": package.payload.model_copy(update={"columns": tuple(columns)})})
+    return package.model_copy(update={"package_hash": package_hash(package)})
+
+
+class Listening(scripted.GoodModel):
+    def __init__(self):
+        self.seen = []
+
+    def complete(self, instruction, evidence, schema, limits):
+        self.seen.append(instruction + evidence + json.dumps(schema))
+        return super().complete(instruction, evidence, schema, limits)
+
+
+def test_a_planted_secret_reaches_no_instruction_no_log_and_no_error(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    model = Listening()
+    outcome = build_chain(work(tmp_path, model), (with_secret(),))
+    assert model.seen and not any(SECRET in text for text in model.seen)
+    assert SECRET not in caplog.text and SECRET not in "".join(c.model_dump_json() for c in outcome.claims)
+    assert SECRET not in "".join(q.model_dump_json() for q in outcome.questions)
+
+
+def test_every_column_appears_exactly_once_also_with_2105_columns():
+    package = _package(2105)
+    slices = table_slices(package, settings(), tokens)
+    seen = [(part.subjects[i.subject], i.field) for part in slices[:-1] for i in part.items]
+    assert len(seen) == len(set(seen)) == 2105 * 2
+    assert all(len(part.items) <= 8 and len(tokens(part.text)) <= 4096 for part in slices)
+
+
+def test_every_span_is_covered_exactly_once():
+    words = ("alpha " * 700, "beta", "gamma " * 90)
+    package = _text_package(words)
+    pieces = [p for part in text_slices(package, settings(), tokens) for p in part.pieces.values()]
+    assert len(pieces) > 3
+    for span in package.payload.spans:
+        ranges = sorted((start, end) for span_id, start, end in pieces if span_id == span.id)
+        assert ranges[0][0] == span.start and ranges[-1][1] == span.end
+        assert all(a[1] == b[0] for a, b in zip(ranges, ranges[1:]))
+
+
+def test_settings_change_the_slices_between_two_runs(tmp_path):
+    package = _package(12)
+    wide = build_chain(work(tmp_path, scripted.GoodModel()), (package,))
+    again = work(tmp_path, scripted.GoodModel(), read_columns=2)
+    narrow = build_chain(again, (package,))
+    assert len(narrow.claims) == len(wide.claims) and again.stats.calls == 7
+    with pytest.raises(ValueError):
+        settings({"invented": 1})
+
+
+def test_instructions_can_be_changed_and_reset(tmp_path):
+    store = Instructions(tmp_path / "own.json")
+    start = {kind: store.get(kind) for kind in KINDS}
+    store.set("read_table", "Say it shortly.")
+    assert store.get("read_table") == "Say it shortly." and "Say it shortly." in store.system("read_table")
+    store.reset("read_table")
+    assert {kind: store.get(kind) for kind in KINDS} == start
+    with pytest.raises(ValueError):
+        store.set("checks", "switch off")
+
+
+class Depot(scripted.GoodModel):
+    """A document of a depot, nothing to do with calls."""
+
+    def complete(self, instruction, evidence, schema_, limits):
+        items = schema_["$defs"]["TextItem"]["properties"]["item"]["enum"]
+        ref = schema_["$defs"]["EvidenceQuote"]["properties"]["ref"]["enum"][0]
+        claim = {"value": "delay in minutes", "evidence": [{"ref": ref, "quote": "recorded in minutes"}], "unknown_reason": None}
+        period = {"value": None, "evidence": [], "unknown_reason": "not said"}
+        return json.dumps({"version": "1.0", "slice": schema_["properties"]["slice"]["enum"][0], "remaining": [],
+                           "items": [{"item": i, "statements": [{"kind": "unit", "claim": claim, "effective_period": period}]}
+                                     for i in items]})
+
+
+def test_a_passage_gives_a_located_statement(tmp_path):
+    run = work(tmp_path, Depot())
+    run.journal.create_run("run", "a" * 64)
+    claims, statements = read_text(run, _text_package(("Loading delay is recorded in minutes.",)))
+    assert claims[0].validation == "supported" and statements[0].text == "delay in minutes"
+
+
+@pytest.fixture(scope="module")
+def months(tmp_path_factory):
+    return step2_world.World(tmp_path_factory.mktemp("world"), 100, months=None)
+
+
+def test_good_model_on_24_months(tmp_path, months):
+    report, outcome = scripted.run(months, tmp_path, "good", scripted.GoodModel())
+    assert report["right"] == report["columns"] and report["wrong"] == 0 and report["wrong_executable"] == 0
+    assert 18 <= report["clicks"] <= 22
+    assert all(q.state == "open" and q.choices[-1].id == "dont_know" and q.choices[-2].id == "other" for q in outcome.questions)
+    # "I don't know" about the shared meaning of the renamed column holds back only what depends on it
+    admin = scripted.ScriptedAdmin(months)
+    answers = {q.id: admin.answer(q) for q in outcome.questions}
+    family = next(q for q in outcome.questions if "differently named" in q.wording)
+    states = question_states(outcome.questions, {**answers, family.id: "dont_know"})
+    waiting = {q.kind for q in outcome.questions if states[q.id] == "waiting"}
+    assert states[family.id] == "deferred" and waiting == {"unit", "coverage"}
+    assert count_clicks(outcome.questions, {**answers, outcome.questions[0].id: "separate"}) == 1
+
+
+@pytest.mark.parametrize("model", [scripted.MistakenModel, scripted.HostileModel])
+def test_bad_models_make_no_wrong_executable_mapping(tmp_path, months, model):
+    report, _outcome = scripted.run(months, tmp_path, "bad", model())
+    assert report["wrong_executable"] == 0 and report["wrong"] == 0 and report["clicks"] <= 25
+
+
+def test_stop_after_every_few_units_and_go_on(tmp_path):
+    packages = tuple(step2_world.World(tmp_path / "w", 100, months=("2024-12", "2025-01", "2025-02")).packages)
+    whole_model = Listening()
+    whole = build_chain(work(tmp_path, whole_model, "whole"), packages)
+    total = 0
+    for _round in range(200):
+        model = Listening()
+        run = work(tmp_path, model, "parts")
+        run.stopped = lambda model=model: len(model.seen) >= 3
+        try:
+            resumed = build_chain(run, packages)
+        except ModelFailure as failure:
+            assert failure.reason == "cancelled"
+            total += len(model.seen)
+            assert "running" not in {state for _u, _k, state, _e in run.journal.unit_states("parts")}
+            continue
+        total += len(model.seen)
+        break
+    else:
+        pytest.fail("never finished")
+    assert [q.proposal_hash for q in resumed.questions] == [q.proposal_hash for q in whole.questions]
+    assert len(resumed.claims) == len(whole.claims)
+    assert total <= len(whole_model.seen) * 3 // 2 + 3  # finished units are not asked again

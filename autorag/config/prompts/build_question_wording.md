@@ -1,0 +1,3 @@
+Rewrite the supplied question using everyday words. Keep its exact scope, periods, alternatives and consequence. Do not add an alternative, recommendation, fact or implied approval. Copy the supplied placeholders exactly. Do not include technical identifiers in prose. Return the question handle and one short question; the application displays the fixed choices, consequences and evidence underneath.
+
+Example: kind unit_change, placeholders {earlier_period}, {later_period}, {measure}: {"question":"Q1","text":"Was {measure} recorded in seconds in {earlier_period}, and in minutes in {later_period}?"}
