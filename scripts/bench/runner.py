@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import sqlite3
+import statistics
 import sys
 import tempfile
 import time
@@ -484,6 +485,10 @@ def ask_one(engine: Any, runner: Any, user: str, conversation: str, sentence: st
             raise
         latest_hidden = engine._hidden() if callable(getattr(engine, "_hidden", None)) else hidden_names  # noqa: SLF001
         item["raw"] = _trace_safe(raw, latest_hidden, schema)
+        metrics = getattr(runner, "_last_model_metrics", None)
+        if isinstance(metrics, dict) and metrics:
+            item["metrics"] = dict(metrics)
+            product_events.append({"stage": "model", **metrics})
         return raw
 
     runner.plan_form = traced
@@ -525,12 +530,39 @@ def ask_one(engine: Any, runner: Any, user: str, conversation: str, sentence: st
              "raw_answers": [call["raw"] if "raw" in call else {"error": call.get("error", "")}
                              for call in trace_calls],
              "model_calls": [{"shortlist_ids": call["shortlist_ids"],
-                              "raw": call["raw"] if "raw" in call else {"error": call.get("error", "")}}
+                              "raw": call["raw"] if "raw" in call else {"error": call.get("error", "")},
+                              **({"metrics": call["metrics"]} if call.get("metrics") else {})}
                              for call in trace_calls],
              "preflight_stop": card["message_id"] if not trace_calls and card["refused"] else "",
              "rejected_checks": rejected, "product_checks": product_events}
     return {"replies": replies, "card": card, "seconds": round(seconds, 3), "trace": trace,
             "fault": any(reply["error"] for reply in replies)}
+
+
+def _model_timing_line(records: list[dict[str, Any]]) -> str:
+    keys = ("prompt_tokens_before", "prompt_tokens_after", "id_tokens_saved", "prompt_tokens", "cache_tokens",
+            "prompt_ms", "output_tokens", "output_ms")
+    values = {key: sorted(float(call["metrics"][key]) for record in records
+                          for call in ((record.get("trace") or {}).get("model_calls") or [])
+                          if isinstance(call.get("metrics", {}).get(key), (int, float))) for key in keys}
+    medians = {key: statistics.median(items) if items else 0 for key, items in values.items()}
+    return "MODEL MEDIANS: " + " ".join(f"{key}={value:g}" for key, value in medians.items())
+
+
+def _model_example_line(records: list[dict[str, Any]]) -> str:
+    found = next(((record, call["metrics"]) for record in records
+                  for call in ((record.get("trace") or {}).get("model_calls") or [])
+                  if isinstance(call.get("metrics", {}).get("prompt_tokens_before"), (int, float)) and
+                  isinstance(call.get("metrics", {}).get("prompt_tokens_after"), (int, float))), None)
+    if found is None:
+        return "MODEL EXAMPLE: no complete token sample"
+    record, metrics = found
+    saved = metrics.get("id_tokens_saved")
+    cached = metrics.get("cache_tokens")
+    saved = saved if isinstance(saved, (int, float)) else 0
+    cached = cached if isinstance(cached, (int, float)) else 0
+    return (f"MODEL EXAMPLE {record.get('id', '')}: before={metrics['prompt_tokens_before']:g} "
+            f"after={metrics['prompt_tokens_after']:g} ids_saved={saved:g} cached={cached:g}")
 
 
 def _watch_whole_sentence(way: Any, readings: list[Any]) -> None:
@@ -989,6 +1021,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         f"TIME: median={sums['median_seconds']}s slowest={sums['slowest_seconds']}s "
         f"cold_start={max((s.get('cold_start_seconds', 0) for s in shards), default=0)}s "
         f"model_peak_memory={max((s.get('peak_memory_mb', 0) for s in shards), default=0)}MB",
+        _model_timing_line(records),
+        _model_example_line(records),
     ]
     two = [r for r in records if len(r.get("readings") or []) > 1]
     agreed_wrong = [r["id"] for r in two if judge.judge_readings(r, STRINGS)["agreed_but_wrong_and_offered"]]

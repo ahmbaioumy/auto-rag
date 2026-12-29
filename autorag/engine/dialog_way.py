@@ -109,7 +109,30 @@ class DialogWay:
         fitted = plan_list.fit("", seen, planner.count_tokens, int(self._set("dialog_list_tokens")), prompt=prompt)
         if fitted is None or len(fitted[1]) != len(qp.listed(seen)):
             return []
-        return [prompt + "\n" + fitted[0]]
+        listing, _, _ = self._compact_ids(seen, fitted[0], {})
+        return [prompt + "\n" + listing]
+
+    @staticmethod
+    def _remap_ids(value: Any, ids: Mapping[str, str], field: str = "") -> Any:
+        if isinstance(value, str):
+            return ids.get(value, value) if field in {"column", "split", "options", "as"} else value
+        if isinstance(value, list):
+            return [DialogWay._remap_ids(item, ids, field) for item in value]
+        if isinstance(value, dict):
+            return {key: DialogWay._remap_ids(item, ids, field if key in ("enum", "items") else key)
+                    for key, item in value.items()}
+        return value
+
+    @classmethod
+    def _compact_ids(cls, seen: Sequence[Mapping[str, Any]], listing: str,
+                     schema: Mapping[str, Any]) -> tuple[str, dict[str, Any], dict[str, str]]:
+        ids = {item["id"]: str(index) for index, item in enumerate(qp.listed(seen))}
+        if ids:
+            pattern = re.compile(r"(?<![\w.])(?:" + "|".join(re.escape(item) for item in
+                               sorted(ids, key=len, reverse=True)) + r")(?![\w.])")
+            listing = pattern.sub(lambda match: ids[match.group()], listing)
+        short_schema = cls._remap_ids(dict(schema), ids)
+        return listing, short_schema, ids
 
     def answer(self, question: str, principal_id: str, conversation_id: str, planner: Any,
                code: Callable[[], Any]) -> tuple[Any, str]:
@@ -362,19 +385,20 @@ class DialogWay:
         if not qp.listed(seen):
             return self._talk_fallback(principal_id, catalogue, entries, guarded=True, reason=reason)
         prompt = e._service.load_prompt("dialog_way_prompt")  # noqa: SLF001
-        fitted = plan_list.fit(first, seen, planner.count_tokens, int(self._set("dialog_list_tokens")),
-                               values=values, prompt=prompt)
+        fitted = plan_list.fit("", seen, planner.count_tokens, int(self._set("dialog_list_tokens")), prompt=prompt)
         if fitted is None:
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason, followup=True)
         listed, shown = fitted
         data_schema = self._schema(seen, shown, values, first, first, True)
+        data_question = self._has_data_sign(first, seen, values, words)
         talk = [{"type": "object", "properties": {"action": {"type": "string", "enum": ["talk"]},
                                                      "text": {"type": "string"}},
                  "required": ["action", "text"], "additionalProperties": False}]
         talk.extend({"type": "object", "properties": {"action": {"type": "string", "enum": [action]}},
                      "required": ["action"], "additionalProperties": False}
                     for action in ("capabilities", "date_time", "model"))
-        schema = {"anyOf": [*data_schema["anyOf"], *talk], "required": ["action"]}
+        schema = {"anyOf": [*data_schema["anyOf"], *([] if data_question else talk)], "required": ["action"]}
+        compact_listing, model_schema, ids = self._compact_ids(seen, listed, schema)
         deadline = began + float(profile["turn_seconds"])
         seconds = min(float(profile["model_seconds"]), deadline - time.monotonic())
         if seconds <= 0:
@@ -384,8 +408,12 @@ class DialogWay:
 
         try:
             reply = planner.plan_form(get_message("w2.chat.prompt", app=app, question=question), principal_id,
-                                      system_prompt=prompt + "\n" + listed + "\n" + get_message("w2.chat.classifier"),
-                                      schema=schema, think=False,
+                                      system_prompt=prompt + "\n" + compact_listing + "\n" + get_message("w2.chat.classifier"),
+                                      schema=model_schema,
+                                      prompt_tokens_before=planner.count_tokens(prompt + "\n" + listed + "\n" +
+                                                                               get_message("w2.chat.prompt", app=app,
+                                                                                           question=question)),
+                                      think=False,
                                       seconds=seconds, max_tokens=int(profile["out_tokens"]),
                                       schema_name="chat_kind", deadline=deadline)
         except (AiStopped, EgressBlockedError):
@@ -401,8 +429,9 @@ class DialogWay:
         entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
         first = plan_way.dated(question, e._wall().date(), first=True)  # noqa: SLF001
         values = self.way._values(catalogue, entries, first, principal_id)  # noqa: SLF001
-        if reply is None or time.monotonic() > deadline or not fits_form(reply, schema):
+        if reply is None or time.monotonic() > deadline or not fits_form(reply, model_schema):
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
+        reply = self._remap_ids(reply, {short: full for full, short in ids.items()})
         action = reply.get("action")
         if action in (QUERY, ASK_USER):
             state = _Open(question, access, mark, began=began)
@@ -459,6 +488,20 @@ class DialogWay:
             followup = self._talk_fallback(principal_id, catalogue, entries, reason=reason, followup=True)
             return self._said(f"{text} {followup.message}", "W2-CHAT-TALK")
         return self._said(text, "W2-CHAT-TALK")
+
+    def _has_data_sign(self, question: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
+                       words: Mapping[str, Any]) -> bool:
+        """A visible layer/value or data operation keeps the classifier on its plan branches."""
+        names = [name for entry in entries for name, _ in plan_list.every_name(entry)]
+        operations = [word for group in words["operations"].values() for word in group]
+        operations += [*words["rank"], *words["time"]]
+        followup = self._set("followup")
+        followup_words = [word for key in ("markers", "switch", "back_references")
+                          for word in followup.get(key, ())] if isinstance(followup, Mapping) else []
+        return bool(_NUMBER.search(question) or _YEAR.search(question) or qp._months_named(question)  # noqa: SLF001
+                    or plan_way._said(question, names)  # noqa: SLF001
+                    or plan_way._said(question, operations) or plan_way._said(question, followup_words)
+                    or plan_way._said(question, [v for _, v in values]))
 
     def _talk_leaks(self, text: str, entries: Sequence[Mapping[str, Any]], values: Sequence[tuple[str, str]],
                     words: Mapping[str, Any]) -> bool:
@@ -632,15 +675,20 @@ class DialogWay:
                      "required": ["column", "value"], "additionalProperties": False} for c, v in pairs]}}
             read_ids = list(dict.fromkeys((*fields["column"]["enum"], *fields["operation"]["enum"],
                                            *(item["id"] for item in shown), "adds_nothing")))
-            read = {"type": "array", "minItems": len(read_words), "maxItems": len(read_words), "items": {
-                "type": "object", "properties": {"word": {"type": "string", "enum": list(read_words) or [cg.NONE]},
-                                                     "as": {"type": "string", "enum": read_ids}},
-                "required": ["word", "as"], "additionalProperties": False}}
-            ordered = {"operation": fields["operation"], "column": fields["column"], "filters": filters,
-                       "unresolved": {"type": "array", "maxItems": limits["most_unknown"], "items": word},
-                       "read": read}
+            ordered = {"operation": fields["operation"], "column": fields["column"]}
+            if pairs:
+                ordered["filters"] = filters
+            ordered["unresolved"] = {"type": "array", "maxItems": limits["most_unknown"], "items": word}
+            if read_words:
+                ordered["read"] = {"type": "array", "minItems": len(read_words), "maxItems": len(read_words),
+                                    "items": {"type": "object", "properties": {
+                                        "word": {"type": "string", "enum": list(read_words)},
+                                        "as": {"type": "string", "enum": read_ids}},
+                                        "required": ["word", "as"], "additionalProperties": False}}
             ordered.update({k: fields[k] for k in _OPTIONAL if k not in left_out and (k != "per" or two_steps)})
-            any_operation.append(branch(QUERY, optional=_OPTIONAL, **ordered))
+            optional = (*_OPTIONAL, "filters", "unresolved",
+                        *(["read"] if not read_words else []))
+            any_operation.append(branch(QUERY, optional=optional, **ordered))
             if not asked:
                 continue
             operations = [o for o in fields["operation"]["enum"] if o in asked]
@@ -648,7 +696,7 @@ class DialogWay:
             if gm.ROWS in asked and gm.DIFFERENT in fields["operation"]["enum"]:
                 operations = list(dict.fromkeys((*operations, gm.DIFFERENT)))
             if operations:
-                out.append(branch(QUERY, optional=_OPTIONAL, **{
+                out.append(branch(QUERY, optional=optional, **{
                     **ordered, "operation": {"type": "string", "enum": operations},
                     "column": {"type": "string", "enum": columns}}))
         out = out or any_operation
@@ -681,21 +729,25 @@ class DialogWay:
             said.append(f"YOUR LAST FORM WAS NOT ACCEPTED: {note}")
         limit = int(self._set("dialog_list_tokens"))
         if prefetched is None:
-            fitted = plan_list.fit(" ".join((first, *replies)), seen, planner.count_tokens, limit, values=values,
-                                   prompt=prompt)
+            fitted = plan_list.fit("", seen, planner.count_tokens, limit, prompt=prompt)
             if fitted is None:  # over the limit: what the question names does not fit; asked, never cut text
                 raise _Stop("PLAN-SAY-TOO-BIG", ask=True)
             listed, shown = fitted
             schema = self._schema(seen, shown, values, first, " ".join((first, *replies)), not state.turns)
+            compact_listing, model_schema, ids = self._compact_ids(seen, listed, schema)
         else:
             reply, schema, shown = prefetched
-            listed = ""
+            compact_listing, model_schema, ids = "", schema, {}
         deadline = state.began + float(profile["turn_seconds"])  # one deadline from arrival
         seconds = min(float(profile["model_seconds"]), deadline - time.monotonic())
         if seconds <= 0:
             raise _Stop(_LATE, ask=True)
         if prefetched is None:
-            reply = planner.plan_form("\n".join(said), principal_id, system_prompt=prompt + "\n" + listed, schema=schema,
+            prompt_text = "\n".join(said)
+            reply = planner.plan_form(prompt_text, principal_id, system_prompt=prompt + "\n" + compact_listing,
+                                      schema=model_schema,
+                                      prompt_tokens_before=planner.count_tokens(prompt + "\n" + listed + "\n" +
+                                                                               prompt_text),
                                       think=False, seconds=seconds, max_tokens=int(profile["out_tokens"]),
                                       schema_name="dialog", deadline=deadline)
         e._tls.catalogue = None  # noqa: SLF001
@@ -705,8 +757,10 @@ class DialogWay:
             raise _Stop("PLAN-SAY-CHANGED")
         if reply is None or time.monotonic() > deadline:  # a late reply is thrown away
             raise _Stop(_LATE, ask=True)
-        if not fits_form(reply, schema):  # a missing field, a wrong type, a column not listed: nothing is filled in
+        if not fits_form(reply, model_schema):  # a missing field, a wrong type, a column not listed: nothing is filled in
             raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
+        if ids:
+            reply = self._remap_ids(reply, {short: full for full, short in ids.items()})
         _LOG.warning("DIALOG action=%s shown=%d", reply["action"], len(shown))
         if reply["action"] == ASK_USER:
             said_all = " ".join((first, *replies))
@@ -716,7 +770,8 @@ class DialogWay:
                                                    or not plan_way.other_figure(said_all, offered[i], words)]},
                              seen, said_all)
         reply = dict(reply)
-        readings = reply.pop("read")
+        readings = reply.pop("read", [])
+        reply.setdefault("filters", [])
         unread = plan_way.uncovered_words(" ".join((first, *replies)), reply, seen,
                                           qp.words_of_the_app(e._service))  # noqa: SLF001
         column = next((item for item in seen if item["id"] == reply.get("column")), None)
@@ -724,26 +779,37 @@ class DialogWay:
             table_words = {stem for item in seen if item["kind"] == gm.TABLE and item["table"] == column["table"]
                            for name, _ in plan_list.every_name(item) for stem in plan_list.stems(name)}
             unread = tuple(word for word in unread if not set(plan_list.stems(word)) <= table_words)
-        read_words = [item.get("word") for item in readings]
-        if len(read_words) != len(unread) or set(read_words) != set(unread):
-            raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
         form_ids = {reply.get("column"), reply.get("operation"), reply.get("per"), *reply.get("split", ()),
                     *(item["column"] for item in reply.get("filters", ())),
                     *(item["value"] for item in reply.get("filters", ()))}
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
+        all_operations = tuple(w for group in words["operations"].values() for w in group)
+        number_words = tuple(w for name, group in words["numbers"].items() for w in (name, *group))
+
+        def dangerous_unread(word: str) -> bool:
+            return bool(_NUMBER.search(word) or _YEAR.search(word) or plan_way._cannot(word, words)  # noqa: SLF001
+                        or qp._months_named(word) or plan_way._said(word, all_operations)  # noqa: SLF001
+                        or plan_way._said(word, number_words)
+                        or plan_way._said(word, self._set("condition_words"))
+                        or plan_way.dated(word, e._wall().date(), first=False) != word
+                        or word and word[0].isupper())
+
+        by_word: dict[str, list[str]] = {}
         for item in readings:
-            word, identifier = item["word"], item["as"]
+            by_word.setdefault(item["word"], []).append(item["as"])
+        for word in unread:
+            repeated = None
+            identifiers = list(dict.fromkeys(by_word.get(word, ())))
+            if not identifiers:
+                if dangerous_unread(word):
+                    raise _Stop("DIALOG-SAY-WORD", ask=True, word=(word,), words=word)
+                identifiers = ["adds_nothing"]
+            identifier = next((item for item in identifiers if item in form_ids), identifiers[0])
+            if len(identifiers) > 1 and not any(item in form_ids for item in identifiers):
+                raise _Stop("DIALOG-SAY-WORD", ask=True, word=(word,), words=word)
             if identifier == "adds_nothing":
-                all_operations = tuple(w for group in words["operations"].values() for w in group)
-                number_words = tuple(w for name, group in words["numbers"].items() for w in (name, *group))
-                dangerous = (_NUMBER.search(word) or _YEAR.search(word) or plan_way._cannot(word, words)
-                             or qp._months_named(word) or plan_way._said(word, all_operations)
-                             or plan_way._said(word, number_words)
-                             or plan_way._said(word, self._set("condition_words"))
-                             or plan_way.dated(word, e._wall().date(), first=False) != word
-                             or bool(word and word[0].isupper()))
-                if dangerous:
-                    raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
+                if dangerous_unread(word):
+                    raise _Stop("DIALOG-SAY-WORD", ask=True, word=(word,), words=word)
                 state.readings[word] = ""
             elif identifier not in form_ids or (repeated := _repeats_table(
                     word, identifier, reply, seen, " ".join((first, *replies)), readings, words)):
@@ -753,7 +819,7 @@ class DialogWay:
                                  seen, " ".join((first, *replies)), unread=word)
             else:
                 state.readings[word] = identifier
-        unresolved = [str(w) for w in reply.pop("unresolved")]
+        unresolved = [str(w) for w in reply.pop("unresolved", ())]
         reply.pop("action")
         form = plan_list.filled({**reply, "words_not_understood": unresolved})
         form = self._per(form, seen)

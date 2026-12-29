@@ -62,6 +62,11 @@ class BenchTraceTests(unittest.TestCase):
 
     def test_each_question_record_has_call_raw_reply_and_terminal_check(self) -> None:
         class StubRunner:
+            _last_model_metrics = {"prompt_tokens": 100, "prompt_tokens_before": 120,
+                                   "prompt_tokens_after": 100, "id_tokens_saved": 20,
+                                   "cache_tokens": 80, "prompt_ms": 20,
+                                   "output_tokens": 8, "output_ms": 14}
+
             def plan_form(self, _question, _principal, **_kwargs):
                 return {"action": "plan", "column": "main.calls.wait_seconds"}
 
@@ -84,6 +89,9 @@ class BenchTraceTests(unittest.TestCase):
         self.assertEqual("DIALOG-SAY-UNCLEAR", got["trace"]["rejected_checks"][0]["message_id"])
         self.assertEqual({"action": "plan", "column": "main.calls.wait_seconds"},
                          got["trace"]["model_calls"][0]["raw"])
+        self.assertEqual(100, got["trace"]["model_calls"][0]["metrics"]["prompt_tokens"])
+        self.assertIn("MODEL MEDIANS", runner._model_timing_line([got]))
+        self.assertIn("before=120 after=100", runner._model_example_line([got]))
 
     def test_product_crash_is_a_fault_marker_not_a_refusal(self) -> None:
         class StubRunner:

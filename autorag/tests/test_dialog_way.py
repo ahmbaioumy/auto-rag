@@ -7,6 +7,7 @@ import string
 import sys
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,7 @@ class Scripted:
         self.forms: list = []
         self.asked: list = []
         self.schemas: list = []
+        self.system_prompts: list = []
 
     def enabled(self):
         return True
@@ -55,9 +57,21 @@ class Scripted:
     def plan_form(self, question, principal_id, **_more):
         self.asked.append(question)
         self.schemas.append(_more.get("schema"))
+        self.system_prompts.append(_more.get("system_prompt", ""))
         form = self.forms.pop(0)
         if callable(form):
             form = form(_more.get("schema"))
+        id_map = getattr(self, "id_map", {})
+        if isinstance(form, dict) and id_map:
+            def shorten(value):
+                if isinstance(value, str):
+                    return id_map.get(value, value)
+                if isinstance(value, list):
+                    return [shorten(item) for item in value]
+                if isinstance(value, dict):
+                    return {key: shorten(item) for key, item in value.items()}
+                return value
+            form = shorten(form)
         if isinstance(form, dict) and form.get("action") == "plan" and "read" not in form:
             branch = next((item for item in (_more.get("schema") or {}).get("anyOf", ())
                            if item.get("properties", {}).get("action", {}).get("enum") == ["plan"]), {})
@@ -67,12 +81,19 @@ class Scripted:
                     *(value for item in form.get("filters", ()) for value in (item.get("column"), item.get("value")))]
             allowed = read_field.get("items", {}).get("properties", {}).get("as", {}).get("enum", ())
             target = next((identifier for identifier in used if identifier in allowed), "adds_nothing")
-            form = {**form, "read": [{"word": word, "as": target} for word in unread]}
+            if "read" in branch.get("properties", {}):
+                form = {**form, "read": [{"word": word, "as": target} for word in unread]}
         return None if form is None else dict(form)
 
 
 def plan(**more):
     return {"action": "plan", "operation": "rows", "column": "", "filters": [], "unresolved": [], **more}
+
+
+def set_scripted_ids(ai, engine):
+    entries = engine._plan_way._for_model(engine._plan_way._listing(  # noqa: SLF001
+        engine.catalogue_now(), cat_world.USER))
+    ai.id_map = {entry["id"]: str(index) for index, entry in enumerate(qp.listed(entries))}
 
 
 class DialogWay(unittest.TestCase):
@@ -106,6 +127,7 @@ class DialogWay(unittest.TestCase):
         return next((i for i in self.every if i.casefold() in (end.lstrip("."), "main." + end.lstrip("."))), None) or self.fail(self.every)
 
     def say(self, text):
+        set_scripted_ids(self.ai, self.engine)
         return self.engine.answer(text, cat_world.USER, conversation_id=self.conversation, ai=self.ai)
 
     def test_a_complete_code_reading_answers_without_a_card_or_model_call(self) -> None:
@@ -400,18 +422,22 @@ class AmbiguousDateDialog(unittest.TestCase):
                 "test_closed_person_fields_cannot_be_shown_grouped_or_filtered",
                 "test_narrow_turn_failure_returns_plain_reply_and_trace",
                 "test_near_name_value_is_corrected_before_model_and_named_on_card",
+                "test_layer_prefix_does_not_change_with_question_shortlist",
+                "test_model_form_uses_short_ids_and_omits_empty_lists",
                 "test_question_back_reply_reads_one_unread_word_in_one_call",
                 "test_stopped_model_call_propagates_without_crash_marker",
                 "test_talk_can_show_a_shorter_proven_example_list",
                 "test_unclassified_data_question_cannot_plan_a_closed_column",
                 "test_unclassified_data_question_uses_one_model_call",
                 "test_unread_mapping_must_cover_each_word_and_use_a_form_id",
+                "test_unread_mapping_rejects_layer_id_outside_form_without_crashing",
                 "test_unread_number_negation_and_comparison_cannot_be_dropped",
                 "test_unread_word_is_read_in_the_same_call_and_click_uses_held_form"}:
             self.world, self.engine, self.every = type(self).dialog_world, type(self).dialog_engine, type(self).dialog_every
             self.auth = type(self).dialog_auth
 
     def say(self, text):
+        set_scripted_ids(self.ai, self.engine)
         return self.engine.answer(text, cat_world.USER, conversation_id=self.conversation, ai=self.ai)
 
     def id(self, end=None):
@@ -674,7 +700,8 @@ class AmbiguousDateDialog(unittest.TestCase):
         def unused_id(schema):
             props = schema["anyOf"][0]["properties"]
             ids = props["read"]["items"]["properties"]["as"]["enum"]
-            other = next(identifier for identifier in ids if identifier not in (target, "rows", "adds_nothing"))
+            other = next(identifier for identifier in ids if identifier not in
+                         (self.ai.id_map.get(target), "rows", "adds_nothing"))
             return plan(column=target, read=[{"word": word, "as": other}
                                              for word in props["read"]["items"]["properties"]["word"]["enum"]])
 
@@ -683,8 +710,71 @@ class AmbiguousDateDialog(unittest.TestCase):
         out = self.say("How many riders are there?")
         self.assertTrue(out.choices, out.message)
         self.assertNotIn("40", out.text + (out.message or ""))
-        self.assertNotIn("40", out.text + (out.message or ""))
         self.assertEqual(calls + 1, len(self.ai.asked))
+
+    def test_unread_mapping_rejects_layer_id_outside_form_without_crashing(self) -> None:
+        def unused_layer_id(schema):
+            branch = next(item for item in schema["anyOf"]
+                          if item["properties"]["action"]["enum"] == ["plan"])
+            properties = branch["properties"]
+            column_id = properties["column"]["enum"][0]
+            target = next(full for full, short in self.ai.id_map.items() if short == column_id)
+            form_ids = {value for field in ("column", "operation", "per")
+                        for value in properties.get(field, {}).get("enum", ())}
+            form_ids.update(properties["split"]["items"].get("enum", ()))
+            allowed = properties["read"]["items"]["properties"]["as"]["enum"]
+            unused = next(identifier for identifier in allowed if identifier not in form_ids and
+                           identifier != "adds_nothing")
+            return plan(column=target, read=[{"word": word, "as": unused}
+                                             for word in properties["read"]["items"]["properties"]["word"]["enum"]])
+
+        self.ai.forms = [unused_layer_id]
+        trace = []
+        self.engine._tls.bench_trace = trace  # noqa: SLF001
+        try:
+            out = self.say("How many riders are there?")
+        finally:
+            del self.engine._tls.bench_trace  # noqa: SLF001
+        self.assertTrue(out.choices, out.message)
+        self.assertFalse(any(event.get("stage") == "crash" for event in trace))
+
+    def test_layer_prefix_does_not_change_with_question_shortlist(self) -> None:
+        target = self.id(".customers")
+        self.ai.forms = [plan(column=target), plan(column=target)]
+        self.conversation = "fixed-prefix-a"
+        self.say("How many zorbans are there?")
+        self.conversation = "fixed-prefix-b"
+        self.say("How many flimmies are there?")
+        self.assertEqual(self.ai.system_prompts[0], self.ai.system_prompts[1])
+
+    def test_data_sign_removes_talk_and_capability_classifier_branches(self) -> None:
+        dialog = self.engine._dialog_way  # noqa: SLF001
+        catalogue = self.engine.catalogue_now()
+        entries = self.engine._plan_way._listing(catalogue, cat_world.USER)  # noqa: SLF001
+        words = qp.words_of_the_app(self.engine._service)  # noqa: SLF001
+        self.assertTrue(dialog._has_data_sign("What is the total payment amount?", entries, (), words))
+        self.assertFalse(dialog._has_data_sign("Hi there", entries, (), words))
+        self.ai.forms = [plan(operation="sum", column=self.amount)]
+        set_scripted_ids(self.ai, self.engine)
+        dialog._talk("What is the total payment amount?", cat_world.USER, self.conversation, self.ai,
+                     dialog.profile(), time.monotonic(), catalogue, entries)
+        actions = {item["properties"]["action"]["enum"][0] for item in self.ai.schemas[0]["anyOf"]}
+        self.assertEqual({"plan", "ask_user"}, actions)
+
+    def test_model_form_uses_short_ids_and_omits_empty_lists(self) -> None:
+        target = self.id(".customers")
+        self.ai.forms = [plan(column=target)]
+        self.say("How many riders are there?")
+        schema = self.ai.schemas[0]
+        branch = next(item for item in schema["anyOf"]
+                      if item["properties"]["action"]["enum"] == ["plan"])
+        properties = branch["properties"]
+        self.assertTrue(all(value.isdecimal() for value in properties["column"]["enum"]))
+        self.assertNotIn("filters", properties)
+        self.assertNotIn("unresolved", branch["required"])
+        words = properties["read"]["items"]["properties"]["word"]["enum"]
+        self.assertIn("riders", words)
+        self.assertNotIn("customers", words)
 
     def test_unclassified_data_question_cannot_plan_a_closed_column(self) -> None:
         self.ai.forms = [plan(column="customers.email")]
@@ -723,6 +813,7 @@ class AmbiguousDateDialog(unittest.TestCase):
         book = next(row["id"] for row in entries if row["id"].casefold().endswith("books")
                     and row["kind"] == "table")
         ai = Scripted()
+        set_scripted_ids(ai, engine)
         ai.forms = [{"action": "ask_user", "words": "volumes", "options": [book]}, plan(column=book)]
         question = engine.answer("How many volumes are listed?", cat_world.USER,
                                  conversation_id="book-layer", ai=ai)
@@ -759,6 +850,7 @@ class AmbiguousDateDialog(unittest.TestCase):
         causes: Counter[str] = Counter()
         for index, wording in enumerate(wordings):
             ai = Scripted()
+            set_scripted_ids(ai, engine)
             ai.forms = [{"action": "ask_user", "words": wording, "options": [table]}]
             out = engine.answer(f"How many {wording} came in?", cat_world.USER,
                                 conversation_id=f"contact-centre-{index}", ai=ai)
@@ -997,6 +1089,7 @@ class SevenLostShapes(unittest.TestCase):
     def _ask(self, question: str, reply: Any):
         type(self).turn += 1
         ai = Scripted()
+        set_scripted_ids(ai, self.engine)
         ai.forms = [reply]
         out = self.engine.answer(question, cat_world.USER, conversation_id=f"s{self.turn}", ai=ai)
         return out, ai.asked
