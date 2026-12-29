@@ -13,6 +13,8 @@ env:
   # every test file of the core layer: add new ones here
   TEST_FILES: >-
     autorag/tests/test_coredata.py
+    autorag/tests/test_source_package_contract.py
+    autorag/tests/test_file_package_adapter.py
 jobs:
   unit:
     runs-on: windows-latest
@@ -37,6 +39,8 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider $env:TEST_FILES.Split(" ")
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   sqlserver:
+    # package-format branches only need the unit job
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') }}
     runs-on: windows-2022
     timeout-minutes: 100
     steps:
