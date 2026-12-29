@@ -73,7 +73,7 @@ def test_too_few_rows_is_unclassified_and_only_the_admin_opens_a_private_column(
     calls, tiny = _packages(tmp_path, tables)
     assert calls.payload.columns[0].privacy == "private"
     assert tiny.payload.columns[0].privacy == "unclassified" and "please confirm" in tiny.payload.columns[0].comment
-    assert copy_columns(tiny)[0].reason.startswith("unclassified")
+    assert copy_columns(tiny)[0].coded and copy_columns(tiny)[0].copied  # one-way codes, never the values
     opened = _packages(tmp_path, tables, opened_columns=frozenset({("dbo", "calls", "call_id")}))[0]
     assert opened.payload.columns[0].privacy == "public" and "administrator" in opened.payload.columns[0].comment
 

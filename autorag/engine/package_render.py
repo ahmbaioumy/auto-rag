@@ -194,6 +194,11 @@ def _pieces(text: str, limit: int, tokenizer: Tokenizer) -> list[tuple[int, int]
     return ranges or [(0, 0)]
 
 
+# what the reader did not give about the layout; the words it did give are still the words of the document
+_LAYOUT_ONLY = frozenset({"markdown_full_heading_path_not_returned_by_reader",
+                          "structured_table_cells_not_returned_as_typed_table_by_document_reader"})
+
+
 def text_slices(package: Envelope, settings: Mapping[str, Any], tokenizer: Tokenizer) -> tuple[Slice, ...]:
     payload = package.payload
     limit, most = int(settings["read_text_tokens"]), int(settings["read_max_items"])
@@ -209,7 +214,8 @@ def text_slices(package: Envelope, settings: Mapping[str, Any], tokenizer: Token
             items.append(Item(handle, "D1", "statements"))
             pieces[handle] = (span.id, span.start + start, span.start + end)
             evidence[f"E{index}"] = EvidenceRecord(span.id, payload.document.id, text, package.content_fingerprint,
-                                                   not span.limitations and not payload.extraction_limitations, span.start + start)
+                                                   not span.limitations and not set(payload.extraction_limitations) - _LAYOUT_ONLY,
+                                                   span.start + start)
             lines.append(f"{handle} E{index}: {text}")
         slices.append(Slice(f"S{len(slices) + 1}", "\n".join(lines), tuple(items), subjects, evidence, pieces))
         pending.clear()

@@ -125,7 +125,7 @@ def reconcile(copy_path: str | Path, approved: ApprovedMap, *, service: ConfigSe
                                f"o.table_id=t.source_table GROUP BY {by} HAVING COUNT(*)>1)").fetchone()[0]
             if twice:
                 fail("identity_repeats", count=twice, start="")
-        ready = read_readiness(db)
+        ready = read_readiness(db, group.id)
         exceptions = db.execute("SELECT state,reason,COUNT(*) FROM copy_exceptions GROUP BY state,reason").fetchall()
 
     sums = tuple((columns[c][0], *(format(x, "f") for x in

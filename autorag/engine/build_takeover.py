@@ -26,7 +26,12 @@ class Take:
 
 def difference(before, old, after, new, ratio: float, empty_gap: float) -> str | None:
     """None when `after` is demonstrably the same column as `before`."""
-    if before.type.kind != after.type.kind:
+    numbers = ("int", "decimal", "float64")
+    # numbers written as text in some months are the same column, when every value there reads as a number
+    written_as_text = ({before.type.kind, after.type.kind} - {"text"} <= set(numbers) and before.type.kind != after.type.kind
+                       and "text" in (before.type.kind, after.type.kind) and old is not None and new is not None
+                       and old.typical is not None and new.typical is not None)
+    if before.type.kind != after.type.kind and not written_as_text:
         return "type"
     if before.comment != after.comment or before.privacy != after.privacy:
         return "comment"

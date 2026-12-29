@@ -27,7 +27,7 @@ PATH = "/admin/build-review"
 PRIVATE = "invented-line-"  # how every value of the personal column of the invented data begins
 INTERNAL = (r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}", r"\b(?:q|canon|decision|group|run|unit|answer):[\w-]+",
             r"\b[0-9a-f]{16,}\b", r"\b(?:set_[a-z_]+|select_members|dont_know|exact_cast|not_needed|unavailable_)\b",
-            r"\b(?:BUILD|UI|MSG|PLAN)-[A-Z0-9-]{3,}\b", r"\b(?:float64|datetime)\b", r"\bfrom \d{4}-\d{2}-\d{2}\b")
+            r"\b(?:BUILD|UI|MSG|PLAN)-[A-Z0-9-]{3,}\b", r"\b(?:float64|datetime|opaque_id|too_few_values)\b", r"\bfrom \d{4}-\d{2}-\d{2}\b")
 LAYOUT = """() => {
   const found = [];
   const root = document.documentElement;
@@ -205,6 +205,10 @@ def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
             raise RuntimeError(f"the same question came again: {question.wording[:80]}")
         seen.append(question.id)
         pages.look(f"question-{question.kind}")
+        if not re.search(r"Question \d+ of \d+\.", page.locator("main").inner_text()):
+            pages.finding("progress", "a question page does not say which of how many it is")
+        if page.locator("nav a[aria-current='page'][href='/admin/data']").count() != 1:
+            pages.finding("step", "a question page does not stand in step 3")
         private_shown = private_shown or rs.text("BUILD-REVIEW-PRIVATE-VALUE") in page.content()
         if page.locator("input[name^='include:']").count():
             pages.press(page.get_by_role("button", name=rs.text("BUILD-REVIEW-BATCH-CONFIRM"), exact=True))
@@ -239,6 +243,47 @@ def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
         pages.finding("published", "the page does not say published")
     print(f"QUESTIONS {len(seen)}, private column shown as hidden: {private_shown}", flush=True)
     return clicks
+
+
+def ask_chat(pages: Pages, url: str) -> None:
+    """Right numbers in the chat: the admin confirms the figures and the rights, then asks in plain words. The expected
+    figures are the generator's own, never read back from the app."""
+    from scripts.coredata.expected import build_expected
+
+    page = pages.page
+    for _ in range(3):
+        page.goto(url + "/admin/data")
+        proposal = page.get_by_role("button", name="Confirm this proposal", exact=True)
+        if not proposal.count():
+            break
+        pages.press(proposal.first)
+    page.goto(url + "/admin/users")
+    for number in range(page.locator("form[action='/admin/rights']").count()):
+        page.goto(url + "/admin/users")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
+        rights = page.locator("form[action='/admin/rights']").nth(number)
+        boxes = rights.locator("input[type=checkbox][name^='r:calls']")
+        for place in range(boxes.count()):
+            boxes.nth(place).check()
+        print(f"RIGHTS form {number}: {boxes.count()} boxes", flush=True)
+        if boxes.count():
+            pages.press(rights.locator("button[type=submit]"))
+    wanted = {record["id"]: record for record in build_expected(calls_per_month=200)}
+    for name in ("calls_2024", "calls_complete", "day_a"):
+        record = wanted[name]
+        page.goto(url + "/chat")
+        page.fill("#question", record["question"])
+        with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=180000):
+            page.click("form[action='/ask'] button[type=submit]")
+        page.wait_for_timeout(1000)
+        article = page.locator("#answer article")
+        said = article.last.inner_text() if article.count() else page.locator("body").inner_text()
+        right = rs.shows(said, record["answer"])
+        print(f"CHAT {name} wanted {record['answer']} {'RIGHT' if right else 'NOT'}: " + " ".join(said.split())[:600], flush=True)
+        pages.look(f"chat-{name}", own=False)
+        if not right:
+            pages.finding(f"chat-{name}", f"the chat does not show {record['answer']}: " + " ".join(said.split())[:300])
 
 
 def main(out_arg: str) -> int:
@@ -308,8 +353,11 @@ def main(out_arg: str) -> int:
                 pages.finding("clicks", f"{clicks} clicks, at most 25")
             pages.press(page.locator(f"main a[href='{PATH}/private']"))
             pages.look("private-columns")
+            if rs.text("BUILD-REVIEW-PRIVATE-COUNTED") not in page.locator("main").inner_text():
+                pages.finding("private-columns", "no column is listed as used only for counting")
             page.goto(url + "/admin/data")
             pages.look("figures-after-publish", own=False)
+            ask_chat(pages, url)
             browser.close()
         print(f"FINDINGS {len(pages.findings)}", flush=True)
         (out / "findings.txt").write_text("\n".join([f"clicks {clicks}", *pages.findings]) + "\n", encoding="utf-8")

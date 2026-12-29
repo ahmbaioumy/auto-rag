@@ -734,6 +734,8 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     confirmed = decision.choice if decision is not None and kind_ok else ""
     if info.not_comparable:
         return (), ()
+    if info.coded:  # one-way codes: how many different ones, and nothing else
+        return ((DIFFERENT, True),), ()
     found = [(DIFFERENT, not personal or bool(confirmed))]
     date, number = _is_date(info, settings), _is_number(info)
     if role in (R_ID, R_YESNO) or is_coded(column, settings) or not (date or number) or info.looks == DATE_NUMBER:
@@ -865,7 +867,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             if found is None:
                 continue
             decision = chosen.get(f"{plan}.{c.name}")
-            personal = is_personal(c.name, settings, table, found.about_a_person, found.cleared)
+            personal = not found.coded and is_personal(c.name, settings, table, found.about_a_person, found.cleared)
             is_key_col = place in keyed or c.name in info.primary_key
             role = _role(c.name, found, settings, personal, place in linked or c.name in info.primary_key, place in keyed)
             if role in (R_AMOUNT, R_PRICE, R_UNKNOWN) and _per_piece(c.name, info, settings):
@@ -962,7 +964,7 @@ def name_columns(table: str, info: discovery.TableInfo, settings: Settings) -> t
     return tuple(c.name for c in info.columns
                  if (_name_parts(c.name) & settings.person_name_words
                      or _name_parts(c.name) & settings.person_label_words and _name_parts(c.name) & own)
-                 and is_personal(c.name, settings, table, c.about_a_person, c.cleared))
+                 and not c.coded and is_personal(c.name, settings, table, c.about_a_person, c.cleared))
 
 
 def expand_names(decisions: Sequence[Any], names: Mapping[str, tuple[str, discovery.TableInfo]],
@@ -988,7 +990,7 @@ def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
 def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
                     decision: Any) -> Proposal:
     column = info.name
-    if is_personal(column, settings, table, info.about_a_person, info.cleared):
+    if not info.coded and is_personal(column, settings, table, info.about_a_person, info.cleared):
         kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSON-ASK" if info.person else "MEA-WHY-PERSONAL"
     elif is_key or _has(column, settings.no_measure_words):
         kind, proposal, certainty, why = P_KEY, USE, CLEAR, "MEA-WHY-KEY"

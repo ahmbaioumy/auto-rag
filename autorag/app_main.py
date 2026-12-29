@@ -50,6 +50,7 @@ from autorag.engine import plan_way
 from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
+from autorag.engine import private_codes
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.app_update import create_update_service
@@ -1238,10 +1239,14 @@ def layer_updates(parts: Any, controller: Any, data_root: Path, protected_roots:
                   publish: Callable[[str], None]) -> refresh_wire.LayerUpdates:
     """The daily update of the published layer: the sources and files the Build reads, and the Publish button."""
     def sources() -> list[Any]:
-        config = parts.config_service.load()
-        return [src.knowledge_source(config, parts.config_service, audit=parts.audit, egress=parts.egress,
-                                             entry=entry, data_root=data_root, protected_roots=protected_roots)
-                for entry in (config.get("sources.sql_connections") or ())]
+        config, found = parts.config_service.load(), []
+        for entry in config.get("sources.sql_connections") or ():
+            try:
+                found.append(src.knowledge_source(config, parts.config_service, audit=parts.audit, egress=parts.egress,
+                                                  entry=entry, data_root=data_root, protected_roots=protected_roots))
+            except src.SourceRefused:  # a file that is gone: the update names it as not read
+                pass
+        return found
 
     def files() -> list[Path]:
         state = controller.state()
@@ -1657,6 +1662,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             step_done(step)
             step = STEPS[3]
             keys = vault if vault is not None else KeyringVault(str(svc.engine_setting(_SEC, "keyring_service")))
+            private_codes.use_vault(keys)  # the key of the one-way codes of private columns lives in the same store
             auth = AuthStore(root / str(svc.engine_setting(_APP, "auth_file")), cfg, config_service=svc, codec=_codec(keys, cfg, svc), audit_store=audit,
                              ledger_vault=keys)
             settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))

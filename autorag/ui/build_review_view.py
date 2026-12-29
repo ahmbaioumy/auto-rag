@@ -1,10 +1,13 @@
 """Plain, escaped HTML for the guided Build review pages: one screen, one red button."""
 from __future__ import annotations
 
+import re
 from html import escape
 from typing import Any, Callable, Mapping
 
 PATH = "/admin/build-review"
+_MONTH = "(?:January|February|March|April|May|June|July|August|September|October|November|December) \\d{4}"
+_MONTH_LIST = re.compile("(?:%s, ){3,}%s" % (_MONTH, _MONTH))  # four months or more written one by one
 
 
 def _e(value: Any) -> str:
@@ -17,6 +20,30 @@ def _say(t: Callable[..., str], key: str, **values: Any) -> str:
 
 def _hidden(name: str, value: str) -> str:
     return '<input type="hidden" name="{}" value="{}">'.format(_e(name), _e(value))
+
+
+def _shorter(text: Any, t: Callable[..., str]) -> tuple[str, str]:
+    """(the escaped text with a long list of months cut short, the fold that shows all of them)."""
+    full: list[str] = []
+
+    def cut(found: Any) -> str:
+        months = found[0].split(", ")
+        full.append(found[0])
+        return t("BUILD-REVIEW-MONTHS-SHORT", first=months[0], second=months[1], more=len(months) - 2)
+
+    short = _MONTH_LIST.sub(cut, str(text))
+    fold = "".join("<p>{}</p>".format(_e(months)) for months in full)
+    return _e(short), "<details><summary>{}</summary>{}</details>".format(
+        _say(t, "BUILD-REVIEW-SHOW-ALL"), fold) if fold else ""
+
+
+def _why_private(reason: str) -> str:
+    """The text key of a closed column's reason: the privacy check's own marks are not words for a person."""
+    for mark, key in (("could not be judged", "UNJUDGED"), ("same column name", "SAME"), ("same meaning", "SAME"),
+                      ("opaque_id", "ID"), ("name", "NAME")):
+        if mark in reason:
+            return "BUILD-REVIEW-REASON-" + key
+    return "BUILD-REVIEW-REASON-CONTENT"
 
 
 def _form(action: str, guard: str, inner: str) -> str:
@@ -42,6 +69,9 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
     if screen == "none":
         return body + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-NOT-READY"),
                                            _link("/admin/sources", _say(t, "BUILD-REVIEW-TO-SOURCES"), True))
+    if screen == "key":
+        return body + '<section class="notice" role="alert"><p>{}</p>{}</section>'.format(
+            _say(t, "BUILD-REVIEW-KEY"), _form("retry", guard, _button(_say(t, "BUILD-REVIEW-KEY-BUILD"), True)))
     if screen == "copy":
         return body + '<section class="notice" role="alert"><h2>{}</h2><p>{}</p>{}{}</section>'.format(
             _say(t, "BUILD-REVIEW-COPY-UNSTABLE"), _say(t, "BUILD-REVIEW-COPY-NOTE"),
@@ -67,15 +97,18 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
                                                       _link("/admin/data", _say(t, "BUILD-REVIEW-CONFIRM-FIGURES"), True))
         elif data.get("can_publish"):
             body += _form("publish", guard, _button(_say(t, "BUILD-REVIEW-PUBLISH"), True))
-        body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"))
+        body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"), not (data.get("published") or data.get("can_publish")))
         body += _answered(data, t)
     return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
 
 
 def _answered(data: Mapping[str, Any], t: Callable[..., str]) -> str:
-    rows = "".join('<li><p>{}<br><strong>{}</strong></p>{}</li>'.format(
-        _e(row["title"]), _e(row["answer"]), _link("{}?at={}".format(PATH, row["at"]), _say(t, "BUILD-REVIEW-CHANGE")))
-        for row in data.get("answered", ()))
+    rows = []
+    for row in data.get("answered", ()):
+        title, fold = _shorter(row["title"], t)
+        rows.append('<li><p>{}<br><strong>{}</strong></p>{}{}</li>'.format(
+            title, _e(row["answer"]), fold, _link("{}?at={}".format(PATH, row["at"]), _say(t, "BUILD-REVIEW-CHANGE"))))
+    rows = "".join(rows)
     return '<details><summary>{}</summary><ul>{}</ul></details>'.format(
         _say(t, "BUILD-REVIEW-ANSWERS"), rows) if rows else ""
 
@@ -104,6 +137,9 @@ def _examples(columns: list, t: Callable[..., str]) -> str:
     for column in columns:
         if column["private"]:
             values = "<p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-VALUE"))
+        elif column.get("counts"):
+            values = "<ul>{}</ul>".format("".join("<li>{}</li>".format(
+                _say(t, "BUILD-REVIEW-EXAMPLE-TIMES", value=value, count=count)) for value, count in column["counts"]))
         elif column["values"]:
             values = "<ul>{}</ul>".format("".join("<li>{}</li>".format(_e(v)) for v in column["values"]))
         else:
@@ -137,7 +173,8 @@ def _own_words(item: Mapping[str, Any], t: Callable[..., str], guard: str, ident
                         for n, name in enumerate(other["names"]))
     else:
         inner = field("words", _say(t, "BUILD-REVIEW-OWN-WORDS"))
-    form = _form("answer", guard, identity + inner + _button(
+    after = '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-AFTER-" + kind.upper()))
+    form = after + _form("answer", guard, identity + inner + _button(
         _say(t, "BUILD-REVIEW-OWN-SAVE"), asked, "choice", "other"))
     if asked:
         return '<section class="card">{}</section>'.format(form)
@@ -146,12 +183,15 @@ def _own_words(item: Mapping[str, Any], t: Callable[..., str], guard: str, ident
 
 def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
     item = data["question"]
-    body = '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-COUNT", count=data["left"]) if data["left"]
-                              else _say(t, "BUILD-REVIEW-CHANGING"))
-    title = item["title"] or t("BUILD-REVIEW-WORDING-FALLBACK")
-    body += '<article class="card"><h2>{}</h2>'.format(_e(title))
+    body = '<p>{}<br><strong>{}</strong></p>'.format(
+        _say(t, "BUILD-REVIEW-IN-STEP"),
+        _say(t, "BUILD-REVIEW-CHANGING") if item["answer"] or not data["left"]
+        else _say(t, "BUILD-REVIEW-PROGRESS", number=data["of"] - data["left"] + 1, total=data["of"]))
+    title, fold = _shorter(item["title"] or t("BUILD-REVIEW-WORDING-FALLBACK"), t)
+    body += '<article class="card"><h2>{}</h2>{}'.format(title, fold)
     if item["lines"] and not item.get("entries"):  # the list of a confirm-all question is its ticked entries
-        body += "<ul>{}</ul>".format("".join("<li>{}</li>".format(_e(line)) for line in item["lines"]))
+        shorter = [_shorter(line, t) for line in item["lines"]]
+        body += "<ul>{}</ul>".format("".join("<li>{}{}</li>".format(line, fold) for line, fold in shorter))
     identity = _hidden("question_id", item["id"]) + _hidden("proposal_hash", item["proposal_hash"])
     back = ""
     if item.get("previous") is not None:
@@ -161,8 +201,9 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
             _say(t, "BUILD-REVIEW-STALE"), _link("/admin/sources", _say(t, "BUILD-REVIEW-TO-SOURCES"), True), back)
     if item.get("entries"):
         rows = "".join(
-            '<div><label><input type="checkbox" name="include:{}" value="yes" checked> {}</label></div>'.format(
-                _e(e["key"]), _say(t, "BUILD-REVIEW-ENTRY", name=e["name"], count=e["months"], table=e["table"]))
+            '<div><label><input type="checkbox" name="include:{}" value="yes" checked> {}{}</label></div>'.format(
+                _e(e["key"]), _say(t, "BUILD-REVIEW-ENTRY", name=e["name"], count=e["months"], table=e["table"]),
+                " " + _say(t, "BUILD-M-PRIVATE-MARK") if e.get("private") else "")
             for e in item["entries"])
         inner = identity + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-BATCH"), rows)
         return body + _form("batch", guard, inner + _button(_say(t, "BUILD-REVIEW-BATCH-CONFIRM"), True)) + "</article>" + back
@@ -195,8 +236,9 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
 
 def confirm(found: Mapping[str, Any], sent: Mapping[str, str], t: Callable[..., str], csrf: str) -> str:
     """The second choice: what was typed, or a converted figure that is not near the others."""
-    body = '<h1>{}</h1><article class="card"><h2>{}</h2><p><strong>{}</strong></p>'.format(
-        _say(t, "BUILD-REVIEW-CONFIRM-HEADING"), _e(found["question"]), _e(found["choice"]))
+    title, fold = _shorter(found["question"], t)
+    body = '<h1>{}</h1><article class="card"><h2>{}</h2>{}<p><strong>{}</strong></p>'.format(
+        _say(t, "BUILD-REVIEW-CONFIRM-HEADING"), title, fold, _e(found["choice"]))
     keys = {"factor": "BUILD-REVIEW-OWN-FACTOR", "day": "BUILD-REVIEW-OWN-DAY", "words": "BUILD-REVIEW-OWN-WORDS"}
     body += "".join("<p>{}: {}</p>".format(_say(t, keys[k]) if k in keys else _e(k), _e(v)) for k, v in found["typed"])
     if found.get("typed") and found["typed"][0][0] == "words":
@@ -228,8 +270,18 @@ def private(columns: list | None, t: Callable[..., str], csrf: str) -> str:
         if column.get("last_opened_by"):
             audit = "<p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-AUDIT", who=column["last_opened_by"],
                                              when=column["last_opened_at"]))
-        rows.append('<li class="card"><h2>{}</h2><p>{}</p><p>{}</p>{}{}</li>'.format(
-            _say(t, "BUILD-REVIEW-PRIVATE-NAME", column=column["name"], table=column["table"]), _e(column["reason"]),
+        use = ""
+        if "counted" in column:
+            use = "<p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-COUNTED" if column["counted"] else
+                                          "BUILD-REVIEW-PRIVATE-UNUSED"))
+            if not column["counted"]:
+                inner = ""
+        rows.append('<li class="card"><h2>{}</h2><p>{}</p>{}<p>{}</p>{}{}</li>'.format(
+            _say(t, "BUILD-REVIEW-PRIVATE-NAME", column=column["name"], table=column["table"]),
+            _say(t, _why_private(str(column["reason"]))) if "counted" in column else _e(column["reason"]), use,
             _say(t, "BUILD-REVIEW-PRIVATE-STRONG" if column["strong_warning"] else "BUILD-REVIEW-PRIVATE-WARNING"),
-            audit, _form("private", guard, inner)))
+            audit, _form("private", guard, inner) if inner else ""))
+    if any("counted" in column for column in columns):
+        body += "<p>{}</p><p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-AGAIN"),
+                                            _form("retry", guard, _button(_say(t, "BUILD-REVIEW-KEY-BUILD"), False)))
     return body + '<ul class="setup-cards">{}</ul>{}'.format("".join(rows), back)
