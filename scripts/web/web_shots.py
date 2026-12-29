@@ -111,7 +111,7 @@ def main(out_dir: str) -> int:
         page.goto(base + "/login")
         page.fill("#username", user)
         page.fill("#password", pw)
-        page.click("button[type=submit]")
+        page.click("form[action='/login'] button[type=submit]")
         page.wait_for_load_state("load")
 
     def ask(page, text: str) -> None:
@@ -133,7 +133,7 @@ def main(out_dir: str) -> int:
         shot(page, "01-login")
         page.fill("#username", "test_carol")
         page.fill("#password", "wrong password here")
-        page.click("button[type=submit]")
+        page.click("form[action='/login'] button[type=submit]")
         shot(page, "01b-login-wrong-password")
         login(page, "test_carol", PW_CAROL_OLD)
         record("forced_password_change_page", "/password-change" in page.url, page.url)
@@ -141,7 +141,7 @@ def main(out_dir: str) -> int:
         page.fill("#current_password", PW_CAROL_OLD)
         page.fill("#password", PW_CAROL_NEW)
         page.fill("#confirm", PW_CAROL_NEW)
-        page.click("button[type=submit]")
+        page.click("form[action='/password-change'] button[type=submit]")
         page.wait_for_load_state("load")
         shot(page, "02b-after-password-change")
 

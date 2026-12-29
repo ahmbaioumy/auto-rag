@@ -218,13 +218,17 @@ class BuildKnowledge(unittest.TestCase):
     def test_start_build_real_proof_failure_keeps_no_base_reason_for_restart(self) -> None:
         from unittest.mock import patch
         from autorag import app_main
-        from autorag.ui.sources_pages import SourcesController
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
 
         controller = SourcesController(self.svc, store=self.store, pack=_PACK, data_root=self.root / "appdata")
         controller.list_tables = lambda _ident: []
         with patch("autorag.ui.sources_pages.app_sources.knowledge_source", return_value=self.source), \
                 patch.object(kb.bp, "prove_bindings", side_effect=RuntimeError("proof failed")):
             controller.confirm_local_storage("admin")
+            with self.assertRaises(SourceOperationError) as missing_choice:
+                controller.start_build("admin")
+            self.assertEqual(missing_choice.exception.message_id, "UI-SOURCE-TABLES-REQUIRED")
+            controller.save_tables([], self.source.source_id)
             controller.start_build("admin")
             acquired = controller._run_lock.acquire(timeout=10)
             self.assertTrue(acquired)
@@ -240,8 +244,10 @@ class BuildKnowledge(unittest.TestCase):
     def test_admin_controller_records_a_real_build_and_snapshot_counts(self) -> None:
         from autorag.ui.sources_pages import SourcesController
 
-        controller = SourcesController(self.svc, store=self.store, pack=_PACK)
+        controller = SourcesController(self.svc, store=self.store, pack=_PACK, data_root=self.root / "appdata")
         controller.confirm_local_storage("admin")
+        controller.save_tables([str(item["name"]) for item in controller.list_tables(self.source.source_id)],
+                               self.source.source_id)
         controller.start_build("admin")
         acquired = controller._run_lock.acquire(timeout=300)
         self.assertTrue(acquired)

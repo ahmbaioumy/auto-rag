@@ -15,12 +15,13 @@ class Walk:
         page.click = tracked
     def primary(self, scope: str = "") -> None:
         selector = "button:visible:enabled, a.button-link:visible:not(.secondary)"
-        buttons = self.page.locator(scope).locator(selector) if scope else self.page.locator(selector)
+        buttons = self.page.locator(selector)
         primary = [buttons.nth(index) for index in range(buttons.count()) if buttons.nth(index).evaluate(
             "el => { const p=document.createElement('i'); p.style.backgroundColor=getComputedStyle(document.documentElement).getPropertyValue('--button'); document.body.append(p); "
             "const red=getComputedStyle(p).backgroundColor; p.remove(); return getComputedStyle(el).backgroundColor===red; }")]
         if len(primary) != 1:
             self.shot("primary-error-" + self.name.replace(" ", "-"))
+            self.failure_text()
             raise RuntimeError(f"expected exactly one visible enabled red primary button; found {len(primary)}")
         print("PRIMARY " + primary[0].inner_text().strip(), flush=True)
     def begin(self, name: str, scope: str = "") -> None:
@@ -29,12 +30,17 @@ class Walk:
     def shot(self, name: str) -> None:
         rs.pictures(rs.Run(self.out), self.page, name)
         if any(not (self.out / f"{name}-{width}.png").is_file() for width in (1100, 360)): raise RuntimeError("picture missing")
+    def failure_text(self) -> None:
+        try: text = rs.redact(self.page.locator("body").inner_text()[:600])[:600]
+        except Exception: text = "page text unavailable"
+        print("FAILED PAGE " + text, flush=True)
     def done(self, ok: bool, picture: str) -> None:
         self.shot(picture)
         self.rows.append({"step": self.name, "done": bool(ok), "clicks": self.clicks,
                           "seconds": round(time.monotonic() - self.started, 2), "picture": picture})
         print(f"{'OK' if ok else 'FAIL'} {self.name}", flush=True)
         if os.environ.get("WALK2_BREAK_STEP") == picture or not ok:
+            self.failure_text()
             raise RuntimeError(f"walk2 step failed: {self.name}")
     def report(self, first_answer: float = 0.0) -> None:
         expected = ("1 AI", "2 Source", "3 Build and confirm", "4 Check figures", "5 Update", "6 Rights and Publish")
@@ -130,6 +136,8 @@ def choose_source(page, database: Path, mode: str, walk: Walk, work: Path) -> st
         pack.first.select_option(rs.PACK_ID)
         buttons = page.get_by_role("button", name=rs.text("UI-SOURCE-SAVE"), exact=True)
         if buttons.count(): click(page, "form[action='/admin/sources/pack'] button")
+    walk.primary()
+    visible_link(page, rs.text("UI-SOURCE-GO-BUILD"), walk)
     return source_id
 
 def stage_walk_model(work: Path, models: Path) -> str:
@@ -205,7 +213,7 @@ def main(mode: str, out_arg: str) -> int:
             rs.SECRETS.append(token)
             page.fill("#setup_code", token); page.fill("#username", "walk_admin")
             page.fill("#password", passwords["admin"]); page.fill("#confirm", passwords["admin"])
-            click(page, "button[type=submit]")
+            click(page, "form[action='/first-run'] button[type=submit]")
             rs.sign_in_on(page, url, "walk_admin", passwords["admin"])
             menu(page, "UI-SETUP-MODEL", walk)
             walk.begin("1 AI")
@@ -218,7 +226,6 @@ def main(mode: str, out_arg: str) -> int:
             menu(page, "UI-SETUP-DATA", walk)
             source_id = choose_source(page, database, mode, walk, work)
             walk.done(bool(source_id) and rs.text("UI-SOURCE-TABLES-SAVED") in page.locator("body").inner_text(), "source")
-            menu(page, "UI-SETUP-BUILD", walk)
             walk.begin("3 Build and confirm")
             build_started = time.monotonic()
             consent = page.get_by_role("button", name=rs.text("UI-SOURCE-STORAGE-CONSENT-YES"), exact=True)
@@ -237,11 +244,8 @@ def main(mode: str, out_arg: str) -> int:
                     click(page, selector)
             build_seconds = time.monotonic() - build_started
             walk.done(state == "ready" and build_seconds >= 20, "build-ready")
-            menu(page, "UI-ADMIN-USERS", walk)
-            walk.begin("4 Check figures", "form[action='/admin/roles/create']")
-            rights_started = walk.started
-            grant_user(page, source_id, passwords["user"], walk)
             menu(page, "w2.screen.step_check", walk)
+            walk.begin("4 Check figures", "form[action='/admin/setup/check']")
             walk.primary("form[action='/admin/setup/check']")
             click(page, "form[action='/admin/setup/check'] button")
             status = page.get_by_role("status")
@@ -254,9 +258,21 @@ def main(mode: str, out_arg: str) -> int:
             page.fill("#known-number", str(known))
             page.fill("#known-unit", "count")
             click(page, "form[action='/admin/setup/own-number'] button:not([name=reading_question])")
+            rights_link = page.get_by_role("link", name=rs.text("UI-FLOW-OWN-RIGHTS-LINK"), exact=True)
+            if rights_link.count() == 1 and rights_link.first.is_visible():
+                visible_link(page, rs.text("UI-FLOW-OWN-RIGHTS-LINK"), walk)
+                grant_user(page, source_id, passwords["user"], walk)
+            else:
+                menu(page, "UI-ADMIN-USERS", walk)
+                grant_user(page, source_id, passwords["user"], walk)
+            menu(page, "w2.screen.step_check", walk)
+            page.fill("#setup-question", "What is total units in March 2025?")
+            page.fill("#known-number", str(known))
+            page.fill("#known-unit", "count")
+            click(page, "form[action='/admin/setup/own-number'] button:not([name=reading_question])")
             status = page.get_by_role("status")
             right_text = status.first.inner_text() if status.count() == 1 else ""
-            right = rs.text("UI-FLOW-NUMBER-SAME") in right_text and str(known) in right_text
+            right = rs.text("UI-FLOW-NUMBER-SAME") in right_text and rs.shows(right_text, known)
             walk.shot("compare-right")
             menu(page, "w2.screen.step_check", walk)
             walk.primary("form[action='/admin/setup/own-number']")
@@ -266,7 +282,7 @@ def main(mode: str, out_arg: str) -> int:
             click(page, "form[action='/admin/setup/own-number'] button:not([name=reading_question])")
             status = page.get_by_role("status")
             wrong_text = status.first.inner_text() if status.count() == 1 else ""
-            wrong = rs.text("UI-FLOW-NUMBER-DIFFERENT") in wrong_text and str(known + 1) in wrong_text and str(known) in wrong_text
+            wrong = rs.text("UI-FLOW-NUMBER-DIFFERENT") in wrong_text and rs.shows(wrong_text, known + 1) and rs.shows(wrong_text, known)
             walk.done(check_ok and right and wrong, "compare-wrong")
             menu(page, "UI-SETUP-UPDATE", walk)
             walk.begin("5 Update")
@@ -300,7 +316,7 @@ def main(mode: str, out_arg: str) -> int:
                 user.fill("#current_password", passwords["user"])
                 user.fill("#password", passwords["next"])
                 user.fill("#confirm", passwords["next"])
-                click(user, "button[type=submit]")
+                click(user, "form[action='/password-change'] button[type=submit]")
                 if user.url.endswith("/login"):
                     rs.sign_in_on(user, url, "walk_user", passwords["next"])
             walk.name, walk.started, walk.clicks = "User sign-in", user_sign_in_started, walk.clicks - clicks_before_sign_in
@@ -347,6 +363,9 @@ def main(mode: str, out_arg: str) -> int:
         return 0
     except Exception as exc:
         if walk is not None:
+            try: walk.shot("failed-page")
+            except Exception: pass
+            walk.failure_text()
             walk.report(first_answer)
         print(f"WALK2 RED {type(exc).__name__}: {exc}", flush=True)
         return 1

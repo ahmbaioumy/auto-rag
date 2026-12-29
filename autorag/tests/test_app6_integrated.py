@@ -311,6 +311,7 @@ class IntegratedApp(unittest.TestCase):
 
         _sign_in(self, self.client, "ann")
         old_total = self.app.total("sale", "amount")
+        old_choice = self.app.svc.load().get("sources.selected_tables")
         other = _db(self.app.root / "other.sqlite")
         with sqlite3.connect(other) as db:
             db.execute("UPDATE sale SET amount = amount + 1000")
@@ -328,6 +329,7 @@ class IntegratedApp(unittest.TestCase):
                                        config_service=self.app.svc, audit=self.app.audit)
         self.addCleanup(update.stop)
         self.assertTrue(update.supervisor.run_now("by_hand"))
+        self.assertEqual(self.app.svc.load().get("sources.selected_tables"), old_choice)
         _gate, _entry, answers = self.app.parts()
         restarted_client = self.app.web(answers)
         _sign_in(self, restarted_client, "ann")
@@ -357,6 +359,106 @@ class IntegratedApp(unittest.TestCase):
         SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
                           audit=self.app.audit, on_unavailable=restarted_disconnect, data_root=self.app.root)
         restarted_disconnect.assert_called_once_with()
+
+    def test_pending_replacement_lists_candidate_tables_as_ticked_until_choice_is_saved(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        other = _db(self.app.root / "candidate-tables.sqlite")
+        with sqlite3.connect(other) as db:
+            db.execute("CREATE TABLE bonus (id INTEGER PRIMARY KEY, amount INTEGER)")
+            db.executemany("INSERT INTO bonus VALUES (?, ?)", [(1, 31), (2, 47)])
+        controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
+                                       audit=self.app.audit, on_published=mock.Mock(), data_root=self.app.root)
+        controller.test_and_save({"id": SRC, "name": "Candidate", "dialect": "sqlite", "database": str(other)})
+        preview = controller.preview_tables(SRC)
+        names = {row["name"] for row in preview["tables"]}
+        self.assertIn("bonus", names)
+        self.assertEqual(preview["selected"], names)
+        self.assertFalse(controller.choice_saved(SRC))
+
+    def test_pending_build_crash_gap_recovers_the_last_published_generation(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        other = _db(self.app.root / "candidate-crash-gap.sqlite")
+        with sqlite3.connect(other) as db:
+            db.execute("UPDATE sale SET amount = amount + 1000")
+        controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
+                                       audit=self.app.audit, on_published=mock.Mock(), data_root=self.app.root)
+        controller.test_and_save({"id": SRC, "name": "Candidate", "dialect": "sqlite", "database": str(other)})
+        controller.save_tables(["sale", "refund", "invoice"], SRC)
+        previous = self.app.store.active_generation()
+        at_settings_commit, release_commit = threading.Event(), threading.Event()
+        real_save = self.app.svc.save
+
+        def interrupt_after_generation(updates: dict[str, Any]) -> None:
+            connections = updates.get("sources", {}).get("sql_connections")
+            if connections and str(connections[0].get("database")) == str(other):
+                at_settings_commit.set()
+                release_commit.wait(timeout=120)
+                raise SystemExit("simulated process loss")
+            real_save(updates)
+        with mock.patch.object(self.app.svc, "save", side_effect=interrupt_after_generation):
+            controller.start_build()
+            self.assertTrue(at_settings_commit.wait(timeout=120))
+            release_commit.set()
+            self.assertTrue(controller._run_lock.acquire(timeout=120))
+            controller._run_lock.release()
+            with self.app.store.coordination_lock():
+                restarted = SourcesController(self.app.svc, store=self.app.store, data_root=self.app.root)
+                self.assertEqual(self.app.store.active_generation(), previous)
+                self.assertTrue(restarted.pending_source_change)
+
+    def test_chat_answers_old_pinned_pair_during_pending_source_settings_commit(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        other = _db(self.app.root / "candidate-chat-lock.sqlite")
+        with sqlite3.connect(other) as db:
+            db.execute("UPDATE sale SET amount = amount + 1000")
+        controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
+                                       audit=self.app.audit, on_published=mock.Mock(), data_root=self.app.root)
+        controller.test_and_save({"id": SRC, "name": "Candidate", "dialect": "sqlite", "database": str(other)})
+        controller.save_tables(["sale", "refund", "invoice"], SRC)
+        _gate, _entry, answers = self.app.parts()
+        answer_started, at_settings_commit, release_commit = threading.Event(), threading.Event(), threading.Event()
+        real_ask, real_save = answers.ask, self.app.svc.save
+
+        def observed_ask(*args: Any, **kwargs: Any) -> Any:
+            answer_started.set()
+            return real_ask(*args, **kwargs)
+
+        def delayed_settings_commit(updates: dict[str, Any]) -> None:
+            connections = updates.get("sources", {}).get("sql_connections")
+            if connections and str(connections[0].get("database")) == str(other):
+                at_settings_commit.set()
+                release_commit.wait(timeout=120)
+            real_save(updates)
+
+        answers.ask = observed_ask
+        client = create_app(self.app.svc, self.app.auth, self.app.auth.codec, answers, sources=controller)
+        client.state.bound_port = 8000
+        web = TestClient(client, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        _sign_in(self, web, "ann")
+        request_done, request_result = threading.Event(), []
+        with mock.patch.object(self.app.svc, "save", side_effect=delayed_settings_commit):
+            controller.start_build()
+            self.assertTrue(at_settings_commit.wait(timeout=120))
+
+            def ask_during_commit() -> None:
+                request_result.append(_ask(self, web, _AMOUNT_Q))
+                request_done.set()
+
+            request = threading.Thread(target=ask_during_commit)
+            request.start()
+            self.assertTrue(request_done.wait(timeout=120))
+            self.assertTrue(answer_started.is_set())
+            self.assertIn(self.app.total("sale", "amount"), _numbers(_last_answer(request_result[0])))
+            release_commit.set()
+            self.assertTrue(controller._run_lock.acquire(timeout=120))
+            controller._run_lock.release()
+            request.join(timeout=120)
+        self.assertFalse(request.is_alive())
+        self.assertTrue(request_done.is_set())
+        self.assertIn(self.app.total("sale", "amount"), _numbers(_last_answer(request_result[0])))
 
     def test_table_choice_keeps_last_good_answers_until_build_then_excludes_removed_table(self) -> None:
         from autorag.ui.sources_pages import SourcesController

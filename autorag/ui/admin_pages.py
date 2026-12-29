@@ -225,7 +225,7 @@ def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
         saved=params.get("saved", ""))
 
 
-def _all_box(ctx: AdminContext, request: Request) -> str:
+def _all_box(ctx: AdminContext, request: Request, detail_rows: list[str] | None = None) -> str:
     """The top of the page: what is recommended in one sentence, one button for it, and every item of it by name (folded)."""
     if not ctx.knowledge.resources():
         return ""
@@ -251,11 +251,16 @@ def _all_box(ctx: AdminContext, request: Request) -> str:
         named += "<ul>{}</ul>".format("".join("<li>{}</li>".format(say(
             "UI-RECOMMEND-WAY", start=links_view.words(start), goal=links_view.words(goal))) for start, goal in offered["ways"]))
     generation = str(ctx.knowledge.store.active_generation())
-    return ('<div class="card"><h2>{}</h2><p>{}</p>{}<details><summary>{}</summary>{}</details></div>').format(
-        say("UI-RECOMMEND-HEADING"), say("UI-RECOMMEND-SENTENCE", total=total, **counts),
-        form(ctx, request, "/admin/data/recommended",
-             _hidden("generation", generation) + _hidden("shown", offered["shown"]), "UI-COLUMNS-ALL"),
+    accept = form(ctx, request, "/admin/data/recommended",
+                  _hidden("generation", generation) + _hidden("shown", offered["shown"]), "UI-COLUMNS-ALL")
+    accept = accept.replace('<button type="submit">', '<button class="source-primary" type="submit">')
+    if detail_rows is not None:
+        detail_rows.append(named)
+    details = "" if detail_rows is not None else '<details><summary>{}</summary>{}</details>'.format(
         say("UI-RECOMMEND-SEE", total=total), named)
+    return ('<div class="card"><h2>{}</h2><p>{}</p>{}{}</div>').format(
+        say("UI-RECOMMEND-HEADING"), say("UI-RECOMMEND-SENTENCE", total=total, **counts),
+        accept, details)
 
 
 def _types(ctx: AdminContext) -> tuple[frozenset[str], frozenset[str]]:
@@ -327,13 +332,16 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     source_state = ctx.sources.state() if ctx.sources is not None else {}
     if source_state.get("last_reading_at"):
         source_state["last_reading"] = _local_time(ctx.config, source_state["last_reading_at"])
-    has_source = bool(ctx.sources and (ctx.sources._connections() or source_state.get("pdf_files")))
+    has_source = bool(ctx.sources and ctx.sources._connections())
     store = getattr(ctx.sources, "store", None)
     has_generation = bool(store is not None and store.active_generation() is not None)
+    active_id = ctx.sources.active_id() if ctx.sources is not None else ""
+    choices = source_state.get("table_choices")
+    has_tables = not active_id or (active_id in choices if isinstance(choices, dict) else has_generation)
     build = sources_view.build_section(source_state, lambda key, **values: _text(ctx.config, key, **values),
                                        request.cookies.get("csrf", ""),
                                        progress_poll_sec=int(ctx.config.engine_setting("sources_admin", "progress_poll")),
-                                       has_source=has_source, has_generation=has_generation)
+                                       has_source=has_source, has_generation=has_generation, has_tables=has_tables)
     if request.query_params.get("tables_saved") == "1":
         build = '<p role="status">{}</p>{}'.format(_t(ctx, "UI-SOURCE-TABLES-SAVED"), build)
     if source_state.get("state") == "running":
@@ -341,6 +349,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if ctx.knowledge is None:
         return '<div class="admin-data-page">{}{}</div>'.format(build, "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA")))
     review = ctx.knowledge.review(principal)
+    offered = ctx.knowledge.recommendation()
+    recommended = sum(len(offered[name]) for name in ("columns", "links", "ways"))
     undecided = "".join("<li>{}</li>".format(_escape(path) if path else _t(ctx, "UI-ADMIN-PROTECTED-COLUMN", number=number))
                         for number, path in enumerate(review["undecided"], 1))
     if undecided:  # not part of the button: these stay hidden from users and from the AI
@@ -350,23 +360,35 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     # a link or a way under its heading, or a column still asked about: "nothing to confirm" would not be true
     asked = "<h3>" in links or columns_view.open_count(ctx.knowledge.columns(principal)) > 0
     listed = links + _columns_body(ctx, request, principal) + _complete_box(ctx, request)
-    head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal), _all_box(ctx, request))
+    recommendation_details: list[str] = []
+    details_count = len(review["columns"]) + len(review["bindings"]) + len(review["undecided"]) + len(ctx.knowledge.links()) + recommended
+    head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal),
+                                    _all_box(ctx, request, recommendation_details))
+    details = '<details><summary>{}</summary>{}</details>'.format(
+        _t(ctx, "UI-ADMIN-DETAILS", count=details_count), "".join(recommendation_details) + listed)
     doubtful = _doubtful(ctx, request, review)
     if not (review["open"] and (review["columns"] or review["bindings"])):
         waits = any(sum(columns_view.counts(entries)[:2]) for _, entries in ctx.knowledge.columns(principal)["tables"])
         nothing = "" if asked or waits else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
-        return '<div class="admin-data-page">{}<section id="understood-review">{}{}{}{}{}</section></div>'.format(
-            build, head, nothing, undecided, doubtful, listed)
+        next_step = ("" if recommended else '<p><a class="button-link source-primary" href="/admin/setup/check">{}</a></p>'.format(
+            _t(ctx, "UI-ADMIN-NEXT-CHECK")))
+        return '<div class="admin-data-page">{}<section id="understood-review">{}{}{}{}{}{}</section></div>'.format(
+            build, head, next_step, nothing, undecided, doubtful, details)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
     columns = "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}" \
         "</tbody></table></details>".format(_t(ctx, "UI-REVIEW-SHOW", count=len(review["columns"])),
                                             _t(ctx, "UI-ADMIN-COLUMN"), _t(ctx, "UI-ADMIN-NOW"), _t(ctx, "UI-ADMIN-PROPOSED"), rows)
     bindings = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-BINDING", field=field, place=place)) for field, place in review["bindings"])
-    button = form(ctx, request, "/admin/data/confirm", _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM")
+    button = ("" if recommended else form(ctx, request, "/admin/data/confirm",
+              _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM").replace(
+                  '<button type="submit">', '<button class="source-primary" type="submit">'))
+    if not recommended and not review["open"]:
+        button = '<p><a class="button-link source-primary" href="/admin/setup/check">{}</a></p>'.format(
+            _t(ctx, "UI-ADMIN-NEXT-CHECK"))
     return '<div class="admin-data-page">{}<section id="understood-review">{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}</section></div>'.format(
         build, head, _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
-        bindings, button, doubtful, undecided, listed)
+        bindings, button, doubtful, undecided, details)
 
 
 def _csv_users(ctx: AdminContext, text: str) -> tuple[list[tuple[str, str, str]], list[str]]:

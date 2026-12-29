@@ -279,7 +279,7 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
                                _escape(name), _escape(name))
                            for name in listing.get("folders", ()))
     choose_folder = ('<form method="post" action="/admin/model/folder"><input type="hidden" name="csrf_token" value="{}">'
-                     '<input type="hidden" name="folder" value="{}"><button>{}</button></form>'.format(
+                     '<input type="hidden" name="folder" value="{}"><button class="secondary">{}</button></form>'.format(
                          csrf, _escape(folder_path), _t(ctx, "w2.screen.model.use_folder"))) if not listing.get("error") else ""
     browse_error = '<p class="error-card">{}</p>'.format(_escape(str(listing["error"]))) if listing.get("error") else ""
     empty_models = '<p>{}</p>'.format(_t(ctx, "w2.screen.model.empty")) \

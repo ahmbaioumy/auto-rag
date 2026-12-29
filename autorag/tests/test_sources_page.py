@@ -25,15 +25,15 @@ class SourcesViewTests(unittest.TestCase):
     def test_step_two_type_page_has_one_password_field_and_unique_ids(self) -> None:
         html = build_page([], [], (), {}, lambda key, **values: key, kind="sql_server")
         self.assertIn("UI-SOURCE-STEP-CONNECT", html)
-        self.assertIn("UI-SOURCE-STEP-CHOOSE", html)
         self.assertIn("UI-SOURCE-TEST-AND-SAVE", html)
+        self.assertNotIn("UI-SOURCE-STEP-CHOOSE", html)
         ids = re.findall(r'\bid="([^"]+)"', html)
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(html.count('name="password"'), 1)
         self.assertIn("UI-SOURCE-STATUS-CONNECT", html)
 
     def test_excel_confirmation_shows_file_name_preview_and_explicit_total_choice(self) -> None:
-        html = build_page([], [], (), {"excel_preview": {"pending_id": "p1", "file_name": "sales.xlsx",
+        html = build_page([], [], (), {"has_source": True, "excel_preview": {"pending_id": "p1", "file_name": "sales.xlsx",
             "tables": [{"name": "Orders", "sheet": "Orders", "header_row": 1, "total_candidate": 3,
                         "columns": [{"name": "Amount", "type": "text", "reason": "UI-SOURCE-EXCEL-MIXED-TYPES"}],
                         "preview_first": [["A", 12]], "preview_last": [["Total", 12]]}]}},
@@ -44,15 +44,23 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn('class="excel-preview"', html)
         self.assertIn("UI-SOURCE-EXCEL-REPLACE-HELP", html)
         self.assertIn('name="replace_source" value="1" required', html)
-        upload = build_page([], [], (), {}, lambda key, **values: key)
+        upload = build_page([], [], (), {}, lambda key, **values: key, kind="excel")
         self.assertIn('enctype="application/x-www-form-urlencoded"', upload)
         self.assertIn('name="workbook_data"', upload)
         self.assertIn('name="workbook_path"', upload)
         self.assertIn("UI-SOURCE-EXCEL-ONE-TIME", upload)
         self.assertIn("UI-SOURCE-EXCEL-CHOOSE-WINDOW", upload)
+        self.assertIn("UI-SOURCE-EXCEL-PATH-HELP", upload)
         self.assertEqual(upload.count('class="source-primary"'), 1)
         self.assertLess(upload.index("UI-SOURCE-EXCEL-MORE-OPTIONS"), upload.index('name="workbook_path"'))
+        self.assertNotIn('name="workbook_path"', upload.split("<details", 1)[0])
         self.assertNotIn("C:\\private\\", html)
+
+    def test_excel_first_source_has_no_replace_acknowledgement(self) -> None:
+        html = build_page([], [], (), {"has_source": False, "excel_preview": {"pending_id": "p1",
+            "file_name": "sales.xlsx", "tables": []}}, lambda key, **values: key)
+        self.assertNotIn('name="replace_source"', html)
+        self.assertNotIn("UI-SOURCE-EXCEL-REPLACE-HELP", html)
 
     def test_one_database_page_has_no_activation_or_legacy_save_routes(self) -> None:
         html = build_page([{"id": "sales", "name": "Sales", "active": True}], [], (), {},
@@ -175,13 +183,19 @@ class SourcesViewTests(unittest.TestCase):
                                [{"name": "orders", "columns": 4}], ("orders",), {}, messages,
                                active_id="sales", chosen_count=1, total_count=1)
         self.assertEqual(connected.count('class="source-primary"'), 1)
+        self.assertIn("UI-SOURCE-STEP-CHOOSE", connected)
         self.assertIn("UI-SOURCE-SAVE-TABLES", connected)
+        self.assertNotIn("UI-SOURCE-TABLES-DONE", connected)
         self.assertNotIn('action="/admin/sources/build"', connected)
         folded = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}],
                             [{"name": "orders", "columns": 4}], ("orders",), {"tables_saved": True}, messages,
                             active_id="sales", chosen_count=1, total_count=1)
         self.assertIn("UI-SOURCE-TABLES-DONE", folded)
-        self.assertNotIn('class="source-primary"', folded)
+        self.assertIn("UI-SOURCE-GO-BUILD", folded)
+        self.assertIn('href="/admin/data"', folded)
+        self.assertEqual(folded.count('class="button-link source-primary"'), 1)
+        self.assertNotIn("UI-SOURCE-SAVE-TABLES", folded)
+        self.assertLess(folded.index("</details>"), folded.index('class="button-link source-primary"'))
 
     def test_build_page_uses_one_primary_for_yes_build_or_stop(self) -> None:
         messages = lambda key, **values: key
@@ -192,13 +206,22 @@ class SourcesViewTests(unittest.TestCase):
             self.assertIn('action="/admin/sources/{}"'.format(action), page)
         existing = build_section({}, messages, has_source=True, has_generation=True)
         self.assertIn('action="/admin/sources/build"', existing)
+        self.assertIn('class="secondary"', existing)
         self.assertNotIn('action="/admin/sources/storage-consent"', existing)
+
+    def test_build_without_a_saved_table_choice_returns_to_step_two(self) -> None:
+        page = build_section({}, lambda key, **values: key, has_source=True, has_tables=False)
+        self.assertIn("UI-SOURCE-BUILD-NEEDS-TABLES", page)
+        self.assertIn('href="/admin/sources"', page)
+        self.assertNotIn('action="/admin/sources/build"', page)
+        self.assertNotIn('class="source-primary"', page)
 
     def test_a_locked_sql_server_says_so_before_the_form(self) -> None:
         html = build_page([], [], (), {"sql_policy_text": "UI-SOURCE-SQL-LOCKED"}, lambda key, **values: key, kind="sql_server")
         self.assertEqual(html.count("UI-SOURCE-SQL-LOCKED"), 1)
         self.assertNotIn("UI-SOURCE-SQL-LOCAL-ONLY", html)
         self.assertNotIn("sql-source-form", html)
+        self.assertIn('href="/admin/sources?kind=sqlite#connect"', html)
 
     def test_an_open_sql_server_states_what_can_be_connected(self) -> None:
         html = build_page([], [], (), {"sql_policy_text": "UI-SOURCE-SQL-LOCAL-ONLY"}, lambda key, **values: key,
@@ -642,7 +665,8 @@ class SourcesControllerTests(unittest.TestCase):
     def test_starting_a_build_keeps_the_connection_checks_and_table_choices(self) -> None:
         from autorag.ui.sources_pages import SourceOperationError, SourcesController
 
-        controller = SourcesController(Mock())
+        service = ConfigService()
+        controller = SourcesController(service)
         controller._state = {"connection_checks": {"sales": {"ok": True}}, "table_choices": {"sales": ["a"]}}
         with self.assertRaises(SourceOperationError) as caught:
             controller.start_build("admin")
@@ -652,10 +676,19 @@ class SourcesControllerTests(unittest.TestCase):
         controller.start_build("admin")
         self.assertEqual(controller.state()["connection_checks"], {"sales": {"ok": True}})
         self.assertEqual(controller.state()["table_choices"], {"sales": ["a"]})
-        existing = SourcesController(Mock(), store=Mock(active_generation=8))
-        existing._run_build = existing._run_lock.release
-        existing.start_build("admin")
-        self.assertNotIn("local_storage_consent", existing.state())
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            existing_store = Mock(root=Path(folder))
+            existing_store.active_generation.return_value = 8
+            existing_store.coordination_lock.return_value = __import__("contextlib").nullcontext()
+            existing = SourcesController(service, store=existing_store, data_root=folder)
+            with self.assertRaises(SourceOperationError) as missing_yes:
+                existing.start_build("admin")
+            self.assertEqual(missing_yes.exception.message_id, "UI-SOURCE-STORAGE-CONSENT-REQUIRED")
+            existing.confirm_local_storage("admin")
+            existing._run_build = existing._run_lock.release
+            existing.start_build("admin")
+            self.assertIs(existing.state()["local_storage_consent"], True)
 
     def test_local_storage_consent_is_saved_once_and_survives_controller_restart(self) -> None:
         from pathlib import Path
@@ -748,7 +781,7 @@ class SourcesControllerTests(unittest.TestCase):
             store = Mock(root=__import__("pathlib").Path(tmp))
             store.active_generation.return_value = 5
             store.coordination_lock.return_value = contextlib.nullcontext()
-            controller = SourcesController(service, store=store, on_published=lambda _source: controller.request_stop())
+            controller = SourcesController(service, store=store, on_published=lambda _source, _generation: controller.request_stop())
             controller._configured_connections = lambda: [{"id": "sales", "dialect": "sqlite"}]
             controller._state = {"state": "running", "step": "publish", "previous_generation": 5, "started_by": "admin"}
             controller.list_tables = lambda _ident: []
@@ -798,11 +831,11 @@ class SourcesControllerTests(unittest.TestCase):
                   "database": "sales", "username": "reader", "password": CHANGED_WORD, "tls_cafile": "cert"}
         with patch.object(sources_pages.app_sources, "knowledge_source", return_value=source):
             controller.test_and_save(values)
-            published.assert_called_once_with(source)
+            published.assert_called_once_with(source, None)
             unavailable.assert_not_called()
             unchanged = dict(values, name="Sales renamed", password="")
             controller.test_and_save(unchanged)
-            published.assert_called_once_with(source)
+            published.assert_called_once_with(source, None)
             unavailable.assert_not_called()
             self.assertFalse(controller.pending_source_change)
             values["database"] = "other"
@@ -897,9 +930,15 @@ class SourcesAdminRouteTests(unittest.TestCase):
             "include_0": "1", "header_0": "1", "table_name_0": "sales",
             "type_0_0": "text", "type_0_1": "number", "replace_source": "1"}, _POST)
         self.assertEqual(saved.status_code, 303)
-        self.assertEqual(saved.headers.get("location"), "/admin/data?tables_saved=1")
+        self.assertEqual(saved.headers.get("location"), "/admin/sources")
         page = admin.get(saved.headers["location"], headers=_POST)
-        self.assertIn(self._shown("UI-SOURCE-TABLES-SAVED"), page.text)
+        self.assertIn(self._shown("UI-SOURCE-SAVE-TABLES"), page.text)
+        chosen = self.world.post(admin, "/admin/sources/choice", {"id": self.controller.active_id(),
+            "visible:sales": "1", "chosen:sales": "1"}, _POST)
+        self.assertEqual(chosen.status_code, 303)
+        page = admin.get(chosen.headers["location"], headers=_POST)
+        self.assertIn(self._shown("UI-SOURCE-GO-BUILD"), page.text)
+        self.assertIn('href="/admin/data"', page.text)
         self.assertNotIn(str(self.controller.data_root), page.text)
 
     def test_every_sources_route_uses_the_admin_and_origin_guard(self) -> None:
@@ -944,7 +983,11 @@ class SourcesAdminRouteTests(unittest.TestCase):
         database = Path(folder.name) / "sales.sqlite"
         with sqlite3.connect(database) as conn:
             conn.execute("CREATE TABLE sales (sale_id INTEGER PRIMARY KEY, amount INTEGER)")
-        self.controller.test_and_save({"name": "Sales", "dialect": "sqlite", "database": str(database)})
+        conn.close()
+        current = self.controller._configured_connections()
+        entry_id = str(current[0].get("id") or "") if current else ""
+        entry = self.controller.test_and_save({"id": entry_id, "name": "Sales", "dialect": "sqlite", "database": str(database)})
+        self.controller.save_visible_choice(entry["id"], ["sales"], ["sales"])
         admin = self.world.signed_in("ada")
         page = admin.get("/admin/data", headers=_POST)
         consent = self._shown("UI-SOURCE-STORAGE-CONSENT")
@@ -976,17 +1019,71 @@ class SourcesAdminRouteTests(unittest.TestCase):
         database = Path(folder.name) / "orders.sqlite"
         with sqlite3.connect(database) as conn:
             conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY)")
-        entry = self.controller.test_and_save({"name": "Orders", "dialect": "sqlite", "database": str(database)})
+        conn.close()
+        current = self.controller._configured_connections()
+        entry_id = str(current[0].get("id") or "") if current else ""
+        entry = self.controller.test_and_save({"id": entry_id, "name": "Orders", "dialect": "sqlite", "database": str(database)})
         admin = self.world.signed_in("ada")
+        before_choice = admin.get("/admin/sources", headers=_POST)
+        self.assertNotIn(self._shown("UI-SOURCE-TABLES-DONE"), before_choice.text)
+        self.assertIn(self._shown("UI-SOURCE-SAVE-TABLES"), before_choice.text)
         result = self.world.post(admin, "/admin/sources/choice",
                                  {"id": entry["id"], "visible:orders": "1", "chosen:orders": "1"}, _POST)
         self.assertEqual(result.status_code, 303)
-        self.assertEqual(result.headers.get("location"), "/admin/data?tables_saved=1")
+        self.assertEqual(result.headers.get("location"), "/admin/sources")
         step_three = admin.get(result.headers["location"], headers=_POST)
-        self.assertIn(self._shown("UI-SOURCE-TABLES-SAVED"), step_three.text)
-        saved_step_two = admin.get("/admin/sources", headers=_POST)
-        self.assertIn(self._shown("UI-SOURCE-TABLES-DONE"), saved_step_two.text)
-        self.assertNotIn('class="source-primary"', saved_step_two.text)
+        self.assertIn(self._shown("UI-SOURCE-TABLES-DONE"), step_three.text)
+        self.assertIn(self._shown("UI-SOURCE-GO-BUILD"), step_three.text)
+        self.assertEqual(step_three.text.count('class="button-link source-primary"'), 1)
+        self.assertNotIn(self._shown("UI-SOURCE-SAVE-TABLES"), step_three.text)
+
+    def test_every_table_is_ticked_until_a_choice_is_saved_and_a_saved_none_stays_none(self) -> None:
+        import sqlite3
+        from pathlib import Path
+        from autorag.tests.test_app8_admin_users import _POST
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        database = Path(folder.name) / "orders.sqlite"
+        with sqlite3.connect(database) as conn:
+            conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY)")
+            conn.execute("CREATE TABLE returns (return_id INTEGER PRIMARY KEY)")
+        conn.close()
+        current = self.controller._configured_connections()
+        entry_id = str(current[0].get("id") or "") if current else ""
+        entry = self.controller.test_and_save({"id": entry_id, "name": "Orders", "dialect": "sqlite", "database": str(database)})
+        admin = self.world.signed_in("ada")
+        ticked = 'value="1" checked><span>'
+        self.assertEqual(admin.get("/admin/sources", headers=_POST).text.count(ticked), 2)
+        self.assertNotIn(ticked, admin.get("/admin/sources?select=none", headers=_POST).text)
+        # a table that was not on the shown page keeps its tick
+        self.assertEqual(self.controller.save_visible_choice(entry["id"], ["orders"], ["orders"]), 2)
+        self.controller.save_visible_choice(entry["id"], ["orders", "returns"], [])
+        self.assertEqual(self.controller.preview_tables(entry["id"])["chosen_count"], 0)
+
+    def test_the_change_link_of_saved_tables_opens_the_choice_with_its_button(self) -> None:
+        import re
+        import sqlite3
+        from html import unescape
+        from pathlib import Path
+        from autorag.tests.test_app8_admin_users import _POST
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        database = Path(folder.name) / "orders.sqlite"
+        with sqlite3.connect(database) as conn:
+            conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY)")
+        current = self.controller._configured_connections()
+        entry_id = str(current[0].get("id") or "") if current else ""
+        entry = self.controller.test_and_save({"id": entry_id, "name": "Orders", "dialect": "sqlite", "database": str(database)})
+        self.controller.save_tables(["orders"], entry["id"])
+        admin = self.world.signed_in("ada")
+        done = admin.get("/admin/sources", headers=_POST).text
+        link = re.search(r'href="([^"]*edit_tables=1[^"]*)"', done)
+        self.assertIsNotNone(link)
+        opened = admin.get(unescape(link.group(1)).split("#")[0], headers=_POST).text
+        self.assertIn('action="/admin/sources/choice"', opened)
+        self.assertIn(self._shown("UI-SOURCE-SAVE-TABLES"), opened)
 
     def test_publish_route_checks_prerequisites_and_persists_only_success(self) -> None:
         from autorag.engine.publish_state import PublishState

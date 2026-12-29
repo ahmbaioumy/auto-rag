@@ -769,6 +769,7 @@ class AnswerEngine:
         self._scoped_prepare = "source_ids" in inspect.signature(entrypoint.prepare).parameters
         # an entrypoint that takes `resource_ids` authorizes exactly the tables the plan reads (table-only rights work)
         self._resource_prepare = "resource_ids" in inspect.signature(entrypoint.prepare).parameters
+        self._generation_prepare = "generation" in inspect.signature(entrypoint.prepare).parameters
         # the entrypoint's fresh recomputation of the cache identity at release (all fields compared); None = strict rebuild
         self._current_identity = getattr(entrypoint, "release_identity", None)
         self._router = router or ar.RouterSettings.from_config(config)
@@ -992,7 +993,7 @@ class AnswerEngine:
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
                filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False,
                conversation_id: str = "", ai: Any = None, without_ai: bool = False, thinking: str | None = None,
-               learn: bool = True) -> Answer:
+               learn: bool = True, generation: int | None = None) -> Answer:
         """`default_period`: the period was chosen by the app, not asked for; the answer says so. `conversation_id`: where the
         questions back of this user are remembered (OWN-28). `ai` (ai-wire): the app's `ai_path.AiRunner`; when it has a ready
         model and the switch is On the AI loop answers on THIS engine, else (and when the loop gives no safe answer) the
@@ -1000,6 +1001,7 @@ class AnswerEngine:
         `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
+        self._tls.generation = generation
         self._tls.made = self._tls.asked = None
         if self._asks_protected(question, principal_id, built=self._plan_way.is_button(question, principal_id,
                                                                                        conversation_id)):
@@ -1083,6 +1085,7 @@ class AnswerEngine:
             self._tls.typed = ""
             self._tls.planner = None
             self._tls.thinking = None
+            self._tls.generation = None
 
     def _dialog_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                        thinking: str | None, learn: bool = True) -> Answer:
@@ -1629,8 +1632,10 @@ class AnswerEngine:
             if call.plan is not None:
                 self._tls.catalogue = call.plan.extend(self._base_catalogue)
             return self._answer(question, principal_id, period, filters, draft, default_period, call, None)
-        generation = self._store.active_generation()
-        for _attempt in range(int(self._service.engine_setting("update", "question_tries_during_update"))):
+        pinned = getattr(self._tls, "generation", None)
+        generation = pinned if pinned is not None else self._store.active_generation()
+        attempts = 1 if pinned is not None else int(self._service.engine_setting("update", "question_tries_during_update"))
+        for _attempt in range(attempts):
             self._tls.catalogue = self._catalogue_for(generation) if generation is not None else None
             if call.plan is not None:
                 self._tls.catalogue = call.plan.extend(self._catalogue)
@@ -2143,6 +2148,15 @@ class AnswerEngine:
         `resource_ids`, the ACL decides on the measures' tables, not on the whole source. A refusal is an answer with its message
         id, never an exception for the web page."""
         try:
+            generation = getattr(self._tls, "generation", None)
+            if self._generation_prepare:
+                if self._resource_prepare and tables:
+                    return self._entry.prepare(keyed, principal_id, source_ids=sources, resource_ids=tables,
+                                               generation=generation)  # type: ignore[call-arg]
+                if self._scoped_prepare:
+                    return self._entry.prepare(keyed, principal_id, source_ids=sources,
+                                               generation=generation)  # type: ignore[call-arg]
+                return self._entry.prepare(keyed, principal_id, generation=generation)
             if self._resource_prepare and tables:
                 return self._entry.prepare(keyed, principal_id, source_ids=sources, resource_ids=tables)  # type: ignore[call-arg]
             if self._scoped_prepare:

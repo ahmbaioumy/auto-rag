@@ -126,6 +126,10 @@ class _Unknown:
     __hash__ = object.__hash__
 
 
+class _AnswerPairChanged(RuntimeError):
+    pass
+
+
 @dataclasses.dataclass(frozen=True)
 class _PdfAnswer(ae.Answer):
     """An answer of quoted passages, with the readings they come from (for the history's "changed since")."""
@@ -159,11 +163,13 @@ class Answers:
         """B7: `listener(principal_id, release_id)` is called (outside the lock) for every record dropped by the limit."""
         self._dropped.append(listener)
 
-    def replace_engine(self, engine: ae.AnswerEngine, entrypoint: Any) -> None:
+    def replace_engine(self, engine: ae.AnswerEngine, entrypoint: Any, source: Any = None, generation: int | None = None) -> None:
         """Atomically swap the engine; the answer-use counter retires its connector after old questions finish."""
         with self._lock:
             previous = self._engine
-            self._engine, self._entry = engine, entrypoint
+            self._engine, self._entry, self._source = engine, entrypoint, source
+            self._generation = generation if generation is not None else self._store_generation()
+            self._pair_version += 1
             connector = self._retire_locked(previous) if previous is not engine else None
         self._close_connector(connector)
 
@@ -171,6 +177,8 @@ class Answers:
         with self._lock:
             previous = self._engine
             self._engine, self._refusal = None, refusal
+            self._source, self._generation = None, self._store_generation()
+            self._pair_version += 1
             connector = self._retire_locked(previous)
         self._close_connector(connector)
 
@@ -211,11 +219,15 @@ class Answers:
 
     def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
                  max_records: int | None = None, config_service: ConfigService | None = None,
-                 documents_index_path: Path | None = None, pdf_selection: Callable[[], Any] | None = None, pdf_changed: Callable[[], Any] | None = None) -> None:
+                 documents_index_path: Path | None = None, pdf_selection: Callable[[], Any] | None = None, pdf_changed: Callable[[], Any] | None = None,
+                 store: KnowledgeStore | None = None, source: Any = None) -> None:
         """`entrypoint`: the app's AnswerOrchestrator (fresh release identity, hide list in force, the store). Without it an answer
         that carries a handoff is never shown again (nothing to compare it with). `max_records`: release records kept (default:
         engine setting app_main.release_records_max); the oldest is dropped first and its answer is then no longer shown."""
         self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
+        self._store, self._source = store, source
+        self._generation = self._store_generation()
+        self._pair_version = 0
         self._config_service = config_service
         self._pdf_selection = pdf_selection
         self._pdf_changed = pdf_changed
@@ -361,33 +373,47 @@ class Answers:
         return settings.may_choose, runner.preselected_level(), settings.policy.max_level
 
     def ask(self, principal_id: str, conversation_id: str, question: str, *, without_ai: bool = False,
-            thinking: str | None = None, search_documents: bool = False, learn: bool = True) -> ae.Answer:
+            thinking: str | None = None, search_documents: bool = False, learn: bool = True,
+            source_change_pending: bool = False) -> ae.Answer:
         self.end_wording(principal_id)
-        with self._lock:
-            engine, entrypoint, refusal, ai = self._engine, self._entry, self._refusal, self._ai
-            if engine is not None:
-                key = id(engine)
-                self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
-        try:
-            return self._ask_locked(principal_id, conversation_id, question, engine, entrypoint, refusal,
-                                    ai=ai, without_ai=without_ai, thinking=thinking,
-                                    search_documents=search_documents, learn=learn)
-        finally:
-            if engine is not None:
-                connector = None
-                with self._lock:
+        for attempt in range(2):
+            with self._lock:
+                engine, entrypoint, refusal, ai = self._engine, self._entry, self._refusal, self._ai
+                version = self._pair_version
+                generation = self._generation if source_change_pending else self._store_generation()
+                if engine is not None:
                     key = id(engine)
-                    remaining = self._active_answer_uses.get(key, 0) - 1
-                    if remaining > 0:
-                        self._active_answer_uses[key] = remaining
-                    else:
-                        self._active_answer_uses.pop(key, None)
-                        connector = self._retired_connectors.pop(key, None)
-                self._close_connector(connector)
+                    self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
+            try:
+                out = self._ask_locked(principal_id, conversation_id, question, engine, entrypoint, refusal,
+                                       ai=ai, without_ai=without_ai, thinking=thinking,
+                                       search_documents=search_documents, learn=learn, generation=generation,
+                                       pair_version=version, check_generation=not source_change_pending)
+                return out
+            except _AnswerPairChanged:
+                if attempt:
+                    break
+            finally:
+                if engine is not None:
+                    connector = None
+                    with self._lock:
+                        key = id(engine)
+                        remaining = self._active_answer_uses.get(key, 0) - 1
+                        if remaining > 0:
+                            self._active_answer_uses[key] = remaining
+                        else:
+                            self._active_answer_uses.pop(key, None)
+                            connector = self._retired_connectors.pop(key, None)
+                    self._close_connector(connector)
+        return ae.Answer(ae.REFUSAL, message_id=ae.pg.MSG_CHANGED)
+
+    def _store_generation(self) -> int | None:
+        return self._store.active_generation() if self._store is not None else None
 
     def _ask_locked(self, principal_id: str, conversation_id: str, question: str, engine: Any,
                     entrypoint: Any, refusal: str | None, *, ai: Any = None, without_ai: bool = False,
-                    thinking: str | None = None, search_documents: bool = False, learn: bool = True) -> ae.Answer:
+                    thinking: str | None = None, search_documents: bool = False, learn: bool = True,
+                    generation: int | None = None, pair_version: int = 0, check_generation: bool = True) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
         try:
@@ -409,11 +435,17 @@ class Answers:
             # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
             takes = inspect.signature(engine.answer).parameters
             more: dict[str, Any] = {"conversation_id": conversation_id} if "conversation_id" in takes else {}
+            if "generation" in takes:
+                more["generation"] = generation
             if "learn" in takes:
                 more["learn"] = learn
             if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
                 more.update(ai=ai, without_ai=without_ai, thinking=thinking)
             out = engine.answer(question, principal_id, **more)
+            with self._lock:
+                pair_changed = pair_version != self._pair_version
+            if pair_changed or (check_generation and generation is not None and self._store_generation() != generation):
+                raise _AnswerPairChanged()
             # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
             # "nothing in the data is called that" is the reply a question about the documents gets
             if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
@@ -1270,11 +1302,11 @@ class WebServer:
                            parts.answers.model_state)
         from autorag.ui.sources_pages import SourcesController
 
-        def source_ready(source: kb.KnowledgeSource) -> None:
+        def source_ready(source: kb.KnowledgeSource, generation: int | None = None) -> None:
             engine, entrypoint, admin = build_source_components(
                 source, store=parts.store, config=parts.config_service.load(), config_service=parts.config_service,
                 pack=parts.pack or {}, egress=parts.egress, audit=parts.audit, gate=parts.gate, auth=parts.auth)
-            parts.answers.replace_engine(engine, entrypoint)
+            parts.answers.replace_engine(engine, entrypoint, source, generation)
             parts.entrypoint, parts.source = entrypoint, source
             parts.admin = admin
             if publish_state is not None:
@@ -1639,7 +1671,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                               max_records=int(svc.engine_setting(_APP, "release_records_max")),
                               config_service=svc, documents_index_path=pdf_library.pdf_index_path(root, svc),
                               pdf_selection=lambda: pdf_library.pdf_selection(Path(store.root), svc),
-                              pdf_changed=lambda: pdf_updater.request())
+                              pdf_changed=lambda: pdf_updater.request(), store=store, source=source)
             update_service = create_update_service(store=store, source=source, pack=pack or None,
                                                    config_service=svc, audit=audit)
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,

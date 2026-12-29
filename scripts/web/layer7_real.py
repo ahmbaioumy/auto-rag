@@ -94,6 +94,7 @@ def run(out: Path) -> None:
     def build(admin) -> str:
         admin.goto(url + "/admin/sources?select=all")
         submit(admin, "form[action='/admin/sources/choice'] button")
+        submit(admin, 'a[href="/admin/data"].source-primary')
         began = time.monotonic()
         admin.goto(url + "/admin/data")
         submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
@@ -136,7 +137,7 @@ def run(out: Path) -> None:
             admin.fill("#username", rs.ADMIN_USER)
             admin.fill("#password", passwords["admin"])
             admin.fill("#confirm", passwords["admin"])
-            submit(admin, "button[type=submit]")
+            submit(admin, "form[action='/first-run'] button[type=submit]")
             rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
 
             rs.fill_connection(admin, url, "shop_db", database)

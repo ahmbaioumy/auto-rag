@@ -402,10 +402,10 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("1. " + _STRINGS["UI-SETUP-MODEL"], setup)
         self.assertNotIn("1. 1.", setup)
 
-    def test_recorded_publication_is_done_even_if_old_step_facts_are_unavailable(self) -> None:
+    def test_recorded_publication_does_not_hide_reopened_earlier_steps(self) -> None:
         states = step_states({"publish": {"done": True}})
-        self.assertEqual(states[-1]["state"], "done")
-        self.assertEqual(states[-1]["reason"], "UI-SETUP-READY")
+        self.assertEqual(states[-1]["state"], "locked")
+        self.assertEqual(states[-1]["reason"], "UI-SETUP-NOT-READY")
 
     def test_chat_has_single_menu_actions_full_width_composer_and_no_empty_document_search(self) -> None:
         self.auth.admin = True
@@ -585,6 +585,13 @@ class WebUiTests(unittest.TestCase):
         self.assertNotIn("<img>", result.text)
 
     def test_chat_exposes_document_search_choice_and_passes_only_the_explicit_choice(self) -> None:
+        from types import SimpleNamespace
+
+        documents = SimpleNamespace(pdf_resources=lambda: ({"name": "manual.pdf"},))
+        self.app = create_app(Config(), self.auth, self.sessions, self.answers, sources=documents)
+        self.app.state.bound_port = 8000
+        self.client = TestClient(self.app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                                 client=("127.0.0.1", 50123))
         self.login()
         page = self.client.get("/chat")
         self.assertIn('name="search_documents"', page.text)

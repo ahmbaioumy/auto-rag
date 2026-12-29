@@ -2105,11 +2105,12 @@ class AnswerOrchestrator:
         hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
         resource_ids: Sequence[str] = (),
+        generation: int | None = None,
     ) -> rc.AnswerHandoff:
         """`resource_ids`: the ACL paths (tables or columns inside `source_ids`) the answer will read; given, the ACL decides on
         exactly these, so table-only rights work and nothing else of the source is authorized. A refusal raises
         `rc.PrepareRefused` (a RuntimeError whose text is the catalogue text) with the message id."""
-        active = self.store.active_generation()
+        active = generation if generation is not None else self.store.active_generation()
         ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
         with ctx as reader:
             handoff, _, _, _, blocked_msg, _, _ = self._prepare_with_reader(
@@ -2141,7 +2142,7 @@ class AnswerOrchestrator:
             mode = rc.FreshnessMode(handoff.cache_identity.mode)
         except ValueError:
             return _MSG_ACL_DENIED
-        active = self.store.active_generation()
+        active = handoff.pin.generation
         ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
         with ctx as reader:
             fresh, _, _, _, blocked_msg, _, _ = self._prepare_with_reader(
@@ -2151,6 +2152,7 @@ class AnswerOrchestrator:
                 source_ids=tuple(src for src, _ in handoff.freshness),
                 mode=mode,
                 resource_ids=handoff.resource_ids,
+                generation=active,
             )
         if fresh is None:
             return blocked_msg or _MSG_PRIVACY

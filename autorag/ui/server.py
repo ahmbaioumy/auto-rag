@@ -7,6 +7,7 @@ import collections
 import contextlib
 import hmac
 import hashlib
+import inspect
 import logging
 import re
 import secrets
@@ -1044,6 +1045,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             options["thinking"] = data["thinking"]
         if data.get("search_documents") == "1":
             options["search_documents"] = True
+        ask_method = getattr(type(answers), "ask", None)
+        if callable(ask_method) and "source_change_pending" in inspect.signature(ask_method).parameters:
+            options["source_change_pending"] = bool(getattr(sources, "pending_source_change", False))
         try:
             work = asyncio.ensure_future(run_in_threadpool(answers.ask, principal, ident, question, **options))
             poll = float(ai_setting(config_service, "disconnect_check_seconds"))
@@ -1392,8 +1396,7 @@ def step_states(facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     states: list[dict[str, Any]] = []
     for number, key in enumerate(order, 1):
         fact = facts.get(key, {}); locked = bool(states and states[-1]["state"] != "done")
-        published = key == "publish" and fact.get("done") is True
-        state = "done" if published else "locked" if locked else fact.get("state") if fact.get("state") in ("working", "problem") else "done" if fact.get("done") is True else "open"
+        state = "locked" if locked else fact.get("state") if fact.get("state") in ("working", "problem") else "done" if fact.get("done") is True else "open"
         reason = states[-1]["reason"] if locked else "UI-SETUP-READY" if state == "done" else fact.get("reason", "UI-SETUP-NOT-READY")
         states.append({"number": number, "step": key, "state": state, "reason": str(reason)})
     return states

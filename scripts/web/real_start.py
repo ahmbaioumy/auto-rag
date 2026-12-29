@@ -379,7 +379,7 @@ def measure(run: Run, work: Path, url: str, password: str) -> None:
                 page.fill("#username", PLAIN_USER)
                 page.fill("#password", password)
                 with page.expect_navigation():
-                    page.click("button[type=submit]")
+                    page.click("form[action='/login'] button[type=submit]")
                 for question in MEASURED:
                     began = time.monotonic()
                     page.goto(url + "/chat")
@@ -949,7 +949,7 @@ def sign_in_on(page, url: str, user: str, password: str) -> None:
     page.goto(url + "/login")
     page.fill("#username", user)
     page.fill("#password", password)
-    press(page, "button[type=submit]")
+    press(page, "form[action='/login'] button[type=submit]")
 
 
 def fill_connection(page, url: str, name: str, database: Path) -> None:
@@ -999,7 +999,14 @@ def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> No
 
 
 def press_build(page, url: str) -> None:
-    page.goto(url + "/admin/data")
+    page.goto(url + "/admin/sources")
+    choice = "form[action='/admin/sources/choice'] button"
+    if not page.locator(choice).count() and page.locator('a[href*="edit_tables=1"]').count():
+        page.goto(url + "/admin/sources?edit_tables=1")
+    if page.locator(choice).count():
+        page.goto(url + "/admin/sources?select=all")
+        press(page, choice)
+    press(page, 'a[href="/admin/data"].source-primary')
     press(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
 
 
@@ -1085,7 +1092,7 @@ def kill_first_build(run: Run, app: App, url: str, database: Path, work: Path, s
             page.fill("#username", ADMIN_USER)
             page.fill("#password", password)
             page.fill("#confirm", password)
-            press(page, "button[type=submit]")
+            press(page, "form[action='/first-run'] button[type=submit]")
             sign_in_on(page, url, ADMIN_USER, password)
             connect_and_choose(run, page, url, database, "80")
             press_build(page, url)
@@ -1139,7 +1146,7 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
         page.goto(url + "/login")
         page.fill("#username", user)
         page.fill("#password", password)
-        submit(page, "button[type=submit]")
+        submit(page, "form[action='/login'] button[type=submit]")
 
     def ask(page, question: str) -> dict:
         page.goto(url + "/chat")
@@ -1203,7 +1210,7 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             page.fill("#username", ADMIN_USER)
             page.fill("#password", passwords["admin"])
             page.fill("#confirm", passwords["admin"])
-            submit(page, "button[type=submit]")
+            submit(page, "form[action='/first-run'] button[type=submit]")
             run.step(step, page.url.endswith("/login"), page.url)
             run.step("token file removed after use", not token_file.exists())
 
@@ -1250,7 +1257,7 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             user.fill("#current_password", passwords["first"])
             user.fill("#password", passwords["chosen"])
             user.fill("#confirm", passwords["chosen"])
-            submit(user, "button[type=submit]")
+            submit(user, "form[action='/password-change'] button[type=submit]")
             note = user.url
             if "/login" in user.url:  # the change ends every session: the page says so, then sign in again as a person would
                 shot(user, "03b-after-password-change")

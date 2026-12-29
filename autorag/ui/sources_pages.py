@@ -111,9 +111,41 @@ class SourcesController:
         self._excel_pending: dict[str, dict[str, Any]] = {}
         self._picker_lock = threading.Lock()
         self.open_file_dialog = open_file_dialog
-        if self.store is not None:
+        saved_state = self._read_state()
+        pending_build = bool(saved_state.get("source_change_pending") and saved_state.get("pending_source")
+                             and saved_state.get("state") == "running")
+        if self.store is not None and pending_build:
+            self._state = saved_state
+            from autorag.engine.knowledge_refresh import source_operation_lock
+
+            with source_operation_lock(self.store):
+                cfg = self.svc.load()
+                pending = dict(saved_state.get("pending_source") or {})
+                active = self.store.active_generation()
+                expected = saved_state.get("settings_generation", saved_state.get("previous_generation"))
+                settings_match = (active is not None and active != expected
+                                  and self._configured_connections() == pending.get("connections")
+                                  and list(cfg.get("sources.selected_tables") or []) ==
+                                  list(pending.get("selected_tables") or []))
+                if settings_match:
+                    self._state.update({"state": "ready", "step": "ready", "step_text": "UI-SOURCE-BUILD-READY"})
+                    self._state.pop("pending_source", None)
+                    self._state.pop("source_change_pending", None)
+                else:
+                    restored = (active is None if expected is None else self._restore_previous(expected))
+                    self._state.update({"state": "stopped" if restored else "failed",
+                                        "step": "stopped" if restored else "failed",
+                                        "step_text": "UI-SOURCE-BUILD-STOPPED" if restored else "UI-SOURCE-BUILD-FAILED",
+                                        "reason": "UI-SOURCE-BUILD-STOPPED-KEPT" if restored else
+                                                  "UI-SOURCE-BUILD-RESTORE-FAILED"})
+                    if not restored and self.on_unavailable:
+                        self.on_unavailable()
+                self._write_state()
+        elif self.store is not None:
             kb.recover_interrupted_build(self.store)
-        self._state = self._read_state()
+            self._state = self._read_state()
+        else:
+            self._state = saved_state
         self.pending_source_change = bool(self._state.get("source_change_pending"))
         if self.pending_source_change and self.on_unavailable:
             connector = None
@@ -233,7 +265,7 @@ class SourcesController:
             pending = self._excel_pending.get(pending_id)
         if pending is None or pending["admin"] != admin_id:
             raise SourceOperationError("UI-SOURCE-EXCEL-REVIEW-EXPIRED")
-        if data.get("replace_source") != "1":
+        if self._configured_connections() and data.get("replace_source") != "1":
             raise SourceOperationError("UI-SOURCE-EXCEL-REPLACE-REQUIRED")
         proposal = pending["proposal"]
         choices: dict[str, dict[str, Any]] = {}
@@ -319,7 +351,8 @@ class SourcesController:
     def _connections(self) -> list[dict[str, Any]]:
         checks = self._state.get("connection_checks") or {}
         output = []
-        configured = list((self._state.get("pending_source") or {}).get("connections") or self._configured_connections())
+        pending = self._state.get("pending_source") or {}
+        configured = list(pending.get("connections") if pending else self._configured_connections())
         primary_id = str(configured[0].get("id") or "") if configured else ""
         for row in configured:
             check = checks.get(str(row.get("id") or ""), {})
@@ -573,15 +606,20 @@ class SourcesController:
             if entry["dialect"] == "sql_server" and not keep_saved_password:
                 self._vault_delete(self._vault_service(credential_id), str(entry["username"]))
             raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
-        if not had_connections and selected == [app_sources.NO_TABLES_SELECTED]:
-            self._choose_all_tables(str(entry["id"]))
+        with self._lock:
+            if "table_choices" not in self._state:
+                choices: dict[str, list[str]] = {}
+                if previous is not None and same_database and self.store is not None and self.store.active_generation() is not None:
+                    choices[ident] = [str(name) for name in selected]
+                self._state["table_choices"] = choices
+                self._write_state()
         if was_active and same_database and entry != previous and self.on_published:
             try:
                 cfg = self.svc.load()
                 source = app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress,
                                                       entry=entry, data_root=self.data_root,
                                                       protected_roots=self.protected_roots)
-                self.on_published(source)
+                self.on_published(source, self.store.active_generation() if self.store is not None else None)
             except Exception as exc:
                 _LOG.warning("source_reconnect_failed error_type=%s", type(exc).__name__)
                 if self.on_unavailable:
@@ -599,16 +637,6 @@ class SourcesController:
         with self._lock:
             self._verified.pop(fingerprint, None)
         return entry
-
-    def _choose_all_tables(self, ident: str) -> None:
-        """A first connection starts with all its tables chosen, up to the limit; more than that, or a list that cannot be
-        read, leaves the choice to the admin. The names are stored: a table added later is not taken by itself."""
-        try:
-            names = sorted(str(row["name"]) for row in self.list_tables(ident))
-            if 0 < len(names) <= int(self.svc.engine_setting("sources_admin", "new_connection_table_limit")):
-                self.save_tables(names, ident)
-        except Exception as exc:  # noqa: BLE001 - the connection is saved; the page asks for the tables
-            _LOG.warning("source_table_choice_left_open error_type=%s", type(exc).__name__)
 
     def assign_pack(self, ident: str, name: str) -> None:
         """The admin assigns the industry pack named in the settings to one database, or takes it away ("")."""
@@ -708,11 +736,7 @@ class SourcesController:
         page_count = max(1, math.ceil(len(filtered) / page_size))
         current_page = min(max(page, 0), page_count - 1)
         start = current_page * page_size
-        selected = set(self.selected_for(ident))
-        if selected == {app_sources.NO_TABLES_SELECTED}:
-            selected = set()
-        elif not selected and ident == self.active_id():
-            selected = {str(row["name"]) for row in rows}
+        selected = self._ticked_tables(ident, rows)
         visible_names = {str(row["name"]) for row in filtered[start:start + page_size]}
         if selection == "all":
             selected.update(visible_names)
@@ -744,23 +768,39 @@ class SourcesController:
                     self.publish_state.reopen("UI-PUBLISH-STEP-3")
 
     def save_visible_choice(self, ident: str, visible: Sequence[str], selected: Sequence[str]) -> int:
-        previous = set(self.selected_for(ident))
-        if previous == {app_sources.NO_TABLES_SELECTED}:
-            previous.clear()
-        elif not previous:
-            previous = {str(row["name"]) for row in self.list_tables(ident)}
+        previous = self._ticked_tables(ident, self.list_tables(ident))
         chosen = (previous - {str(name) for name in visible}) | {str(name) for name in selected}
         self.save_tables(sorted(chosen), ident)
         return len(chosen)
 
+    def choice_saved(self, ident: str) -> bool:
+        """Has the administrator saved a table choice for this connection? (Before choices were kept: the built data tells.)"""
+        choices = self._state.get("table_choices")
+        if isinstance(choices, dict):
+            return ident in choices
+        pending = self._state.get("pending_source") or {}
+        if any(str(row.get("id") or "") == ident for row in pending.get("connections") or []):
+            return False
+        return self.store is not None and self.store.active_generation() is not None
+
+    def _ticked_tables(self, ident: str, rows: Sequence[Mapping[str, Any]]) -> set[str]:
+        """The ticked tables, on every page. Nothing named and no choice saved yet: all of them. A saved "none" stays none."""
+        selected = set(self.selected_for(ident)) - {app_sources.NO_TABLES_SELECTED}
+        if not selected and not self.choice_saved(ident):
+            return {str(row["name"]) for row in rows}
+        return selected
+
     def active_id(self) -> str:
-        connections = self._configured_connections()
+        connections = self._connections()
         return str(connections[0].get("id") or "") if connections else ""
 
     def selected_for(self, source_id: str) -> list[str]:
         choices = self._state.get("table_choices") or {}
         if source_id in choices:
             return [str(name) for name in choices[source_id]]
+        if any(str(row.get("id") or "") == source_id
+               for row in (self._state.get("pending_source") or {}).get("connections") or []):
+            return []
         if source_id == self.active_id():
             return [str(name) for name in (self.svc.load().get("sources.selected_tables") or [])]
         return []
@@ -933,7 +973,14 @@ class SourcesController:
 
     def start_build(self, admin_id: str = "") -> None:
         with self._lock:
-            consented = ((self.store.active_generation() is not None or kb.local_storage_consent_recorded(self.store))
+            entries = self._connections()
+            active_id = str(entries[0].get("id") or "") if entries else ""
+            choices = self._state.get("table_choices")
+            legacy_generation = (not isinstance(choices, dict) and self.store is not None
+                                 and self.store.active_generation() is not None)
+            if active_id and active_id not in (choices if isinstance(choices, dict) else {}) and not legacy_generation:
+                raise SourceOperationError("UI-SOURCE-TABLES-REQUIRED")
+            consented = (kb.local_storage_consent_recorded(self.store)
                          if self.store is not None else self._state.get("local_storage_consent") is True)
             if not consented:
                 raise SourceOperationError("UI-SOURCE-STORAGE-CONSENT-REQUIRED")
@@ -945,6 +992,7 @@ class SourcesController:
                 self._merge_saved_pdf_state()
                 kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files",
                                                           "pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed",
+                                                          "pending_source", "source_change_pending",
                                                           "local_storage_consent", "local_storage_consent_at", "local_storage_consent_by")
                         if key in self._state}
                 self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
@@ -952,6 +1000,7 @@ class SourcesController:
                                 "rows": 0, "figures": 0,
                                "started_at": datetime.now(timezone.utc).isoformat(),
                                "previous_generation": self.store.active_generation() if self.store is not None else None,
+                               "settings_generation": self.store.active_generation() if self.store is not None else None,
                                "started_by": admin_id}
                 self._write_state()
             threading.Thread(target=self._run_build, daemon=True).start()
@@ -1091,7 +1140,7 @@ class SourcesController:
                 self.svc.save({"sources": {"sql_connections": entries, "selected_tables": chosen}})
                 settings_published = True
             if last_source is not None and self.on_published is not None:
-                self.on_published(last_source)
+                self.on_published(last_source, self.store.active_generation() if self.store is not None else None)
                 self.pending_source_change = False
             with self._lock:
                 if last_source is not None:
@@ -1190,13 +1239,12 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         if state.get("last_reading_at"):
             state["last_reading"] = _local_time(ctx.config, state["last_reading_at"])
         cfg = ctx.config.load()
-        state["tables_saved"] = bool(cfg.get("sources.selected_tables"))
+        active_id = controller.active_id()
         state["sql_policy_text"] = ("UI-SOURCE-SQL-LOCAL-ONLY" if
                                     cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled") else
                                     "UI-SOURCE-SQL-LOCKED")
         if test_result:
             state["test_result"] = test_result
-        active_id = controller.active_id()
         query = request.query_params
         pdf_folder = str(query.get("pdf_folder") or state.get("pdf_folder") or "")
         pdf_preview: dict[str, Any] = {"folder": pdf_folder, "files": [], "selected": []}
@@ -1207,6 +1255,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             except Exception as exc:
                 pdf_error = str(getattr(exc, "message_id", "UI-SOURCE-PDF-FOLDER-INVALID"))
         ident = str(query.get("connection") or active_id)
+        state["tables_saved"] = controller.choice_saved(ident)
         search = str(query.get("search") or "")
         try:
             page_number = int(query.get("page") or 0)
@@ -1233,6 +1282,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
                 if key in row:
                     row[key] = _local_time(ctx.config, row[key])
         state["pack_name"] = str(cfg.get("knowledge.active_domain_pack") or "")
+        state["has_source"] = bool(connections)
         state["notice"] = rights_notice(ctx)
         html = sources_view.build_page(
             connections, preview["tables"], preview["selected"], state,
@@ -1240,7 +1290,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             active_id=active_id, chosen_count=preview["chosen_count"], total_count=preview["total"],
             form_values=form_values, form_error=form_error, page=preview["page"], page_count=preview["page_count"],
             search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds,
-            kind=str(query.get("kind") or ""), add=bool(query.get("add")),
+            kind=str(query.get("kind") or ""), add=bool(query.get("add")), edit_tables=bool(query.get("edit_tables")),
             pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
             pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
         result = ctx.page(html, 200)
@@ -1334,7 +1384,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_excel_confirm_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_excel_publish", str(entry.get("id") or ""))
-        return done(ctx, token, "/admin/data?tables_saved=1")
+        return done(ctx, token, "/admin/sources")
 
     @app.post("/admin/sources/connect")
     async def sources_connect(request: Request) -> Response:
@@ -1391,7 +1441,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_choice_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_tables", str(data.get("id") or ""))
-        return done(ctx, token, "/admin/data?tables_saved=1")
+        return done(ctx, token, "/admin/sources")
 
     @app.post("/admin/sources/pdfs")
     async def sources_pdfs(request: Request) -> Response:

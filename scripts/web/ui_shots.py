@@ -96,7 +96,7 @@ def sign_in(page, url: str, user: str, password: str) -> None:
     page.fill("#username", user)
     page.fill("#password", password)
     with page.expect_navigation():
-        page.click("button[type=submit]")
+        page.click("form[action='/login'] button[type=submit]")
 
 
 def ask(page, question: str) -> float:
@@ -161,13 +161,12 @@ def main(out_dir: str) -> int:
             page.fill("#password", passwords["admin"])
             page.fill("#confirm", passwords["admin"])
             with page.expect_navigation():
-                page.click("button[type=submit]")
+                page.click("form[action='/first-run'] button[type=submit]")
             def submit(target, selector: str) -> None:
                 with target.expect_navigation():
                     target.click(selector)
 
             sign_in(page, url, rs.ADMIN_USER, passwords["admin"])
-            rs.add_plain_user(page, url, passwords["first"], submit)  # on the administrator's own pages
             page.goto(url + "/admin")
             shot(page, out, "admin-home")
             check("setup cards have distinct descriptions", len(set(page.locator(".setup-step p").all_inner_texts())) >= 6,
@@ -191,12 +190,20 @@ def main(out_dir: str) -> int:
                 page.goto(url + "/admin")
                 menu_items.nth(index).click()
                 check("admin menu opens {}".format(target), "This page does not exist" not in page.locator("body").inner_text(), page.url)
-            for name, target in (("step2-choose", "?add=1"), ("step2-database", "?kind=sqlite"), ("step2-tables", "")):
+            for name, target in (("step2-choose", "?add=1"), ("step2-database", "?kind=sqlite")):
                 page.goto(url + "/admin/sources" + target)
                 shot(page, out, name)
+            rs.fill_connection(page, url, "depot", database)
+            shot(page, out, "step2-tables")
+            if not page.locator("form[action='/admin/sources/choice'] button").count():
+                if page.locator('a[href*="edit_tables=1"]').count():
+                    page.goto(url + "/admin/sources?edit_tables=1")
+                else:
+                    page.goto(url + "/admin/sources?select=all")
             submit(page, "form[action='/admin/sources/choice'] button")
             page.goto(url + "/admin/sources")
             shot(page, out, "step2-finished")
+            submit(page, 'a[href="/admin/data"].source-primary')
             page.goto(url + "/admin/data")
             yes = "form[action='/admin/sources/storage-consent'] button"
             if page.locator(yes).count():  # the first Build needs one Yes
@@ -205,6 +212,7 @@ def main(out_dir: str) -> int:
                 page.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=240000)
                 page.goto(url + "/admin/data")
                 shot(page, out, "step3-built")
+            rs.add_plain_user(page, url, passwords["first"], submit)  # the built table now exists on the rights page
             page.goto(url + "/admin")
             page.locator('.app-menu nav form.menu-action[action="/logout"] button').click()
             check("administrator menu sign out works", page.url.endswith("/login"), page.url)
@@ -228,8 +236,8 @@ def main(out_dir: str) -> int:
             submit(page, "form[action='/admin/setup/own-number'] button")
             compared = page.locator("body").inner_text()
             shot(page, out, "admin-number-compared")
-            check("the administrator sees their missing table right", rs.text("UI-FLOW-OWN-NO-RIGHTS") in compared
-                  and 'href="/admin/users#my-account"' in page.content(), compared[-600:])
+            check("the administrator's checked figure uses the granted table right",
+                  rs.text("UI-FLOW-NUMBER-SAME") in compared, compared[-600:])
             page.goto(url + "/admin/setup/publish")
             shot(page, out, "admin-setup-publish")
             context.clear_cookies()
@@ -245,7 +253,7 @@ def main(out_dir: str) -> int:
             page.fill("#password", passwords["chosen"])
             page.fill("#confirm", passwords["chosen"])
             with page.expect_navigation():
-                page.click("button[type=submit]")
+                page.click("form[action='/password-change'] button[type=submit]")
             shot(page, out, "05-sign-in-after-change")
             check("after the password change the sign-in page says why", page.locator(".notice").count() == 1, page.url)
             sign_in(page, url, rs.PLAIN_USER, passwords["chosen"])

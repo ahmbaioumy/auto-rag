@@ -244,7 +244,7 @@ def run(case: str, out: Path) -> None:
             admin.fill("#username", rs.ADMIN_USER)
             admin.fill("#password", passwords["admin"])
             admin.fill("#confirm", passwords["admin"])
-            submit(admin, "button[type=submit]")
+            submit(admin, "form[action='/first-run'] button[type=submit]")
             rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
 
             if case == "merged":  # merged cells inside the table: refused with the reason, nothing published
@@ -282,8 +282,8 @@ def run(case: str, out: Path) -> None:
             began = time.monotonic()
             submit(admin, "form[action='/admin/sources/excel/confirm'] button", 300000)
             RESULT["seconds"]["confirm_and_write"] = round(time.monotonic() - began, 2)
-            check(rs.text("UI-SOURCE-TABLES-SAVED") in admin.inner_text("body"),
-                  "Excel table save goes on to Build", admin.url)
+            check(rs.text("UI-SOURCE-SAVE-TABLES") in admin.inner_text("body"),
+                  "Excel review opens the table choice step", admin.url)
             admin.goto(url + "/admin/sources")
             total_read = RESULT["seconds"]["read_and_propose"] + RESULT["seconds"]["confirm_and_write"]
             if case == "large":
@@ -294,6 +294,7 @@ def run(case: str, out: Path) -> None:
 
             admin.goto(url + "/admin/sources?select=all")
             submit(admin, "form[action='/admin/sources/choice'] button")
+            submit(admin, 'a[href="/admin/data"].source-primary')
             began = time.monotonic()
             admin.goto(url + "/admin/data")
             submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
@@ -341,7 +342,7 @@ def run(case: str, out: Path) -> None:
             user.fill("#current_password", passwords["first"])
             user.fill("#password", passwords["chosen"])
             user.fill("#confirm", passwords["chosen"])
-            submit(user, "button[type=submit]")
+            submit(user, "form[action='/password-change'] button[type=submit]")
             if "/login" in user.url:
                 rs.sign_in_on(user, url, USER, passwords["chosen"])
 

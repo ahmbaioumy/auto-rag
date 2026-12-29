@@ -127,6 +127,7 @@ class AppMainTests(unittest.TestCase):
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
         code, _steps, _logs = self._run(cfg, _fixed(cfg))
         self.assertEqual(code, 0)
+        self.addCleanup(self.servers[-1].parts.answers.close_engines)
         self.assertIsNone(self.servers[-1].parts.store.active_generation())
         state_path = app_main._under(self.root, cfg.get("knowledge.store_folder")) / kb.BUILD_STATE_FILE
         self.assertFalse(state_path.exists())
@@ -143,10 +144,12 @@ class AppMainTests(unittest.TestCase):
         state_path.write_text(json.dumps({"local_storage_consent": True}), encoding="utf-8")
         first, _steps, _logs = self._run(cfg, _fixed(cfg))
         self.assertEqual(first, 0)
+        self.addCleanup(self.servers[-1].parts.answers.close_engines)
         generation = self.servers[-1].parts.store.active_generation()
         state_path.write_text(json.dumps({"local_storage_consent": False}), encoding="utf-8")
         second, _steps, _logs = self._run(cfg, _fixed(cfg))
         self.assertEqual(second, 0)
+        self.addCleanup(self.servers[-1].parts.answers.close_engines)
         self.assertEqual(self.servers[-1].parts.store.active_generation(), generation)
 
     def test_restart_recovers_in_progress_source_build_step(self) -> None:
@@ -220,8 +223,12 @@ class AppMainTests(unittest.TestCase):
         entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
         svc = _fixed(cfg)
+        state_path = app_main._under(self.root, cfg.get("knowledge.store_folder")) / kb.BUILD_STATE_FILE
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"local_storage_consent": True}), encoding="utf-8")
         code, _steps, _logs = self._run(cfg, svc)
         self.assertEqual(code, 0)
+        self.addCleanup(self.servers[-1].parts.answers.close_engines)
         store = self.servers[-1].parts.store
         previous = store.active_generation()
         self.assertIsNotNone(previous)
@@ -232,6 +239,7 @@ class AppMainTests(unittest.TestCase):
 
         code, _steps, _logs = self._run(cfg, svc)
         self.assertEqual(code, 0)
+        self.addCleanup(self.servers[-1].parts.answers.close_engines)
         parts = self.servers[-1].parts  # the app is closed again, so its own entry point, not the closed answers
         self.assertEqual(parts.store.active_generation(), previous)
         self.assertEqual(parts.entrypoint.pin(None).generation, previous)
@@ -352,6 +360,52 @@ class AppMainTests(unittest.TestCase):
         self.assertEqual(len(observed), 5)
         builder.join()
         self.assertEqual(set(observed), {"ann:0", "bob:1", "ann:2", "bob:3", "ann:4"})
+
+    def test_source_pair_swap_during_answer_retries_without_releasing_old_pair(self) -> None:
+        entered, continue_old = threading.Event(), threading.Event()
+        calls: list[tuple[str, int | None]] = []
+
+        class Engine:
+            def __init__(self, name: str, slow: bool = False) -> None:
+                self.name, self.slow = name, slow
+            def answer(self, question: str, principal_id: str, generation: int | None = None):
+                calls.append((self.name, generation))
+                if self.slow:
+                    entered.set()
+                    continue_old.wait()
+                return app_main.ae.Answer("ready", text=self.name)
+
+        first, second = Engine("old", True), Engine("new")
+        store = Mock()
+        store.active_generation.return_value = 8
+        answers = app_main.Answers(first, None, store=store)
+        replies: list[str] = []
+        worker = threading.Thread(target=lambda: replies.append(answers.ask(
+            "ann", "c", "total", source_change_pending=True).text))
+        worker.start()
+        self.assertTrue(entered.wait())
+        store.active_generation.return_value = 9
+        answers.replace_engine(second, None, generation=9)
+        continue_old.set()
+        worker.join()
+        self.assertEqual(replies, ["new"])
+        self.assertEqual(calls, [("old", 8), ("new", 9)])
+
+    def test_two_users_calculate_at_the_same_time(self) -> None:
+        both_entered, finish = threading.Barrier(2), threading.Event()
+        class Engine:
+            def answer(self, question: str, principal_id: str):
+                both_entered.wait(timeout=2)
+                finish.set()
+                return app_main.ae.Answer("ready", text=principal_id)
+        answers = app_main.Answers(Engine(), None)
+        replies: list[str] = []
+        workers = [threading.Thread(target=lambda user=user: replies.append(
+            answers.ask(user, "c", "total").text)) for user in ("ann", "bob")]
+        for worker in workers: worker.start()
+        for worker in workers: worker.join()
+        self.assertTrue(finish.is_set())
+        self.assertCountEqual(replies, ["ann", "bob"])
 
 
 class MockEngine:

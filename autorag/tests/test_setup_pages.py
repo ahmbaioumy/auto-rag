@@ -144,7 +144,7 @@ def test_pages_use_real_server_for_admin_and_deny_signed_in_user_and_do_not_add_
                          "question": "How many?", "known_number": "4", "unit": "items",
                          "reading_question": "Use this period"}, headers=headers)
     assert picked.status_code == 200 and "Your number: 4 items" in picked.text
-    assert "The app's number: 4 items" in picked.text and "Difference: 0" in picked.text
+    assert "The app&#x27;s number: 4 items" in picked.text and "Difference: 0" in picked.text
     assert "Filter: Canada" in picked.text and picked.text.count("The app read this question directly.") == 1
     blank = admin.post("/admin/setup/own-number", data={"csrf_token": admin.cookies["csrf"],
                         "question": "How many?", "known_number": "", "unit": ""}, headers=headers)
@@ -172,6 +172,69 @@ def test_pages_use_real_server_for_admin_and_deny_signed_in_user_and_do_not_add_
     user.post("/login", data={"username": "alice", "password": "correct password", "csrf_token": user.cookies["csrf"]}, headers=headers)
     assert user.get("/admin/setup/check", headers=headers).status_code == 403
     assert user.get("/admin/setup/publish", headers=headers).status_code == 403
+
+
+def test_real_answer_engine_setup_checks_leave_meanings_pending_and_history_unchanged(tmp_path) -> None:
+    import html
+    import re
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from autorag.engine.flow_checks import FlowChecks
+    from autorag.engine.publish_state import PublishState
+    from autorag.tests.test_meanings31 import QUESTION, _Case
+    from autorag.tests.test_web_ui import Auth, Config, Sessions
+    from autorag.ui.server import create_app
+
+    case = _Case("runTest")
+    case.setUp()
+    try:
+        class LiveAnswers:
+            def ask(_self, principal_id, conversation_id, question, *, learn=True):
+                return case.engine.answer(question, "ann", conversation_id=conversation_id, learn=learn)
+
+        class Readiness:
+            def engine_setting(_self, _section, key):
+                return {"benchmark_question_count": 3}[key]
+
+            @staticmethod
+            def get_message(key, **values):
+                text = {"UI-FLOW-TABLE-QUESTION": "How many rows are in {table}?",
+                        "UI-FLOW-READER-AI": "AI read", "UI-FLOW-READER-APP": "App read"}.get(key, key)
+                return text.format(**values)
+
+        knowledge = SimpleNamespace(columns=lambda _principal: {"tables": [("invoices", [])],
+                                                               "table_sizes": [("invoices", 20)]})
+        model = SimpleNamespace(snapshot=lambda: {"selected": {"source": "local", "model_file": "ready.gguf"}},
+                                test_choice=lambda **_values: True)
+        before = case.store.own("ann")
+        state = PublishState(case.world.root / "setup-publish.json")
+        api = LiveAnswers()
+        checks = FlowChecks(Readiness(), api, lambda: knowledge, state, model)
+        auth, sessions = Auth(), Sessions()
+        auth.admin = True
+        app = create_app(Config(), auth, sessions, api, publish_state=state)
+        app.state.bound_port = 8000
+        app.state.flow_checks = checks
+        headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
+        with TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False) as client:
+            client.get("/login", headers=headers)
+            client.post("/login", data={"username": "alice", "password": "correct password",
+                                        "csrf_token": client.cookies["csrf"]}, headers=headers)
+            connection = client.post("/admin/setup/check", data={"csrf_token": client.cookies["csrf"]}, headers=headers)
+            assert connection.status_code == 200, connection.text
+            offered = client.post("/admin/setup/own-number", data={"csrf_token": client.cookies["csrf"],
+                "question": QUESTION, "known_number": "20", "unit": "invoices"}, headers=headers)
+            assert "Which one do you mean?" in offered.text
+            selected = html.unescape(re.search(r'name="reading_question" value="([^"]+)"', offered.text).group(1))
+            result = client.post("/admin/setup/own-number", data={"csrf_token": client.cookies["csrf"],
+                "question": QUESTION, "known_number": "20", "unit": "invoices", "reading_question": selected},
+                headers=headers)
+            assert result.status_code == 200, result.text
+        assert case.store.own("ann") == before
+        assert not any(not conversation for _principal, conversation in case.way._pending)
+        assert app.state.history.for_principal("alice") == []
+    finally:
+        case.doCleanups()
 
 
 def test_published_page_shows_time_and_hides_publish_action() -> None:

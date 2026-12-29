@@ -104,7 +104,7 @@ def run(out: Path) -> None:
         if words is not None:
             one.locator("input[name=words]").fill(words)
         with page.expect_navigation():
-            one.locator("button[type=submit]").click()
+            one.locator("form button[type=submit]").click()
         page.wait_for_load_state("load")
         check("Saved:" in page.inner_text("body"), f"{subject} -> {choice}: the page says Saved", page.inner_text("body")[:200])
 
@@ -134,7 +134,7 @@ def run(out: Path) -> None:
             admin.fill("#username", rs.ADMIN_USER)
             admin.fill("#password", passwords["admin"])
             admin.fill("#confirm", passwords["admin"])
-            submit(admin, "button[type=submit]")
+            submit(admin, "form[action='/first-run'] button[type=submit]")
             rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
 
             admin.goto(url + "/admin/data")
@@ -165,7 +165,7 @@ def run(out: Path) -> None:
             user.fill("#current_password", passwords["first"])
             user.fill("#password", passwords["chosen"])
             user.fill("#confirm", passwords["chosen"])
-            submit(user, "button[type=submit]")
+            submit(user, "form[action='/password-change'] button[type=submit]")
             if "/login" in user.url:
                 rs.sign_in_on(user, url, USER, passwords["chosen"])
             if not rs.publish_test_app(ConfigService()):
@@ -217,6 +217,9 @@ def run(out: Path) -> None:
 
             # the build and update pages refresh by themselves, with no htmx file at all (never F5)
             admin.route("**/htmx.min.js", lambda route: route.abort())
+            admin.goto(url + "/admin/sources?select=all")
+            submit(admin, "form[action='/admin/sources/choice'] button")
+            submit(admin, 'a[href="/admin/data"].source-primary')
             admin.goto(url + "/admin/data")
             submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
             try:

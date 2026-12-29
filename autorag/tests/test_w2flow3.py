@@ -68,3 +68,58 @@ def test_walk2_grants_only_the_existing_demo_allow_list() -> None:
     assert "rs.GRANTED" in source
     assert 'name.rsplit("/", 1)[-1] in rs.GRANTED' in source
 
+
+def test_walk2_uses_formatted_comparisons_and_follows_the_joined_build_link() -> None:
+    source = (ROOT / "scripts" / "web" / "walk2.py").read_text(encoding="utf-8")
+    assert "rs.shows(right_text, known)" in source
+    assert "rs.shows(wrong_text, known + 1)" in source
+    assert 'visible_link(page, rs.text("UI-SOURCE-GO-BUILD"), walk)' in source
+    assert 'menu(page, "UI-SETUP-BUILD", walk)' not in source
+    assert "rs.redact(self.page.locator(\"body\").inner_text()[:600])" in source
+
+
+def test_web_scripts_bind_password_change_submit_to_its_own_form() -> None:
+    scripts = ROOT / "scripts" / "web"
+    names = ("real_start.py", "walk2.py", "ui_shots.py", "columns_real.py", "links_real.py",
+             "excel_real.py", "layer7_real.py", "pdf_real.py", "askback_real.py")
+    for name in names:
+        path = scripts / name
+        if not path.exists():
+            continue
+        source = path.read_text(encoding="utf-8")
+        assert 'form[action=\'/password-change\'] button' in source, name
+
+
+def test_source_checkbox_labels_are_inline_and_excel_ack_is_conditional() -> None:
+    view = (ROOT / "autorag" / "ui" / "sources_view.py").read_text(encoding="utf-8")
+    css = (ROOT / "autorag" / "ui" / "static" / "app.css").read_text(encoding="utf-8")
+    assert "state.get(\"has_source\")" in view
+    assert 'label:has(input[type="checkbox"])' in css
+
+
+def test_answer_source_generation_pair_is_pinned_and_chat_has_no_build_lock() -> None:
+    server = (ROOT / "autorag" / "ui" / "server.py").read_text(encoding="utf-8")
+    app = (ROOT / "autorag" / "app_main.py").read_text(encoding="utf-8")
+    engine = (ROOT / "autorag" / "engine" / "answer_engine.py").read_text(encoding="utf-8")
+    refresh = (ROOT / "autorag" / "engine" / "knowledge_refresh.py").read_text(encoding="utf-8")
+    assert "ask_with_source_lock" not in server
+    assert '"generation" in takes' in app
+    assert "self._tls.generation" in engine
+    assert "generation: int | None = None" in refresh
+    assert "self._pair_version" in app and "source_change_pending" in app
+
+
+def test_build_page_has_two_line_result_and_one_next_action() -> None:
+    view = (ROOT / "autorag" / "ui" / "sources_view.py").read_text(encoding="utf-8")
+    admin = (ROOT / "autorag" / "ui" / "admin_pages.py").read_text(encoding="utf-8")
+    assert 't("UI-SOURCE-BUILD-LATEST"' in view
+    assert '"UI-ADMIN-NEXT-CHECK"' in admin
+    assert '"" if recommended else form' in admin
+
+
+def test_ui_shots_builds_before_it_assigns_user_table_rights() -> None:
+    source = (ROOT / "scripts" / "web" / "ui_shots.py").read_text(encoding="utf-8")
+    build = source.index('submit(page, yes)')
+    rights = source.index('rs.add_plain_user(page, url, passwords["first"], submit)')
+    assert build < rights
+
