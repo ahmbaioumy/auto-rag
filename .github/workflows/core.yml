@@ -17,10 +17,22 @@ env:
     autorag/tests/test_file_package_adapter.py
     autorag/tests/test_package_difficult.py
     autorag/tests/test_g6_docs.py
+    autorag/tests/test_text_source.py
+    autorag/tests/test_sheet_source.py
+    autorag/tests/test_pdf_source.py
+    autorag/tests/test_web_source.py
+    autorag/tests/test_reader_registry.py
+    autorag/tests/test_excel_sources.py
+    autorag/tests/test_excel_totals.py
+    autorag/tests/test_manifest.py
+    autorag/tests/test_app8_requirements.py
+    autorag/tests/test_app8_settings_file.py
+    autorag/tests/test_web_ui.py
+    autorag/tests/test_core_purity.py
 jobs:
   unit:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -41,8 +53,8 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider $env:TEST_FILES.Split(" ")
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   sqlserver:
-    # package-format branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') }}
+    # package-format and file-reader branches only need the unit job
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') }}
     runs-on: windows-2022
     timeout-minutes: 100
     steps:
