@@ -1,0 +1,169 @@
+# 40+ plain questions: a value in two columns, a column in two tables, a word that is value and date, TRUE/FALSE and numbers.
+- id: bee1
+  database: beer_factory
+  q: How many rootbeerbrands where caffeinated is TRUE?
+  sql: select count(*) from rootbeerbrand where Caffeinated='TRUE'
+- id: bee2
+  database: beer_factory
+  q: How many rootbeerbrands where honey is TRUE?
+  sql: select count(*) from rootbeerbrand where Honey='TRUE'
+- id: bee3
+  database: beer_factory
+  q: How many rootbeerbrands where cane sugar is FALSE?
+  sql: select count(*) from rootbeerbrand where CaneSugar='FALSE'
+- id: bee4
+  database: beer_factory
+  q: How many rootbeerbrands where available in kegs is TRUE?
+  sql: select count(*) from rootbeerbrand where AvailableInKegs='TRUE'
+- id: bee5
+  database: beer_factory
+  q: How many customers where state of customers is CA?
+  sql: select count(*) from customers where State='CA'
+- id: bee6
+  database: beer_factory
+  q: How many customers where subscribed to email list is TRUE?
+  sql: select count(*) from customers where SubscribedToEmailList='TRUE'
+- id: bee7
+  database: beer_factory
+  q: How many rootbeer reviews where star rating is 5?
+  sql: select count(*) from rootbeerreview where StarRating=5
+- id: bee8
+  database: beer_factory
+  q: Which city of rootbeerbrands has the most rootbeerbrands?
+  sql: select City, count(*) from rootbeerbrand group by City having count(*) = (select count(*) from rootbeerbrand group by City order by count(*) desc limit 1)
+- id: bee9
+  database: beer_factory
+  q: How many transactions where purchase price is 3?
+  sql: select count(*) from "transaction" where PurchasePrice=3
+- id: car1
+  database: car_retails
+  q: How many orders were shipped in the year 2004?
+  sql: select count(*) from orders where strftime('%Y',shippedDate)='2004'
+- id: car2
+  database: car_retails
+  q: How many orders were cancelled in 2004?
+  sql: select count(*) from orders where status='Cancelled' and strftime('%Y',orderDate)='2004'
+- id: car3
+  database: car_retails
+  q: How many orders where status is Shipped?
+  sql: select count(*) from orders where status='Shipped'
+- id: car4
+  database: car_retails
+  q: How many customers where country of customers is France?
+  sql: select count(*) from customers where country='France'
+- id: car5
+  database: car_retails
+  q: How many offices where country of offices is USA?
+  sql: select count(*) from offices where country='USA'
+- id: car6
+  database: car_retails
+  q: How many customers are in the city of Paris?
+  sql: select count(*) from customers where city='Paris'
+- id: car7
+  database: car_retails
+  q: Which country of offices has the most offices?
+  sql: select country, count(*) from offices group by country having count(*) = (select count(*) from offices group by country order by count(*) desc limit 1)
+- id: car8
+  database: car_retails
+  q: Which city of customers has the most customers?
+  sql: select city, count(*) from customers group by city having count(*) = (select count(*) from customers group by city order by count(*) desc limit 1)
+- id: car9
+  database: car_retails
+  q: Which city has the most customers?
+  sql: select city, count(*) from customers group by city having count(*) = (select count(*) from customers group by city order by count(*) desc limit 1)
+- id: chi1
+  database: chinook
+  q: How many invoices where billing country is Canada?
+  sql: select count(*) from Invoice where BillingCountry='Canada'
+- id: chi2
+  database: chinook
+  q: How many customers where country of customers is Canada?
+  sql: select count(*) from Customer where Country='Canada'
+- id: chi3
+  database: chinook
+  q: How many tracks where unit price is 0.99?
+  sql: select count(*) from Track where UnitPrice=0.99
+- id: chi4
+  database: chinook
+  q: How many employees where city of employees is Calgary?
+  sql: select count(*) from Employee where City='Calgary'
+- id: chi5
+  database: chinook
+  q: Which city of customers has the most customers?
+  sql: select City, count(*) from Customer group by City having count(*) = (select count(*) from Customer group by City order by count(*) desc limit 1)
+- id: chi6
+  database: chinook
+  q: Which country has the most customers?
+  sql: select Country, count(*) from Customer group by Country having count(*) = (select count(*) from Customer group by Country order by count(*) desc limit 1)
+- id: chi7
+  database: chinook
+  q: How many invoice lines where quantity is 1?
+  sql: select count(*) from InvoiceLine where Quantity=1
+- id: exc1
+  database: excel
+  q: How many sales where region is North?
+  sql: select count(*) from Sales where region='North'
+- id: exc2
+  database: excel
+  q: How many sales where product of sales is Apple?
+  sql: select count(*) from Sales where product='Apple'
+- id: exc3
+  database: excel
+  q: How many products where category is Fruits?
+  sql: select count(*) from Products where category='Fruits'
+- id: exc4
+  database: excel
+  q: How many sales where quantity is 5?
+  sql: select count(*) from Sales where quantity=5
+- id: exc5
+  database: excel
+  q: What is the total revenue in the region West?
+  sql: select sum(revenue) from Sales where region='West'
+- id: nor1
+  database: northwind
+  q: How many orders were shipped in the year 2016?
+  sql: select count(*) from Orders where strftime('%Y',ShippedDate)='2016'
+- id: nor2
+  database: northwind
+  q: How many products where discontinued is 1?
+  sql: select count(*) from Products where Discontinued='1'
+- id: nor3
+  database: northwind
+  q: How many customers where country of customers is France?
+  sql: select count(*) from Customers where Country='France'
+- id: nor4
+  database: northwind
+  q: How many suppliers where country of suppliers is France?
+  sql: select count(*) from Suppliers where Country='France'
+- id: nor5
+  database: northwind
+  q: How many orders where ship country is Germany?
+  sql: select count(*) from Orders where ShipCountry='Germany'
+- id: nor6
+  database: northwind
+  q: Which city of employees has the most employees?
+  sql: select City, count(*) from Employees group by City having count(*) = (select count(*) from Employees group by City order by count(*) desc limit 1)
+- id: nor7
+  database: northwind
+  q: Which country of suppliers has the most suppliers?
+  sql: select Country, count(*) from Suppliers group by Country having count(*) = (select count(*) from Suppliers group by Country order by count(*) desc limit 1)
+- id: sak1
+  database: sakila
+  q: How many films where rating is PG?
+  sql: select count(*) from film where rating='PG'
+- id: sak2
+  database: sakila
+  q: How many films where rental rate is 0.99?
+  sql: select count(*) from film where rental_rate=0.99
+- id: sak3
+  database: sakila
+  q: How many customers where active is 1?
+  sql: select count(*) from customer where active='1'
+- id: sak4
+  database: sakila
+  q: How many films where rental duration is 3?
+  sql: select count(*) from film where rental_duration=3
+- id: sak5
+  database: sakila
+  q: How many films where length is 100?
+  sql: select count(*) from film where length=100
