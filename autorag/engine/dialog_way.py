@@ -624,6 +624,10 @@ class DialogWay:
             fields = plan["properties"]
             if fields["column"]["enum"] == [cg.NONE]:  # "nothing fits" is said with the question-back form
                 continue
+            tables = {item["table"] for item in seen if item["id"] in fields["column"]["enum"]}
+            table_words = {stem for item in seen if item["kind"] == gm.TABLE and item["table"] in tables
+                           for name, _ in plan_list.every_name(item) for stem in plan_list.stems(name)}
+            read_words = [word for word in unread if not set(plan_list.stems(word)) <= table_words]
             pairs = [(c, v) for c, v in values if c in fields["filters"]["items"]["properties"]["column"]["enum"]] \
                 if fields["filters"]["maxItems"] else []
             filters: dict[str, Any] = {"type": "array", "maxItems": 0, "items": word}
@@ -634,8 +638,8 @@ class DialogWay:
                      "required": ["column", "value"], "additionalProperties": False} for c, v in pairs]}}
             read_ids = list(dict.fromkeys((*fields["column"]["enum"], *fields["operation"]["enum"],
                                            *(item["id"] for item in shown), "adds_nothing")))
-            read = {"type": "array", "minItems": len(unread), "maxItems": len(unread), "items": {
-                "type": "object", "properties": {"word": {"type": "string", "enum": list(unread) or [cg.NONE]},
+            read = {"type": "array", "minItems": len(read_words), "maxItems": len(read_words), "items": {
+                "type": "object", "properties": {"word": {"type": "string", "enum": list(read_words) or [cg.NONE]},
                                                      "as": {"type": "string", "enum": read_ids}},
                 "required": ["word", "as"], "additionalProperties": False}}
             ordered = {"operation": fields["operation"], "column": fields["column"], "filters": filters,
@@ -719,7 +723,7 @@ class DialogWay:
                              seen, said_all)
         reply = dict(reply)
         readings = reply.pop("read")
-        unread = plan_way.uncovered_words(" ".join((first, *replies)), {}, seen,
+        unread = plan_way.uncovered_words(" ".join((first, *replies)), reply, seen,
                                           qp.words_of_the_app(e._service))  # noqa: SLF001
         read_words = [item.get("word") for item in readings]
         if len(read_words) != len(unread) or set(read_words) != set(unread):
@@ -743,7 +747,7 @@ class DialogWay:
                     raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
                 state.readings[word] = ""
             elif identifier not in form_ids or (repeated := _repeats_table(
-                    word, identifier, reply, seen, " ".join((first, *replies)))):
+                    word, identifier, reply, seen, " ".join((first, *replies)), readings)):
                 # a second word for a table the sentence already names narrows it: never dropped, asked
                 raise self._asks({"words": word, "options": [entry["id"] for entry in seen
                                                              if entry["id"] != (repeated or None)]},
@@ -803,7 +807,8 @@ class DialogWay:
               meant: Mapping[str, str], spelling: Mapping[str, str]) -> Any:
         e, way = self.engine, self.way
         text = " . ".join((first, *replies))
-        state.readings.update({item["word"]: item["as"] for item in form.pop("_readings", ())})
+        state.readings.update({item["word"]: "" if item["as"] == "adds_nothing" else item["as"]
+                               for item in form.pop("_readings", ())})
         known = {x["id"]: x for x in entries}
         used = {form.get("column"), form.get("operation"), form.get("per"), *form.get("split", ()),
                 *(f["column"] for f in form["filters"]), *(f["value"] for f in form["filters"])}
@@ -836,6 +841,9 @@ class DialogWay:
                 raise _Stop("PLAN-SAY-NOT-CONFIRMED", word=word.capitalize())
             form = {**form, "column": product["id"]}
         entry = known[form["column"]]
+        if entry["role"] == gm.R_AMOUNT and gm.ROWS in plan_rules.asked_operations(first, everything, words) \
+                and form["operation"] != gm.ROWS:
+            raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
 
         # a filter the person did not say is asked about, never counted
         stored = {(c, v.casefold()): v for c, v in values}
@@ -1129,15 +1137,19 @@ def _tables_said(text: str, entries: Sequence[Mapping[str, Any]]) -> dict[str, s
 
 
 def _repeats_table(word: str, identifier: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
-                   text: str) -> str:
-    """The id of the table a leftover word is laid on (itself, or as "count the records") while another word of the
-    sentence already names it; else ""."""
+                   text: str, readings: Sequence[Mapping[str, Any]] = ()) -> str:
+    """A reading cannot repeat an id already named by the sentence, its table, or another reading."""
+    if any(item.get("word") != word and item.get("as") == identifier for item in readings):
+        return identifier
     target = form.get("column") if identifier == gm.ROWS else identifier
-    entry = next((x for x in entries if x["id"] == target and x["kind"] == gm.TABLE), None)
+    entry = next((x for x in entries if x["id"] == target), None)
     if entry is None:
         return ""
     others = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " | ", text, flags=re.IGNORECASE)
-    return entry["id"] if entry["table"] in _tables_said(others, entries) else ""
+    related = [x for x in entries if x["id"] == target or
+               x["kind"] == gm.TABLE and x["table"] == entry["table"]]
+    named = any(plan_list.found(others, name) for x in related for name, _ in plan_list.every_name(x))
+    return identifier if named else ""
 
 
 def _own_words(identifier: str, operation: str, known: Mapping[str, Mapping[str, Any]],
