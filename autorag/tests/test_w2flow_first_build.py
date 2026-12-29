@@ -13,8 +13,10 @@ import time
 import unittest
 from unittest import mock
 from pathlib import Path
+from types import SimpleNamespace
 
 from autorag.engine.config import ConfigService
+from autorag.engine.flow_checks import FlowChecks
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
 from autorag.testsupport import g3_netguard
 from autorag.ui.sources_pages import SourcesController, _windows_open_excel_file
@@ -95,6 +97,20 @@ class FirstBuild(unittest.TestCase):
         library.GetOpenFileNameW = mock.Mock(side_effect=answer)
         with mock.patch("ctypes.WinDLL", return_value=library):
             self.assertEqual(_windows_open_excel_file("Excel\0*.xlsx\0\0", 260), "C:\\data\\book.xlsx")
+
+
+class OwnNumber(unittest.TestCase):
+    def compare(self, unit: str, typed: str, known: str) -> str:
+        line = SimpleNamespace(measure="units", filters="none", period="March", read_at="now")
+        answer = SimpleNamespace(checked_figures=(SimpleNamespace(displayed="1,200", unit=unit),), source_lines=(line,))
+        checks = FlowChecks(SimpleNamespace(get_message=lambda key, **_values: key), SimpleNamespace(ask=lambda *_a, **_k: answer), None, None, None)
+        checks._data_version = lambda _answer: "4"  # noqa: SLF001
+        return checks.own_number("admin", "total units?", known, typed)["status"]
+
+    def test_a_figure_without_a_unit_is_compared_by_its_number(self) -> None:
+        self.assertEqual(self.compare("", "count", "1200"), "same")
+        self.assertEqual(self.compare("", "count", "1201"), "different")
+        self.assertEqual(self.compare("EUR", "count", "1200"), "different")
 
 
 if __name__ == "__main__":

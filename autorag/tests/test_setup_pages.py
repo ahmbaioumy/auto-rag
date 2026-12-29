@@ -238,6 +238,20 @@ def test_real_answer_engine_setup_checks_leave_meanings_pending_and_history_unch
         case.doCleanups()
 
 
+def test_the_step_menu_reads_the_knowledge_built_after_the_app_started(tmp_path) -> None:
+    from unittest.mock import patch
+    from autorag.engine.publish_state import PublishState
+    from autorag.tests.test_web_ui import Answers, Auth, Config, Sessions
+    from autorag.ui.server import create_app
+
+    app = create_app(Config(), Auth(), Sessions(), Answers(), publish_state=PublishState(tmp_path / "publish.json"))
+    built = object()
+    app.state.admin_context.knowledge = built  # as the first Build does
+    with patch("autorag.ui.server._step_facts", return_value={}) as facts:
+        app.state.admin_context.step_state_provider()
+    assert facts.call_args.args[2] is built
+
+
 def test_published_page_shows_time_and_hides_publish_action() -> None:
     shown = publish_status(Messages(), {"ai_tested": True, "data_built_read": True, "step_4a": True,
                                         "update_succeeded": True, "user_with_rights": True}, [],

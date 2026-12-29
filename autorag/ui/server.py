@@ -492,7 +492,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     csrf_context: contextvars.ContextVar[str] = contextvars.ContextVar("ui_csrf", default="")
 
     def current_steps(principal: str = "") -> list[dict[str, Any]]:
-        return step_states(_step_facts(config_service, sources, admin, model_service, update_service,
+        context = getattr(app.state, "admin_context", None)  # a first Build sets the knowledge after the app has started
+        knowledge = context.knowledge if context is not None else admin
+        return step_states(_step_facts(config_service, sources, knowledge, model_service, update_service,
                                        publish_state, publish_readiness, principal))
 
     def shell(nav: bool = True, current: str = "", role: str = "user") -> dict[str, Any]:

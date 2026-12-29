@@ -139,7 +139,8 @@ class FlowChecks:
                          "data_version": data_version, "read_at": str(line.read_at)}
                         for line in getattr(answer, "source_lines", ()))
         supplied_unit = str(unit).strip()
-        same = difference == 0 and (not supplied_unit or supplied_unit.casefold() == str(figure.unit).strip().casefold())
+        app_unit = str(figure.unit).strip()  # a figure without a unit cannot contradict the unit a person typed
+        same = difference == 0 and (not supplied_unit or not app_unit or supplied_unit.casefold() == app_unit.casefold())
         return {"status": "same" if same else "different",
                 "message_id": "UI-FLOW-NUMBER-SAME" if same else "UI-FLOW-NUMBER-DIFFERENT",
                 "expected": format(rounded_expected, f".{places}f"), "calculated": format(calculated, f".{places}f"),
