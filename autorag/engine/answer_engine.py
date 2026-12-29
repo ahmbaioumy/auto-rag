@@ -220,6 +220,7 @@ class Catalogue:
     # (table, column) of the source's columns a value of a question is never looked up in (protected, waiting)
     closed_columns: tuple[tuple[str, str], ...] = ()
     layer: tuple[gm.Entry, ...] = ()  # the knowledge layer beside them: links, figures, value names (`catalogue.layer`)
+    topic: Any = None  # a published topic table (`topic_answers.TopicFacts`): what is proven, and the decimals of columns
 
 
 @dataclass(frozen=True)
@@ -1298,6 +1299,8 @@ class AnswerEngine:
             catalogue = self.catalogue_now()
             self._plan_rights(catalogue, asked, principal_id)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
+            if catalogue.topic is not None:
+                catalogue.topic.require(prepared, asked.period())
             self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False
             if asked.operation == gm.SHARE or asked.time_split:  # several calculations, one result
                 access = self._ask_back._access(principal_id)  # noqa: SLF001
@@ -1306,10 +1309,10 @@ class AnswerEngine:
                     else self._over_time(prepared, principal_id)
                 return self._one_release(result, access, principal_id, tuple(dict.fromkeys(self._tls.part_resources)))
             if prepared.edge:
-                return self._edge_day(prepared, principal_id, cg.span(asked.year, asked.month))
-            out, call = self._calculate_one(prepared, principal_id, cg.span(asked.year, asked.month))
+                return self._edge_day(prepared, principal_id, asked.period())
+            out, call = self._calculate_one(prepared, principal_id, asked.period())
             if prepared.text and not prepared.groups and out.message_id is None:
-                out = self._both_numbers(out, call.rows, prepared, principal_id, cg.span(asked.year, asked.month))
+                out = self._both_numbers(out, call.rows, prepared, principal_id, asked.period())
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
@@ -1416,7 +1419,9 @@ class AnswerEngine:
         if "reason" in fields:
             fields["reason"] = get_message(fields["reason"], date=fields.get("date", ""))
         out = Answer(ar.REFUSAL, message_id=refused.message_id,
-                     message=get_message(refused.message_id, **{k: self._clean(v) for k, v in fields.items()}))
+                     message=get_message(refused.message_id, **{
+                         # "why" is the app's own sentences about the approved columns of a topic the person may see
+                         k: self._sensitive.mask_text(v) if k == "why" else self._clean(v) for k, v in fields.items()}))
         self._record(principal_id, out, _Call())
         return out
 
@@ -1469,14 +1474,14 @@ class AnswerEngine:
     def _each(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         if prepared.plan.time_split:
             return self._over_time(prepared, principal_id)
-        out, call = self._calculate_one(prepared, principal_id, cg.span(prepared.plan.year, prepared.plan.month))
+        out, call = self._calculate_one(prepared, principal_id, prepared.plan.period())
         return self._calculation(out, call.rows, call.who)
 
     def _over_time(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         """A split by year or month: the first and last day with data, then every period on its own through the guarded path (so
         no guard is passed by). A period without a row is no line."""
         plan = prepared.plan
-        probe, call = self._calculate_one(replace(prepared, range_only=True), principal_id, cg.span(plan.year, plan.month))
+        probe, call = self._calculate_one(replace(prepared, range_only=True), principal_id, plan.period())
         if call.date_range is None:
             return Calculation(probe)
         pieces = cg.parts(*call.date_range, plan.time_split)
@@ -1486,6 +1491,8 @@ class AnswerEngine:
         last: Answer | None = None
         place = plan.split.index(plan.time_split)
         for label, period in pieces:
+            if plan.days:  # a range may start or end inside a month
+                period = (max(period[0], plan.days[0]), min(period[1], plan.days[1]))
             out, call = self._calculate_one(replace(prepared, plan=replace(plan, top=0)), principal_id, period)
             if out.message_id == MSG_NO_DATA:
                 continue
@@ -3531,6 +3538,11 @@ class AnswerEngine:
             raw, rows = self._enough_persons(built, raw, rows, call)
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
+                if call.plan.scale:
+                    rows = [{**row, mg.VALUE_COLUMN: Decimal(str(row[mg.VALUE_COLUMN])).scaleb(-call.plan.scale)}
+                            if _is_number(row.get(mg.VALUE_COLUMN)) else row for row in rows]
+                    call.rows[:] = [(labels, Decimal(str(v)).scaleb(-call.plan.scale) if _is_number(v) else v)
+                                    for labels, v in call.rows]
             label = spec.name or spec.metric_id
             known = {m.id: m for m in (*self._catalogue.model.measures, *(call.plan.measures if call.plan else ()))}
             used = [known[c.name] for c in sqlglot.parse_one(spec.formula, dialect=self._connector.dialect).find_all(exp.Column)

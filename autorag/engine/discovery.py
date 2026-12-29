@@ -14,6 +14,7 @@ import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Collection
 
@@ -48,6 +49,19 @@ def _finite(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return None
     return str(value) if isinstance(value, float) and not math.isfinite(value) else value
+
+
+# The app's own topic file keeps a decimal as a whole number (value times 10^scale) and says so in the declared type.
+_SCALED_TYPE = re.compile(r"DECIMAL_SCALED\(\d+,\s*(\d+)\)", re.IGNORECASE)
+
+
+def _as_written(type_name: str, values: Sequence[Any]) -> Sequence[Any]:
+    """The values as a person would write them: the privacy check must not read 12.5 kept as 12500000000 as a phone number."""
+    found = _SCALED_TYPE.fullmatch(str(type_name).strip())
+    if found is None:
+        return values
+    scale = int(found.group(1))
+    return [Decimal(v).scaleb(-scale).normalize() if isinstance(v, int) else v for v in values]
 
 
 class _SnapModel(BaseModel):
@@ -935,7 +949,7 @@ class _Scanner:
                 continue
             c.bad_values = lost
             values[(t.schema_name, t.name, c.name)] = sample
-            verdict = self.policy.classify_column(c.name, sample)
+            verdict = self.policy.classify_column(c.name, _as_written(c.type_name, sample))
             c.checked = True
             if verdict.sensitive:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)
