@@ -237,6 +237,7 @@ class ServerSources(Sources):
         self.server, self.svc, self.egress = server, svc, egress
         built = make_data.build(folder / "sources", calls_per_month=SIZE)
         self.names = sorted(o["database"] for o in built["outputs"])
+        self.audit = AuditStore(folder / "server_audit.sqlite")
         self.tables = {o["database"]: [t["name"] for t in o["tables"]] for o in built["outputs"]}
         for output in built["outputs"]:
             server.drop(output["database"])
@@ -254,13 +255,17 @@ class ServerSources(Sources):
                 return ReadOnlySqlConnector.for_sql_server(
                     host=sqlsrv.HOST, database=database, username=sqlsrv.READER,
                     password=sqlsrv.PASSWORDS[sqlsrv.READER], allowed_tables=list(allowed), port=sqlsrv.PORT,
-                    tls_cafile=sqlsrv.CA, expected_hostname="localhost", config_service=self.svc, audit_store=None,
-                    egress_guard=self.egress)
+                    tls_cafile=sqlsrv.CA, expected_hostname="localhost", config_service=self.svc,
+                    audit_store=self.audit, egress_guard=self.egress)
 
             return KnowledgeSource(database, connect, catalog_tables=catalog,
                                    network=self.egress.socket_guard.intercept_sockets)
 
-        return [source(name) for name in self.names]
+        made = [source(name) for name in self.names]
+        with made[0].network():
+            status = made[0].connect(list(catalog)).test_connection()
+        assert status.ok, (status.error_code, status.message, self.svc.load().get("sources.sql_server_enabled"))
+        return made
 
     def run(self, database: str, *statements: str) -> None:
         for statement in statements:
@@ -357,7 +362,7 @@ class Chain:
             got.append(int(rows[0][1]) if rows else 0)
         return got[0], got[1]
 
-    PERIODS = ((dt.date(2024, 1, 1), dt.date(2025, 1, 1)), (dt.date(2025, 1, 1), dt.date(2026, 1, 1)),
+    PERIODS = ((dt.date(2024, 1, 1), dt.date(2025, 1, 1)), (dt.date(2025, 1, 1), dt.date(2025, 12, 1)),
                (dt.date(2025, 11, 1), dt.date(2025, 12, 1)))
 
     def shown(self) -> list[tuple[int, int]]:

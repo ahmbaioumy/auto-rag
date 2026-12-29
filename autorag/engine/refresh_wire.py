@@ -419,6 +419,13 @@ def update_layer(data_root: Path, *, svc: Any, sources: Callable[[], Sequence[An
     return made
 
 
+def _with_declared_keys(info: Mapping[str, Any], packages: Sequence[Any]) -> dict[str, Any]:
+    """A table whose row name the approved map does not say: the primary key the source itself declares names it."""
+    identity = {p.resource_id: list(key.columns) for p in packages if p.payload_kind == "TABLE"
+                for key in p.payload.keys if key.kind == "primary"}
+    return {**info, "identity": {**identity, **info.get("identity", {})}}
+
+
 def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter: Any, publish: Callable[[str], None],
             cancelled: Callable[[], bool], files: tuple[Path, ...], config: Any, audit: Any, actor: str,
             today: dt.date, last_status: str | None) -> Update:
@@ -468,7 +475,7 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
             span = looks_like_window(path, info, most, today)
             if span and svc.engine_setting("update", "missing_rows") != RETAIN:
                 raise UpdateStopped("question", "UI-UPDATE-QUESTION-WINDOW", days=span)
-        changed, gone = compare_copies(base, path, info, svc, state, today, read_at)
+        changed, gone = compare_copies(base, path, _with_declared_keys(info, packages), svc, state, today, read_at)
         found["changed"] = changed
         with closing(sqlite3.connect(base)) as db:
             full = dict(db.execute("SELECT table_id,rows FROM copy_tables"))
