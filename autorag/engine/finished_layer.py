@@ -50,6 +50,8 @@ def facts(approved: ApprovedMap, ready: Readiness, packages: Sequence[Any] = ())
     group = approved.map.group
     tables = {p.resource_id: p.payload for p in packages if p.payload_kind == "TABLE"}
     source_names = {c.resource.id: str(c.resource.name) for payload in tables.values() for c in payload.columns}
+    # held as codes: named in the private list only, never among the columns
+    closed = {c.resource.id for payload in tables.values() for c in payload.columns if c.privacy == "private"}
     members = sorted((m for m in group.members if m.state != "excluded"),
                      key=lambda m: (m.period_start is None, m.period_start or dt.datetime.min.replace(tzinfo=dt.timezone.utc),
                                     m.table_id))
@@ -64,6 +66,8 @@ def facts(approved: ApprovedMap, ready: Readiness, packages: Sequence[Any] = ())
 
     columns = []
     for column in group.columns:
+        if any(m.canonical_column_id == column.id and m.source_column_id in closed for m in group.mappings):
+            continue
         months = []
         for member in members:
             found = [m for m in group.mappings if (m.table_id, m.canonical_column_id) == (member.table_id, column.id)]
@@ -83,6 +87,8 @@ def facts(approved: ApprovedMap, ready: Readiness, packages: Sequence[Any] = ())
         targets = {t.source_id: t for t in rule.targets}
         by, at = _by(rule.decision)
         for place, column in enumerate(rule.columns):
+            if any(t.value_column_ids[place] in closed for t in rule.targets):
+                continue
             months = []
             for member in members:
                 target = targets.get(member.source_id)
