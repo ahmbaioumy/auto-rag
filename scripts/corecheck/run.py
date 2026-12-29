@@ -506,7 +506,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
                 page.goto(url + "/admin/sources?select=all")
                 if page.locator("form[action='/admin/sources/choice'] button").count() > 0:
                     submit(page, "form[action='/admin/sources/choice'] button")
-                submit(page, "form[action='/admin/sources/build'] button")
+                submit(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
                 state = wait_for_build(timeout=900)
                 page.goto(url + "/admin/sources")
                 return state
@@ -533,7 +533,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
             pages_1 = {p: page_words(page, url, p) for p in compared}
             stored_1 = store_state(full)
             page.goto(url + "/admin/sources")
-            submit(page, "form[action='/admin/sources/build'] button")
+            submit(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
             state_2 = wait_for_build(timeout=900)
             page.goto(url + "/admin/sources")
             snap(page, "04-build-second")

@@ -967,7 +967,7 @@ def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> No
 
 def press_build(page, url: str) -> None:
     page.goto(url + "/admin/sources")
-    press(page, "form[action='/admin/sources/build'] button")
+    press(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
 
 
 def wait_build(run: Run, page, url: str, name: str, limit: float = 300.0) -> str:

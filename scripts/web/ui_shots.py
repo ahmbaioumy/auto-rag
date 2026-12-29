@@ -186,6 +186,11 @@ def main(out_dir: str) -> int:
                 page.goto(url + "/admin")
                 page.locator(".app-menu nav a").nth(index).click()
                 check("admin menu opens {}".format(target), "This page does not exist" not in page.locator("body").inner_text(), page.url)
+            page.goto(url + "/admin/sources")
+            yes = "form[action='/admin/sources/storage-consent'] button"
+            if page.locator(yes).count():  # the first Build needs one Yes
+                submit(page, yes)
+                page.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=240000)
             page.goto(url + "/admin")
             page.locator('.app-menu nav a[href="/logout"]').click()
             check("administrator menu sign out works", page.url.endswith("/login"), page.url)
@@ -193,6 +198,22 @@ def main(out_dir: str) -> int:
             done = subprocess.run([sys.executable, "-m", "autorag.app_main", "--confirm-review"], cwd=rs.REPO, capture_output=True,
                                   text=True, timeout=180, env=dict(os.environ, PYTHONPATH=str(rs.REPO)))
             check("review confirmed", done.returncode == 0, (done.stdout + done.stderr)[-300:])
+
+            context.clear_cookies()
+            sign_in(page, url, rs.ADMIN_USER, passwords["admin"])
+            for target in ("model", "sources", "data", "setup/check", "update", "users", "understood"):
+                page.goto(url + "/admin/" + target)
+                shot(page, out, "admin-" + target.replace("/", "-"))
+            page.goto(url + "/admin/setup/check")
+            page.fill("#setup-question", TOTAL)
+            page.fill("#known-number", str(sqlite3.connect(database).execute(rs.QUESTIONS[0][3]).fetchone()[0]))
+            submit(page, "form[action='/admin/setup/own-number'] button")
+            compared = page.locator("body").inner_text()
+            shot(page, out, "admin-number-compared")
+            check("the administrator's own number is compared", rs.text("UI-FLOW-NUMBER-SAME") in compared, compared[-600:])
+            page.goto(url + "/admin/setup/publish")
+            shot(page, out, "admin-setup-publish")
+            context.clear_cookies()
 
             page.goto(url + "/login")
             shot(page, out, "02-sign-in")
@@ -324,6 +345,8 @@ def main(out_dir: str) -> int:
             check("status: every heading has something under it", headings >= 2
                   and page.locator("main .card ul:empty").count() == 0, str(headings))
             shot(page, out, "14-status")
+            page.goto(url + "/words")
+            shot(page, out, "14-words")
 
             # the real network guard stops (test-only start script): its own card must be visible through htmx (status 503)
             app.stop()

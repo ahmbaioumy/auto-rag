@@ -214,7 +214,7 @@ def run(out: Path) -> None:
             # the build and update pages refresh by themselves, with no htmx file at all (never F5)
             admin.route("**/htmx.min.js", lambda route: route.abort())
             admin.goto(url + "/admin/sources")
-            submit(admin, "form[action='/admin/sources/build'] button")
+            submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
             try:
                 admin.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=240000)
                 ended = True

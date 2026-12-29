@@ -133,8 +133,8 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
             clicks.append(("sign in", 1))
 
             go(page, "/admin/sources", "open data sources")
-            if page.locator("form[action='/admin/sources/build'] button").count():
-                submit(page, "form[action='/admin/sources/build'] button", "build")
+            if page.locator("form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button").count():
+                submit(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button", "build")
                 page.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=600000)
             go(page, "/admin/data", "open confirm data")
             page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")

@@ -95,7 +95,7 @@ def run(out: Path) -> None:
         admin.goto(url + "/admin/sources?select=all")
         submit(admin, "form[action='/admin/sources/choice'] button")
         began = time.monotonic()
-        submit(admin, "form[action='/admin/sources/build'] button")
+        submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
         state = ""
         while time.monotonic() - began < 600:
             state = str(rs.build_state().get("state"))

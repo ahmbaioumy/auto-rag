@@ -155,7 +155,7 @@ def run(out: Path) -> None:
             rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
             admin.goto(url + "/admin/sources")
         began = time.monotonic()
-        submit(admin, "form[action='/admin/sources/build'] button")
+        submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
         state = ""
         while time.monotonic() - began < 600:
             state = str(rs.build_state().get("state"))
