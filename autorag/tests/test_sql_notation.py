@@ -266,7 +266,7 @@ class ConfirmationIdentity(unittest.TestCase):
     def test_every_catalogue_plan_field_is_listed_in_confirmation_identity(self):
         from autorag.engine import plan_rules
         plan_fields = {field.name for field in fields(cg.Plan)}
-        mapped = {"operation", "column", "filters", "split", "year", "month", "date_column", "top", "per", "typed", "compare"}
+        mapped = {"operation", "column", "filters", "split", "year", "month", "date_column", "top", "per", "typed", "compare", "days", "low"}
         self.assertLessEqual(plan_fields, mapped)
         self.assertTrue(set(plan_rules._READING_FIELDS) >= {"date", "typed", "compare", "grain", "unit", "population"})
 

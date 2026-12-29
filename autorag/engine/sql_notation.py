@@ -591,8 +591,11 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             node = plain(key.this)
             name = node.name.casefold() if isinstance(node, exp.Column) and node.args.get("table") is None else ""
             on_figure = node is by_order or name in figure_names or (is_figure(node) and node.sql() == figure.sql())
-            if not on_figure and limit is not None and place_ == 0:
-                raise _Reject("unsupported_shape")  # "the first n by something else" is another question
+            # "the first n by something else" is another question; without a limit only the result's own columns are ordered
+            grouped_key = isinstance(node, (exp.Year, exp.Month, exp.Anonymous)) or name in aliases \
+                or (isinstance(node, exp.Column) and bind(node).id in split)
+            if not on_figure and (limit is not None and place_ == 0 or not grouped_key):
+                raise _Reject("unsupported_shape")
             for part in node.walk():
                 used(part)
             if place_ == 0:

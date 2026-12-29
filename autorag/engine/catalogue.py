@@ -533,7 +533,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             literal[found] = (value, True)
         elif name in typed:
             literal[found] = (value, False)
-        places = catalogue.topic.scales.get((other.table, other.column), 0) if catalogue.topic else 0
+        topic = getattr(catalogue, "topic", None)
+        places = topic.scales.get((other.table, other.column), 0) if topic else 0
         if places and is_number:  # asked in the unit of the figure, stored as a whole number
             stored = Decimal(value).scaleb(places)
             if stored != stored.to_integral_value():
@@ -583,7 +584,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         raise Refused(NO_DATE, name=entry.name)
 
     types = {m.column: m.column_type for m in catalogue.model.measures if m.table == entry.table}
-    scales = catalogue.topic.scales if catalogue.topic else {}
+    scales = catalogue.topic.scales if getattr(catalogue, "topic", None) else {}
     if over is not None:
         columns = tuple(dict.fromkeys((*columns, (fact, over[1]), (fact, over[2]))))
     additivity = "additive" if operation in _ADDING or operation == gm.ROWS else "non_additive"

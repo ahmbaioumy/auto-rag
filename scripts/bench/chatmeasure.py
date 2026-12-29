@@ -58,7 +58,7 @@ class Asked:
         out = engine.answer(sentence, user, conversation_id=conversation, ai=self.ai)
         record: dict[str, Any] = {"seconds": round(time.monotonic() - began, 2), "message_id": str(out.message_id or "")}
         last = way.last.get(place, {})
-        record.update(reply=last.get("reply", "")[:600], way="confirm" if last else "other")
+        record.update(reply=last.get("reply", "")[:600], first=last.get("first", "")[:600], first_why=last.get("first_why", ""), way="confirm" if last else "other")
         if out.choices:
             none = get_message("CONFIRM-NONE")
             pending = way._pending.get(place)  # noqa: SLF001
@@ -109,7 +109,6 @@ def topic_questions(folder: Path) -> tuple[list[dict[str, Any]], Any, Any]:
     from autorag.tests import topic_world as tw
     from scripts.coredata import expected
 
-    tr.setUpModule()
     case = unittest.TestCase()
     folder.mkdir(parents=True, exist_ok=True)
     size = 100

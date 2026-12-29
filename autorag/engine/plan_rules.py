@@ -356,7 +356,8 @@ def unaccounted_words(original: str, form: Mapping[str, Any], entries: Sequence[
 
 
 _READING_FIELDS = ("operation", "column", "date", "year", "month", "top", "per", "counts", "of", "split", "filters",
-                   "typed", "compare", "grain", "unit", "population")
+                   "typed", "compare", "grain", "unit", "population",
+                   "from", "to", "low")
 
 
 def same_to_read(left: Mapping[str, Any], right: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> bool:

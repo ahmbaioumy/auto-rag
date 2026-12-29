@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import collections
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
@@ -144,6 +144,9 @@ class Layer:
 
     def row_words(self, table: str) -> str:
         lines = self.line_links(table)
+        if len(lines) == 1:
+            return get_message("CONFIRM-ROW-OF", table=self.title(table), one=self.one(table),
+                               parent=self.one(lines[0].parent))
         if lines:
             return get_message("CONFIRM-ROW-LINE", table=self.title(table),
                                parents=" + ".join(self.one(k.parent) for k in lines))
@@ -394,8 +397,14 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
         seen.add(low)
         found.append((value, "value", column))
     spoken_values = {stem(w) for value in (*values, *seen) for w in _TOKEN.findall(value)}
+    compacts = [layer.table_compacts[t] for t in used if t in layer.table_compacts]
+
+    def part_of_used(word: str) -> bool:
+        return any(word in compact for compact in compacts)
+
     for table in layer.tables:
-        if table not in used and layer.names_table(table) and not set(name_stems(table)) & (taken | spoken_values):
+        if table not in used and layer.names_table(table) and not set(name_stems(table)) & (taken | spoken_values) \
+                and not part_of_used(layer.table_compacts[table]):
             found.append((layer.title(table), "table", table))
     reachable = set(used)
     for table in used:
@@ -407,7 +416,8 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
         if shown["kind"] != gm.COLUMN or shown["table"] not in reachable or identifier in named:
             continue
         for word in layer.own_words(identifier):
-            if len(word) >= 4 and word in layer.said and holders[word] <= 2 and word not in taken | tables | spoken_values:
+            if len(word) >= 4 and word in layer.said and holders[word] <= 2 and word not in taken | tables | spoken_values \
+                    and not part_of_used(word):
                 found.append((str(shown["name"]), "column", identifier))
                 taken.add(word)
                 break
@@ -436,8 +446,10 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     operation = form["operation"]
     if operation == gm.ROWS:
         for link in layer.parents(table):
-            parent = layer.names_table(link.parent)
-            if (link in lines and not said) or (parent and not said):
+            # a table named beside the counted one and used by no condition: it may be what is to be counted
+            parent = layer.names_table(link.parent) and link.parent not in used_tables(layer, {**form, "column": table}) \
+                and layer.table_compacts[link.parent] not in layer.table_compacts[table]
+            if (link in lines and not said) or parent:
                 other = {**form, "operation": gm.DIFFERENT, "column": f"{table}.{link.column}"}
                 (lead if parent else others).append(other)
     elif operation == gm.DIFFERENT:
@@ -460,9 +472,11 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     for place, item in enumerate(form["filters"]):  # the same value stored in another column
         if layer.names_column(item["column"]):
             continue
+        chosen = layer.table_of(item["column"])
         for dimension, value in layer.values:
             column = columns_of.get(dimension, dimension)
-            if value.casefold() == item["value"].casefold() and column != item["column"] and column in layer.shown:
+            if value.casefold() == item["value"].casefold() and column != item["column"] and column in layer.shown \
+                    and not (layer.names_table(chosen) and not layer.names_table(layer.table_of(column))):
                 filters = [dict(f) for f in form["filters"]]
                 filters[place]["column"] = column
                 others.append({**form, "filters": filters})
@@ -555,8 +569,6 @@ class ConfirmWay:
         self.last[key] = {**self.last.get(key, {}), "form": reading.form, "rows": calculation.rows, "sentence": reading.sentence}
         if out.message_id is None:
             self._keep(self._confirmed, key, (question, sql, reading.form))
-            from dataclasses import replace
-
             return replace(out, read_note=reading.sentence)
         return out
 
@@ -639,6 +651,7 @@ class ConfirmWay:
         if reply is None:
             return None
         made = self._read(layer, reply)
+        first = (reply, made[1] if made[0] == "refused" else "")
         for _again in range(self._set("confirm_repairs")):
             if made[0] != "refused":
                 break
@@ -649,7 +662,7 @@ class ConfirmWay:
                 break
             reply = again
             made = self._read(layer, reply)
-        self.last[key] = {"reply": reply, "status": made[0]}
+        self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1]}
         if made[0] == "plan":
             return self._offer(layer, question, principal_id, key, made[1], made[2], reply,
                                earlier[2] if earlier else None)
@@ -662,7 +675,7 @@ class ConfirmWay:
     def _ask(self, ai: Any, user: str, principal_id: str, system: str) -> str | None:
         got = ai.plan_form(user, principal_id, system_prompt=system, schema=_SCHEMA, think=False,
                            seconds=self._set("confirm_model_seconds"), max_tokens=self._set("confirm_out_tokens"),
-                           schema_name="statement")
+                           schema_name="statement", free_text="reply")
         return str(got["reply"]) if got and got.get("reply") else None
 
     def _read(self, layer: Layer, reply: str) -> tuple[str, Any, Any]:
@@ -718,13 +731,24 @@ class ConfirmWay:
 
     def _ask_which(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str]) -> Any:
         """The model cannot tell what is meant: up to three calculations out of the layer that the question names."""
+        note = get_message("CONFIRM-M-UNSURE")
         forms: list[dict[str, Any]] = []
         blank = {"filters": [], "split": [], "year": 0, "month": 0, "top": 0}
         for identifier, shown in layer.shown.items():
             if shown["kind"] == gm.COLUMN and gm.OP_SUM in shown["operations"] and layer.names_column(identifier):
                 forms.append({"operation": gm.OP_SUM, "column": identifier, **blank})
         forms += [{"operation": gm.ROWS, "column": t, **blank} for t in layer.tables if layer.names_table(t)]
-        found = [r for r in (self._reading(layer, f, (), None, principal_id) for f in forms) if r is not None]
+        narrowed = []
+        for form in forms:
+            home = layer.table_of(form["column"])
+            near = {home, *(k.parent for k in layer.parents(home))}
+            for column, value in layer.values:
+                if column in layer.shown and layer.table_of(column) in near:
+                    narrowed.append({**form, "filters": [{"column": column, "value": value, "op": "="}]})
+        found = [r for r in (self._reading(layer, f, (), None, principal_id) for f in [*narrowed, *forms])
+                 if r is not None]
+        found = [r if r.marks else replace(r, marks=(note,), sentence=f"{r.sentence}. {get_message('CONFIRM-ASSUMED', what=note)}")
+                 for r in found]
         if not found:
             return self._refuse(principal_id, "CONFIRM-UNSURE")
         return self._buttons(principal_id, key, question, found[: self._set("confirm_choices")], "",
