@@ -169,26 +169,17 @@ class DialogWay:
         return out, "ai"
 
     def _complete(self, today: Any, question: str, principal_id: str, key: tuple[str, str]) -> bool:
-        """Today's reply needs no model: a number, or a card whose readings use every word of the question and replace none."""
+        """A current code card is already checked by the plan path that produced it."""
         if today.message_id is None and not today.choices:
             return True
         pending = self.way._pending.get(key)  # noqa: SLF001
-        if today.message_id != plan_way.ASK or pending is None:
+        if today.message_id != plan_way.ASK or pending is None or not pending.shown:
             return False
         e = self.engine
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
-        e._tls.catalogue = catalogue  # noqa: SLF001
-        entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
         e._tls.catalogue = None  # noqa: SLF001
-        words = qp.words_of_the_app(e._service)  # noqa: SLF001
-        asked = plan_way.dated(question, e._wall().date(), first=True)  # noqa: SLF001
-        known = {x["id"]: x for x in entries}
-        return all(not qp.unused(asked, plan_list.filled(form), entries, words)
-                   and not plan_rules.unexplained_verbs(asked, form, entries)
-                   and not _other_level(asked, plan_list.filled(form), known, entries)
-                   and not _not_asked(asked, plan_list.filled(form), known, entries, words, {})
-                   for form, _ in pending.shown.values())
+        return pending.access == e._ask_back._access(principal_id) and pending.mark == plan_way._mark(catalogue)  # noqa: SLF001
 
     def _turn_of(self, state: _Open | None, question: str, principal_id: str, conversation_id: str, planner: Any,
                  profile: Mapping[str, Any], today: Any, began: float) -> Any:
@@ -222,7 +213,8 @@ class DialogWay:
             return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED",  # noqa: SLF001
                                     message=get_message("PLAN-SAY-CHANGED")))
         if state is None and str(self._set("dialog_friendly_replies")) == "on" and today is not None \
-                and today.kind == ar.REFUSAL and (not today.choices or not self._complete(today, question, principal_id, key)):
+                and (today.kind == ar.REFUSAL or today.message_id == plan_way.ASK) \
+                and (not today.choices or not self._complete(today, question, principal_id, key)):
             trace = getattr(e._tls, "bench_trace", None)  # noqa: SLF001
             if isinstance(trace, list):
                 trace.append({"stage": "preflight", "check": today.message_id})
@@ -758,7 +750,7 @@ class DialogWay:
                 # a second word for a table the sentence already names narrows it: never dropped, asked
                 raise self._asks({"words": word, "options": [entry["id"] for entry in seen
                                                              if entry["id"] != (repeated or None)]},
-                                 seen, " ".join((first, *replies)))
+                                 seen, " ".join((first, *replies)), unread=word)
             else:
                 state.readings[word] = identifier
         unresolved = [str(w) for w in reply.pop("unresolved")]
@@ -787,14 +779,19 @@ class DialogWay:
             return form
         raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
 
-    def _asks(self, reply: Mapping[str, Any], seen: Sequence[Mapping[str, Any]], said: str) -> _Stop:
+    def _asks(self, reply: Mapping[str, Any], seen: Sequence[Mapping[str, Any]], said: str,
+              unread: str = "") -> _Stop:
         """The model's question back, written by code: only words the person said, only entries the person may see."""
         requested = plan_list.found(said, str(reply.get("words", "")))
         values = [value for entry in seen for value in entry.get("said_values", ())]
         unknown = read_words.unknown(said, seen, values, qp.words_of_the_app(self.engine._service))  # noqa: SLF001
         unknown_stems = set(plan_list.stems(" ".join(unknown)))
-        word = " ".join(w for w in unknown if set(plan_list.stems(w)) & set(plan_list.stems(requested))
-                        and set(plan_list.stems(w)) & unknown_stems)
+        unread_words = plan_way.uncovered_words(said, {}, seen, qp.words_of_the_app(self.engine._service))  # noqa: SLF001
+        word = unread if unread and plan_list.found(said, unread) else " ".join(
+            w for w in unknown if set(plan_list.stems(w)) & set(plan_list.stems(requested))
+            and set(plan_list.stems(w)) & unknown_stems)
+        if not word:
+            word = " ".join(w for w in unread_words if plan_list.found(requested, w) or plan_list.found(w, requested))
         names = list(dict.fromkeys(qp.said_name(i, seen) for i in reply.get("options", ())))
         if not word:
             return _Stop("DIALOG-SAY-UNCLEAR", ask=True)

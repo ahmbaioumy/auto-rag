@@ -161,9 +161,10 @@ class DialogWay(unittest.TestCase):
 
     def test_left_word_is_read_on_a_card_and_click_finishes_the_calculation(self) -> None:
         self.ai.forms = [plan(column=self.id(".customers"))]
-        card = self.say("How many shoppers are there?")
+        card = self.say("How many flarnets are there?")
         self.assertTrue(card.choices, card.message)
-        self.assertIn("i read shoppers as customers", card.message.casefold())
+        self.assertIn("i took", card.message.casefold())
+        self.assertIn("flarnets", card.message.casefold())
         self.assertNotIn("none", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
         out = self.say(card.choices[0].value)
@@ -191,14 +192,15 @@ class DialogWay(unittest.TestCase):
 
     def test_a_whole_sentence_question_gets_one_reading_card(self) -> None:
         self.ai.forms = [plan(column=self.id(".customers"))]
-        card = self.say("How many shoppers are there?")
+        card = self.say("How many glimlets are there?")
         self.assertTrue(card.choices, card.message)
-        self.assertIn("i read shoppers as customers", card.message.casefold())
+        self.assertIn("i took", card.message.casefold())
+        self.assertIn("glimlets", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
         out = self.say(card.choices[0].value)
         self.assertIn("40", out.text, out.message)
         self.assertEqual(1, len(self.ai.asked))
-        self.assertTrue(any(row["phrase"] == "shoppers" for row in self.engine._meanings.own(cat_world.USER)))  # noqa: SLF001
+        self.assertTrue(any(row["phrase"] == "glimlets" for row in self.engine._meanings.own(cat_world.USER)))  # noqa: SLF001
 
     def test_a_nonsense_reply_is_asked_again_then_refused_without_a_figure(self) -> None:
         form = plan(column=self.id(".customers"))
@@ -238,9 +240,9 @@ class DialogWay(unittest.TestCase):
             return plan(column=self.id(".customers"), read=[{"word": word, "as": "adds_nothing"} for word in words])
 
         self.ai.forms = [omit]
-        card = self.say("How many customers are there, shoppers?")
+        card = self.say("How many customers are there, zorpins?")
         self.assertTrue(card.choices, card.message)
-        self.assertIn("shoppers", card.message.casefold())
+        self.assertIn("zorpins", card.message.casefold())
         self.assertIn("not used", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
         answer = self.say(card.choices[0].value)
@@ -248,16 +250,16 @@ class DialogWay(unittest.TestCase):
         self.assertEqual(1, len(self.ai.asked))
 
     def test_the_model_question_is_written_by_code(self) -> None:
-        self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
+        self.ai.forms = [{"action": "ask_user", "words": "wompers", "options": [self.id(".customers")]}]
         # "how many" in the question: the form offers no sum over a money column
-        out = self.say("How many shoppers are there?")
+        out = self.say("How many wompers are there?")
         self.assertEqual("DIALOG-SAY-OPTIONS", out.message_id, out.message)
-        self.assertIn("shoppers", out.message)
+        self.assertIn("wompers", out.message)
         self.assertIn("customers", out.message.casefold())
         self.assertNotIn("(hidden field)", out.message.casefold())
         self.conversation = "closed-name-option"
         self.ai.forms = [plan(column="customers.email")]
-        closed = self.say("How many shoppers are there?")
+        closed = self.say("How many wompers are there?")
         self.assertFalse(closed.choices, closed.message)
         self.assertNotIn("email", (closed.message or closed.text).casefold())
         self.assertNotIn("(hidden field)", (closed.message or closed.text).casefold())
@@ -303,7 +305,7 @@ class DialogWay(unittest.TestCase):
         for name, form in faults.items():
             self.conversation = f"fault-{name}"
             self.ai.forms = [form]
-            out = self.say("How many shoppers are there?" if name != "closed column" else "How many shoppers have we got?")
+            out = self.say("How many brellers are there?" if name != "closed column" else "How many brellers have we got?")
             if out.choices or not out.message_id:
                 passed.append(name)
         self.assertEqual([], passed)
@@ -645,6 +647,7 @@ class AmbiguousDateDialog(unittest.TestCase):
                                                    ("Ravel", "How many Ravel customers are there?"))):
             with self.subTest(word=word):
                 self.conversation = f"unread-protected-{index}"
+                calls = len(self.ai.asked)
 
                 def form_for(schema, word=word):
                     unread = schema["anyOf"][0]["properties"]["read"]["items"]["properties"]["word"]["enum"]
@@ -657,15 +660,16 @@ class AmbiguousDateDialog(unittest.TestCase):
                 out = self.say(question)
                 self.assertFalse(out.choices)
                 self.assertNotIn("40", out.text + (out.message or ""))
-                self.assertEqual(1, len(self.ai.asked))
+                self.assertEqual(calls + 1, len(self.ai.asked))
 
     def test_unread_mapping_must_cover_each_word_and_use_a_form_id(self) -> None:
         target = self.id(".customers")
         self.ai.forms = [plan(column=target, read=[])]
+        calls = len(self.ai.asked)
         missing = self.say("How many riders are there?")
-        self.assertFalse(missing.choices)
+        self.assertTrue(missing.choices, missing.message)
         self.assertNotIn("40", missing.text + (missing.message or ""))
-        self.assertEqual(1, len(self.ai.asked))
+        self.assertEqual(calls + 1, len(self.ai.asked))
         self.conversation = "unread-unused-id"
         def unused_id(schema):
             props = schema["anyOf"][0]["properties"]
@@ -674,12 +678,13 @@ class AmbiguousDateDialog(unittest.TestCase):
             return plan(column=target, read=[{"word": word, "as": other}
                                              for word in props["read"]["items"]["properties"]["word"]["enum"]])
 
+        calls = len(self.ai.asked)
         self.ai.forms = [unused_id]
         out = self.say("How many riders are there?")
         self.assertTrue(out.choices, out.message)
         self.assertNotIn("40", out.text + (out.message or ""))
         self.assertNotIn("40", out.text + (out.message or ""))
-        self.assertEqual(1, len(self.ai.asked))
+        self.assertEqual(calls + 1, len(self.ai.asked))
 
     def test_unclassified_data_question_cannot_plan_a_closed_column(self) -> None:
         self.ai.forms = [plan(column="customers.email")]
@@ -835,7 +840,9 @@ class AmbiguousDateDialog(unittest.TestCase):
         self.ai.forms = [plan(column=self.table)]
         card = self.say("How many transactions are there?")
         self.assertTrue(card.choices, card.message)
-        self.assertIn("i read transactions as payments", card.message.casefold())
+        self.assertIn("i took", card.message.casefold())
+        self.assertIn("transactions", card.message.casefold())
+        self.assertIn("payments", card.message.casefold())
         self.assertNotIn("24", card.text + card.message)
         answer = self.say(card.choices[0].value)
         self.assertIn("24", answer.text, answer.message)

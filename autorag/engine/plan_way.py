@@ -1617,7 +1617,10 @@ class PlanWay:
             return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-WORD-LEFT",
                                     message=get_message("PLAN-SAY-WORD-LEFT", words=said)))
         note = get_message("PLAN-SAY-NOT-USED", words=said)
-        pending = replace(held, shown=shown, notes={value: note for value in plain})
+        pending = replace(held, shown=shown, notes={
+            value: note for value, (form, _) in shown.items()
+            if not any(item["value"] in values for item in form["filters"])
+        })
         resources = [*narrowed.resources]
         sentences = [f"{sentence} {pending.notes.get(value, '')}".strip()
                      for value, (_, sentence) in shown.items()]
@@ -2023,7 +2026,10 @@ class PlanWay:
             form["top"] = form["top"] if form["split"] else 0
             calculated = e.calculate(form, principal_id)
             answer = calculated.answer
-            return None if answer.message_id is None and (not require_rows or calculated.rows) else answer
+            has_rows = bool(calculated.rows)
+            if form["operation"] in (gm.ROWS, gm.DIFFERENT):
+                has_rows = any(value for _, value in calculated.rows)
+            return None if answer.message_id is None and (not require_rows or has_rows) else answer
         finally:
             e._tls.trial = False  # noqa: SLF001
             e._tls.catalogue = None  # noqa: SLF001
