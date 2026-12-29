@@ -298,7 +298,19 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             rights=scoped_rights, content_fingerprint=fingerprint, extraction_name="discovery_snapshot", extraction_version="1",
             dependencies=(), coverage=coverage, part=part, retained=(), related_resource_ids=tuple(sorted(related_ids)), package_hash=fingerprint, payload=payload)
         packages.append(envelope.model_copy(update={"package_hash": package_hash(envelope)}))
-    return tuple(packages)
+    return apply_mapped_privacy(tuple(packages), _same_name(packages))
+
+
+def _same_name(packages: list[Envelope]) -> tuple[tuple[str, ...], ...]:
+    """Column ids by column name. A name that is private in one table is private in every table that is copied: a running
+    total or a wide table that declares it as its key would else put the same values into the copy as they are. A name the
+    administrator opened anywhere is left to that choice."""
+    found: dict[str, list[Column]] = {}
+    for package in packages:
+        for column in package.payload.columns:
+            found.setdefault(column_key(column.resource.name), []).append(column)
+    return tuple(tuple(column.resource.id for column in columns) for columns in found.values()
+                 if not any(str(column.comment or "").startswith("opened by the administrator") for column in columns))
 
 
 def apply_mapped_privacy(packages: tuple[Envelope, ...], same_meaning: tuple[tuple[str, ...], ...]) -> tuple[Envelope, ...]:

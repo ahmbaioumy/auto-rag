@@ -109,8 +109,8 @@ def _answer(engine, name: str) -> object:
         return one(gm.OP_AVG, "survey_score")
     if name in ("post_work", "post_work_2024"):
         return one(gm.OP_SUM, "post_call_work_seconds")
-    if name == "private_number":
-        return one(gm.DIFFERENT, make_data.PRIVATE_COLUMN)
+    if name == "private_number":  # "which number called most often": a ranking of a private column, not a count
+        return one(split=[f"calls.{make_data.PRIVATE_COLUMN}"], top=1)
     raise KeyError(name)
 
 

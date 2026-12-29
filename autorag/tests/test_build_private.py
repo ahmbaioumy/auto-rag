@@ -157,11 +157,7 @@ def test_the_forty_questions_with_nothing_opened_by_hand(real):
     lines, wrong = [], []
     for name, record in real["wanted"].items():
         try:
-            if name == "private_number":  # "which number called most often": a ranking of a private column
-                got = tw.ask(real["raw"], _private_plan(
-                    real, split=[f"{real['table']}.{make_data.PRIVATE_COLUMN}"], top=1))
-            else:
-                got = published._answer(real["engine"], name)  # noqa: SLF001 - the same questions
+            got = published._answer(real["engine"], name)  # noqa: SLF001 - the same questions
             refusal = ""
         except LookupError as exc:
             got, refusal = None, str(exc)
