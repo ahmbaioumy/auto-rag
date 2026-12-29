@@ -1,0 +1,340 @@
+"""What the app finds out about the main topic from the data itself, before it asks: what a code stands for (only where a
+list, a comment or a document says so), which date counts, how far a month is recorded, months without a list, lists that
+hold the same events again, and what a linked list can bring in. Nothing here is approved."""
+from __future__ import annotations
+
+import datetime as dt
+import re
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Sequence
+
+from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meanings
+from autorag.engine.source_package import Envelope
+
+_MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
+@dataclass(frozen=True)
+class Support:
+    """Where a meaning stands in the data: a row of a list, a comment or a passage."""
+    resource_id: str
+    line: str
+
+
+@dataclass
+class CodePage:
+    canonical_id: str
+    meanings: dict[str, dict[str, str | None]]  # table id -> {written code: meaning or None}
+    counts: dict[str, dict[str, int]]
+    support: dict[tuple[str, str], Support]  # (code, meaning)
+    changed: bool  # other codes, or another meaning of one code, over the months
+    list_name: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        return all(meaning is not None for codes in self.meanings.values() for meaning in codes.values())
+
+
+@dataclass(frozen=True)
+class Partial:
+    table_id: str
+    period: str
+    day: dt.date  # the last recorded day, as far as the data or a list says
+    declared: str | None  # the line of a list that says so
+
+
+@dataclass(frozen=True)
+class Overlap:
+    member_ids: tuple[str, ...]
+    names: str
+    column: str
+    shared: int
+    rows: int
+
+
+@dataclass(frozen=True)
+class Brought:
+    via: str  # canonical id
+    target: str  # list name
+    columns: tuple[str, ...]  # column names in that list
+    names: tuple[str, ...]  # the names they get in the one table
+
+
+@dataclass
+class Findings:
+    topic: ConnectedGroup | None = None
+    date_columns: tuple[str, ...] = ()  # canonical ids that can say when an event was
+    code_pages: dict[str, CodePage] = field(default_factory=dict)
+    partial: tuple[Partial, ...] = ()
+    missing_months: tuple[str, ...] = ()
+    overlaps: tuple[Overlap, ...] = ()
+    brought: tuple[Brought, ...] = ()
+    taken: int = 0  # columns not read by the AI again, because they are demonstrably the same as a read one
+    used_lists: set[str] = field(default_factory=set)  # names of lists whose content stands on a page
+
+
+def ordered(groups: Sequence[ConnectedGroup]) -> tuple[ConnectedGroup, ...]:
+    """The main topic first: a series over time with the most columns; many tiny lists are not it."""
+    size = lambda g: sum(len(m.package.payload.columns) for m in g.members)
+    return tuple(sorted(groups, key=lambda g: (not g.series, -size(g), g.members[0].name)))
+
+
+def identity_of(group: ConnectedGroup):
+    """(canonical, repeats) the app asks about, or None."""
+    if not group.identity:
+        return None
+    canonicals = {c.id: c for c in group.canonicals}
+    best, repeats = max(group.identity, key=lambda item: item[1].identical + item[1].conflicting > 0)
+    return canonicals[best], repeats
+
+
+def month_span(period: str) -> tuple[dt.date, dt.date]:
+    first = dt.date(int(period[:4]), int(period[5:]), 1)
+    return first, dt.date(first.year + first.month // 12, first.month % 12 + 1, 1)
+
+
+def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, str]], packages: Mapping[str, Envelope],
+           facts: Any, settings: Mapping[str, Any], statements: Sequence[Any] = ()) -> Findings:
+    found = Findings()
+    if not groups or facts is None:
+        return found
+    topic, *others = ordered(groups)
+    found.topic = topic
+    inside = {m.id for m in topic.members}
+    identity = identity_of(topic)
+    markers = {column for _c, r in ([identity] if identity else []) for column, _v in r.markers}
+    lists = _Lists(packages, inside, facts, settings)
+    found.date_columns = _dates(topic, facts, markers)
+    for canonical in topic.canonicals:
+        ids = {c.resource.id for c in canonical.members.values()}
+        if ids & markers or canonical.id in found.date_columns:
+            continue
+        page = _code_page(topic, canonical, facts, lists, settings, statements)
+        if page is not None:
+            found.code_pages[canonical.id] = page
+            if page.list_name:
+                found.used_lists.add(page.list_name)
+    periods = sorted({m.period for m in topic.members if m.period})
+    if periods:
+        all_months, day = [], month_span(periods[0])[0]
+        while day <= month_span(periods[-1])[0]:
+            all_months.append(day.isoformat()[:7])
+            day = month_span(all_months[-1])[1]
+        found.missing_months = tuple(m for m in all_months if m not in periods)
+    if len(found.date_columns) == 1:
+        found.partial = _partial(topic, found.date_columns[0], facts, lists, settings, found.used_lists)
+    if identity:
+        found.overlaps = _overlaps(identity[0], topic, others, facts)
+    found.brought = _brought(topic, packages)
+    return found
+
+
+def _dates(topic: ConnectedGroup, facts, markers) -> tuple[str, ...]:
+    """A column that is there in every month with days inside that month; lists whose names say no month (weekly
+    ones) only have to hold days in it."""
+    result = []
+    dated = [m for m in topic.members if m.period]
+    for canonical in topic.canonicals:
+        if canonical.private or len(canonical.members) < len(topic.members):
+            continue
+        if any(c.type.kind not in ("date", "datetime", "text") for c in canonical.members.values()):
+            continue
+        for member in dated or topic.members:
+            span = facts.date_range(member.id, canonical.members[member.id].resource.id)
+            if span is None:
+                break
+            if member.period and not (month_span(member.period)[0] <= span[0] and span[1] < month_span(member.period)[1]):
+                break
+        else:
+            result.append(canonical.id)
+    return tuple(result)
+
+
+class _Lists:
+    """The small tables outside the topic, read once."""
+
+    def __init__(self, packages: Mapping[str, Envelope], inside: set[str], facts, settings):
+        self.found: list[tuple[str, str, list[str], list[tuple]]] = []  # table id, name, column names, rows
+        for table_id, package in sorted(packages.items(), key=lambda item: (item[1].payload.table.name, item[0])):
+            columns = [c for c in package.payload.columns if c.privacy == "public"]
+            if table_id in inside or len(columns) < 2 or len(columns) > int(settings["list_columns"]):
+                continue
+            rows = facts.rows(table_id, [c.resource.id for c in columns], int(settings["list_rows"]))
+            if rows:
+                self.found.append((table_id, package.payload.table.name, [c.resource.name for c in columns], rows))
+
+
+def _month_column(rows: list[tuple], width: int) -> int | None:
+    return next((i for i in range(width) if all(r[i] is not None and _MONTH.fullmatch(r[i]) for r in rows)), None)
+
+
+def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None], lists: _Lists):
+    """A list whose rows give every written code of every month exactly one meaning, and two codes two meanings."""
+    best = None
+    by_name: dict[tuple, list] = {}
+    for table_id, name, columns, rows in lists.found:  # the same list in several databases is one list
+        by_name.setdefault((name, tuple(columns)), []).append((table_id, rows))
+    for (name, columns), tables in by_name.items():
+        rows = [(table_id, row) for table_id, found in tables for row in found]
+        width = len(columns)
+        month = _month_column([r for _t, r in rows], width)
+        others = [i for i in range(width) if i != month]
+        for key in others:
+            for text in others:
+                if key == text:
+                    continue
+                filters = [None] + [(d, v) for d in others if d not in (key, text)
+                                    for v in sorted({r[d] for _t, r in rows if r[d] is not None})]
+                for only in filters:
+                    matched = _match(seen, periods, rows, month, key, text, only)
+                    if matched is None:
+                        continue
+                    telling = sum(code != meaning for found in matched[0].values() for code, meaning in found.items())
+                    if best is None or telling > best[0]:
+                        lines = {pair: Support(table_id, " | ".join(f"{c}: {v}" for c, v in zip(columns, row)))
+                                 for pair, (table_id, row) in matched[1].items()}
+                        best = (telling, matched[0], lines, name)
+                    break
+    return best
+
+
+def _match(seen, periods, rows, month, key, text, only):
+    meanings: dict[str, dict[str, str]] = {}
+    used: dict[tuple[str, str], tuple] = {}
+    for table_id, codes in seen.items():
+        given: dict[str, set[str]] = {}
+        where: dict[tuple[str, str], tuple] = {}
+        for owner, row in rows:
+            if (month is not None and row[month] != periods[table_id]) or (only and row[only[0]] != only[1]):
+                continue
+            if row[key] in codes and row[text] is not None:
+                given.setdefault(row[key], set()).add(row[text])
+                where.setdefault((row[key], row[text]), (owner, row))
+        if set(given) != codes or any(len(found) != 1 for found in given.values()):
+            return None
+        meanings[table_id] = {code: next(iter(found)) for code, found in given.items()}
+        if len(set(meanings[table_id].values())) != len(codes):
+            return None
+        used.update(where)
+    return meanings, used
+
+
+def _code_page(topic, canonical: Canonical, facts, lists, settings, statements) -> CodePage | None:
+    if canonical.private or any(c.type.kind != "text" or c.privacy != "public" for c in canonical.members.values()):
+        return None
+    limit = int(settings["max_codes"])
+    keys = {c for m in topic.members for key in m.package.payload.keys for c in key.columns}
+    keys |= {c for m in topic.members for link in m.package.payload.links for c in link.left_columns}
+    counts: dict[str, dict[str, int]] = {}
+    for table_id, column in canonical.members.items():
+        found = None if column.resource.id in keys else facts.value_counts(table_id, column.resource.id, limit)
+        if found is None:
+            return None
+        counts[table_id] = found
+    seen = {table_id: set(found) for table_id, found in counts.items() if found}
+    every = set().union(*seen.values()) if seen else set()
+    if not every or len(every) > limit:
+        return None
+    periods = {m.id: m.period for m in topic.members}
+    changed = any(change.kind == "codes" for change in canonical.changes)
+    short = all(len(code) <= int(settings["code_length"]) for code in every)
+    listed = _from_lists(seen, periods, lists)
+    telling = listed is not None and listed[0] > 0
+    if not (changed or short or telling):
+        return None
+    meanings: dict[str, dict[str, str | None]] = {t: {code: None for code in codes} for t, codes in seen.items()}
+    support: dict[tuple[str, str], Support] = {}
+    name = None
+    if listed is not None:
+        _telling, found, support, name = listed
+        meanings = {t: dict(found[t]) for t in seen}
+    else:
+        texts = [(c.resource.id, c.comment) for c in canonical.members.values() if c.comment]
+        texts += [(s.document_id, s.text) for s in statements if s.validation == "supported" and s.kind == "code"]
+        for code in every:
+            said = {(value, resource, line) for resource, line in texts
+                    if (value := stated_meanings(code, line)) is not None}
+            if len({value for value, _r, _l in said}) == 1:  # two different statements: the admin decides
+                value, resource, line = sorted(said)[0]
+                support[(code, value)] = Support(resource, line)
+                for codes in meanings.values():
+                    if code in codes:
+                        codes[code] = value
+    by_code: dict[str, set] = {}
+    for codes in meanings.values():
+        for code, meaning in codes.items():
+            by_code.setdefault(code, set()).add(meaning)
+    changed = changed or any(len(found) > 1 for found in by_code.values())
+    return CodePage(canonical.id, meanings, counts, support, changed, name)
+
+
+def _partial(topic, date_id, facts, lists, settings, used: set[str]) -> tuple[Partial, ...]:
+    canonical = next(c for c in topic.canonicals if c.id == date_id)
+    gap = dt.timedelta(int(settings["partial_gap_days"]))
+    result = []
+    for member in topic.members:
+        if not member.period:
+            continue
+        first, after = month_span(member.period)
+        span = facts.date_range(member.id, canonical.members[member.id].resource.id)
+        if span is None:
+            continue
+        declared = None
+        for _table_id, name, columns, rows in lists.found:
+            month = _month_column(rows, len(columns))
+            if month is None:
+                continue
+            for row in rows:
+                if row[month] != member.period:
+                    continue
+                for place, value in enumerate(row):
+                    if place != month and value and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) and value[:7] == member.period:
+                        declared = (dt.date.fromisoformat(value), " | ".join(f"{c}: {v}" for c, v in zip(columns, row)), name)
+        last = after - dt.timedelta(1)
+        if declared and declared[0] < last:
+            used.add(declared[2])
+            result.append(Partial(member.id, member.period, declared[0], declared[1]))
+        elif span[1] < last - gap:
+            result.append(Partial(member.id, member.period, span[1], None))
+    return tuple(result)
+
+
+def _overlaps(canonical: Canonical, topic, others, facts) -> tuple[Overlap, ...]:
+    mine: set[str] = set()
+    for table_id, column in canonical.members.items():
+        mine.update(v for v in facts.values(table_id, column.resource.id) or () if v is not None)
+    names = {name.casefold() for name in canonical.names}
+    result = []
+    for group in others:
+        shared = rows = 0
+        for member in group.members:
+            column = next((c for c in member.package.payload.columns if c.resource.name.casefold() in names
+                           and c.privacy == "public"), None)
+            values = facts.values(member.id, column.resource.id) if column else None
+            if values:
+                rows += len(values)
+                shared += sum(v in mine for v in values)
+        if shared:
+            result.append(Overlap(tuple(m.id for m in group.members), ", ".join(sorted({m.name for m in group.members})),
+                                  canonical.name, shared, rows))
+    return tuple(result)
+
+
+def _brought(topic, packages) -> tuple[Brought, ...]:
+    taken = {c.name.casefold() for c in topic.canonicals}
+    result = []
+    for canonical_id, target in topic.links:
+        lists = [p for p in packages.values() if p.payload.table.name == target]
+        if not lists or any(b.via == canonical_id and b.target == target for b in result):
+            continue
+        payload = lists[0].payload
+        canonical = next(c for c in topic.canonicals if c.id == canonical_id)
+        keys = {c for key in payload.keys for c in key.columns}
+        keys |= {c.resource.id for c in payload.columns if c.resource.name.casefold() in {n.casefold() for n in canonical.names}}
+        columns = tuple(c.resource.name for c in payload.columns if c.privacy == "public" and c.resource.id not in keys)
+        if not columns:
+            continue
+        names = tuple(n if n.casefold() not in taken else f"{target}_{n}" for n in columns)
+        taken.update(n.casefold() for n in names)
+        result.append(Brought(canonical_id, target, columns, names))
+    return tuple(result)
