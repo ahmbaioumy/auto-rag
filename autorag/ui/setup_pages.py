@@ -34,6 +34,13 @@ def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] 
     if result.get("questions"):
         rows = []
         for question in result["questions"]:
+            if question.get("ok") is False:  # the question, the app's own words, and where the admin can act
+                href, label = (("/admin/model", "UI-SETUP-MODEL") if question.get("message_id") == "UI-FLOW-AI-TEST-FAILED"
+                               else ("/admin/data", "UI-FLOW-CHANGE-MEANING"))
+                rows.append('<li><p>{}</p><p>{}</p><p><a href="{}">{}</a></p></li>'.format(
+                    _escape(question.get("question", "")), _escape(question.get("answer", "")), href,
+                    _escape(_text(config, label))))
+                continue
             figures = "".join("<p>{}</p>".format(_escape(_text(config, "UI-FLOW-RESULT-MEASURE",
                 value="{}: {} {}".format(item.get("name", ""), item.get("value", ""), item.get("unit", "")))))
                               for item in question.get("checked_figures", ()))
@@ -42,7 +49,7 @@ def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] 
                 _escape(_text(config, question.get("reader", "UI-FLOW-READER-APP"))),
                 _escape(question.get("reading_question", "")),
                 _escape(_text(config, question.get("reading_reader", "UI-FLOW-READER-APP"))), figures))
-        message += "<ol>{}</ol>".format("".join(rows))
+        message += '<ol class="check-lines">{}</ol>'.format("".join(rows))
     if result.get("expected") is not None:
         message += "<p>{}</p><p>{}</p><p>{}</p>".format(
             _escape(_text(config, "UI-FLOW-RESULT-YOUR", value=result["expected"], unit=result.get("unit", ""))),

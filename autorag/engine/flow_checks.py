@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
@@ -41,6 +42,11 @@ class FlowChecks:
         return found
 
     def _test_ai(self) -> bool:
+        """The model that is already loaded answers the test itself: a second copy beside it needs its memory twice."""
+        running = getattr(self.model_service, "test_running", None)
+        passed = running() if callable(running) else None
+        if isinstance(passed, bool):
+            return passed
         selected = self.model_service.snapshot().get("selected", {}) if self.model_service is not None else {}
         source = selected.get("source")
         if source == "local" and selected.get("model_file"):
@@ -53,11 +59,9 @@ class FlowChecks:
         count = int(self.config.engine_setting("flow_checks", "benchmark_question_count"))
         try:
             ai_tested = self._test_ai()
-        except Exception:
+        except Exception as error:
+            logging.getLogger(__name__).warning("flow_ai_test_failed error_type=%s", type(error).__name__)
             ai_tested = False
-        if not ai_tested:
-            self.publish_state.record_step("step_4a", False, "UI-FLOW-AI-TEST-FAILED")
-            return {"ok": False, "message_id": "UI-FLOW-AI-TEST-FAILED"}
         knowledge = self.knowledge() if callable(self.knowledge) else self.knowledge
         data = knowledge.columns(principal) if knowledge is not None else {}
         measures = self._confirmed_measures(principal, data)
@@ -68,43 +72,51 @@ class FlowChecks:
         if len(questions) < count:
             for table, _rows in sizes[:count - len(questions)]:
                 questions.append((self._say("UI-FLOW-TABLE-QUESTION", table=table), table))
+        if not ai_tested:  # nothing is asked: the page still names the questions and what stops them
+            reason = "UI-FLOW-AI-TEST-FAILED"
+            self.publish_state.record_step("step_4a", False, reason)
+            return {"ok": False, "message_id": reason,
+                    "questions": [self._failed(question, reason, self._say(reason)) for question, _label in questions]}
         if not questions:
             self.publish_state.record_step("step_4a", False, "UI-FLOW-NO-OPEN-TABLES")
             return {"ok": False, "message_id": "UI-FLOW-NO-OPEN-TABLES"}
-        readings = []
-        for question, _label in questions:
-            answer = self.answers.ask(principal, "", question, learn=False)
-            reader = self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None) else self._say("UI-FLOW-READER-APP")
-            followed = False
-            reading_question = question
-            if getattr(answer, "choices", ()):
-                reading_question = str(answer.choices[0].value)
-                answer = self.answers.ask(principal, "", reading_question, learn=False)
-                followed = True
-            if getattr(answer, "message_id", None):
-                self.publish_state.record_step("step_4a", False, str(answer.message_id))
-                return {"ok": False, "message_id": str(answer.message_id)}
-            if not getattr(answer, "checked_figures", ()) or not getattr(answer, "source_lines", ()):
-                reason = "UI-FLOW-CALC-NOT-CHECKED"
-                self.publish_state.record_step("step_4a", False, reason)
-                return {"ok": False, "message_id": reason}
-            if any(not line.read_at for line in answer.source_lines):
-                reason = "UI-FLOW-CALC-NOT-CHECKED"
-                self.publish_state.record_step("step_4a", False, reason)
-                return {"ok": False, "message_id": reason}
-            answer_generation = self._data_version(answer)
-            if not answer_generation:
-                reason = "UI-FLOW-CALC-NOT-CHECKED"
-                self.publish_state.record_step("step_4a", False, reason)
-                return {"ok": False, "message_id": reason}
-            readings.append({"question": question, "reading_question": reading_question, "followed_reading": followed,
-                             "reader": reader,
-                             "reading_reader": self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None)
-                             else self._say("UI-FLOW-READER-APP"),
-                             "checked_figures": tuple({"name": _label, "value": figure.displayed, "unit": figure.unit}
-                                                      for figure in answer.checked_figures)})
-        self.publish_state.record_step("step_4a", True)
-        return {"ok": True, "message_id": "UI-FLOW-CONNECTION-WORKS", "ai_tested": True, "questions": readings}
+        readings = [self._read(principal, question, label) for question, label in questions]
+        reason = next((reading["message_id"] for reading in readings if not reading["ok"]), "")
+        self.publish_state.record_step("step_4a", not reason, reason)
+        return {"ok": not reason, "message_id": reason or "UI-FLOW-CONNECTION-WORKS", "ai_tested": True,
+                "questions": readings}
+
+    @staticmethod
+    def _failed(question: str, message_id: str, answer: str) -> dict[str, Any]:
+        return {"question": question, "ok": False, "message_id": message_id, "answer": answer, "checked_figures": ()}
+
+    def _read(self, principal: str, question: str, label: str) -> dict[str, Any]:
+        """One of the three questions: its checked figure, or the app's own words why there is none."""
+        answer = self.answers.ask(principal, "", question, learn=False)
+        reader = self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None) else self._say("UI-FLOW-READER-APP")
+        followed = False
+        reading_question = question
+        if getattr(answer, "choices", ()):
+            reading_question = str(answer.choices[0].value)
+            answer = self.answers.ask(principal, "", reading_question, learn=False)
+            followed = True
+        message_id = str(getattr(answer, "message_id", None) or "")
+        if not message_id and (not getattr(answer, "checked_figures", ()) or not getattr(answer, "source_lines", ())
+                               or any(not line.read_at for line in answer.source_lines)
+                               or not self._data_version(answer)):
+            message_id = "UI-FLOW-CALC-NOT-CHECKED"
+        if message_id:
+            said = str(getattr(answer, "message", "") or "") or self._say(message_id)
+            choices = "; ".join(str(choice.value) for choice in getattr(answer, "choices", ()) or ())
+            text = " ".join(part for part in (str(getattr(answer, "text", "") or ""), said, choices) if part)
+            return {**self._failed(question, message_id, text), "reading_question": reading_question,
+                    "reader": reader, "reading_reader": reader, "followed_reading": followed}
+        return {"question": question, "ok": True, "message_id": "", "reading_question": reading_question,
+                "followed_reading": followed, "reader": reader,
+                "reading_reader": self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None)
+                else self._say("UI-FLOW-READER-APP"),
+                "checked_figures": tuple({"name": label, "value": figure.displayed, "unit": figure.unit}
+                                         for figure in answer.checked_figures)}
 
     def own_number(self, principal: str, question: str, expected: Decimal | str | None, unit: str,
                    reading_question: str = "") -> dict[str, Any]:

@@ -361,6 +361,15 @@ class AppModelService:
                     if isinstance(value, str))
         return words, seconds
 
+    def test_running(self) -> bool | None:
+        """The connection test on the model that is loaded now; None while none is loaded."""
+        with self._lock:
+            adapter, process = self._active_adapter, self._active_process
+        if adapter is None:
+            return None
+        self._test_adapter(adapter, process)
+        return True
+
     def test_choice(self, *, source: str, model_file: Path | None = None, endpoint: str | None = None,
                     api_key: str | None = None, reset_restart_count: bool = True,
                     verify_stored_fingerprint: bool = False) -> bool:

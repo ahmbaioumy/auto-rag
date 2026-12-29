@@ -99,6 +99,11 @@ def visible_link(page, text: str, walk: Walk) -> None:
     if links.count() != 1 or not links.first.is_visible(): raise RuntimeError(f"visible link is missing or ambiguous: {text}")
     with page.expect_navigation(timeout=300000): links.first.click(timeout=300000)
     page.wait_for_load_state("load"); walk.clicks += 1
+def check_lines(page) -> None:
+    """What step 4 says about each of the three questions."""
+    for line in page.locator("ol.check-lines > li").all_inner_texts():
+        print("CHECK " + " ".join(rs.redact(line).split())[:600], flush=True)
+
 def ask(page, url: str, question: str) -> float:
     page.fill("#question", question)
     before = page.locator("#answer article").count()
@@ -336,6 +341,7 @@ def main(mode: str, out_arg: str) -> int:
             menu(page, "w2.screen.step_check", walk)
             walk.begin("4 Check figures")
             click(page, "form[action='/admin/setup/check'] button")
+            check_lines(page)
             rights_link = page.get_by_role("link", name=rs.text("UI-FLOW-OWN-RIGHTS-LINK"), exact=True)
             granted = rights_link.count() == 1 and rights_link.first.is_visible()
             if granted:  # the page says so and leads there; afterwards the person runs the check again
@@ -343,6 +349,7 @@ def main(mode: str, out_arg: str) -> int:
                 grant_user(page, source_id, passwords["user"], walk)
                 menu(page, "w2.screen.step_check", walk)
                 click(page, "form[action='/admin/setup/check'] button")
+                check_lines(page)
             status = page.get_by_role("status")
             check_ok = status.count() == 1 and rs.text("UI-FLOW-CONNECTION-WORKS") in status.first.inner_text()
             menu(page, "w2.screen.step_check", walk)
@@ -427,6 +434,7 @@ def main(mode: str, out_arg: str) -> int:
                     ok, wrong = judge("\n".join(article.locator(".answer-text, .answer-table").all_inner_texts()), answer)
                 except Exception as exc:  # no answer: noted, the next question is still asked
                     ok, answer = False, f"no answer ({type(exc).__name__}). {walk.excerpt()}"
+                print(f"ANSWER {name}: {text} -> {walk.excerpt(answer)}", flush=True)
                 walk.done(ok, picture, soft=True, text=answer, wrong=wrong)
                 return seconds
             def figures(ok: bool, asked: str):
@@ -435,6 +443,7 @@ def main(mode: str, out_arg: str) -> int:
                 expected = db.execute("SELECT SUM(units) FROM shipment WHERE ship_date >= '2025-03-01' AND ship_date < '2025-04-01'").fetchone()[0]
                 groups = db.execute("SELECT d.depot_label, SUM(s.units) FROM shipment s JOIN depot d ON d.depot_id=s.depot_id WHERE s.ship_date >= '2025-03-01' AND s.ship_date < '2025-04-01' GROUP BY d.depot_label").fetchall()
                 forbidden = db.execute("SELECT SUM(cost_amount) FROM staff_cost WHERE cost_date >= '2025-03-01' AND cost_date < '2025-04-01'").fetchone()[0]
+            print(f"EXPECTED month={expected} by_depot={sorted(groups)} staff_cost(forbidden)={forbidden}", flush=True)
             first_answer = question("User 1 greeting", "Hello, what can you do?", "user-1-greeting",
                                     lambda asked, answer: (bool(answer), ""))
             if first_answer:

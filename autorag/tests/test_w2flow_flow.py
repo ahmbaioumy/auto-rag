@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from autorag.engine.flow_checks import FlowChecks
+from autorag.ui.server import step_states
+from autorag.ui.setup_pages import connection_result
 from autorag.engine.publish_state import PublishState
 
 
@@ -243,3 +245,36 @@ def test_no_rights_result_leads_to_users_and_rights() -> None:
     from autorag.ui.setup_pages import connection_result
     html = connection_result(Service(), {"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"})
     assert 'class="button-link" href="/admin/users#my-account"' in html
+
+
+def test_the_loaded_model_is_tested_and_no_second_copy_is_started(tmp_path) -> None:
+    answer = SimpleNamespace(message_id=None, ai_steps=1, checked_figures=(_figure("12"),),
+                             source_lines=(SimpleNamespace(read_at="read version"),),
+                             handoff=SimpleNamespace(pin=SimpleNamespace(generation=1)))
+    checks, _answers, _state = _checks(tmp_path, answer, tables=_three_confirmed())
+    checks.model_service.test_running.return_value = True
+    assert checks.benchmark("admin")["ok"]
+    checks.model_service.test_choice.assert_not_called()
+
+
+def test_every_question_is_shown_with_the_apps_own_reason(tmp_path) -> None:
+    good = SimpleNamespace(message_id=None, ai_steps=0, checked_figures=(_figure("12"),),
+                           source_lines=(SimpleNamespace(read_at="read version"),),
+                           handoff=SimpleNamespace(pin=SimpleNamespace(generation=1)))
+    bad = SimpleNamespace(message_id="PLAN-SAY-NOT-FOUND", message="Nothing in the data is called that.",
+                          text="", choices=(), ai_steps=0, checked_figures=(), source_lines=())
+    checks, answers, state = _checks(tmp_path, good, tables=_three_confirmed())
+    answers.ask.side_effect = [good, bad, good]
+    result = checks.benchmark("admin")
+    assert not result["ok"] and result["message_id"] == "PLAN-SAY-NOT-FOUND" and not state.step_passed("step_4a")
+    assert [reading["ok"] for reading in result["questions"]] == [True, False, True]
+    assert result["questions"][1]["answer"] == "Nothing in the data is called that."
+    shown = connection_result(Service(), result)
+    assert shown.count("<li>") == 3 and "Nothing in the data is called that." in shown and 'href="/admin/data"' in shown
+
+
+def test_the_update_step_is_open_while_the_check_before_it_is_not_done() -> None:
+    states = {state["step"]: state["state"] for state in step_states({
+        "ai": {"done": True}, "data": {"done": True}, "build": {"done": True}, "check": {"done": False},
+        "updates": {"done": True, "free": True}, "publish": {"done": False}})}
+    assert states["check"] == "open" and states["updates"] == "done" and states["publish"] == "locked"

@@ -214,7 +214,7 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
                   build_record.get("step_text") if build_record.get("state") == "running" else
                   "UI-SETUP-CONFIRM-HELP" if built else "UI-SETUP-BUILD-HELP"},
         "check": {"done": publish_readiness is not None and ready.get("step_4a") is True, "reason": check_reason or ("w2.screen.reason.check_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY")},
-        "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
+        "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True, "free": build_ok, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
         "publish": {"done": publish_state is not None and published.get("published") is True,
                     "reason": "UI-SETUP-READY" if published.get("published") is True else
                              "w2.screen.reason.no_user_rights" if ready.get("user_with_rights") is False else publish_reason},
@@ -593,8 +593,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             try:
                 response = await call_next(request)
             except Exception as error:
-                response = _error_response(config_service, request, "UI-ANSWER-FAILED", 500,
-                                           reference=_log_fault(error))
+                if getattr(error, "message_id", "") == "MSG-KNW-39":  # the store is busy for a moment: no fault
+                    response = _busy_response(config_service, request)
+                else:
+                    response = _error_response(config_service, request, "UI-ANSWER-FAILED", 500,
+                                               reference=_log_fault(error))
             finally:
                 principal_context.reset(principal_token)
                 states_context.reset(states_token)
@@ -1379,6 +1382,18 @@ def _safety_stop_response(config: Any, request: Request) -> HTMLResponse:
     return HTMLResponse(render_app_shell(_shell(config, current="/chat", role=role, states=states), card), status_code=503)
 
 
+def _busy_response(config: Any, request: Request) -> HTMLResponse:
+    """The sentence alone, without an error card; a page that was only read can be opened again."""
+    card = '<section class="card" role="status"><p>{}</p></section>'.format(_escape(_text(config, "MSG-KNW-39")))
+    if _is_htmx(request):
+        return HTMLResponse(card, status_code=503)
+    if request.method == "GET":
+        card = card.replace("</section>", '<p><a class="button-link" href="{}">{}</a></p></section>'.format(
+            _escape(request.url.path), _escape(_text(config, "UI-TRY-AGAIN"))))
+    role = getattr(request.state, "role", "user")
+    return HTMLResponse(render_app_shell(_shell(config, role=role), card), status_code=503)
+
+
 def _is_htmx(request: Request | None) -> bool:
     return request is not None and request.headers.get("hx-request", "").lower() == "true"
 
@@ -1402,9 +1417,10 @@ def step_states(facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     order = ("ai", "data", "build", "check", "updates", "publish")
     states: list[dict[str, Any]] = []
     for number, key in enumerate(order, 1):
-        fact = facts.get(key, {}); locked = bool(states and states[-1]["state"] != "done")
+        fact = facts.get(key, {}); waiting = next((s for s in states if s["state"] != "done"), None)
+        locked = waiting is not None and fact.get("free") is not True  # "free": usable although an earlier step is open
         state = "locked" if locked else fact.get("state") if fact.get("state") in ("working", "problem") else "done" if fact.get("done") is True else "open"
-        reason = states[-1]["reason"] if locked else "UI-SETUP-READY" if state == "done" else fact.get("reason", "UI-SETUP-NOT-READY")
+        reason = waiting["reason"] if locked else "UI-SETUP-READY" if state == "done" else fact.get("reason", "UI-SETUP-NOT-READY")
         states.append({"number": number, "step": key, "state": state, "reason": str(reason)})
     return states
 

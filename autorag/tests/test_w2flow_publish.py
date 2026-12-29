@@ -182,3 +182,20 @@ def test_own_number_exception_logs_only_kind_and_returns_reason(tmp_path: Path) 
     assert "ValueError" in response.json()["message"]
     assert "ValueError" in captured.output[0]
     assert "987654321.0123" not in captured.output[0] and "private question" not in captured.output[0]
+
+
+def test_a_busy_knowledge_store_gives_a_calm_sentence_and_no_error_page() -> None:
+    from autorag.engine.knowledge_store import StoreRefusedError
+    from autorag.tests.test_web_ui import Answers, Auth, Config, Sessions
+    from autorag.ui.server import create_app
+    from fastapi.testclient import TestClient
+
+    app = create_app(Config(), Auth(), Sessions(), Answers(), lambda: {})
+
+    @app.get("/admin/busy-probe")
+    async def busy_probe() -> None:
+        raise StoreRefusedError("MSG-KNW-39")
+
+    reply = TestClient(app, base_url="http://127.0.0.1").get("/admin/busy-probe")
+    assert reply.status_code == 503 and "error-card" not in reply.text and 'href="/admin/busy-probe"' in reply.text
+

@@ -105,7 +105,7 @@ def changes_notice(ctx: AdminContext, request: Request, changes: tuple[Any, ...]
     lines = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-UPDATE-LOST-" + item.why.upper(), place=item.place))
                     for item in changes)
     return ('<div class="error-card"><p>{}</p><ul>{}</ul><form method="post" action="/admin/update/changes">'
-            '<input type="hidden" name="csrf_token" value="{}"><button>{}</button></form></div>').format(
+            '<input type="hidden" name="csrf_token" value="{}"><button class="secondary">{}</button></form></div>').format(
         _t(ctx, "UI-ADMIN-UPDATE-LOST"), lines, _escape(request.cookies.get("csrf", "")),
         _t(ctx, "UI-ADMIN-UPDATE-LOST-BUTTON"))
 
