@@ -214,7 +214,7 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
                   build_record.get("step_text") if build_record.get("state") == "running" else
                   "UI-SETUP-CONFIRM-HELP" if built else "UI-SETUP-BUILD-HELP"},
         "check": {"done": publish_readiness is not None and ready.get("step_4a") is True, "reason": check_reason or ("w2.screen.reason.check_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY")},
-        "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True, "free": build_ok, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
+        "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True, "free": build_ok and ready.get("update_succeeded") is True, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
         "publish": {"done": publish_state is not None and published.get("published") is True,
                     "reason": "UI-SETUP-READY" if published.get("published") is True else
                              "w2.screen.reason.no_user_rights" if ready.get("user_with_rights") is False else publish_reason},

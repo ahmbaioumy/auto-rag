@@ -418,7 +418,7 @@ def main(mode: str, out_arg: str) -> int:
                 user.fill("#password", passwords["next"])
                 user.fill("#confirm", passwords["next"])
                 click(user, "form[action='/password-change'] button[type=submit]")
-                if user.url.endswith("/login"):
+                if "/login" in user.url:  # the sign-in page says why it comes (?notice=...)
                     rs.sign_in_on(user, url, "walk_user", passwords["next"])
             walk.name, walk.started, walk.clicks = "User sign-in", user_sign_in_started, walk.clicks - clicks_before_sign_in
             walk.done(True, "user-sign-in")
