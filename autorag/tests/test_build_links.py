@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from autorag.engine import build_layer, build_run, layer_publish
+from autorag.engine import build_layer, build_links, build_run, layer_publish
 from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
@@ -187,3 +187,33 @@ def test_an_empty_price_blocks_its_month_and_an_open_question_closes_the_price(t
     assert [start.month for start, _end in spans] == [1, 3]
     approved, _ready, rows = table(tmp_path, data, svc, outcome, packages, facts, admin(outcome, "dont_know"))
     assert not approved.amounts and "sales amount" not in rows[0]
+
+
+def test_a_two_part_key_is_counted_as_one_thing(tmp_path):
+    outcome, packages, facts, data, svc, truth, _seconds = run(tmp_path, Shape(), seed=7)
+    _approved, _ready, rows = table(tmp_path, data, svc, outcome, packages, facts, admin(outcome))
+    assert len({r["products key"] for r in rows}) == len({t for t, _p, _q in truth.values()})
+    assert len({r["product_code"] for r in rows}) < len({r["products key"] for r in rows})  # one part alone would be wrong
+
+
+def test_a_many_to_many_table_is_recognised(tmp_path):
+    database = tmp_path / "shop.sqlite"
+    with contextlib.closing(sqlite3.connect(database)) as db:
+        db.execute("CREATE TABLE writers (writer_id INTEGER PRIMARY KEY, name TEXT)")
+        db.execute("CREATE TABLE books (book_id INTEGER PRIMARY KEY, title TEXT)")
+        db.execute("CREATE TABLE written (writer_id INTEGER REFERENCES writers, book_id INTEGER REFERENCES books, "
+                   "PRIMARY KEY (writer_id, book_id))")
+        for n in range(1, 41):
+            db.execute("INSERT INTO writers VALUES (?,?)", (n, f"w{n}"))
+            db.execute("INSERT INTO books VALUES (?,?)", (n, f"b{n}"))
+            db.execute("INSERT INTO written VALUES (?,?)", (n, n % 9 + 1))
+        db.commit()
+    data = tmp_path / "data"
+    data.mkdir()
+    svc = ConfigService.for_settings_file(tmp_path / "settings.yaml")
+    egress = EgressGuard.from_config(svc.load(), config_service=svc, audit_db_path=tmp_path / "egress.sqlite",
+                                     last_block_path=tmp_path / "block.json")
+    source = layer_publish.reading("library", lambda: database, svc, None, egress)  # noqa: SLF001
+    build_layer.build_layer([source], svc=svc, config=svc.load(), data_root=data, adapter=NoModel(), token=CancelToken())
+    packages = build_run.load_packages(data, svc)
+    assert build_links.bridges(packages) == (("written", ("books", "writers")),)

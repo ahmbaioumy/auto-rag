@@ -43,7 +43,7 @@ class RowKindValue(StrictModel):
 TypedClaimValue = Annotated[Union[StringValue, StringListValue, DecimalValue, BooleanValue, RowKindValue], Field(discriminator="kind")]
 
 class ChoiceEffect(StrictModel):
-    kind: Literal["approve", "reject", "defer", "other", "select_members", "set_mapping", "set_period", "set_identity", "set_coverage", "set_relationship", "set_grain", "set_unit", "set_codes", "set_duplicate_rule", "set_correction_rule", "set_document_rule", "set_amount"]
+    kind: Literal["approve", "reject", "defer", "other", "select_members", "set_mapping", "set_period", "set_identity", "set_coverage", "set_relationship", "set_grain", "set_unit", "set_codes", "set_duplicate_rule", "set_correction_rule", "set_document_rule", "set_amount", "set_shared"]
     target_ids: tuple[ID, ...]
     values: tuple[StringValue | StringListValue | DecimalValue | BooleanValue | RowKindValue, ...]
 

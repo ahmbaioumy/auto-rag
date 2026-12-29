@@ -577,10 +577,15 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
             targets.append(LookupTarget(source_id, table.resource_id, keys[0],
                                         tuple(found[c].resource.id for c in brought.columns), tuple(keys[1:])))
         if targets:
+            same = next((q for q in given.questions if any(
+                c.effect.kind == "set_shared" and set(c.effect.target_ids) == source_ids
+                and c.effect.values[0].value == brought.target for c in q.choices)), None)
+            shared = "yes" if same is None else {"yes": "yes", "no": "no"}.get(given.choice(same), "open")
             taken |= {n.casefold() for n in names}
             rules.append(LookupRule(vias[0].id, tuple(LookupColumn(n, n, kinds[c], n)
                                                       for n, c in zip(names, brought.columns)), tuple(targets),
-                                    decisions.yes(question), more_via=tuple(v.id for v in vias[1:])))
+                                    decisions.yes(question), more_via=tuple(v.id for v in vias[1:]), target=brought.target,
+                                    shared=shared))
     return tuple(rules)
 
 

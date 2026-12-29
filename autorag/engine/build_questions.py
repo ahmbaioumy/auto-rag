@@ -267,10 +267,16 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                     wording += "\n" + _t("BUILD-M-LINK-MISSING" if missing else "BUILD-M-LINK-ALL", target=target,
                                          matched=brought.matched, rows=brought.rows, missing=missing)
             periods = [p for canonical in canonicals for p in scope_periods(canonical, periods_of)]
-            build.add("relationship", (column, target), wording, build.span(ids, periods),
+            linked = build.add("relationship", (column, target), wording, build.span(ids, periods),
                       (("yes", "BUILD-A-YES", _t("BUILD-C-LINK"), "set_relationship", ids, values),
                        ("no", "BUILD-A-NO", _t("BUILD-C-NO-LINK"), "reject", ids, (_s(target),))),
                       build.evidence(group, list(canonicals[0].members.items())[:1]), after=base, other=(ids, values))
+            if brought is not None and len({m.package.source_id for m in group.members}) > 1:
+                build.add("identity", ("shared", column, target), _t("BUILD-Q-SHARED", column=column, target=target),
+                          build.span(ids, periods),
+                          (("yes", "BUILD-A-YES", _t("BUILD-C-SHARED"), "set_shared", ids, (_s(target),)),
+                           ("no", "BUILD-A-NO", _t("BUILD-C-NOT-SHARED"), "reject", ids, (_s(target),))),
+                          after=(linked,))
     _sale_amounts(build, findings, periods_of, base)
     documents: dict[str, set[str]] = {}
     for group in groups:

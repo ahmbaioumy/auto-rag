@@ -225,6 +225,8 @@ def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> st
     if ready:
         out.append("<h2>{} ({})</h2>".format(say("BUILD-M-READY"), len(ready)))
         out.extend(column(entry, False) for entry in ready)
+    for table, lists in data.get("many_to_many", ()):
+        out.append("<p class=\"notice\">{}</p>".format(say("BUILD-M-MANY", table=table, lists=", ".join(lists))))
     if private:
         out.append("<h2>{}</h2><p>{}</p><ul>{}</ul>".format(say("BUILD-M-PRIVATE-TITLE"), say("BUILD-M-PRIVATE"),
                                                            "".join("<li>{}</li>".format(safe(name)) for name in private)))

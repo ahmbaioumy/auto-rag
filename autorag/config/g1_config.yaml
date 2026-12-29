@@ -169,6 +169,8 @@ topic_table:
     link_not_one: "The list that names {column} has one key twice; it is not used."
     amount_incomplete: "{count} rows from {start} have no price or quantity, so {column} is not complete."
     amount_too_large: "The numbers for {column} are too large to be worked out exactly."
+    thing_name: "{list} key"
+    identity_unshared: "{column} is not confirmed to mean the same in every database, so it is not compared or counted across them."
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."
     rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."

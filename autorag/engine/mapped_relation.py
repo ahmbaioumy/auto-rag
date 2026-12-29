@@ -22,7 +22,8 @@ from pathlib import Path
 from autorag.engine import plausibility, private_codes
 from autorag.engine.config import ConfigService
 from autorag.engine.copy_writer import CopyWriteError, register_exact_sum
-from autorag.engine.execution_map import (ALL, NUMERIC, ApprovedMap, Readiness, check_map, text, write_readiness)
+from autorag.engine.execution_map import (ALL, NUMERIC, ApprovedMap, Readiness, check_map, intersect, text,
+                                          write_readiness)
 from autorag.engine.knowledge_model import canonical_json
 
 _CONTEXT = Context(prec=100)
@@ -676,6 +677,45 @@ class _Materializer:
             largest *= found + 10 ** places if number == 2 else max(found, 1)
         return largest < 2 ** 62
 
+    def things(self, taken: set) -> tuple[list[str], list[tuple[str, str, str, int]]]:
+        """One column per thing that no single column stands for: a key of several columns, or keys that mean different
+        things in different databases. Counting the different ones of it is right; one part alone would not be."""
+        selected, described = [], []
+        for rule in self.approved.lookups:
+            several = len(rule.vias) > 1
+            if rule.decision.state != "approved" or not rule.target or (not several and rule.shared != "no") \
+                    or any(v not in self.place or v in self.coded for v in rule.vias):
+                continue
+            parts = " || ' / ' || ".join(f"s.v{self.place[v]}" for v in rule.vias)
+            if rule.shared != "yes":
+                parts = f"s.source_id || ' ' || {parts}"
+            name = base = str(self.service.engine_setting("topic_table", "texts")["thing_name"]).format(list=rule.target)
+            number = 1
+            while name.casefold() in taken:
+                number += 1
+                name = f"{base} {number}"
+            taken.add(name.casefold())
+            thing = f"thing:{'+'.join(rule.vias)}"
+            self.ready.columns[thing] = name
+            self.ready.proven[thing] = list(self.ready.proven.get(rule.via_column_id, []))
+            for via in rule.more_via:
+                self.ready.proven[thing] = intersect(self.ready.proven[thing], self.ready.proven.get(via, []))
+            for item in list(self.ready.blocks):
+                if item.column_id in rule.vias:
+                    self.ready.block(thing, (item.start, item.end) if item.start else None, item.code, item.reason)
+            selected.append(parts)
+            described.append((thing, name, "TEXT", 0))
+        return selected, described
+
+    def unshared(self) -> None:
+        """Key columns whose equal values are not proven to be the same thing in every database."""
+        names = {c.id: str(c.name) for c in self.columns}
+        self.db.execute("CREATE TABLE IF NOT EXISTS topic_unshared (group_id TEXT,name TEXT)")
+        self.db.execute("DELETE FROM topic_unshared WHERE group_id=?", (self.group.id,))
+        self.db.executemany("INSERT INTO topic_unshared VALUES(?,?)", [
+            (self.group.id, names[v]) for rule in self.approved.lookups if rule.shared != "yes"
+            for v in rule.vias if v in names])
+
     def write(self, name: str) -> tuple[str, int]:
         db = self.db
         described = [(c.id, str(c.name), private_codes.CODE_SQL_TYPE, 0) if c.id in self.coded else
@@ -683,6 +723,9 @@ class _Materializer:
         joins, linked, extra = self.lookups()
         worth, made = self.amounts()
         linked, extra = [*linked, *worth], [*extra, *made]
+        keys, named = self.things({n.casefold() for _i, n, _t, _p in [*described, *extra]})
+        linked, extra = [*linked, *keys], [*extra, *named]
+        self.unshared()
         every = [*described, *extra]
         if len({n.casefold() for _i, n, _t, _p in every} | {"source_table", "source_row"}) != len(every) + 2:
             raise CopyWriteError("duplicate_column_name")

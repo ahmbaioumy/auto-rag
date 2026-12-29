@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import build_links
 from autorag.engine.execution_map import ALL, ApprovedMap, Readiness, merge
 from autorag.tools.config_loader import shared_proof_config
 
@@ -107,7 +108,8 @@ def facts(approved: ApprovedMap, ready: Readiness, packages: Sequence[Any] = ())
     private = dict.fromkeys(str(c.resource.name) for member in members if member.table_id in tables
                             for c in tables[member.table_id].columns if c.privacy == "private")
     return {"title": approved.table_name or str(group.name), "period": usable(ready.date_column_id),
-            "columns": columns, "blocks": _open(ready, ALL), "private": list(private)}
+            "columns": columns, "blocks": _open(ready, ALL), "private": list(private),
+            "many_to_many": [[table, list(lists)] for table, lists in build_links.bridges(tuple(packages))]}
 
 
 def _file(settings_file: Path | str) -> Path:

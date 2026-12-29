@@ -76,6 +76,9 @@ class LookupRule:
     decision: Decision
     unmatched: str = "block"  # block | keep_empty
     more_via: tuple[str, ...] = ()  # a key of several columns: the whole key matches or nothing does
+    target: str = ""  # the list's name: what one key stands for (an order, a customer, a product)
+    # over several databases, is an equal key the same thing? yes | no | open (nobody said: never counted across them)
+    shared: str = "yes"
 
     @property
     def vias(self) -> tuple[str, ...]:
