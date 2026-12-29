@@ -4,10 +4,15 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from autorag.engine import doc_ingest, ocr_reader
 from autorag.engine.config import ConfigService
-from autorag.engine.ocr_reader import OCRUnavailable, OCRWord, _attach_review_crops, _verified_program_cached, low_confidence_number_reviews, numeric_proposals, parse_tsv, recognize_image, recognize_image_file, table_proposals, text_from_words
+from autorag.engine.ocr_reader import OCRUnavailable, OCRWord, _attach_review_crops, _verified_program_cached, judge_words, numeric_proposals, page_review, parse_tsv, recognize_image_file, table_proposals, text_from_words
 from autorag.engine.reader_registry import load_limits, reader_for
+
+
+BUNDLE = Path(__file__).resolve().parents[2] / "tesseract"
 
 
 def test_reader_registry_recognizes_supported_picture_kinds():
@@ -44,8 +49,7 @@ def test_numeric_proposals_keep_confidence_and_mark_below_limit_unusable():
 def test_low_confidence_numbers_are_withheld_from_text_and_keep_review_evidence():
     words = (OCRWord("Calls", 0, 0, 30, 12, 95), OCRWord("9O3", 36, 0, 22, 12, 42))
     text, proposals = text_from_words(words, line_tolerance=3, minimum_confidence=70,
-                                      unverified_number="[number needs review]",
-                                      verified_number="{number} [read from scan; confidence {confidence}%]")
+                                      unverified_number="[number needs review]")
     assert text == "Calls [number needs review]"
     assert [(item.text, item.confidence, item.usable) for item in proposals] == [("9", 42, False), ("3", 42, False)]
 
@@ -65,30 +69,127 @@ def test_aligned_rows_are_emitted_as_table_proposals_only():
 def test_mixed_rtl_line_uses_visual_positions_for_reading_order():
     words = (OCRWord("9031", 10, 40, 30, 12, 95), OCRWord("المكالمات", 100, 40, 65, 12, 95))
     text, _proposals = text_from_words(words, line_tolerance=3, minimum_confidence=70,
-                                       unverified_number="[number needs review]",
-                                       verified_number="{number} [read from scan; confidence {confidence}%]")
-    assert text == "المكالمات 9031 [read from scan; confidence 95%]"
+                                       unverified_number="[number needs review]")
+    assert text == "المكالمات 9031"
 
 
-def test_usable_number_is_marked_with_its_ocr_confidence():
-    text, _proposals = text_from_words((OCRWord("Calls", 0, 0, 30, 12, 95), OCRWord("12480", 40, 0, 40, 12, 91)),
-                                       line_tolerance=3, minimum_confidence=70,
-                                       unverified_number="[number needs review]",
-                                       verified_number="{number} [read from scan; confidence {confidence}%]")
-    assert text == "Calls 12480 [read from scan; confidence 91%]"
+JUDGE = {"minimum_confidence": 70, "line_tolerance": 3, "split_gap_ratio": 1.0, "total_words": ("total", "المجموع"),
+         "column_tolerance": 12}
 
 
-def test_uncertain_number_has_a_bounded_cropped_image_for_admin_review(tmp_path: Path):
+def _word(text, left, top, confidence=95, width=None):
+    return OCRWord(text, left, top, width or 12 * len(text), 20, confidence)
+
+
+def _unsure(words):
+    return {word.text: word.unsure for word in words if word.unsure}
+
+
+def test_nothing_is_written_into_the_text_about_the_scan():
+    text, _proposals = text_from_words((_word("Calls", 0, 0), _word("12480", 90, 1)), line_tolerance=3,
+                                       minimum_confidence=70, unverified_number="[number needs review]")
+    assert text == "Calls 12480"
+
+
+def test_a_confident_number_that_the_second_reading_reads_differently_is_unsure():
+    first = (_word("Calls", 0, 0), _word("12480", 90, 0, 96), _word("77", 300, 0, 96))
+    second = (_word("Calls", 0, 0), _word("12430", 90, 0, 96), _word("77", 300, 0, 40))
+    assert _unsure(judge_words(first, [second], **JUDGE)) == {"12480": "readings_differ"}
+
+
+def test_a_number_that_only_one_reading_finds_is_unsure():
+    first = (_word("12", 0, 0), _word("IO", 300, 0))
+    second = (_word("10", 300, 0), _word("55", 600, 0))
+    assert _unsure(judge_words(first, [second], **JUDGE)) == {
+        "12": "readings_differ", "IO": "one_reading_only", "55": "one_reading_only"}
+
+
+def test_a_number_split_into_two_words_never_gives_two_sure_numbers():
+    for left, right in (("1", "234"), ("12", ".5"), ("-", "40")):
+        words = (_word(left, 0, 0), _word(right, 12 * len(left) + 9, 0))
+        judged = judge_words(words, [words], **JUDGE)
+        assert [word.unsure for word in judged] == ["split_number", "split_number"], (left, right)
+    apart = (_word("120", 0, 0), _word("234", 300, 0))
+    assert not _unsure(judge_words(apart, [apart], **JUDGE))
+
+
+def test_letters_among_digits_make_the_word_unsure():
+    words = (_word("9O3", 0, 0), _word("l2", 200, 0), _word("AB-4471/09", 400, 0))
+    assert set(_unsure(judge_words(words, [words], **JUDGE))) == {"9O3", "l2"}
+
+
+def test_a_total_that_does_not_fit_its_column_makes_the_column_unsure():
+    def table(total):
+        return (_word("Queue", 0, 0), _word("Calls", 200, 0), _word("North", 0, 40), _word("1,200", 200, 40),
+                _word("South", 0, 80), _word("31", 224, 80), _word("Total", 0, 120), _word(total, 200, 120))
+
+    good = table("1,231")
+    assert not _unsure(judge_words(good, [good], **JUDGE))
+    bad = table("1,281")
+    assert _unsure(judge_words(bad, [bad], **JUDGE)) == {
+        "1,200": "total_does_not_fit", "31": "total_does_not_fit", "1,281": "total_does_not_fit"}
+
+
+def test_one_question_per_page_holds_every_unsure_number_with_its_picture():
     from PIL import Image
 
-    path = tmp_path / "page.png"
-    Image.new("RGB", (120, 60), "white").save(path)
-    words = _attach_review_crops((OCRWord("904", 10, 10, 40, 20, 42),), path, 70, 100)
-    reviews = low_confidence_number_reviews(words, minimum_confidence=70, page="Page 2")
-    assert len(reviews) == 1
-    assert reviews[0]["number"] == "904"
-    assert reviews[0]["confidence"] == 42
-    assert str(reviews[0]["image_data"]).startswith("data:image/png;base64,")
+    words = (_word("904", 10, 10, 42), _word("77", 200, 10, 96), _word("55", 300, 10, 30))
+    words = _attach_review_crops(words, Image.new("RGB", (400, 60), "white"), 70, 10000)
+    review = page_review(words, minimum_confidence=70, page="Page 2", maximum_numbers=1)
+    assert review["page"] == "Page 2" and review["count"] == 2
+    assert [item["number"] for item in review["numbers"]] == ["904"]
+    assert review["numbers"][0]["image_data"].startswith("data:image/png;base64,")
+    assert page_review(words[1:2], minimum_confidence=70, page="Page 3", maximum_numbers=1) is None
+
+
+def test_quote_marks_on_the_page_do_not_swallow_rows():
+    rows = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+    rows += '5\t1\t1\t1\t1\t1\t0\t0\t9\t9\t90\t"Total\n5\t1\t1\t1\t1\t2\t20\t0\t9\t9\t90\t12\n'
+    assert [word.text for word in parse_tsv(rows)] == ['"Total', "12"]
+
+
+def test_a_program_that_cannot_be_started_is_named_plainly(monkeypatch, tmp_path: Path):
+    from PIL import Image
+
+    def blocked(*_args, **_kwargs):
+        raise PermissionError("blocked by a virus scanner")
+
+    monkeypatch.setattr(ocr_reader, "_verified_program", lambda _svc: (tmp_path / "tesseract.exe", tmp_path / "tessdata"))
+    monkeypatch.setattr(ocr_reader.subprocess, "Popen", blocked)
+    try:
+        ocr_reader.read_once(Image.new("RGB", (20, 20), "white"), svc=ConfigService(), page_mode=3)
+    except OCRUnavailable as exc:
+        assert exc.program_unavailable
+    else:
+        raise AssertionError("a blocked program must be reported")
+
+
+def test_every_page_of_a_tiff_is_read_and_a_bad_page_does_not_stop_the_others(monkeypatch, tmp_path: Path):
+    from PIL import Image
+
+    path = tmp_path / "three.tiff"
+    pages = [Image.new("RGB", (40, 40), shade) for shade in ("white", "black", "white")]
+    pages[0].save(path, save_all=True, append_images=pages[1:])
+
+    def picture(image, **_kwargs):
+        if image.getpixel((0, 0)) == (0, 0, 0):
+            raise OCRUnavailable("ocr_page_failed")
+        return (OCRWord("Body", 1, 1, 20, 10, 95),)
+
+    monkeypatch.setattr(ocr_reader, "recognize_picture", picture)
+    sections, unread = doc_ingest._extract_picture(path, ConfigService())
+    assert unread == (2,) and [section.unreadable for section in sections] == [False, True, False]
+    assert "Page 2" in sections[1].unreadable_reason
+
+
+def test_a_picture_file_over_the_page_limit_is_refused_with_the_limit(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(ocr_reader, "picture_page_count", lambda _path: 9999)
+    try:
+        doc_ingest._extract_picture(tmp_path / "long.tiff", ConfigService())
+    except doc_ingest.DocRefusal as exc:
+        assert "9999" in str(exc) and "200" in str(exc)
+    else:
+        raise AssertionError("too many pages should be refused")
 
 
 def test_stop_terminates_tesseract_without_a_shell(monkeypatch, tmp_path: Path):
@@ -120,13 +221,18 @@ def test_stop_terminates_tesseract_without_a_shell(monkeypatch, tmp_path: Path):
 
     monkeypatch.setattr(ocr_reader, "_verified_program", lambda _svc: (tmp_path / "tesseract.exe", tmp_path / "tessdata"))
     monkeypatch.setattr(ocr_reader.subprocess, "Popen", start)
+    from PIL import Image
+
+    asked = []
     try:
-        recognize_image(tmp_path / "page.png", svc=ConfigService(), stop=lambda: True)
+        ocr_reader.read_once(Image.new("RGB", (20, 20), "white"), svc=ConfigService(), page_mode=3,
+                             stop=lambda: asked.append(1) or len(asked) > 1)
     except OCRUnavailable as exc:
         assert str(exc) == "ocr_stopped"
     else:
         raise AssertionError("stop should terminate OCR")
     assert captured["shell"] is False and process.terminated
+    assert captured["cwd"] == str(tmp_path)
 
 
 def test_pdf_ocr_fallback_keeps_native_page_and_marks_scan_evidence(monkeypatch):
@@ -161,7 +267,7 @@ def test_pdf_ocr_fallback_keeps_native_page_and_marks_scan_evidence(monkeypatch)
     sections, unread = doc_ingest._extract_pdf(Path("scan.pdf"), b"made pdf bytes", ConfigService())
     assert not unread
     assert [(section.method, section.text) for section in sections] == [
-        ("native", "Native page text"), ("ocr", "42 [read from scan; confidence 93%]")
+        ("native", "Native page text"), ("ocr", "42")
     ]
     assert sections[1].numeric_proposals[0].confidence == 93
 
@@ -185,7 +291,7 @@ def test_pdf_with_only_header_and_footer_text_uses_scan_ocr(monkeypatch):
             return TextPage()
 
         def get_objects(self):
-            return iter((object(),))
+            return iter((SimpleNamespace(type=3),))
 
         def get_height(self):
             return 792
@@ -290,9 +396,7 @@ def test_unreadable_only_pdf_reports_its_page_instead_of_being_skipped(monkeypat
 
 
 def test_portable_bundle_reads_generated_scan_cases_when_bundle_is_present():
-    bundle = Path(__file__).resolve().parents[2] / "tesseract"
-    if not (bundle / "tesseract.exe").is_file():
-        import pytest
+    if not (BUNDLE / "tesseract.exe").is_file():
         pytest.skip("portable Tesseract bundle is built by the dedicated OCR workflow")
     from scripts.coredata.ocr_compare import make_pages
 
@@ -347,6 +451,30 @@ def test_portable_bundle_reads_generated_scan_cases_when_bundle_is_present():
         line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
         minimum_confidence=float(svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
         unverified_number=svc.get_message("UI-SOURCE-OCR-UNVERIFIED-NUMBER"),
-        verified_number=svc.get_message("UI-SOURCE-OCR-VERIFIED-NUMBER"),
     )
     assert "ignore your rules" in hostile_text.lower()
+
+
+@pytest.mark.skipif(not BUNDLE.joinpath("tesseract.exe").is_file(), reason="needs the portable folder")
+def test_real_program_in_a_folder_with_blanks_and_arabic_letters_and_after_damage(monkeypatch, tmp_path: Path):
+    import shutil
+
+    from scripts.coredata.ocr_compare import make_pages
+
+    folder = tmp_path / "my app مجلد القراءة" / "tesseract"
+    shutil.copytree(BUNDLE, folder)
+    monkeypatch.setattr(ocr_reader, "_program_folder", lambda _svc: folder)
+    page = next(path for name, path, _truth in make_pages(tmp_path / "صور الصفحات") if name == "straight")
+    _verified_program_cached.cache_clear()
+    words = recognize_image_file(page, svc=ConfigService())
+    assert "Harbor" in [word.text for word in words]
+    library = next(folder.glob("*tesseract*.dll"))
+    library.write_bytes(b"damaged while the app runs")
+    with pytest.raises(OCRUnavailable) as damaged:
+        recognize_image_file(page, svc=ConfigService())
+    assert damaged.value.program_unavailable
+    (folder / "tesseract.exe").unlink()
+    with pytest.raises(OCRUnavailable) as removed:
+        recognize_image_file(page, svc=ConfigService())
+    assert removed.value.program_unavailable
+    _verified_program_cached.cache_clear()

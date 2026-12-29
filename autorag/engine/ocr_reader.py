@@ -13,7 +13,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -27,6 +28,7 @@ class OCRWord:
     height: int
     confidence: float
     review_crop: str | None = None
+    unsure: str = ""  # why a number of this word may not be used; empty = the readings agree
 
 
 @dataclass(frozen=True)
@@ -60,10 +62,14 @@ class OCRUnavailable(RuntimeError):
 _PROCESS_LOCK = threading.Lock()
 _NUMBER_RE = re.compile(r"(?<!\d)[+-]?\d(?:[\d,.]*\d)?%?")
 _RTL_RE = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
+# A letter that looks like a digit inside or beside digits: "9O3", "l2", "5I".
+_MIXED_RE = re.compile(r"\d[OoIlSBZ|]+\d|\d[OoIl|]+(?![^\W\d])|(?<![^\W\d])[OoIl|]+\d")
+_SPLIT_LEFT_RE = re.compile(r"(?:\d[.,\u066b\u066c]?|^[+\-\u2212])$")
+_SPLIT_RIGHT_RE = re.compile(r"^[.,\u066b\u066c]?\d")
 
 
 def parse_tsv(value: str) -> tuple[OCRWord, ...]:
-    rows = csv.DictReader(io.StringIO(value), delimiter="\t")
+    rows = csv.DictReader(io.StringIO(value), delimiter="\t", quoting=csv.QUOTE_NONE)
     words = []
     for row in rows:
         if row.get("level") != "5" or not (row.get("text") or "").strip():
@@ -77,63 +83,166 @@ def parse_tsv(value: str) -> tuple[OCRWord, ...]:
     return tuple(words)
 
 
+def _is_unsure(word: OCRWord, minimum_confidence: float) -> bool:
+    return bool(word.unsure) or (word.confidence < minimum_confidence and bool(_NUMBER_RE.search(word.text)))
+
+
 def numeric_proposals(words: Iterable[OCRWord], *, minimum_confidence: float) -> tuple[NumericProposal, ...]:
     out = []
     for word in words:
         for match in _NUMBER_RE.finditer(word.text):
             out.append(NumericProposal(match.group(), word.left, word.top, word.width, word.height,
-                                       word.confidence, word.confidence >= minimum_confidence))
+                                       word.confidence, not _is_unsure(word, minimum_confidence)))
     return tuple(out)
 
 
-def text_from_words(words: Iterable[OCRWord], *, line_tolerance: int, minimum_confidence: float,
-                    unverified_number: str, verified_number: str) -> tuple[str, tuple[NumericProposal, ...]]:
-    ordered = sorted(words, key=lambda item: (item.top, item.left))
+def group_lines(words: Iterable[OCRWord], *, line_tolerance: int) -> list[list[OCRWord]]:
+    """Words of one printed line, left to right. A word is joined to the line whose right-most word is at
+    nearly the same height, so that a slightly turned scan keeps its table rows."""
     lines: list[list[OCRWord]] = []
-    for word in ordered:
-        if not lines or abs(word.top - lines[-1][0].top) > line_tolerance:
-            lines.append([word])
+    for word in sorted(words, key=lambda item: (item.left, item.top)):
+        middle = word.top + word.height / 2
+        near = []
+        for line in lines:
+            last = line[-1]
+            distance = abs(middle - (last.top + last.height / 2))
+            if distance <= max(line_tolerance, max(word.height, last.height) / 2):
+                near.append((distance, len(near), line))
+        if near:
+            min(near)[2].append(word)
         else:
-            lines[-1].append(word)
-    proposals = numeric_proposals(ordered, minimum_confidence=minimum_confidence)
-    rendered = []
-    for line in lines:
-        cells = []
-        rtl_line = any(_RTL_RE.search(word.text) for word in line)
-        for word in sorted(line, key=lambda item: item.left, reverse=rtl_line):
-            if word.confidence < minimum_confidence and _NUMBER_RE.search(word.text):
-                cells.append(unverified_number)
-            elif _NUMBER_RE.search(word.text):
-                cells.append(_NUMBER_RE.sub(
-                    lambda match: verified_number.format(number=match.group(), confidence=word.confidence), word.text))
+            lines.append([word])
+    return sorted(lines, key=lambda line: line[0].top + line[0].height / 2)
+
+
+def _overlap(first: OCRWord, second: OCRWord) -> bool:
+    width = min(first.left + first.width, second.left + second.width) - max(first.left, second.left)
+    height = min(first.top + first.height, second.top + second.height) - max(first.top, second.top)
+    smaller = min(first.width * first.height, second.width * second.height)
+    return width > 0 and height > 0 and smaller > 0 and width * height >= smaller / 2
+
+
+def _decimal(text: str) -> Decimal | None:
+    plain = text.rstrip("%").replace(",", "").replace("\u066c", "").replace("\u066b", ".")
+    try:
+        return Decimal(plain)
+    except InvalidOperation:
+        return None
+
+
+def _value(word: OCRWord) -> Decimal | None:
+    found = _NUMBER_RE.findall(word.text)
+    return _decimal(found[0]) if len(found) == 1 else None
+
+
+def _sum_failures(lines: list[list[OCRWord]], unsure: dict[int, str], total_words: tuple[str, ...],
+                  column_tolerance: int) -> set[int]:
+    """Words of a column whose total line does not fit the values above it."""
+    wrong: set[int] = set()
+    for index, line in enumerate(lines):
+        text = " ".join(word.text.casefold() for word in line)
+        if not any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", text) for label in total_words):
+            continue
+        for total in line:
+            if _value(total) is None or id(total) in unsure:
+                continue
+            column: list[OCRWord] = []
+            for above in reversed(lines[:index]):
+                cell = next((word for word in above if _value(word) is not None
+                             and word.left <= total.left + total.width + column_tolerance
+                             and total.left <= word.left + word.width + column_tolerance), None)
+                if cell is None:
+                    if column:
+                        break
+                    continue
+                column.append(cell)
+            if len(column) < 2 or any(id(cell) in unsure for cell in column):
+                continue
+            if sum(_value(cell) for cell in column) != _value(total):
+                wrong.update(id(word) for word in (*column, total))
+    return wrong
+
+
+def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]], *, minimum_confidence: float,
+                line_tolerance: int, split_gap_ratio: float, total_words: tuple[str, ...],
+                column_tolerance: int) -> tuple[OCRWord, ...]:
+    """Mark every number that may not be used. No number is ever corrected.
+
+    A number is unsure when its confidence is under the limit, when another reading of the same page reads
+    something else at that place or nothing, when only another reading finds it, when it is printed as two
+    words, when a letter stands among its digits, or when the total of its column does not fit."""
+    words = list(primary)
+    others = [list(reading) for reading in others]
+    unsure: dict[int, str] = {}
+    for word in words:
+        found = _NUMBER_RE.findall(word.text)
+        if _MIXED_RE.search(word.text):
+            unsure[id(word)] = "letters_among_digits"
+        if not found:
+            continue
+        if word.confidence < minimum_confidence:
+            unsure[id(word)] = "low_confidence"
+        for reading in others:
+            same_place = sorted((item for item in reading if _overlap(word, item)), key=lambda item: item.left)
+            if [value for item in same_place for value in _NUMBER_RE.findall(item.text)] != found:
+                unsure.setdefault(id(word), "readings_differ")
+    for reading in others:
+        for item in reading:
+            if not _NUMBER_RE.search(item.text):
+                continue
+            here = [word for word in words if _overlap(word, item)]
+            if any(_NUMBER_RE.search(word.text) for word in here):
+                continue
+            if here:
+                for word in here:
+                    unsure.setdefault(id(word), "one_reading_only")
             else:
-                cells.append(word.text)
-        rendered.append(" ".join(cells))
+                added = replace(item, unsure="one_reading_only")
+                words.append(added)
+                unsure[id(added)] = added.unsure
+    lines = group_lines(words, line_tolerance=line_tolerance)
+    for line in lines:
+        for first, second in zip(line, line[1:]):
+            gap = second.left - (first.left + first.width)
+            if (gap <= split_gap_ratio * max(first.height, second.height)
+                    and _SPLIT_LEFT_RE.search(first.text) and _SPLIT_RIGHT_RE.search(second.text)):
+                for word in (first, second):
+                    unsure.setdefault(id(word), "split_number")
+    for ident in _sum_failures(lines, unsure, total_words, column_tolerance):
+        unsure.setdefault(ident, "total_does_not_fit")
+    return tuple(replace(word, unsure=unsure[id(word)]) if id(word) in unsure else word for word in words)
+
+
+def text_from_words(words: Iterable[OCRWord], *, line_tolerance: int, minimum_confidence: float,
+                    unverified_number: str) -> tuple[str, tuple[NumericProposal, ...]]:
+    """The page as plain text. Nothing is written into the text about the scan (that is carried beside it);
+    only a number that may not be used is replaced."""
+    words = tuple(words)
+    proposals = numeric_proposals(words, minimum_confidence=minimum_confidence)
+    rendered = []
+    for line in group_lines(words, line_tolerance=line_tolerance):
+        if any(_RTL_RE.search(word.text) for word in line):
+            line = line[::-1]
+        rendered.append(" ".join(unverified_number if _is_unsure(word, minimum_confidence) else word.text
+                                 for word in line))
     return "\n".join(rendered), proposals
 
 
-def low_confidence_number_reviews(words: Iterable[OCRWord], *, minimum_confidence: float,
-                                  page: str) -> tuple[dict[str, object], ...]:
-    reviews = []
-    for word in words:
-        if word.confidence >= minimum_confidence or not _NUMBER_RE.search(word.text) or not word.review_crop:
-            continue
-        for proposal in numeric_proposals((word,), minimum_confidence=minimum_confidence):
-            reviews.append({"page": page, "number": proposal.text, "confidence": proposal.confidence,
-                            "image_data": word.review_crop})
-    return tuple(reviews)
+def page_review(words: Iterable[OCRWord], *, minimum_confidence: float, page: str,
+                maximum_numbers: int) -> dict[str, object] | None:
+    """One question for one page: all its unsure numbers with their cut-out pictures."""
+    unsure = [word for word in words if _is_unsure(word, minimum_confidence)]
+    if not unsure:
+        return None
+    shown = [word for word in unsure if word.review_crop][:maximum_numbers]
+    return {"page": page, "count": len(unsure),
+            "numbers": [{"number": word.text, "confidence": word.confidence, "why": word.unsure or "low_confidence",
+                         "image_data": word.review_crop} for word in shown]}
 
 
 def table_proposals(words: Iterable[OCRWord], *, line_tolerance: int, column_tolerance: int,
                     minimum_rows: int) -> tuple[OCRTableProposal, ...]:
-    ordered = sorted(words, key=lambda item: (item.top, item.left))
-    lines: list[list[OCRWord]] = []
-    for word in ordered:
-        if not lines or abs(word.top - lines[-1][0].top) > line_tolerance:
-            lines.append([word])
-        else:
-            lines[-1].append(word)
-    candidates = [line for line in lines if len(line) >= 2]
+    candidates = [line for line in group_lines(words, line_tolerance=line_tolerance) if len(line) >= 2]
     anchors: list[tuple[float, set[int]]] = []
     for row_index, line in enumerate(candidates):
         for word in line:
@@ -142,14 +251,14 @@ def table_proposals(words: Iterable[OCRWord], *, line_tolerance: int, column_tol
                 anchors.append((float(word.left), {row_index}))
             else:
                 anchor[1].add(row_index)
-    columns = [anchor for anchor in anchors if len(anchor[1]) >= minimum_rows]
+    columns = sorted((anchor for anchor in anchors if len(anchor[1]) >= minimum_rows), key=lambda item: item[0])
     if len(columns) < 2:
         return ()
     eligible = [line for line in candidates if all(any(abs(word.left - anchor[0]) <= column_tolerance for word in line)
                                                     for anchor in columns[:2])]
     if len(eligible) < minimum_rows:
         return ()
-    selected = tuple(tuple(sorted(line, key=lambda item: item.left)) for line in eligible)
+    selected = tuple(tuple(line) for line in eligible)
     left = min(word.left for line in selected for word in line)
     top = min(word.top for line in selected for word in line)
     right = max(word.left + word.width for line in selected for word in line)
@@ -214,112 +323,161 @@ def _verified_program(svc) -> tuple[Path, Path]:
     )
 
 
-def recognize_image(image_path: Path, *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
+def _setting(svc, key: str):
+    return svc.engine_setting("sources_admin", key)
+
+
+def _failed_run(svc) -> OCRUnavailable:
+    """A program damaged or removed while the app runs is told apart from a page that cannot be read."""
+    _verified_program_cached.cache_clear()
+    try:
+        _verified_program(svc)
+    except OCRUnavailable as exc:
+        return exc
+    return OCRUnavailable("ocr_page_failed")
+
+
+def read_once(image, *, svc, page_mode: int, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
+    """One run of the program over one picture. The picture goes in through standard input and the program
+    starts in its own folder, so no path with blanks or other letters is given to it as text."""
     executable, data_folder = _verified_program(svc)
-    arguments = [str(executable), str(image_path), "stdout", "-l",
-                 str(svc.engine_setting("sources_admin", "ocr_languages")), "--tessdata-dir", str(data_folder),
-                 "--oem", str(svc.engine_setting("sources_admin", "ocr_engine_mode")),
-                 "--psm", str(svc.engine_setting("sources_admin", "ocr_page_segmentation")), "tsv"]
-    timeout = float(svc.engine_setting("sources_admin", "ocr_page_timeout_sec"))
-    poll_interval = float(svc.engine_setting("sources_admin", "ocr_poll_interval_sec"))
-    deadline = time.monotonic() + timeout
-    with _PROCESS_LOCK:
-        if stop is not None and stop():
-            raise OCRUnavailable("ocr_stopped")
-        try:
-            process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, shell=False)
-        except OSError as exc:
-            raise OCRUnavailable("ocr_program_missing_or_damaged", program_unavailable=True) from exc
-        try:
-            while process.poll() is None:
-                if stop is not None and stop():
-                    process.terminate()
-                    try:
-                        process.communicate(timeout=poll_interval)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.communicate()
-                    raise OCRUnavailable("ocr_stopped")
-                try:
-                    stdout, stderr = process.communicate(timeout=min(poll_interval, max(0.0, deadline - time.monotonic())))
-                except subprocess.TimeoutExpired:
-                    if time.monotonic() >= deadline:
-                        process.kill()
-                        process.communicate()
-                        raise OCRUnavailable("ocr_page_timeout")
-                    continue
-                if process.returncode:
-                    raise OCRUnavailable("ocr_page_failed")
-                try:
-                    return _attach_review_crops(parse_tsv(stdout.decode("utf-8", errors="strict")), image_path,
-                                                float(svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
-                                                int(svc.engine_setting("sources_admin", "ocr_review_crop_max_pixels")))
-                except UnicodeError as exc:
-                    raise OCRUnavailable("ocr_output_invalid") from exc
-            stdout, _stderr = process.communicate()
-            if process.returncode:
-                raise OCRUnavailable("ocr_page_failed")
+    arguments = [str(executable), "stdin", "stdout", "-l", str(_setting(svc, "ocr_languages")),
+                 "--tessdata-dir", data_folder.name, "--oem", str(_setting(svc, "ocr_engine_mode")),
+                 "--psm", str(page_mode), "-c", "tessedit_create_tsv=1"]
+    poll_interval = float(_setting(svc, "ocr_poll_interval_sec"))
+    with tempfile.TemporaryFile() as feed:
+        image.save(feed, format="PNG")
+        feed.seek(0)
+        with _PROCESS_LOCK:
+            if stop is not None and stop():
+                raise OCRUnavailable("ocr_stopped")
+            deadline = time.monotonic() + float(_setting(svc, "ocr_page_timeout_sec"))
             try:
-                return _attach_review_crops(parse_tsv(stdout.decode("utf-8", errors="strict")), image_path,
-                                            float(svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
-                                            int(svc.engine_setting("sources_admin", "ocr_review_crop_max_pixels")))
-            except UnicodeError as exc:
-                raise OCRUnavailable("ocr_output_invalid") from exc
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
+                process = subprocess.Popen(arguments, stdin=feed, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           shell=False, cwd=str(data_folder.parent),
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError as exc:  # missing, damaged, or held back by a virus scanner
+                _verified_program_cached.cache_clear()
+                raise OCRUnavailable("ocr_program_missing_or_damaged", program_unavailable=True) from exc
+            try:
+                while True:
+                    if stop is not None and stop():
+                        raise OCRUnavailable("ocr_stopped")
+                    try:
+                        stdout, _stderr = process.communicate(timeout=poll_interval)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() >= deadline:
+                            failure = _failed_run(svc)  # a damaged program can also just hang
+                            raise failure if failure.program_unavailable else OCRUnavailable("ocr_page_timeout")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+    if process.returncode:
+        raise _failed_run(svc)
+    try:
+        return parse_tsv(stdout.decode("utf-8", errors="strict"))
+    except UnicodeError as exc:
+        raise OCRUnavailable("ocr_output_invalid") from exc
 
 
-def _attach_review_crops(words: tuple[OCRWord, ...], image_path: Path, minimum_confidence: float,
+def parse_readings(value: str) -> tuple[tuple[int, int], ...]:
+    """"75:6,150:4" = further readings as (picture size in percent, page layout mode)."""
+    try:
+        readings = tuple((int(size), int(mode)) for size, mode in
+                         (part.split(":") for part in value.split(",") if part.strip()))
+    except ValueError as exc:
+        raise OCRUnavailable("ocr_readings_setting_invalid", program_unavailable=True) from exc
+    if not readings or any(not 25 <= size <= 400 or not 0 <= mode <= 13 for size, mode in readings):
+        raise OCRUnavailable("ocr_readings_setting_invalid", program_unavailable=True)
+    return readings
+
+
+def read_scaled(image, *, svc, percent: int, page_mode: int,
+                stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
+    """A further reading at another size; positions are given back in the size of the first reading."""
+    ratio = percent / 100
+    limit = int(_setting(svc, "ocr_max_image_pixels"))
+    ratio = min(ratio, (limit / (image.width * image.height)) ** 0.5)
+    other = image.resize((max(1, round(image.width * ratio)), max(1, round(image.height * ratio))))
+    try:
+        words = read_once(other, svc=svc, page_mode=page_mode, stop=stop)
+    finally:
+        other.close()
+    return tuple(replace(word, left=round(word.left / ratio), top=round(word.top / ratio),
+                         width=round(word.width / ratio), height=round(word.height / ratio)) for word in words)
+
+
+def judge_settings(svc) -> dict[str, object]:
+    return {"minimum_confidence": float(_setting(svc, "ocr_numeric_confidence")),
+            "line_tolerance": int(_setting(svc, "ocr_line_tolerance_px")),
+            "split_gap_ratio": float(_setting(svc, "ocr_split_gap_ratio")),
+            "total_words": tuple(part.strip().casefold() for part in str(_setting(svc, "ocr_total_words")).split(",")
+                                 if part.strip()),
+            "column_tolerance": int(_setting(svc, "ocr_table_column_tolerance_px"))}
+
+
+def recognize_picture(image, *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
+    """Read one picture in several ways and mark the numbers that may not be used."""
+    further = parse_readings(str(_setting(svc, "ocr_extra_readings")))
+    settings = judge_settings(svc)
+    first = read_once(image, svc=svc, page_mode=int(_setting(svc, "ocr_page_segmentation")), stop=stop)
+    others = [read_scaled(image, svc=svc, percent=size, page_mode=mode, stop=stop) for size, mode in further]
+    words = judge_words(first, others, **settings)
+    return _attach_review_crops(words, image, settings["minimum_confidence"],
+                                int(_setting(svc, "ocr_review_crop_max_pixels")))
+
+
+def _attach_review_crops(words: tuple[OCRWord, ...], image, minimum_confidence: float,
                          maximum_crop_pixels: int) -> tuple[OCRWord, ...]:
+    enriched = []
+    for word in words:
+        if _is_unsure(word, minimum_confidence):
+            margin = word.height // 2  # a tight cut can not be judged by eye
+            box = (max(0, word.left - margin), max(0, word.top - margin),
+                   min(image.width, word.left + word.width + margin),
+                   min(image.height, word.top + word.height + margin))
+            if box[2] > box[0] and box[3] > box[1]:
+                buffer = io.BytesIO()
+                crop = image.crop(box)
+                if crop.width * crop.height > maximum_crop_pixels:
+                    ratio = (maximum_crop_pixels / (crop.width * crop.height)) ** 0.5
+                    crop = crop.resize((max(1, int(crop.width * ratio)), max(1, int(crop.height * ratio))))
+                try:
+                    crop.save(buffer, format="PNG")
+                finally:
+                    crop.close()
+                word = replace(word, review_crop="data:image/png;base64,"
+                               + base64.b64encode(buffer.getvalue()).decode("ascii"))
+        enriched.append(word)
+    return tuple(enriched)
+
+
+def picture_page_count(path: str | Path) -> int:
+    """Pages of a picture file (a scan is often one TIFF with many). A file that does not open counts as one
+    page; reading it then names the fault."""
     from PIL import Image
 
-    if not any(word.confidence < minimum_confidence and _NUMBER_RE.search(word.text) for word in words):
-        return words
     try:
-        with Image.open(image_path) as image:
-            enriched = []
-            for word in words:
-                crop_data = None
-                if word.confidence < minimum_confidence and _NUMBER_RE.search(word.text):
-                    left = max(0, word.left)
-                    top = max(0, word.top)
-                    right = min(image.width, word.left + word.width)
-                    bottom = min(image.height, word.top + word.height)
-                    if right > left and bottom > top:
-                        buffer = io.BytesIO()
-                        crop = image.crop((left, top, right, bottom))
-                        if crop.width * crop.height > maximum_crop_pixels:
-                            ratio = (maximum_crop_pixels / (crop.width * crop.height)) ** 0.5
-                            crop = crop.resize((max(1, int(crop.width * ratio)), max(1, int(crop.height * ratio))))
-                        try:
-                            crop.save(buffer, format="PNG")
-                        finally:
-                            crop.close()
-                        crop_data = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
-                enriched.append(OCRWord(word.text, word.left, word.top, word.width, word.height,
-                                        word.confidence, crop_data))
-            return tuple(enriched)
-    except OSError:
-        return words
+        with Image.open(Path(path)) as image:
+            return max(1, int(getattr(image, "n_frames", 1)))
+    except Exception:
+        return 1
 
 
-def recognize_image_file(path: str | Path, *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
+def recognize_image_file(path: str | Path, *, svc, stop: Callable[[], bool] | None = None,
+                         page: int = 0) -> tuple[OCRWord, ...]:
     from PIL import Image
 
-    source = Path(path)
     try:
-        with Image.open(source) as image, tempfile.TemporaryDirectory() as folder:
-            if getattr(image, "n_frames", 1) > 1:
-                raise OCRUnavailable("ocr_picture_unreadable")
-            if image.width * image.height > int(svc.engine_setting("sources_admin", "ocr_max_image_pixels")):
+        with Image.open(Path(path)) as image:
+            if page:
+                image.seek(page)
+            if image.width * image.height > int(_setting(svc, "ocr_max_image_pixels")):
                 raise OCRUnavailable("ocr_picture_too_large")
-            image.load()
-            target = Path(folder) / "page.png"
-            image.convert("RGB").save(target, format="PNG")
-            return recognize_image(target, svc=svc, stop=stop)
+            with image.convert("RGB") as picture:
+                return recognize_picture(picture, svc=svc, stop=stop)
     except OCRUnavailable:
         raise
     except Exception as exc:
@@ -327,21 +485,16 @@ def recognize_image_file(path: str | Path, *, svc, stop: Callable[[], bool] | No
 
 
 def recognize_pdf_page(page, *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
-    from PIL import Image
-
-    dpi = int(svc.engine_setting("sources_admin", "ocr_resolution_dpi"))
+    dpi = int(_setting(svc, "ocr_resolution_dpi"))
     try:
         scale = dpi / 72  # PDF page dimensions are points, with 72 points per inch.
-        if page.get_width() * page.get_height() * scale * scale > int(svc.engine_setting("sources_admin", "ocr_max_image_pixels")):
+        if page.get_width() * page.get_height() * scale * scale > int(_setting(svc, "ocr_max_image_pixels")):
             raise OCRUnavailable("ocr_picture_too_large")
         bitmap = page.render(scale=scale)
         image = None
         try:
-            image = bitmap.to_pil()
-            with tempfile.TemporaryDirectory() as folder:
-                target = Path(folder) / "page.png"
-                image.save(target, format="PNG")
-                return recognize_image(target, svc=svc, stop=stop)
+            image = bitmap.to_pil().convert("RGB")
+            return recognize_picture(image, svc=svc, stop=stop)
         finally:
             if image is not None:
                 image.close()

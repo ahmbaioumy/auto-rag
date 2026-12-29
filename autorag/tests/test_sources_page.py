@@ -27,12 +27,13 @@ class SourcesViewTests(unittest.TestCase):
     def test_ocr_review_question_shows_a_safe_cropped_image_beside_reading(self) -> None:
         from autorag.ui.sources_view import progress_html
 
-        state = {"state": "ready", "ocr_reviews": [{"number": "9", "confidence": 42,
-                 "page": "Page 2", "file": 'scan"><script>',
-                 "image_data": "data:image/png;base64,Y3JvcA=="}]}
+        picture = "data:image/png;base64,Y3JvcA=="
+        state = {"state": "ready", "ocr_reviews": [{"page": "Page 2", "file": 'scan"><script>', "count": 3,
+                 "numbers": [{"number": "9", "image_data": picture}, {"number": "8", "image_data": picture}]}]}
         html = progress_html(state, lambda key, **values: key.format(**values))
-        self.assertIn('<img src="data:image/png;base64,Y3JvcA=="', html)
-        self.assertIn("UI-SOURCE-OCR-NUMBER-QUESTION", html)
+        self.assertEqual(html.count('<img src="data:image/png;base64,Y3JvcA=="'), 2)
+        self.assertEqual(html.count("UI-SOURCE-OCR-NUMBER-QUESTION"), 1)
+        self.assertIn("UI-SOURCE-OCR-MORE-NUMBERS", html)
         self.assertNotIn('<script>', html)
 
     def test_step_two_type_page_has_one_password_field_and_unique_ids(self) -> None:

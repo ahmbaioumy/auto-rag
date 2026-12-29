@@ -95,7 +95,8 @@ def test_picture_source_uses_ocr_span_and_withholds_uncertain_number(tmp_path: P
     span = result.packages[0].payload.spans[0]
     assert span.method == "ocr" and span.locator.page == 1
     assert span.text == "Total [number needs review]"
-    assert any("ocr_number:904;confidence:45.0;usable:False" == value for value in span.limitations)
+    assert "read_from_scan" in span.limitations and "scan_unsure_numbers:1" in span.limitations
+    assert all("904" not in value for value in span.limitations)
 
 
 def test_picture_source_emits_admin_review_question_with_cropped_scan_evidence(tmp_path: Path, monkeypatch):
@@ -108,8 +109,9 @@ def test_picture_source_emits_admin_review_question_with_cropped_scan_evidence(t
     path = tmp_path / "scan.png"
     path.write_bytes(b"synthetic page supplied by this test")
     result = ingest_file(path, registry=RegistryFixture(), context=_context())
-    assert result.ocr_reviews == ({"page": "Page 1", "number": "904", "confidence": 45,
-                                   "image_data": "data:image/png;base64,Y3JvcA=="})
+    assert result.ocr_reviews == ({"page": "Page 1", "count": 1, "numbers": [
+        {"number": "904", "confidence": 45, "why": "low_confidence", "image_data": "data:image/png;base64,Y3JvcA=="}]},)
+    assert all("904" not in value for value in result.packages[0].payload.spans[0].limitations)
 
 
 def test_ocr_table_is_attached_as_a_proposal_not_a_table_package(tmp_path: Path, monkeypatch):
@@ -123,7 +125,8 @@ def test_ocr_table_is_attached_as_a_proposal_not_a_table_package(tmp_path: Path,
     path.write_bytes(b"synthetic table image supplied by this test")
     result = ingest_file(path, registry=RegistryFixture(), context=_context())
     assert [package.payload_kind for package in result.packages] == ["TEXT"]
-    assert any(value.startswith("ocr_table_proposal:") for value in result.packages[0].payload.spans[0].limitations)
+    span = result.packages[0].payload.spans[0]
+    assert span.text.splitlines() == ["Queue Calls", "North 12", "South 8"]  # cells as read, no mark between them
 
 
 def test_invalid_csv_encoding_returns_incomplete_coverage(tmp_path: Path):

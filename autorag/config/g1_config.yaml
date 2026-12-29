@@ -705,6 +705,48 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-TABLE-COLUMNS
+  ocr_extra_readings:
+    name: "Further readings of each scanned page"
+    default: "75:6,150:4"
+    recommended: "75:6,150:4"
+    range: "size in percent:page layout mode, separated by commas"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-READINGS
+  ocr_split_gap_ratio:
+    name: "Largest gap between two parts of one number (times the letter height)"
+    default: 1.0
+    recommended: 1.0
+    range: [0, 5]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-SPLIT-GAP
+  ocr_total_words:
+    name: "Words that name a total line in a scanned table"
+    default: "total,sum,المجموع,الإجمالي,إجمالي"
+    recommended: "total,sum,المجموع,الإجمالي,إجمالي"
+    range: "words separated by commas"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TOTAL-WORDS
+  ocr_max_picture_pages:
+    name: "Largest number of pages read from one picture file"
+    type: int
+    default: 200
+    recommended: 200
+    range: [1, 5000]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-PICTURE-PAGES
+  ocr_review_max_numbers:
+    name: "Largest number of cut-out pictures shown for one page"
+    type: int
+    default: 24
+    recommended: 24
+    range: [1, 200]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-REVIEW-MAX
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
 # (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
 g9_security:

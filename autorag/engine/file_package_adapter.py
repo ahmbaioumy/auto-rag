@@ -73,6 +73,20 @@ class FilePackageResult:
     ocr_reviews: tuple[Mapping[str, Any], ...] = ()
 
 
+_OCR_REFUSALS = ("UI-SOURCE-OCR-PAGE-MISSING", "UI-SOURCE-OCR-PAGE-UNREADABLE", "UI-SOURCE-OCR-TOO-MANY-PAGES")
+
+
+def _scan_limits(sections: Sequence[Any]) -> tuple[str, ...]:
+    """What is said beside a passage that was read from a scan. No word or figure of the page is repeated here:
+    a withheld number must not come back through this list."""
+    scanned = [section for section in sections if section.method == "ocr"]
+    if not scanned:
+        return ()
+    unsure = sum(not item.usable for section in scanned for item in section.numeric_proposals)
+    lowest = min((word.confidence for section in scanned for word in section.ocr_words), default=0)
+    return ("read_from_scan", f"scan_unsure_numbers:{unsure}", f"scan_lowest_confidence:{lowest:.0f}")
+
+
 def _path_key(path: Path) -> tuple[str, ...]:
     return (str(path.resolve()),)
 
@@ -225,7 +239,7 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
     read_from, path = path, origin or path  # identity and locators are those of the admin's file
     try:
         extracted = doc_ingest.extract_document(read_from, config=context.config, svc=context.svc, stop=context.stop_requested)
-        page_count = _pdf_page_count(path) if extracted.format_name == "pdf" else 1 if extracted.format_name == "image" else 0
+        page_count = _pdf_page_count(path) if extracted.format_name == "pdf" else len(extracted.sections) if extracted.format_name == "image" else 0
         gated = doc_ingest.gate_extracted_document(extracted, gate=policy.mask_text, policy=policy, svc=context.svc)
         source_id = _id(registry, "source", *_path_key(path))
         document_id = _id(registry, "document", *_path_key(path))
@@ -236,9 +250,9 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
             admin_only=context.rights.admin_only, authoritative=False,
         )
     except doc_ingest.DocRefusal as exc:
-        reason = exc.message if exc.message_id in ("UI-SOURCE-OCR-PAGE-MISSING", "UI-SOURCE-OCR-PAGE-UNREADABLE") else f"reader_refusal:{exc.message_id}"
+        reason = exc.message if exc.message_id in _OCR_REFUSALS else f"reader_refusal:{exc.message_id}"
         return _failure(path, registry, context, reason,
-                        ocr_warning=exc.message_id in ("UI-SOURCE-OCR-PAGE-MISSING", "UI-SOURCE-OCR-PAGE-UNREADABLE"))
+                        ocr_warning=exc.message_id in _OCR_REFUSALS)
     except OSError:
         return _failure(path, registry, context, "source_unreadable")
 
@@ -287,27 +301,20 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
                                           text=artifact_text, text_parts=pieces, title=_safe_text(context, path.stem), locators=locators, headings=headings,
                                           coverage=coverage, package_suffix=(group_name,), linked_tables=linked_tables,
                                           methods=tuple(next((section.method for section in extracted.sections if section.label == parent.section_label), "native") for parent in parents),
-                                          limitations=tuple(tuple(
-                                                                  [f"ocr_word:{_safe_text(context, item.text)};left:{item.left};top:{item.top};width:{item.width};height:{item.height};confidence:{item.confidence}"
-                                                                   for item in section.ocr_words]
-                                                                  + [f"ocr_number:{_safe_text(context, item.text)};confidence:{item.confidence};usable:{item.usable}"
-                                                                     for item in section.numeric_proposals]
-                                                                  + ["ocr_table_proposal:" + ";".join(
-                                                                      " ".join(_safe_text(context, cell.text) for cell in row)
-                                                                      for row in table.rows)
-                                                                     for table in section.ocr_table_proposals])
-                                                            for parent in parents for section in extracted.sections
-                                                            if section.label == parent.section_label))
+                                          limitations=tuple(_scan_limits([section for section in extracted.sections
+                                                                          if section.label == parent.section_label])
+                                                            for parent in parents))
         packages.append(package)
         artifacts.append(artifact)
     ocr_warnings = tuple(section.unreadable_reason for section in extracted.sections if section.unreadable_reason)
-    from autorag.engine.ocr_reader import low_confidence_number_reviews
+    from autorag.engine.ocr_reader import page_review
 
     ocr_reviews = tuple(review for section in extracted.sections if section.method == "ocr"
-                        for review in low_confidence_number_reviews(
+                        if (review := page_review(
                             section.ocr_words,
                             minimum_confidence=float(context.svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
-                            page=section.label))
+                            page=section.label,
+                            maximum_numbers=int(context.svc.engine_setting("sources_admin", "ocr_review_max_numbers")))))
     return FilePackageResult(packages=tuple(packages), coverage=coverage, artifacts=tuple(artifacts),
                              limitations=tuple(limitations), ocr_warnings=ocr_warnings, ocr_reviews=ocr_reviews)
 
