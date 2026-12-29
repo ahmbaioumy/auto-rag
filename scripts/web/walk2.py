@@ -278,6 +278,7 @@ def main(mode: str, out_arg: str) -> int:
             db.executemany("INSERT INTO shipment VALUES (?,?,?,?,?,?)",
                            ((30000 + i, "2025-03-15", i % 12 + 1, i % 40 + 1, i % 60 + 1, i % 900 + 20)
                             for i in range(170000)))
+            db.commit()  # without it the rows are thrown away when the file is closed
         cfg = rs.write_settings(rs.pack_settings(work / "packs"))
         svc = ConfigService()
         root = app_main.app_root(svc)
