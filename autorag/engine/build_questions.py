@@ -55,7 +55,7 @@ def _grouped(name: str, lists: int, found: Sequence[tuple[str, int, str]]) -> st
     for kind, present in sorted({(k, n) for k, n, _ in found}, key=lambda key: (-key[1], key[0])):
         fields = sorted((f for k, n, f in found if (k, n) == (kind, present)), key=str.casefold)
         where = _t("BUILD-M-CLEAR-ALL") if present == lists else _t("BUILD-M-CLEAR-SOME", found=present, total=lists)
-        lines.append(f"- {_t(f'BUILD-M-KIND-{kind}')}, {where} ({len(fields)}): " + ", ".join(f'"{f}"' for f in fields))
+        lines.append(f"- {_t(f'BUILD-M-KIND-{kind}')}, {where} ({len(fields)}): " + ", ".join(fields))
     return "\n".join(lines)
 
 
@@ -213,8 +213,9 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                 clear += ids
                 # one entry of the list the admin can take out: its name, the lists it stands in, its columns
                 listed.append(StringListValue(kind="string_list", value=(group.members[0].name, canonical.name, *ids)))
-                found.append(f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)})')
-                kinds.append((_kind(canonical), len(canonical.members), canonical.name))
+                mark = f" {_t('BUILD-M-PRIVATE-MARK')}" if canonical.private else ""
+                found.append(f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)}){mark}')
+                kinds.append((_kind(canonical), len(canonical.members), f'"{canonical.name}"{mark}'))
         if len(found) >= int(settings["clear_list_group_from"]):
             lines.append(_grouped(group.members[0].name, len(group.members), kinds))
         elif found:

@@ -399,7 +399,7 @@ def _overlaps(canonical: Canonical, topic, others, facts) -> tuple[Overlap, ...]
         shared = rows = 0
         for member in group.members:
             column = next((c for c in member.package.payload.columns if c.resource.name.casefold() in names
-                           and c.privacy == "public"), None)
+                           and (c.privacy == "public" or c.resource.id in getattr(facts, "coded", ()))), None)
             values = facts.values(member.id, column.resource.id) if column else None
             if values:
                 rows += len(values)

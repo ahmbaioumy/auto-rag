@@ -24,6 +24,7 @@ from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.sensitive import UNJUDGED_REASONS, SensitivePolicy, build_policy, column_key
+from autorag.engine.private_codes import CODE_SQL_TYPE
 from autorag.engine.sql_connector import (
     Unreadable,
     CatalogColumn,
@@ -96,6 +97,8 @@ class ColumnInfo(_SnapModel):
     # the column whose state this one took over, because both have the same name ("schema.table.column")
     sensitive_from: str = Field(default="", exclude_if=lambda value: not value)
     unreadable: bool = False
+    # held as one-way codes of a private value: told apart and counted, never read, listed, grouped or matched by name
+    coded: bool = Field(default=False, exclude_if=lambda value: not value)
     checked: bool = False  # True once the column went through the value check (S2-m1)
     # R13: hidden only because it has too few values, no name pattern matches, and it sits in a declared PK/unique/FK constraint.
     # The column stays hidden; the join step may COUNT it (never read a value) for the declared link.
@@ -702,7 +705,9 @@ class _Scanner:
     ) -> None:
         ref = self._ref(t.schema_name, t.name)
         cap = int(self.cfg.get("auto_build.profile_sample_rows"))
-        by_name = {c.name: self.policy.name_match(c.name) for c in t.columns}
+        for c in t.columns:
+            c.coded = str(c.type_name or "").strip().upper() == CODE_SQL_TYPE
+        by_name = {c.name: not c.coded and self.policy.name_match(c.name) for c in t.columns}
         declared = self._declared_key_columns(t, raw)
         readable = list(t.columns)
         text_types = {str(v).casefold() for v in self.svc.engine_setting("answer_model", "dimension_types")}
@@ -792,6 +797,8 @@ class _Scanner:
             if self._binary_type(c.type_name) or int(aggregate.get(f"type_blob_{i}") or 0):
                 c.sensitive, c.sensitive_reason, c.checked = True, "binary_value", True
                 self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+            elif c.coded:  # one-way codes: nothing to judge and nothing to read; only counted
+                c.distinct_count, c.checked = self._distinct(aggregate, i), True
             elif 0 < filled < min_rows[c.name]:
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                 c.key_few_values = (not by_name[c.name]) and c.name in declared
@@ -1027,7 +1034,7 @@ class _Scanner:
         for t in tables:
             for c in t.columns:
                 key = (t.schema_name, t.name, c.name)
-                if c.sensitive or c.unreadable:
+                if c.sensitive or c.unreadable or c.coded:
                     continue
                 vals = values.get(key, [])
                 if not self.policy.is_opaque_id_column(vals, distinct_share):
@@ -1059,7 +1066,7 @@ class _Scanner:
         for t in tables:
             for c in t.columns:
                 where = f"{t.schema_name}.{t.name}.{c.name}"
-                if self.policy.name_match(c.name):  # private by its name, however few rows the table has
+                if not c.coded and self.policy.name_match(c.name):  # private by its name, however few rows the table has
                     private.setdefault(column_key(c.name), {})["name"] = where
                 if c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS | {"binary_value"}:
                     private.setdefault(column_key(c.name), {}).setdefault(str(c.sensitive_reason), where)
@@ -1070,7 +1077,7 @@ class _Scanner:
                 found = private.get(column_key(c.name), {})
                 if key in key_cols:
                     found = {reason: where for reason, where in found.items() if reason != "opaque_id"}
-                if not found or c.unreadable or (c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS):
+                if not found or c.coded or c.unreadable or (c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS):
                     continue
                 reason, c.sensitive_from = next(iter(found.items()))
                 if not c.sensitive:  # an unjudged column keeps its own reason: it is still reported as not judged
@@ -1109,7 +1116,7 @@ class _Scanner:
         eligible = [
             (i, c)
             for i, c in enumerate(t.columns)
-            if not c.sensitive and not c.unreadable and not c.not_comparable and self._family(c.type_name) in ("number", "date")
+            if not c.sensitive and not c.coded and not c.unreadable and not c.not_comparable and self._family(c.type_name) in ("number", "date")
         ]
         if not eligible:
             return
@@ -1152,7 +1159,7 @@ class _Scanner:
         return self.policy.mask_value(value, whole=True) if self.policy.value_class(value) else value
 
     def samples(self, conn: ReadOnlySqlConnector, t: TableInfo, raw: _RawCatalog, exempt: set[tuple[str, str, str]]) -> None:
-        shown = [c for c in t.columns if not c.sensitive and not c.unreadable]
+        shown = [c for c in t.columns if not c.sensitive and not c.coded and not c.unreadable]
         if not shown:
             return
         if not t.primary_key:
