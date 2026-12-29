@@ -163,6 +163,8 @@ class Answer(StrictModel):
     verbatim: Text
     confirmed_patch_hash: Hash | None
     decision_ids: tuple[ID, ...]
+    # the list confirmed as one: the columns the admin left in it; None = the question is no such list
+    selected_ids: tuple[ID, ...] | None = None
     @model_validator(mode="after")
     def _time(self):
         if self.time.tzinfo is None or self.time.utcoffset() != dt.timedelta(0): raise ValueError("answer_time_must_be_utc")

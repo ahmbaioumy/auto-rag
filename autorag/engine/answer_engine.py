@@ -1656,7 +1656,10 @@ class AnswerEngine:
         pinned = getattr(self._tls, "generation", None)
         generation = pinned if pinned is not None else self._store.active_generation()
         attempts = 1 if pinned is not None else int(self._service.engine_setting("update", "question_tries_during_update"))
+        pin = getattr(self._connector, "pin", None)  # a published layer: its file is the one of this generation
         for _attempt in range(attempts):
+            if pin is not None:
+                pin(generation)
             self._tls.catalogue = self._catalogue_for(generation) if generation is not None else None
             if call.plan is not None:
                 self._tls.catalogue = call.plan.extend(self._catalogue)

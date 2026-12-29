@@ -130,7 +130,8 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
         action = '<p>{}</p><form method="post" action="/admin/sources/storage-consent">{}<button class="source-primary">{}</button></form>'.format(
             t("UI-SOURCE-STORAGE-CONSENT"), csrf, t("UI-SOURCE-STORAGE-CONSENT-YES"))
     elif has_source:
-        button_class = "secondary" if has_generation else "source-primary"
+        asked = "questions" in state or state.get("reason") == "UI-SOURCE-BUILD-CHANGED"
+        button_class = "secondary" if has_generation or asked else "source-primary"
         action = '<form method="post" action="/admin/sources/build">{}<button class="{}">{}</button></form>'.format(
             csrf, button_class, t("UI-SOURCE-BUILD-START"))
     else:
@@ -363,14 +364,22 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     if not state.get("state"):  # nothing has run yet: no counts, no starter, no time
         return '<div id="source-build-progress"><p>{}</p></div>'.format(status)
     lines = [status]
-    if state.get("state") == "running":
+    if state.get("calls"):
+        lines.append(t("UI-SOURCE-BUILD-CALLS", calls=state["calls"]))
+    if "questions" in state:
+        lines.append(t("UI-SOURCE-BUILD-QUESTIONS-COUNT", questions=state["questions"], failed=state.get("failed_units", 0)))
+    review = "questions" in state or state.get("reason") == "UI-SOURCE-BUILD-CHANGED"
+    if state.get("resumable"):
+        lines.append(t("UI-SOURCE-BUILD-RESUME"))
+    if state.get("state") == "running" and state.get("total"):
         lines.append(t("UI-SOURCE-PROGRESS-STEP", done=state.get("done", 0), total=state.get("total", 0)))
     if state.get("tables_total"):
         lines.append(t("UI-SOURCE-PROGRESS-TABLES", tables_done=state.get("tables_done", 0),
                        tables_total=state.get("tables_total", 0)))
     if state.get("figures"):  # no figure was checked: no line, never "0"
         lines.append(t("UI-SOURCE-PROGRESS-FIGURES", figures=state["figures"]))
-    if state.get("state") in ("ready", "failed", "stopped"):
+    # the new Build says its own result (questions); it counts no tables and rows here, so no line says "0"
+    if state.get("state") in ("ready", "failed", "stopped") and state.get("step_text") != "UI-SOURCE-BUILD-QUESTIONS":
         lines.append(t("UI-SOURCE-BUILD-RESULT", tables=state.get("tables", 0), rows=state.get("rows", 0)))
         lines.append(t("UI-SOURCE-BUILD-LATEST", newest=state.get("last_reading") or
                        messages("UI-SOURCE-BUILD-LATEST-UNKNOWN")))
@@ -388,4 +397,7 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
         lines.append(t("UI-SOURCE-PROGRESS-ELAPSED", seconds=state["elapsed_seconds"]))
     trigger = (' hx-get="/admin/sources/state" hx-trigger="every {}s" hx-swap="outerHTML"'.format(poll_seconds)
                if state.get("state") == "running" and poll_seconds is not None else "")
-    return '<div id="source-build-progress"{}>{}</div>'.format(trigger, "".join("<p>{}</p>".format(line) for line in lines))
+    body = "".join("<p>{}</p>".format(line) for line in lines)
+    if review:  # the one main action once the new Build has asked
+        body += '<p><a class="button-link" href="/admin/build-review">{}</a></p>'.format(t("UI-SOURCE-BUILD-ANSWER"))
+    return '<div id="source-build-progress"{}>{}</div>'.format(trigger, body)

@@ -311,6 +311,5 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
     findings.taken = sum(len(take.taken) for take in takes.values())
     questions = registry.handler("ASK")(groups, meanings, work.settings, findings)
-    for question in questions:
-        work.journal.store_question(question.id, question.proposal_hash, question.model_dump_json())
+    work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)
     return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings)
