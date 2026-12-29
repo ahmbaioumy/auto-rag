@@ -286,7 +286,7 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
         if not listing.get("files") and not listing.get("error") else ""
     browse = ('<section class="card"><h2>{}</h2>{}<form class="folder-path" method="get" action="/admin/model">'
               '<label for="model-folder">{}</label><input id="model-folder" name="folder" value="{}">'
-              '<button>{}</button></form>{}<div class="model-browser-list">{}{}</div>{}</section>').format(
+              '<button class="secondary">{}</button></form>{}<div class="model-browser-list">{}{}</div>{}</section>').format(
         _t(ctx, "w2.screen.model.browse"), folder_nav, _t(ctx, "w2.screen.model.current_folder"),
         _escape(folder_path), _t(ctx, "w2.screen.model.open_folder"), browse_error, folder_links, empty_models, choose_folder)
     company = await run_in_threadpool(ctx.model.company_allowed)

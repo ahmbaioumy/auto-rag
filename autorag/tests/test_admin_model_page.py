@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import html
 import secrets
 import tempfile
@@ -74,6 +75,10 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn('href="/admin/model"', self.client.get("/admin", headers=_HOST).text)
         self.assertRegex(page.text, r'<a href="/admin/model"[^>]*aria-current="page"')
         self.assertNotIn("C:\\Users", page.text)
+        # one red button in view: everything before the folded settings form
+        panel = page.text.split('id="model-panel"', 1)[1].split('action="/admin/model/settings"', 1)[0]
+        red = [tag for tag in re.findall(r"<button[^>]*>[^<]*", panel) if "secondary" not in tag]
+        self.assertEqual([tag.split(">", 1)[1] for tag in red], ["Test and use this AI"])
 
     def test_model_folder_browser_lists_folders_and_model_files_and_can_choose_folder(self):
         self.sign_in("ada")

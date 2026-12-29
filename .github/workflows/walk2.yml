@@ -59,6 +59,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python scripts/web/walk2.py ${{ matrix.source }} walk2-out
       - name: Verify a broken page stops the walkthrough
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -68,6 +69,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw "walk2 stayed green with its home step broken" }
           Write-Output "Intentional broken step correctly returned red"
       - name: FLOW regressions
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}

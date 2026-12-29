@@ -1,11 +1,12 @@
 """Walk the six setup pages in a real GitHub Windows app, then ask as its first user."""
-import contextlib, json, os, secrets, shutil, sqlite3, sys, tempfile, time, zipfile, yaml
+import contextlib, json, os, re, secrets, shutil, sqlite3, sys, tempfile, time, zipfile, yaml
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "web")); import real_start as rs  # noqa: E402
 class Walk:
     def __init__(self, out: Path, page=None) -> None:
         self.out, self.page, self.rows, self.name, self.started, self.clicks = out, page, [], "", 0.0, 0
+        self.findings, self.reds = [], []
     def attach(self, page) -> None:
         self.page = page
         original = page.click
@@ -20,9 +21,12 @@ class Walk:
             "el => { const p=document.createElement('i'); p.style.backgroundColor=getComputedStyle(document.documentElement).getPropertyValue('--button'); document.body.append(p); "
             "const red=getComputedStyle(p).backgroundColor; p.remove(); return getComputedStyle(el).backgroundColor===red; }")]
         if len(primary) != 1:
-            self.shot("primary-error-" + self.name.replace(" ", "-"))
-            self.failure_text()
-            raise RuntimeError(f"expected exactly one visible enabled red primary button; found {len(primary)}")
+            texts = [" ".join(button.inner_text().split()) for button in primary]
+            line = f"FINDING {self.name}: {len(primary)} red buttons: {texts}"
+            print(line, flush=True)
+            self.findings.append(line)
+            self.shot(f"red-buttons-{len(self.findings)}")
+            return
         print("PRIMARY " + primary[0].inner_text().strip(), flush=True)
     def begin(self, name: str, scope: str = "") -> None:
         self.name, self.started, self.clicks = name, time.monotonic(), 0
@@ -34,12 +38,23 @@ class Walk:
         try: text = rs.redact(self.page.locator("body").inner_text()[:600])[:600]
         except Exception: text = "page text unavailable"
         print("FAILED PAGE " + text, flush=True)
-    def done(self, ok: bool, picture: str) -> None:
+    def excerpt(self, text: str | None = None) -> str:
+        if text is None:
+            try: text = self.page.locator("body").inner_text()
+            except Exception: text = "page text unavailable"
+        return " ".join(rs.redact(text).split())[:400]
+    def done(self, ok: bool, picture: str, soft: bool = False, text: str | None = None, wrong: str = "") -> None:
+        """soft: a red step is noted and the walk goes on. wrong (a number that must not be shown): the walk stops."""
         self.shot(picture)
-        self.rows.append({"step": self.name, "done": bool(ok), "clicks": self.clicks,
+        ok = bool(ok) and not wrong
+        self.rows.append({"step": self.name, "done": ok, "clicks": self.clicks,
                           "seconds": round(time.monotonic() - self.started, 2), "picture": picture})
         print(f"{'OK' if ok else 'FAIL'} {self.name}", flush=True)
-        if os.environ.get("WALK2_BREAK_STEP") == picture or not ok:
+        if not ok:
+            line = f"RED {self.name}: {wrong + ' ' if wrong else ''}{self.excerpt(text)}"
+            print(line, flush=True)
+            self.reds.append(line)
+        if os.environ.get("WALK2_BREAK_STEP") == picture or wrong or (not ok and not soft):
             self.failure_text()
             raise RuntimeError(f"walk2 step failed: {self.name}")
     def report(self, first_answer: float = 0.0) -> None:
@@ -51,6 +66,7 @@ class Walk:
         table.extend(f"| {r['step']} | {'yes' if r['done'] else 'no'} | {r['clicks']} | {r['seconds']} | {r['picture']} |"
                      for r in self.rows)
         table.append(f"| First answer | {'yes' if first_answer else 'no'} | 0 | {first_answer} | first-answer |")
+        table.extend(["", f"Findings: {len(self.findings)}. Red steps: {len(self.reds)}.", *self.findings, *self.reds])
         text = "\n".join(table)
         print(text, flush=True)
         (self.out / "walk2-table.md").write_text(text + "\n", encoding="utf-8")
@@ -84,12 +100,17 @@ def visible_link(page, text: str, walk: Walk) -> None:
     page.wait_for_load_state("load"); walk.clicks += 1
 def ask(page, url: str, question: str) -> float:
     page.fill("#question", question)
+    before = page.locator("#answer article").count()
     began = time.monotonic()
     with page.expect_response(lambda response: response.url.endswith("/ask") and response.request.method == "POST",
                              timeout=120000):
         page.click("form[action='/ask'] button[type=submit]")
-    page.locator("#answer article").last.wait_for(timeout=120000)
+    page.wait_for_function("count => document.querySelectorAll('#answer article').length > count", arg=before, timeout=120000)
     return round(time.monotonic() - began, 2)
+def other_number(text: str) -> bool:
+    """A figure in an answer that does not show the expected one (years are not figures)."""
+    found = re.findall(r"(?<![\w:.,-])(?:\d{1,3}(?:,\d{3})+|\d{3,})(?![\w:-])", text)
+    return any(not re.fullmatch(r"(?:19|20)\d\d", item) for item in found)
 def choose_source(page, database: Path, mode: str, walk: Walk, work: Path) -> str:
     if mode == "sqlite":
         visible_link(page, rs.text("UI-SOURCE-KIND-DATABASE"), walk)
@@ -186,7 +207,7 @@ def main(mode: str, out_arg: str) -> int:
     database = work / "depot.sqlite"
     passwords = {key: "Aa1-" + secrets.token_urlsafe(18) for key in ("admin", "user", "next")}
     rs.SECRETS.extend(passwords.values())
-    app = None; walk = Walk(out); first_answer = 0.0
+    app = pw = None; walk = Walk(out); first_answer = 0.0
     try:
         rs.make_database(database)
         rs.make_pack(work / "packs" / rs.PACK_ID)
@@ -203,7 +224,7 @@ def main(mode: str, out_arg: str) -> int:
         token_file = root / str(svc.engine_setting("app_main", "first_admin_token_file"))
         app = rs.App(work / "server.log", url)
         app.start()
-        with sync_playwright() as pw:
+        with contextlib.nullcontext(sync_playwright().start()) as pw:
             browser = pw.chromium.launch()
             context = browser.new_context(viewport={"width": 1100, "height": 800})
             page = context.new_page()
@@ -283,7 +304,9 @@ def main(mode: str, out_arg: str) -> int:
             status = page.get_by_role("status")
             wrong_text = status.first.inner_text() if status.count() == 1 else ""
             wrong = rs.text("UI-FLOW-NUMBER-DIFFERENT") in wrong_text and rs.shows(wrong_text, known + 1) and rs.shows(wrong_text, known)
-            walk.done(check_ok and right and wrong, "compare-wrong")
+            # "different" for the true number, or "same" for a false one: the app's figure is wrong
+            bad = rs.text("UI-FLOW-NUMBER-DIFFERENT") in right_text or rs.text("UI-FLOW-NUMBER-SAME") in wrong_text
+            walk.done(check_ok and right and wrong, "compare-wrong", soft=True, wrong="WRONG NUMBER" if bad else "")
             menu(page, "UI-SETUP-UPDATE", walk)
             walk.begin("5 Update")
             click(page, "form[action='/admin/update/run'] button")
@@ -295,10 +318,12 @@ def main(mode: str, out_arg: str) -> int:
                 if rs.text("UI-ADMIN-UPDATE-OK") in status_text: break
                 time.sleep(1); page.reload(wait_until="domcontentloaded")
             update_ok = rs.text("UI-ADMIN-UPDATE-OK") in status_text
-            walk.done(update_ok, "update")
+            walk.done(update_ok, "update", soft=True)
             menu(page, "w2.screen.step_publish", walk)
             walk.begin("6 Rights and Publish")
             walk.shot("publish-before")
+            if not page.locator("form[action='/admin/publish'] button").is_enabled():
+                walk.done(False, "publish-blocked")  # nobody else can get in: the walk cannot go on
             click(page, "form[action='/admin/publish'] button")
             menu(page, "w2.screen.step_publish", walk)
             status = page.get_by_role("status")
@@ -322,45 +347,56 @@ def main(mode: str, out_arg: str) -> int:
             walk.name, walk.started, walk.clicks = "User sign-in", user_sign_in_started, walk.clicks - clicks_before_sign_in
             walk.done(True, "user-sign-in")
             if not user.url.endswith("/chat"): menu(user, "w2.screen.new_chat", walk)
-            walk.begin("User 1 greeting", "form[action='/ask']")
-            first_answer = ask(user, url, "Hello, what can you do?")
-            greeting = user.locator("#answer article").last.inner_text()
-            walk.done(bool(greeting), "user-1-greeting")
-            if user.locator("#answer article").last.locator("button[data-copy-answer]").count() == 0:
-                raise RuntimeError("first answer has no copy control")
-            walk.shot("first-answer")
-            walk.begin("User 2 monthly total", "form[action='/ask']")
+            def question(name: str, text: str, picture: str, judge) -> float:
+                walk.begin(name, "form[action='/ask']")
+                seconds, wrong = 0.0, ""
+                try:
+                    seconds = ask(user, url, text)
+                    answer = user.locator("#answer article").last.inner_text()
+                    ok, wrong = judge(answer)
+                except Exception as exc:  # no answer: noted, the next question is still asked
+                    ok, answer = False, f"no answer ({type(exc).__name__}). {walk.excerpt()}"
+                walk.done(ok, picture, soft=True, text=answer, wrong=wrong)
+                return seconds
+            def figures(ok: bool, answer: str):
+                return ok, "" if ok or not other_number(answer) else "WRONG NUMBER"
             with contextlib.closing(sqlite3.connect(database)) as db:
                 expected = db.execute("SELECT SUM(units) FROM shipment WHERE ship_date >= '2025-03-01' AND ship_date < '2025-04-01'").fetchone()[0]
-            ask(user, url, "What is total units in March 2025?")
-            month_answer = user.locator("#answer article").last.inner_text()
-            walk.done(rs.shows(month_answer, expected), "user-2-month")
-            walk.begin("User 3 breakdown by depot", "form[action='/ask']")
-            with contextlib.closing(sqlite3.connect(database)) as db:
                 groups = db.execute("SELECT d.depot_label, SUM(s.units) FROM shipment s JOIN depot d ON d.depot_id=s.depot_id WHERE s.ship_date >= '2025-03-01' AND s.ship_date < '2025-04-01' GROUP BY d.depot_label").fetchall()
-            ask(user, url, "What is total units by depot in March 2025?")
-            breakdown = user.locator("#answer article").last.inner_text()
-            walk.done(all(label in breakdown and rs.shows(breakdown, value) for label, value in groups), "user-3-depot")
-            walk.begin("User 4 asked back", "form[action='/ask']")
-            ask(user, url, "What is total units in March 2025 by blurfle?")
-            choices = user.locator("#answer article").last.locator(".choices button")
-            walk.shot("user-4-question-back")
-            if not choices.count(): raise RuntimeError("the unknown word did not produce a question back")
-            walk.primary("#answer article:last-child .choices")
-            before = user.locator("#answer article").count(); choices.first.click(); walk.clicks += 1
-            user.wait_for_function("count => document.querySelectorAll('#answer article').length > count", arg=before, timeout=120000)
-            walk.done(user.locator("#answer article").count() > before, "user-4-choice")
-            walk.begin("User 5 forbidden table", "form[action='/ask']")
-            with contextlib.closing(sqlite3.connect(database)) as db:
                 forbidden = db.execute("SELECT SUM(cost_amount) FROM staff_cost WHERE cost_date >= '2025-03-01' AND cost_date < '2025-04-01'").fetchone()[0]
-            ask(user, url, "What is total staff cost in March 2025?")
-            denial = user.locator("#answer article").last.inner_text()
-            refused = denial == svc.get_message("MSG-ACL-01")
-            walk.done(refused and not rs.shows(denial, forbidden), "user-5-no-right")
+            first_answer = question("User 1 greeting", "Hello, what can you do?", "user-1-greeting",
+                                    lambda answer: (bool(answer), ""))
+            if first_answer:
+                copies = user.locator("#answer article").last.locator("button[data-copy-answer]").count()
+                walk.name = "First answer copy control"
+                walk.done(copies > 0, "first-answer", soft=True)
+            question("User 2 monthly total", "What is total units in March 2025?", "user-2-month",
+                     lambda answer: figures(rs.shows(answer, expected), answer))
+            question("User 3 breakdown by depot", "What is total units by depot in March 2025?", "user-3-depot",
+                     lambda answer: figures(all(label in answer and rs.shows(answer, value) for label, value in groups), answer))
+            walk.begin("User 4 asked back", "form[action='/ask']")
+            asked_back, reply = False, None
+            try:
+                ask(user, url, "What is total units in March 2025 by blurfle?")
+                choices = user.locator("#answer article").last.locator(".choices button")
+                walk.shot("user-4-question-back")
+                if choices.count():
+                    walk.primary("#answer article:last-child .choices")
+                    before = user.locator("#answer article").count(); choices.first.click(); walk.clicks += 1
+                    user.wait_for_function("count => document.querySelectorAll('#answer article').length > count", arg=before, timeout=120000)
+                    asked_back = True
+                else:
+                    reply = "the unknown word did not produce a question back: " + user.locator("#answer article").last.inner_text()
+            except Exception as exc:
+                reply = f"no answer ({type(exc).__name__}). {walk.excerpt()}"
+            walk.done(asked_back, "user-4-choice", soft=True, text=reply)
+            question("User 5 forbidden table", "What is total staff cost in March 2025?", "user-5-no-right",
+                     lambda answer: (answer == svc.get_message("MSG-ACL-01"),
+                                     "WRONG NUMBER (the user may not see it)" if rs.shows(answer, forbidden) else ""))
             print(f"FIRST ANSWER SECONDS {first_answer}", flush=True)
             browser.close()
         walk.report(first_answer)
-        return 0
+        return 1 if walk.findings or walk.reds else 0
     except Exception as exc:
         if walk is not None:
             try: walk.shot("failed-page")
@@ -370,6 +406,8 @@ def main(mode: str, out_arg: str) -> int:
         print(f"WALK2 RED {type(exc).__name__}: {exc}", flush=True)
         return 1
     finally:
+        if pw is not None:
+            with contextlib.suppress(Exception): pw.stop()
         if app is not None:
             app.stop()
 if __name__ == "__main__":

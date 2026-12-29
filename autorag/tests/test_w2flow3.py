@@ -33,7 +33,9 @@ def test_walk2_uses_visible_steps_and_checks_all_five_user_questions() -> None:
     signed_in = source.index("rs.sign_in_on")
     assert ".goto(" not in source[signed_in:]
     assert "page.reload(" in source
-    assert "exactly one visible enabled red" in source
+    assert "red buttons:" in source and "self.findings.append(line)" in source
+    assert "return 1 if walk.findings or walk.reds else 0" in source
+    assert "WRONG NUMBER" in source and "soft=True" in source
     for question in ("Hello, what can you do?", "What is total units in March 2025?",
                      "What is total units by depot in March 2025?", "blurfle", "What is total staff cost in March 2025?"):
         assert question in source
