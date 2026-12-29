@@ -1766,6 +1766,7 @@ UI-SOURCE-OCR-TABLE-ROWS: "Aligned rows are shown only as a table proposal for a
 UI-SOURCE-OCR-TABLE-COLUMNS: "How close word positions must be to count as one table column."
 UI-SOURCE-OCR-MORE-NUMBERS: "{count} more numbers of this page are not shown."
 UI-SOURCE-OCR-TOO-MANY-PAGES: "This picture file has {count} pages. At most {limit} pages are read; split the file or raise the limit."
+UI-SOURCE-OCR-LAYOUT: "How the reader splits a scanned page into columns and lines in its first reading."
 UI-SOURCE-OCR-READINGS: "Each page is read again at another size and layout. A number is used only when all readings give the same."
 UI-SOURCE-OCR-SPLIT-GAP: "Two groups of digits closer than this may be one number and are not used without review."
 UI-SOURCE-OCR-TOTAL-WORDS: "A table line with one of these words is checked against the numbers above it."

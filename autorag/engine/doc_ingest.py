@@ -1040,7 +1040,7 @@ def _extract_picture(path: Path, svc: ConfigService, *, stop: Callable[[], bool]
     if count > limit:
         raise DocRefusal("UI-SOURCE-OCR-TOO-MANY-PAGES",
                          svc.get_message("UI-SOURCE-OCR-TOO-MANY-PAGES", count=count, limit=limit))
-    marker = str(_setting(svc, "unreadable_page_text"))
+    marker = str(_setting(svc, "pdf_unreadable_marker"))
     prefix = str(_setting(svc, "pdf_page_label_prefix"))
     sections: list[ExtractedSection] = []
     unread: list[int] = []

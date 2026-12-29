@@ -27,6 +27,7 @@ ARABIC = ("عدد المكالمات", "المبلغ", "الطرود")
 FURTHER = {"75:6": (75, 6), "150:4": (150, 4), "60:3": (60, 3)}
 VARIANTS = (("75:6",), ("150:4",), ("75:6", "150:4"), ("75:6", "150:4", "60:3"))
 LIMITS = (70, 80, 90)
+GAPS = (1.0, 1.5, 3.0)  # tried beside the setting, with the settings' readings and limit
 
 
 def number(rng: random.Random) -> str:
@@ -125,7 +126,8 @@ def score(words, truth, limit: float) -> tuple[list[tuple[str, str]], set[int]]:
         here = [index for index, (_text, (left, top, r, bottom)) in enumerate(truth)
                 if min(r, proposal.left + proposal.width) - max(left, proposal.left) > 0
                 and min(bottom, proposal.top + proposal.height) - max(top, proposal.top) > (bottom - top) / 3]
-        match = next((index for index in here if truth[index][0] == proposal.text), None)
+        match = next((index for index in here if truth[index][0].replace(" ", "") == proposal.text),
+                     None)  # "12 345" read as one number 12345 has the right value
         if match is None:
             wrong.append((", ".join(truth[index][0] for index in here) or "(no number there)", proposal.text))
         else:
@@ -163,6 +165,11 @@ def run() -> None:
                            "total_words": settings["total_words"] if sums else ()})
                     label = f"after: {'+'.join(names)}, limit {limit}{'' if sums else ', no sum check'}"
                     cases.append((label, judged, limit))
+        chosen_names = str(svc.engine_setting("sources_admin", "ocr_extra_readings")).split(",")
+        for gap in GAPS:
+            judged = ocr_reader.judge_words(readings["first"], [readings[name] for name in chosen_names],
+                                            **{**settings, "split_gap_ratio": gap})
+            cases.append((f"split gap {gap}", judged, settings["minimum_confidence"]))
         for label, words, limit in cases:
             wrong, right = score(words, truth, limit)
             total = totals.setdefault(label, {"wrong": 0, "right": 0, "pages_with_wrong": 0, "pages_asked": 0})
@@ -182,8 +189,9 @@ def run() -> None:
     print("SECONDS per page " + " ".join(f"{name}={value / PAGES:.2f}" for name, value in seconds.items()))
     chosen = "after: " + "+".join(part for part in str(svc.engine_setting("sources_admin", "ocr_extra_readings")).split(",")) \
              + f", limit {int(settings['minimum_confidence'])}"
-    for label in (chosen, "after: 75:6+150:4+60:3, limit 90"):
-        for index, expected, got in examples.get(label, [])[:40]:
+    for label in (chosen,):
+        print(f"NUMBERS chosen = {label}, split gap {settings['split_gap_ratio']}")
+        for index, expected, got in examples.get(label, []):
             print(f"WRONG [{label}] page {index}: printed {expected!r} read {got!r}")
     (output / "ocr_numbers.json").write_text(json.dumps(
         {"pages": PAGES, "numbers": numbers, "totals": totals, "seconds": seconds, "examples": examples},

@@ -422,6 +422,15 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-TABLE-COLUMNS
+  ocr_page_segmentation:
+    name: "Tesseract page layout mode"
+    type: int
+    default: 3
+    recommended: 3
+    range: [0, 13]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-LAYOUT
   ocr_extra_readings:
     name: "Further readings of each scanned page"
     default: "75:6,150:4"
@@ -432,8 +441,8 @@ sources_admin:
     help: UI-SOURCE-OCR-READINGS
   ocr_split_gap_ratio:
     name: "Largest gap between two parts of one number (times the letter height)"
-    default: 1.0
-    recommended: 1.0
+    default: 2.0
+    recommended: 2.0
     range: [0, 5]
     topic: source_admin
     screen: Sources > Scanned pages

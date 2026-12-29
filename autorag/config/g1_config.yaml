@@ -715,8 +715,8 @@ sources_admin:
     help: UI-SOURCE-OCR-READINGS
   ocr_split_gap_ratio:
     name: "Largest gap between two parts of one number (times the letter height)"
-    default: 1.0
-    recommended: 1.0
+    default: 2.0
+    recommended: 2.0
     range: [0, 5]
     topic: source_admin
     screen: Sources > Scanned pages

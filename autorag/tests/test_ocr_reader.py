@@ -109,6 +109,10 @@ def test_a_number_split_into_two_words_never_gives_two_sure_numbers():
         words = (_word(left, 0, 0), _word(right, 12 * len(left) + 9, 0))
         judged = judge_words(words, [words], **JUDGE)
         assert [word.unsure for word in judged] == ["split_number", "split_number"], (left, right)
+    # A blank between thousands is wider than the letters are high in some fonts: the setting's value covers it.
+    wide = (_word("54", 0, 0), _word("911", 24 + 30, 0))
+    ratio = float(ConfigService().engine_setting("sources_admin", "ocr_split_gap_ratio"))
+    assert set(_unsure(judge_words(wide, [wide], **{**JUDGE, "split_gap_ratio": ratio}))) == {"54", "911"}
     apart = (_word("120", 0, 0), _word("234", 300, 0))
     assert not _unsure(judge_words(apart, [apart], **JUDGE))
 
