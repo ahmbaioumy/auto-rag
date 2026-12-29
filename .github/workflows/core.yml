@@ -102,7 +102,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   sqlserver:
     # package-format and file-reader branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') }}
     runs-on: windows-2022
     timeout-minutes: 100
     steps:
@@ -168,7 +168,7 @@ jobs:
           retention-days: 7
   copy:
     # package-format and file-reader branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') }}
     strategy:
       fail-fast: false
       matrix:
