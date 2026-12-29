@@ -80,7 +80,12 @@ class Facts(unittest.TestCase):
         self.assertIn('data-table="Orders"', page)
         self.assertIn('data-column-count="120"', page)
         self.assertIn('type="search"', page)
-        self.assertNotIn('<details class="layer-table" open', page)
+        start = page.index('class="layer-table"')
+        self.assertIn("open data-close>", page[start:page.index("<summary", start)])  # closed only by the script
+        self.assertLess(page.index('data-column="Order figure 1"'), start)  # needs attention: never in the closed list
+        self.assertGreater(page.index('data-column="Order figure 0"'), start)
+        self.assertIn('<div class="layer-search-box" hidden>', page)  # no search box that can not answer
+        self.assertIn('src="/static/lists.js"', page)
         self.assertIn("إجمالي المبيعات", page)
         self.assertNotIn("<b>", page)
         first = page[page.index('data-column="Order figure 0"'):]
