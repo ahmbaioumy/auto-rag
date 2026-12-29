@@ -156,7 +156,7 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
     report_version = manifest.get("report_version", report_revision)
     if not isinstance(report_version, str) or not report_version:
         raise RuleContractError("manifest_report_version_invalid")
-    from autorag.engine.rule_vba import extract_vba, parse_vba_text, procedure_names
+    from autorag.engine.rule_vba import extract_vba, parse_vba_text, procedure_names, silent_procedures
     file_items = tuple(files.items())
     prepared_sources = {}
     project_procedure_names = set()
@@ -170,6 +170,8 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
             continue
         prepared_sources[source_name] = source
         project_procedure_names.update(procedure_names(source))
+    lowered = {name.casefold() for name in project_procedure_names}
+    project_silent = set().union(*(silent_procedures(source, lowered) for source in prepared_sources.values())) if prepared_sources else set()
     units: list[RuleUnit] = []
     edges: list[RuleDependency] = []
     parameters: list[RuleParameter] = []
@@ -276,7 +278,7 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
         if suffix in {".bas", ".cls", ".vba"}:
             try:
                 source = prepared_sources[source_name]
-                result = parse_vba_text(source, str(source_name), project_procedure_names)
+                result = parse_vba_text(source, str(source_name), project_procedure_names, project_silent=project_silent)
             except (UnicodeDecodeError, ValueError):
                 result = None
             if result is None:

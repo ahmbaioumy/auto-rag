@@ -25,8 +25,15 @@ _CONSTANTS = {"vbcrlf": "\r\n", "vbnewline": "\r\n", "vbcr": "\r", "vblf": "\n",
               "vbnullstring": "", "true": "True", "false": "False"}
 _OPERATORS = {"+", "-", "*", "/", "\\", "^", "=", "<>", "<", ">", "<=", ">=", "mod", "and", "or", "not",
               "xor", "like", "is", "eqv", "imp"}
-_KEYWORDS = _OPERATORS | {"then", "else", "if", "to", "step", "for", "each", "in", "new", "nothing", "call",
-                          "set", "let", "while", "until", "case", "with", "end", "exit", "me", "byval"}
+_SENDING = {"execute", "open", "openrecordset", "runsql", "commandtext", "copyfromrecordset", "querytables", "run",
+            "ontime"}
+# VBA's own functions: they change neither their arguments nor a variable
+_BUILT_IN = frozenset("""abs array asc cbool cdate cdbl chr cint clng createobject cstr date dateadd datediff dateserial
+datevalue day dir environ fix format getobject hex iif inputbox instr instrrev int isarray isdate isempty isnull
+isnumeric join lbound lcase left len ltrim mid month monthname msgbox now nz replace right rnd round rtrim space split
+sqr str strcomp string strreverse time timer timevalue timeserial hour minute second freefile trim typename ubound ucase val vartype weekday year range cells sheets
+worksheets""".split())
+_KEYWORDS = _OPERATORS | {"if", "then", "else", "to", "step", "in", "new", "case", "until", "while"}
 _READ_ONLY_CALLS = {"msgbox", "debug", "len", "instr", "left", "right", "mid", "trim", "ucase", "lcase",
                     "format", "cstr", "clng", "replace", "split", "join", "isempty", "val"}
 
@@ -224,6 +231,7 @@ class _Reader:
         self.settings = settings
         self.secrets = secrets
         self.constants: dict[str, _Value] = {}
+        self.module_names: set[str] = set()
         self.queries: list[VBAQuery] = []
         self.calls: list[VBACall] = []
 
@@ -326,9 +334,15 @@ class _Reader:
         """A call into the project may change its arguments (ByRef) and every module variable."""
         called = []
         for index, word in enumerate(words):
-            if is_name(word) and bare_name(word) in self.project and (index == 0 or words[index - 1] != "."):
-                if not (index + 1 < len(words) and words[index + 1] in ("=", ":=")):
-                    called.append((word, index))
+            if not is_name(word) or (index + 1 < len(words) and words[index + 1] in ("=", ":=")):
+                continue
+            name = bare_name(word)
+            # a function of another module that is not among the given files looks like any other call
+            elsewhere = (index + 1 < len(words) and words[index + 1] == "(" and (index == 0 or words[index - 1] != ".")
+                         and name not in _BUILT_IN and name not in self.locals and name not in state.values
+                         and name not in _KEYWORDS)
+            if name in self.project or elsewhere:
+                called.append((word, index))
         if not called and not procedure_call:
             return
         first = called[0][1] if called else 0
@@ -342,7 +356,8 @@ class _Reader:
             self.forget(name, state, line)
         for word, _ in called:
             if not any(call.name == word and call.locator == self.place(line) and call.caller == self.name for call in self.calls):
-                self.calls.append(VBACall(word, "resolved", self.place(line), "procedure", self.name))
+                state_of_call = "resolved" if bare_name(word) in self.project else "unresolved"
+                self.calls.append(VBACall(word, state_of_call, self.place(line), "procedure", self.name))
                 self.steps.append((line, f"calls {word}"))
 
     # ----- queries -----
@@ -467,7 +482,7 @@ class _Reader:
             name = bare_name(item[0])
             self.locals.add(name)
             kind = next((bare_name(item[i + 1]) for i, word in enumerate(item[:-1]) if word.casefold() == "as"), "")
-            if keyword == "const" and "=" in item:
+            if keyword == "const" and "=" in item and not statement.broken:
                 self.assign(name, self.expression(item[item.index("=") + 1:], state, statement.first), state)
             elif keyword == "dim" and "(" not in item and (kind in {"string", "variant"} or (not kind and item[0][-1] not in "%&!#@")):
                 self.assign(name, _Value((_Option(""),), frozenset()), state)
@@ -560,7 +575,7 @@ class _Reader:
             if arguments and arguments[0] == "(" and _closing(arguments, 0) == len(arguments) - 1:
                 arguments = arguments[1:-1]
             for argument in _split_top(arguments, ","):
-                if argument:
+                if argument and head not in self.silent:
                     before = len(self.queries)
                     self.record(argument, state, statement, "procedure_argument")
                     if len(self.queries) > before:
@@ -568,12 +583,18 @@ class _Reader:
             self.side_effects(words, state, line, True)
             return
         self.side_effects(words, state, line, False)
-        if sink or head in _READ_ONLY_CALLS or (len(words) > 1 and words[1] == "."):
+        if sink or head in _READ_ONLY_CALLS:
             return
-        # an unknown kind of statement: whatever it names may be different afterwards
-        for word in words[1:]:
-            if is_name(word) and bare_name(word) in state.values:
-                self.forget(bare_name(word), state, line, word)
+        # any other statement: what it names may be different afterwards, and so may the module's variables
+        for index, word in enumerate(words[1:], 1):
+            name = bare_name(word) if is_name(word) else ""
+            alone = words[index - 1] != "." and (index + 1 >= len(words) or words[index + 1] != ".")
+            if name in state.values and alone:
+                self.forget(name, state, line, word)
+        member_call = len(words) > 1 and words[1] == "."
+        for name in [item for item in state.values if item not in self.locals
+                     and (item in self.module_names or not member_call)]:
+            self.forget(name, state, line)
 
     @staticmethod
     def assignment_place(words: list[str]) -> int | None:
@@ -761,14 +782,32 @@ def procedure_names(source: str) -> set[str]:
     return {match.group(2) for item in statements(source)[0] if (match := _PROC.match(item.text))}
 
 
+def silent_procedures(source: str, project: set[str]) -> set[str]:
+    """Procedures that send nothing and call nothing of the project: a text given to them is not a query yet."""
+    found, name, sends = set(), "", False
+    for item in statements(source)[0]:
+        match = _PROC.match(item.text)
+        if match and not name:
+            name, sends = match.group(2).casefold(), False
+        elif name and _END.match(item.text):
+            if not sends:
+                found.add(name)
+            name = ""
+        elif name:
+            words = [bare_name(word) for word in tokens(item.text) if is_name(word)]
+            sends = sends or any(word in project or word in _SENDING for word in words)
+    return found
+
+
 def parse_vba_text(source: str, module: str, project_procedures: Iterable[str] = (),
-                   settings: VBASettings = DEFAULT_VBA_SETTINGS) -> VBAResult:
+                   settings: VBASettings = DEFAULT_VBA_SETTINGS, project_silent: Iterable[str] = ()) -> VBAResult:
     redacted = redact_text(source)
     items, comments = statements(redacted.text)
     project = {name.casefold() for name in project_procedures}
     project.update(match.group(2).casefold() for item in items if (match := _PROC.match(item.text)))
     module_unsure = "conditional_compilation" if any(item.text.startswith("#") for item in items) else ""
     reader = _Reader(module, project, settings, _secret_lines(redacted))
+    reader.silent = {name.casefold() for name in project_silent} | silent_procedures(redacted.text, project)
     physical = redacted.text.splitlines()
 
     blocks: list[tuple[re.Match, list[Statement], bool]] = []
@@ -791,7 +830,6 @@ def parse_vba_text(source: str, module: str, project_procedures: Iterable[str] =
         blocks.append((header, current, False))
 
     module_units: list[VBAUnit] = []
-    module_names: set[str] = set()
     empty = _State({})
     reader.start_procedure("<module>", set(), 1, module_unsure)
     for item in outside:
@@ -806,7 +844,7 @@ def parse_vba_text(source: str, module: str, project_procedures: Iterable[str] =
         kind, state, limitations = "module", "unresolved", ("module_declaration_not_fully_interpreted",)
         if re.search(r"(?i)\bDeclare\b", text):
             kind, state, limitations = "declare", "unsupported", ("external_declaration_not_resolved",)
-        elif constant and "=" in words:
+        elif constant and "=" in words and not item.broken:
             start = words.index("=") + 1
             value = reader.expression(_split_top(words[start:], ",")[0], empty, item.first)
             reader.constants[constant.group(1).casefold()] = value
@@ -815,7 +853,8 @@ def parse_vba_text(source: str, module: str, project_procedures: Iterable[str] =
         elif option:
             state, limitations = "resolved", ()
         else:
-            module_names.add(name.casefold())
+            reader.module_names.update(bare_name(part[0]) for part in _split_top(words[1:], ",") if part and is_name(part[0]))
+            reader.module_names.add(name.casefold())
         module_units.append(VBAUnit(kind, name, module, text, reader.place(item.first, item.last) if item.first != item.last
                                     else f"{module}:{item.first}-{item.last}", state, limitations))
 

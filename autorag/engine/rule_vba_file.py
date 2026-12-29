@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import zipfile
 
-from autorag.engine.rule_vba import VBAResult, VBAUnit, parse_vba_text, procedure_names
+from autorag.engine.rule_vba import VBAResult, VBAUnit, parse_vba_text, procedure_names, silent_procedures
 
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
@@ -127,7 +127,8 @@ def extract_vba(path: str | bytes | Path, source_name: str | None = None) -> VBA
             lines.pop(0)
         modules.append((filename, "\n".join(lines)))
     names = set().union(*(procedure_names(code) for _, code in modules)) if modules else set()
-    results = [parse_vba_text(code, filename, names) for filename, code in modules]
+    silent = set().union(*(silent_procedures(code, {name.casefold() for name in names}) for _, code in modules)) if modules else set()
+    results = [parse_vba_text(code, filename, names, project_silent=silent) for filename, code in modules]
     units = [unit for result in results for unit in result.module_units]
     limitations = [item for result in results for item in result.limitations]
     for name in listed:
