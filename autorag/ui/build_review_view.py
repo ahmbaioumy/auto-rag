@@ -144,7 +144,7 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
                               else _say(t, "BUILD-REVIEW-CHANGING"))
     title = item["title"] or t("BUILD-REVIEW-WORDING-FALLBACK")
     body += '<article class="card"><h2>{}</h2>'.format(_e(title))
-    if item["lines"]:
+    if item["lines"] and not item.get("entries"):  # the list of a confirm-all question is its ticked entries
         body += "<ul>{}</ul>".format("".join("<li>{}</li>".format(_e(line)) for line in item["lines"]))
     identity = _hidden("question_id", item["id"]) + _hidden("proposal_hash", item["proposal_hash"])
     back = ""
@@ -155,10 +155,10 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
             _say(t, "BUILD-REVIEW-STALE"), _link("/admin/sources", _say(t, "BUILD-REVIEW-TO-SOURCES"), True), back)
     if item.get("entries"):
         rows = "".join(
-            '<li><label><input type="checkbox" name="include:{}" value="yes" checked>{}</label></li>'.format(
+            '<div><label><input type="checkbox" name="include:{}" value="yes" checked> {}</label></div>'.format(
                 _e(e["key"]), _say(t, "BUILD-REVIEW-ENTRY", name=e["name"], count=e["months"], table=e["table"]))
             for e in item["entries"])
-        inner = identity + '<p>{}</p><ul>{}</ul>'.format(_say(t, "BUILD-REVIEW-BATCH"), rows)
+        inner = identity + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-BATCH"), rows)
         return body + _form("batch", guard, inner + _button(_say(t, "BUILD-REVIEW-BATCH-CONFIRM"), True)) + "</article>" + back
     body += _examples(item.get("columns") or [], t)
     if item.get("conversion"):

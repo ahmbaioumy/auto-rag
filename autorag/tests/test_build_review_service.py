@@ -12,7 +12,7 @@ from autorag.engine import build_run
 from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import decide
 from autorag.engine.build_journal import BuildJournal
-from autorag.engine.build_review_service import BuildReviewService
+from autorag.engine.build_review_service import BuildReviewService, _together
 from autorag.engine.config import ConfigService
 from scripts.coredata import step2_scripted as scripted
 
@@ -183,3 +183,17 @@ def test_the_months_come_from_the_tables_not_from_the_time_of_reading(built, tmp
     evidence = next(q for q in outcome.questions if q.evidence).evidence[0].model_copy(update={"content_id": wanted})
     question = next(q for q in outcome.questions if q.evidence).model_copy(update={"evidence": (evidence,)})
     assert [c["month"] for c in service._examples(question, columns)] == ["March 2024"]
+
+
+def test_examples_of_floating_numbers_are_numbers_and_months_stand_together(built, tmp_path):
+    world, outcome = built
+    _journal, service = run_dir(tmp_path, world, outcome.questions)
+    columns = service._columns()
+    wanted = next(i for i, (table, c, _p) in columns.items() if table == "calls_2025_04" and c.resource.name == "wait_minutes")
+    evidence = next(q for q in outcome.questions if q.evidence).evidence[0].model_copy(update={"content_id": wanted})
+    question = next(q for q in outcome.questions if q.evidence).model_copy(update={"evidence": (evidence,)})
+    values = service._examples(question, columns)[0]["values"]
+    assert values and all(0 <= float(v) < 1000 for v in values), values
+    lines = _together(["x is not there from 2024-01-01.", "Not decided.", "x is not there from 2024-02-01.",
+                       "x is not there from 2024-03-01."])
+    assert lines == ["x is not there: 3 months, from January 2024 to March 2024.", "Not decided."]

@@ -160,3 +160,20 @@ def test_the_copy_gives_the_same_facts_as_the_source_files(world, built):
     ignore = (ids["delivery_id"],)
     assert facts.repeats(month, ids["call_id"], ignore) == world.repeats(month, ids["call_id"], ignore)
     assert facts.value_counts(month, ids[tc.PRIVATE], 12) is None
+
+
+def test_a_column_left_open_keeps_the_counts_right_and_stays_unavailable(world, built, tmp_path):
+    """A column the admin takes out of the clear list holds no value in the table; the counts still agree."""
+    outcome, _found, copy = built
+    answers = answers_of(world, outcome)
+    question = next(q for q in outcome.questions
+                    if any(v.kind == "string_list" and v.value[1] == "talk_seconds"
+                           for c in q.choices if c.id == "yes" for v in c.effect.values))
+    entries = [v.value for c in question.choices if c.id == "yes" for v in c.effect.values]
+    kept = tuple(i for entry in entries if entry[1] != "hold_seconds" for i in entry[2:])
+    answers[question.id] = answers[question.id].model_copy(update={"selected_ids": kept})
+    approved = decide(outcome, answers, world.packages, world, actor="admin", at=WHEN)
+    result, rows = table(copy, approved, tmp_path, "open")  # asserts that the counts agree
+    held = next(c for c in approved.map.group.columns if c.name == "hold_seconds")
+    assert not result.readiness.usable(held.id)
+    assert all(row["hold_seconds"] is None for row in rows.values())

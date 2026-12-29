@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
+import struct
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -27,6 +29,33 @@ _NO_FIGURES = {"period": "", "before": None}
 
 def month_name(period: str) -> str:
     return "{} {}".format(_MONTHS[int(period[5:7]) - 1], period[:4])
+
+
+def _written(value: Any) -> str:
+    """An example as a person writes it: a package keeps a floating number as the bits it is stored with."""
+    if value.type.kind != "float64":
+        return value.lexical
+    text = repr(struct.unpack(">d", bytes.fromhex(value.lexical))[0])
+    return text[:-2] if text.endswith(".0") else text
+
+
+def _together(reasons: Sequence[str]) -> list[str]:
+    """The same reason for many months is one line with its months."""
+    found: dict[str, list[str]] = {}
+    for reason in reasons:
+        dated = re.fullmatch(r"(.*?) from (\d{4}-\d{2})-\d{2}\.", reason)
+        found.setdefault(dated[1] if dated else reason, []).extend([dated[2]] if dated else [])
+    lines = []
+    for text, periods in found.items():
+        months = sorted(set(periods))
+        if not months:
+            lines.append(text)
+        elif len(months) < 3:
+            lines.append("{}: {}.".format(text, ", ".join(month_name(m) for m in months)))
+        else:
+            lines.append("{}: {} months, from {} to {}.".format(text, len(months), month_name(months[0]),
+                                                                month_name(months[-1])))
+    return lines
 
 
 class BuildReviewService:
@@ -101,7 +130,7 @@ class BuildReviewService:
                                for n, q in enumerate(questions) if states[q.id] in ("answered", "deferred")]}
         ready = journal.ready()
         if ready is not None:
-            return {"screen": "ready", "blocked": ready[1], **common}
+            return {"screen": "ready", "blocked": _together(ready[1]), **common}
         first = next((n for n, q in enumerate(questions) if states[q.id] == "open"), None)
         if first is None:
             return {"screen": "finish", **common}
@@ -175,7 +204,7 @@ class BuildReviewService:
             table, column, profile = columns[column_id]
             period = parse_period(table).value
             private = column.privacy != "public"
-            values = [] if private or profile is None else [v.lexical for v in profile.examples[:self.example_count()]]
+            values = [] if private or profile is None else [_written(v) for v in profile.examples[:self.example_count()]]
             shown.append({"month": month_name(period) if period else table, "name": column.resource.name,
                           "private": private, "values": values})
         return shown
