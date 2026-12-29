@@ -864,8 +864,12 @@ class ConfirmWay:
 
         access = e._ask_back._access(principal_id)  # noqa: SLF001
         before = e._store.active_generation()  # noqa: SLF001
+        parts = list(reading.parts)
+        if reading.kind == compound.PARTS and reading.form["operation"] == gm.OP_AVG:  # each average is weighed by its rows
+            tables = {entry.id: entry.table for entry in e.catalogue_now().entries}
+            parts += [({**form, "operation": gm.ROWS, "column": tables[form["column"]]}, joins) for form, joins in reading.parts]
         found = []
-        for form, joins in reading.parts:
+        for form, joins in parts:
             e._tls.catalogue = None  # noqa: SLF001
             got = e.calculate(form, principal_id, joins)
             if got.answer.message_id and not (got.answer.message_id == ae.MSG_NO_DATA and reading.kind != compound.COMPARE):
@@ -1178,10 +1182,6 @@ class ConfirmWay:
             sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
         reading = Reading(forms[0], tuple(statements[0][1]), sentence, marks, kind,
                           tuple((form, tuple(joins)) for form, (_, joins) in zip(forms, statements)), top, low)
-        if kind == compound.PARTS and forms[0]["operation"] == gm.OP_AVG:  # each average is weighed by its rows
-            counted = tuple(({**form, "operation": gm.ROWS, "column": layer.table_of(form["column"])}, joins)
-                            for form, joins in reading.parts)
-            reading = replace(reading, parts=(*reading.parts, *counted))
         if not marks:
             return self._figure(principal_id, key, question, reading, reply)
         return self._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"))

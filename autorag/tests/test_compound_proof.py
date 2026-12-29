@@ -110,8 +110,8 @@ def test_a_share_is_the_database_s_share(bakery):
         grouped = rng.random() < 0.5
         base = f"YEAR(b.baked) = {year}"
         if grouped:
-            statement = (f"SELECT s.shop_name, COUNT(CASE WHEN b.kind = '{kind}' THEN 1 END) * 100.0 / COUNT(*) "
-                         f"FROM north_bakes b JOIN shops s ON s.shop_id = b.shop_id WHERE {base} GROUP BY s.shop_name")
+            statement = (f"SELECT b.shop_id, COUNT(CASE WHEN b.kind = '{kind}' THEN 1 END) * 100.0 / COUNT(*) "
+                         f"FROM north_bakes b WHERE {base} GROUP BY b.shop_id")  # shown with the shop's name
             expected = _database(path, _oracle(
                 f"SELECT s.shop_name, AVG(b.kind = '{kind}') FROM north_bakes b JOIN shops s ON s.shop_id = b.shop_id "
                 f"WHERE {base} GROUP BY s.shop_name"))
