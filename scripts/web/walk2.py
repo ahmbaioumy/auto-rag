@@ -177,6 +177,10 @@ def choose_source(page, database: Path, mode: str, walk: Walk, work: Path) -> st
         if publish.count() != 1:  # noted, and the walk goes on with the file field of the page
             line = f"FINDING 2 Source: Choose a file gave no preview (file window filled: {bool(seen)}). {walk.excerpt()}"
             print(line, flush=True); walk.findings.append(line); walk.shot("choose-a-file")
+            if not page.locator("#excel-upload-form").count():  # the error page fell back to the choice of the kind
+                walk.findings.append("FINDING 2 Source: after the error of Choose a file the Excel page is gone")
+                print(walk.findings[-1], flush=True)
+                visible_link(page, rs.text("UI-SOURCE-KIND-EXCEL"), walk)
             fold = page.locator("details:has(#excel-upload-form) > summary")
             fold.click(); walk.clicks += 1
             page.set_input_files("#excel-workbook", str(source)); walk.clicks += 1
@@ -204,6 +208,15 @@ def choose_source(page, database: Path, mode: str, walk: Walk, work: Path) -> st
         page.wait_for_load_state("load"); walk.clicks += 1
     return source_id
 
+def app_faults(log: Path, out: Path) -> None:
+    """What the app itself wrote about a fault, and the last Build's record: for the person who repairs it."""
+    try: lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError: lines = []
+    found = [line for line in lines if re.search(r"Traceback|Error|error_type|failed|refused|reason=|autorag.*line \d+", line)]
+    with contextlib.suppress(Exception): found.append("BUILD STATE " + json.dumps(rs.build_state())[:1500])
+    text = "\n".join("APP LOG " + rs.redact(line)[:1500] for line in found[-60:])
+    print(text, flush=True)
+    (out / "app-faults.txt").write_text(text + "\n", encoding="utf-8")
 def stage_walk_model(work: Path, models: Path) -> str:
     spec = yaml.safe_load((ROOT / "scripts" / "bench" / "settings.yaml").read_text(encoding="utf-8"))
     choice = os.environ.get("WALK2_MODEL", spec["settings"]["model"]["default"])
@@ -463,5 +476,6 @@ def main(mode: str, out_arg: str) -> int:
             with contextlib.suppress(Exception): pw.stop()
         if app is not None:
             app.stop()
+            app_faults(work / "server.log", out)
 if __name__ == "__main__":
     raise SystemExit("usage: walk2.py sqlite|excel output-folder" if len(sys.argv) != 3 or sys.argv[1] not in ("sqlite", "excel") else main(sys.argv[1], sys.argv[2]))

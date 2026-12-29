@@ -55,7 +55,7 @@ def test_walk2_workflow_exposes_hash_checked_model_choice() -> None:
     assert "model:" in raw and "type: choice" in raw
     assert "options: [4b, 8b, small]" in raw
     assert "WALK2_MODEL: ${{ inputs.model || '4b' }}" in raw
-    assert "autorag.tests.test_w2flow3" in raw
+    assert "autorag/tests/test_w2flow3.py" in raw
     assert "autorag.tests.test_app_update_integration" in raw
 
 
