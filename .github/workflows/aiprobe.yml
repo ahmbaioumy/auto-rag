@@ -28,7 +28,9 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_REF_NAME" == ci/aiprobe-pilot* ]]; then sets='["hard"]'; limit=5; else sets='["hard","new"]'; limit=0; fi
-          echo "matrix={\"format\":[\"A\",\"B\",\"C\",\"D\",\"E\"],\"set\":$sets,\"limit\":[$limit]}" >> "$GITHUB_OUTPUT"
+          formats='["A","B","C","D","E"]'
+          if [[ "$GITHUB_REF_NAME" == ci/aiprobe-anew* ]]; then formats='["A"]'; sets='["new"]'; fi
+          echo "matrix={\"format\":$formats,\"set\":$sets,\"limit\":[$limit]}" >> "$GITHUB_OUTPUT"
       - name: SQLite files out of BIRD train (stay on the runner and in a one-day artifact)
         run: python -u scripts/bench/sqlite_fetch.py --databases car_retails beer_factory books superstore --out bench-sqlite --work .bench-sqlite-work
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

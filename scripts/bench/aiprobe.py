@@ -12,11 +12,13 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import faulthandler
 import json
 import math
 import re
 import sqlite3
 import sys
+import threading
 import time
 import traceback
 import urllib.request
@@ -30,6 +32,7 @@ STARTED = time.monotonic()
 SETS = {"hard": ("car_retails", "beer_factory"), "new": ("books", "superstore")}
 MODEL_OF = {"A": "4b", "B": "4b", "C": "4b", "D": "4b", "E": "8b"}
 SQL_TOKENS, THINK_TOKENS = 160, 200
+STEP_SECONDS = 90  # an engine step that does not end is named (stack in the log) and the next question goes on
 
 # The same text for every database. The worked examples are on an INVENTED schema.
 SQL_RULES = """You turn a person's question about a company's data into one SQLite SELECT statement.
@@ -218,6 +221,26 @@ def verdict_of(kind: str, columns: list[str], rows: list[tuple[Any, ...]], why: 
     if empty:
         return "empty"
     return "right" if rows_match(columns, rows, key) else "wrong"
+
+
+def limited(function: Any, *args: Any) -> Any:
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            box["value"] = function(*args)
+        except BaseException as error:  # noqa: BLE001
+            box["error"] = error
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(STEP_SECONDS)
+    if thread.is_alive():
+        faulthandler.dump_traceback(file=sys.stdout, all_threads=True)
+        raise TimeoutError(f"{function.__name__} did not end in {STEP_SECONDS}s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 class Database:
@@ -432,10 +455,10 @@ def ask(args: argparse.Namespace) -> int:
                 try:
                     if doubt:
                         raise RuntimeError(f"doubtful key: {doubt}")
-                    first, before, values = database.said(row, by_id.get(row.get("after")))
+                    first, before, values = limited(database.said, row, by_id.get(row.get("after")))
                     schema = None
                     if fmt == "A":
-                        system, user, schema = database.form_call(first, before, values)
+                        system, user, schema = limited(database.form_call, first, before, values)
                         payload["prompts"].setdefault(name, system)
                     else:
                         system = payload["prompts"][name]
@@ -459,7 +482,7 @@ def ask(args: argparse.Namespace) -> int:
                     record["seconds"] = round(time.monotonic() - began, 2)
                     record.update(got)
                     if fmt == "A":
-                        done = database.calculate(got["raw"], first, before)
+                        done = limited(database.calculate, got["raw"], first, before)
                         record.update(form=done.get("form"), why=done.get("why", ""), result=done["rows"][:20])
                         if done.get("asked"):
                             record["verdict"] = "refused"
