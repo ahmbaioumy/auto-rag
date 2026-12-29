@@ -228,5 +228,7 @@ button.linklike:hover { background: none; }
 .layer-search-label { display: block; margin: .5rem 0 .25rem; font-weight: 600; }
 .layer-search { width: 100%; margin-bottom: .75rem; }
 .layer-column[hidden] { display: none; }
+.layer-column th, .layer-column td { overflow-wrap: normal; } /* on a phone the table scrolls; words stay whole */
+.layer-column td:first-child { white-space: nowrap; }
 .changes pre { white-space: pre-wrap; }
 
