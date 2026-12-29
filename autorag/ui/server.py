@@ -8,14 +8,16 @@ import contextlib
 import hmac
 import hashlib
 import inspect
+import json
 import logging
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -62,12 +64,19 @@ class StatusProvider(Protocol):
 class Turn:
     question: str
     answer: Any
+    created_at: str = ""
+    feedback: str = ""
+    feedback_note: str = ""
+    retry_question: str = ""
+    ordinal: int = 0
 
 
 @dataclass
 class Conversation:
     owner: str
     turns: list[Turn] = field(default_factory=list)
+    title: str = ""
+    created_at: str = ""
 
 
 class HistoryStore(Protocol):
@@ -153,6 +162,135 @@ class MemoryHistory:
                 with contextlib.suppress(Exception):
                     self._on_drop(owner, release_id)
         return True
+
+
+class PersistentHistory:
+    """One-row-per-turn chat history in the existing authentication database."""
+
+    def __init__(self, db_path: Path, max_turns: int, retention_days: int, busy_timeout: float,
+                 on_drop: Callable[[str, str], None] | None = None) -> None:
+        self.path = Path(db_path)
+        self._max = int(max_turns)
+        self._retention = int(retention_days)
+        self._busy_timeout = float(busy_timeout)
+        self._on_drop = on_drop
+        self._lock = threading.RLock()
+        self._removed: dict[str, int] = {}
+        with self._connect() as connection:
+            connection.execute("CREATE TABLE IF NOT EXISTS chat_turns (conversation_id TEXT NOT NULL, owner TEXT NOT NULL, ordinal INTEGER NOT NULL, question TEXT NOT NULL, retry_question TEXT NOT NULL DEFAULT '', answer TEXT NOT NULL, created_at TEXT NOT NULL, conversation_created_at TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', feedback_note TEXT NOT NULL DEFAULT '', PRIMARY KEY (conversation_id, ordinal))")
+            columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(chat_turns)")}
+            if "retry_question" not in columns:
+                connection.execute("ALTER TABLE chat_turns ADD COLUMN retry_question TEXT NOT NULL DEFAULT ''")
+            if "conversation_created_at" not in columns:
+                connection.execute("ALTER TABLE chat_turns ADD COLUMN conversation_created_at TEXT NOT NULL DEFAULT ''")
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=self._busy_timeout)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _prune(self, connection: sqlite3.Connection, principal_id: str) -> None:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=self._retention)).isoformat()
+        expired = connection.execute("SELECT answer FROM chat_turns WHERE owner = ? AND created_at < ?", (principal_id, cutoff)).fetchall()
+        removed = len(expired)
+        connection.execute("DELETE FROM chat_turns WHERE owner = ? AND created_at < ?", (principal_id, cutoff))
+        ranked = connection.execute("SELECT conversation_id, ordinal, answer FROM chat_turns WHERE owner = ? ORDER BY created_at DESC, conversation_id DESC, ordinal DESC", (principal_id,)).fetchall()
+        old = ranked[self._max:]
+        for row in [*expired, *old]:
+            if self._on_drop:
+                try:
+                    answer = json.loads(row["answer"])
+                    release_id = str(answer.get("release_id", "")) if isinstance(answer, dict) else ""
+                    if release_id:
+                        self._on_drop(principal_id, release_id)
+                except Exception:
+                    pass
+        connection.executemany("DELETE FROM chat_turns WHERE conversation_id = ? AND ordinal = ?", [(r["conversation_id"], r["ordinal"]) for r in old])
+        if removed:
+            self._removed[principal_id] = self._removed.get(principal_id, 0) + int(removed)
+
+    def take_removed(self, principal_id: str) -> int:
+        with self._lock:
+            return self._removed.pop(principal_id, 0)
+
+    def create(self, principal_id: str) -> str:
+        return secrets.token_urlsafe(24)
+
+    def owned(self, principal_id: str, ident: str) -> Conversation | None:
+        try:
+            with self._connect() as connection:
+                self._prune(connection, principal_id)
+                rows = connection.execute("SELECT ordinal, question, retry_question, answer, created_at, conversation_created_at, title, feedback, feedback_note FROM chat_turns WHERE owner = ? AND conversation_id = ? ORDER BY ordinal", (principal_id, ident)).fetchall()
+            if not rows:
+                return None
+            turns = [Turn(str(row["question"]), json.loads(row["answer"]), str(row["created_at"]), str(row["feedback"]), str(row["feedback_note"]), str(row["retry_question"]), int(row["ordinal"])) for row in rows]
+            return Conversation(principal_id, turns, str(rows[-1]["title"]), str(rows[0]["conversation_created_at"] or rows[0]["created_at"]))
+        except (sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
+            return None
+
+    def for_principal(self, principal_id: str) -> list[tuple[str, Conversation]]:
+        try:
+            with self._connect() as connection:
+                self._prune(connection, principal_id)
+                ids = connection.execute("SELECT conversation_id, MAX(ordinal) AS last_turn FROM chat_turns WHERE owner = ? GROUP BY conversation_id ORDER BY MAX(created_at) DESC", (principal_id,)).fetchall()
+            result = []
+            for row in ids:
+                conversation = self.owned(principal_id, str(row["conversation_id"]))
+                if conversation is not None:
+                    result.append((str(row["conversation_id"]), conversation))
+            return result
+        except sqlite3.Error:
+            return []
+
+    def append(self, principal_id: str, ident: str, turn: Turn) -> bool:
+        stamp = turn.created_at or datetime.now(timezone.utc).isoformat()
+        title = turn.question
+        try:
+            answer = json.dumps(turn.answer, ensure_ascii=False, separators=(",", ":"))
+            with self._lock, self._connect() as connection:
+                owner = connection.execute("SELECT owner FROM chat_turns WHERE conversation_id = ? LIMIT 1", (ident,)).fetchone()
+                if owner is not None and not hmac.compare_digest(str(owner["owner"]).encode(), principal_id.encode()):
+                    return False
+                ordinal_row = connection.execute("SELECT MAX(ordinal) FROM chat_turns WHERE owner = ? AND conversation_id = ?", (principal_id, ident)).fetchone()
+                ordinal = (ordinal_row[0] or 0) + 1
+                previous = connection.execute("SELECT title FROM chat_turns WHERE owner = ? AND conversation_id = ? ORDER BY ordinal LIMIT 1", (principal_id, ident)).fetchone()
+                first = connection.execute("SELECT conversation_created_at, created_at FROM chat_turns WHERE owner = ? AND conversation_id = ? ORDER BY ordinal LIMIT 1", (principal_id, ident)).fetchone()
+                conversation_stamp = str((first[0] or first[1]) if first else stamp)
+                connection.execute("INSERT INTO chat_turns (conversation_id, owner, ordinal, question, retry_question, answer, created_at, conversation_created_at, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (ident, principal_id, ordinal, turn.question, turn.retry_question or turn.question, answer, stamp, conversation_stamp, str(previous[0]) if previous else title))
+                self._prune(connection, principal_id)
+                turn.ordinal = ordinal
+            return True
+        except (sqlite3.Error, TypeError, ValueError):
+            return False
+
+    def rename(self, principal_id: str, ident: str, title: str) -> bool:
+        try:
+            with self._connect() as connection:
+                return connection.execute("UPDATE chat_turns SET title = ? WHERE owner = ? AND conversation_id = ?", (title.strip(), principal_id, ident)).rowcount > 0
+        except sqlite3.Error:
+            return False
+
+    def delete(self, principal_id: str, ident: str) -> bool:
+        try:
+            with self._connect() as connection:
+                return connection.execute("DELETE FROM chat_turns WHERE owner = ? AND conversation_id = ?", (principal_id, ident)).rowcount > 0
+        except sqlite3.Error:
+            return False
+
+    def rate(self, principal_id: str, ident: str, ordinal: int, vote: str, note: str) -> bool:
+        try:
+            with self._connect() as connection:
+                return connection.execute("UPDATE chat_turns SET feedback = ?, feedback_note = ? WHERE owner = ? AND conversation_id = ? AND ordinal = ?", (vote, note, principal_id, ident, ordinal)).rowcount > 0
+        except sqlite3.Error:
+            return False
+
+    def feedback_rows(self) -> list[tuple[str, str, str, str]]:
+        try:
+            with self._connect() as connection:
+                rows = connection.execute("SELECT question, feedback, feedback_note, created_at FROM chat_turns WHERE feedback <> '' ORDER BY created_at DESC").fetchall()
+            return [(str(row["question"]), str(row["feedback"]), str(row["feedback_note"]), str(row["created_at"])) for row in rows]
+        except sqlite3.Error:
+            return []
 
 
 def _text(config: Any, key: str, **values: Any) -> str:
@@ -259,6 +397,11 @@ def _ui_setting(config: Any, section: str, key: str) -> Any:
         return config.engine_setting(section, key)
     except (KeyError, ConfigError):
         return own_copy(shared_yaml(Path(__file__).with_name("settings.proposal.yaml"))[section][key])
+
+
+def _setting_default(config: Any, section: str, key: str) -> Any:
+    value = _ui_setting(config, section, key)
+    return value.get("default") if isinstance(value, dict) else value
 
 
 def _session_binding(sessions: Any, token: str) -> str:
@@ -454,7 +597,21 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
-    history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
+    auth_db = getattr(auth_store, "db_path", None)
+    if auth_db is not None:
+        try:
+            busy_timeout = getattr(auth_store, "_busy_sec", None)
+            if busy_timeout is None:
+                busy_timeout = _setting_default(config_service, "g9_security", "db_busy_timeout_sec")
+            history: HistoryStore = PersistentHistory(Path(auth_db), int(_setting_default(config_service, "web", "chat_history_max_turns")),
+                                                      int(_setting_default(config_service, "web", "chat_history_retention_days")),
+                                                      float(busy_timeout),
+                                                      on_drop=getattr(answers, "forget", None))
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception("chat_history_store_unavailable")
+            history = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
+    else:
+        history = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
     listen = getattr(answers, "on_drop", None)
     if callable(listen) and isinstance(history, MemoryHistory):
         listen(history.drop_release)
@@ -874,12 +1031,24 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return shown_question(principal_id, question)
 
         chats = []
-        for ident, conv in history.for_principal(principal_id):
+        own_chats = history.for_principal(principal_id)
+        removed_count = history.take_removed(principal_id) if isinstance(history, PersistentHistory) else 0
+        for ident, conv in own_chats:
             if not conv.turns:  # a question that failed leaves no empty entry in the list
                 continue
-            label = asked_in(ident, conv.turns[-1].question)
+            label = asked_in(ident, conv.title or conv.turns[0].question)
+            stamp = _local_time(config_service, conv.created_at or conv.turns[0].created_at) if conv.created_at or conv.turns[0].created_at else ""
             marked = ' aria-current="page"' if ident == current else ""
-            chats.append('<li><a href="/chat?conversation_id={}"{}>{}</a></li>'.format(ident, marked, _escape(label)))
+            chat_actions = ""
+            if isinstance(history, PersistentHistory):
+                chat_actions = ('<form method="post" action="/chat/rename">{}<input type="hidden" name="conversation_id" value="{}">'
+                                '<input name="title" value="{}"><button type="submit">{}</button></form>'
+                                '<form method="post" action="/chat/delete" data-confirm="{}">{}'
+                                '<input type="hidden" name="conversation_id" value="{}"><button type="submit">{}</button></form>').format(
+                    csrf_field(request), _escape(ident), _escape(conv.title or conv.turns[0].question), _escape(_text(config_service, "UI-CHAT-RENAME")),
+                    _escape(_text(config_service, "UI-CHAT-DELETE-CONFIRM")), csrf_field(request), _escape(ident), _escape(_text(config_service, "UI-CHAT-DELETE")))
+            chats.append('<li><a href="/chat?conversation_id={}"{}>{} <time>{}</time></a>{}</li>'.format(
+                _escape(ident), marked, _escape(label), _escape(stamp), chat_actions))
         transcript = []
         conv = history.owned(principal_id, current) if current else None
         is_admin = callable(getattr(auth_store, "is_admin", None)) and bool(auth_store.is_admin(principal_id))
@@ -890,7 +1059,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             def render_turns() -> str:
                 rendered = []
                 said: set[str] = set()
-                for turn in conv.turns:
+                for turn_index, turn in enumerate(conv.turns, start=1):
                     release_check = getattr(answers, "can_release", None)
                     try:
                         released = callable(release_check) and bool(release_check(principal_id, turn.answer))
@@ -904,7 +1073,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         if since:  # a quoted file changed since: said under the record, after the release check
                             shown = {**shown, "note_texts": [*shown.get("note_texts", []), *since]}
                         rendered.append(_answer_html(question, shown, config_service, current,
-                                                      request.cookies.get("csrf", ""), is_admin, said))
+                                                      request.cookies.get("csrf", ""), is_admin, said, turn.ordinal or turn_index,
+                                                      turn.created_at, turn.feedback, turn.retry_question,
+                                                      isinstance(history, PersistentHistory)))
                     else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
                         fixed_getter = getattr(answers, "fixed_text", None)
                         try:
@@ -976,8 +1147,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                   if not transcript and not getattr(answers, "connected", True) else "")
         history_list = ('<section class="chat-history"><h2>{}</h2><ul id="history-list">{}</ul>{}</section>'.format(
             t("UI-HISTORY"), "".join(chats), words_link) if chats or words_link else "")
+        removed_notice = ('<p class="notice" role="status">{}</p>'.format(_escape(_text(config_service, "UI-CHAT-REMOVED", count=removed_count))) if removed_count else "")
         return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + history_list +
-                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + notice + '<div id="answer">' + "".join(transcript) +
+                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + removed_notice + notice + '<div id="answer">' + "".join(transcript) +
                 '</div>' + ('' if notice else '<p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>') + composer + '</section></div>' + script)
 
     def thinking_select() -> str:
@@ -1057,7 +1229,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return _error_response(config_service, request, "UI-QUESTION-TOO-LONG", 413, limit=question_limit)
         if conv is None:
             ident = history.create(principal)
-            conv = history.owned(principal, ident)
+            conv = history.owned(principal, ident) or Conversation(principal)
         options: dict[str, Any] = {}
         if data.get("thinking"):  # W3: counted only when the admin allows it (checked again in the engine's policy)
             options["thinking"] = data["thinking"]
@@ -1090,11 +1262,79 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         last = conv.turns[-1].answer if conv.turns else None  # a pressed button is shown as it read, not as it sends
         offered = last.get("choices", []) if isinstance(last, dict) else []
         question = next((c["label"] for c in offered if c["value"] == question), question)
-        if not history.append(principal, ident, Turn(question, answer)):
+        if not history.append(principal, ident, Turn(question, answer, datetime.now(timezone.utc).isoformat(),
+                                                     retry_question=data.get("question", "").strip())):
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
         body = await run_in_threadpool(chat_body, request, principal, ident, is_htmx)  # may wait for the settings lock
         result = response_html(body if is_htmx else render_app_shell(shell(current="/chat", role=request.state.role), body))
+        set_session_response(result, token)
+        return result
+
+    @app.post("/chat/rename")
+    @user_access
+    async def rename_chat(request: Request) -> Response:
+        data = await _request_form(request, config_service)
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        if not data or not _post_is_same_origin(request, data, sessions):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        rename = getattr(history, "rename", None)
+        if callable(rename):
+            rename(principal, data.get("conversation_id", ""), data.get("title", ""))
+        result = RedirectResponse("/chat", status_code=303)
+        set_session_response(result, token)
+        return result
+
+    @app.post("/chat/delete")
+    @user_access
+    async def delete_chat(request: Request) -> Response:
+        data = await _request_form(request, config_service)
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        if not data or not _post_is_same_origin(request, data, sessions):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        delete = getattr(history, "delete", None)
+        if callable(delete):
+            delete(principal, data.get("conversation_id", ""))
+        result = RedirectResponse("/chat", status_code=303)
+        set_session_response(result, token)
+        return result
+
+    @app.post("/feedback")
+    @user_access
+    async def feedback(request: Request) -> Response:
+        data = await _request_form(request, config_service)
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        if not data or not _post_is_same_origin(request, data, sessions):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        vote = data.get("vote", "")
+        try:
+            ordinal = int(data.get("ordinal", ""))
+        except ValueError:
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        conv_id = data.get("conversation_id", "")
+        conv = history.owned(principal, conv_id)
+        turn = next((item for item in conv.turns if item.ordinal == ordinal), None) if conv else None
+        if vote not in {"up", "down"} or turn is None:
+            return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
+        release_check = getattr(answers, "can_release", None)
+        try:
+            if not callable(release_check) or not release_check(principal, turn.answer):
+                return _error_response(config_service, request, "UI-ANSWER-NO-LONGER-AVAILABLE", 403)
+        except Exception:
+            return _error_response(config_service, request, "UI-ANSWER-NO-LONGER-AVAILABLE", 403)
+        rate = getattr(history, "rate", None)
+        if callable(rate):
+            rate(principal, conv_id, ordinal, vote, data.get("note", ""))
+        result = RedirectResponse("/chat?conversation_id=" + conv_id, status_code=303)
         set_session_response(result, token)
         return result
 
@@ -1247,6 +1487,29 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     app.state.admin_context = admin_context
     app.state.meanings_call = getattr(answers, "meanings_call", None)  # the Confirm page: suggested questions
     admin_pages.register(app, admin_context)
+
+    @app.get("/admin/chat-feedback")
+    async def chat_feedback_page(request: Request) -> Response:
+        checked = await admin_pages.guard(admin_context, request, post=False)
+        if isinstance(checked, Response):
+            return checked
+        _principal, token, _form = checked
+        if not bool(_setting_default(config_service, "web", "chat_feedback_admin_visible")):
+            body = '<h1>{}</h1><p>{}</p>'.format(_escape(_text(config_service, "UI-FEEDBACK-TITLE")),
+                                                  _escape(_text(config_service, "UI-FEEDBACK-ADMIN-OFF")))
+        else:
+            rows = history.feedback_rows() if isinstance(history, PersistentHistory) else []
+            body = '<h1>{}</h1>'.format(_escape(_text(config_service, "UI-FEEDBACK-TITLE")))
+            body += ('<p>{}</p>'.format(_escape(_text(config_service, "UI-FEEDBACK-EMPTY"))) if not rows else
+                     '<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>'.format(
+                         _escape(_text(config_service, "UI-QUESTION")), _escape(_text(config_service, "UI-FEEDBACK-VOTE")),
+                         _escape(_text(config_service, "UI-FEEDBACK-NOTE")), "".join(
+                             '<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(_escape(question), _escape(vote), _escape(note))
+                             for question, vote, note, _stamp in rows)))
+        response = admin_page(body, 200)
+        admin_context.keep_session(response, token)
+        return response
+
     if publish_state is not None:
         from autorag.engine.flow_checks import FlowChecks
 
@@ -1463,6 +1726,8 @@ def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
                  for (key, href), s in zip(step_links, states or step_states({}))]
         links.append({"href": "/admin/users", "label": _text(config, "UI-ADMIN-USERS"),
                       "title": _text(config, "UI-ADMIN-USERS"), "current": current == "/admin/users"})
+        links.append({"href": "/admin/chat-feedback", "label": _text(config, "w2.screen.chat_feedback"),
+                      "title": _text(config, "w2.screen.chat_feedback"), "current": current == "/admin/chat-feedback"})
         if _new_build(config):
             links.append({"href": "/admin/build-review", "label": _text(config, "BUILD-REVIEW-MENU"),
                           "title": _text(config, "BUILD-REVIEW-MENU"), "current": current.startswith("/admin/build-review")})
@@ -1547,7 +1812,9 @@ def _wording_waiting_html(answer: Any, conversation_id: str) -> str:
 
 
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "",
-                 is_admin: bool = False, said: set[str] | None = None) -> str:
+                 is_admin: bool = False, said: set[str] | None = None, ordinal: int = 0,
+                 created_at: str = "", feedback: str = "", retry_question: str = "",
+                 feedback_enabled: bool = False) -> str:
     """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
     Empty fields are left out."""
     def t(key: str) -> str:
@@ -1604,10 +1871,23 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
             _wording_html(config, worded_text) if worded_text else _wording_waiting_html(answer, conversation_id),
             _thoughts_html(answer, config))
         kind = "result"
-    actions = ('<div class="answer-actions"><button type="button" class="answer-icon" data-copy-answer="{}" '
+    retry = ('<form method="post" action="/ask"><input type="hidden" name="csrf_token" value="{}">'
+             '<input type="hidden" name="conversation_id" value="{}"><input type="hidden" name="question" value="{}">'
+             '<button class="secondary" type="submit">{}</button></form>').format(
+                 _escape(csrf), _escape(conversation_id), _escape(retry_question or question), t("UI-TRY-AGAIN")) if conversation_id else ""
+    feedback_form = ('<form class="answer-feedback" method="post" action="/feedback">'
+                     '<input type="hidden" name="csrf_token" value="{}"><input type="hidden" name="conversation_id" value="{}">'
+                     '<input type="hidden" name="ordinal" value="{}"><button name="vote" value="up" aria-label="{}">+</button>'
+                     '<button name="vote" value="down" aria-label="{}">−</button><label>{}<input name="note" value="{}"></label>'
+                     '<button type="submit">{}</button><span>{}</span></form>').format(
+        _escape(csrf), _escape(conversation_id), ordinal, t("UI-FEEDBACK-UP"), t("UI-FEEDBACK-DOWN"),
+        t("UI-FEEDBACK-NOTE"), _escape(feedback), t("UI-FEEDBACK-SAVE"),
+        t("UI-FEEDBACK-ADMIN-ON" if _setting_default(config, "web", "chat_feedback_admin_visible") else "UI-FEEDBACK-ADMIN-OFF")) if conversation_id and feedback_enabled else ""
+    shown_date = '<time class="answer-date">{}</time>'.format(_escape(_local_time(config, created_at))) if created_at else ""
+    actions = ('<div class="answer-actions">{}{}<button type="button" class="answer-icon" data-copy-answer="{}" '
                'data-copied="{}" data-copy-failed="{}" title="{}" aria-label="{}">'
-               '<span aria-hidden="true">⧉</span></button><span class="answer-action-status" role="status"></span></div>').format(
-                   _escape(text), t("UI-COPIED"), t("UI-COPY-FAILED"), t("UI-ANSWER-COPY"), t("UI-ANSWER-COPY"))
+               '<span aria-hidden="true">⧉</span></button><span class="answer-action-status" role="status"></span>{}</div>').format(
+                   shown_date, retry, _escape(text), t("UI-COPIED"), t("UI-COPY-FAILED"), t("UI-ANSWER-COPY"), t("UI-ANSWER-COPY"), feedback_form)
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}{}</div></article>'.format(
         _escape(question), kind, body, actions))
 

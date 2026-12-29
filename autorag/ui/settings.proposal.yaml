@@ -1,6 +1,30 @@
 web:
   max_request_body_bytes: 1024
   max_question_chars: 200
+  chat_history_max_turns:
+    name: "Maximum saved chat answers per user"
+    type: int
+    default: 500
+    recommended: 500
+    range: [1, 10000]
+    topic: "Chat history"
+    help: "Older answers are removed first."
+  chat_history_retention_days:
+    name: "Days to keep chat history"
+    type: int
+    default: 365
+    recommended: 365
+    range: [1, 3650]
+    topic: "Chat history"
+    help: "Older chats are removed when the history is opened or saved."
+  chat_feedback_admin_visible:
+    name: "Allow administrators to view chat feedback"
+    type: bool
+    default: false
+    recommended: false
+    range: [false, true]
+    topic: "Chat feedback"
+    help: "When off, feedback remains local and is hidden from the administrator."
   # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536
