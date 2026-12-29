@@ -143,7 +143,7 @@ def main(out_arg: str) -> int:
             pages.look("plan", own=False)
             words = said(pages, "plan")
             expect(pages, "plan", words, "UI-UPDATE-PLAN")
-            page.locator("form[action='/admin/update/schedule'] button[type=submit]").first.click()
+            page.locator("form[action='/admin/update/schedule'] button").first.click()
             page.wait_for_load_state("load")
             page.goto(url + "/admin/update")
             pages.look("planned", own=False)
