@@ -220,7 +220,7 @@ class BuildKnowledge(unittest.TestCase):
         from autorag import app_main
         from autorag.ui.sources_pages import SourcesController
 
-        controller = SourcesController(self.svc, store=self.store, pack=_PACK)
+        controller = SourcesController(self.svc, store=self.store, pack=_PACK, data_root=self.root / "appdata")
         controller.list_tables = lambda _ident: []
         with patch("autorag.ui.sources_pages.app_sources.knowledge_source", return_value=self.source), \
                 patch.object(kb.bp, "prove_bindings", side_effect=RuntimeError("proof failed")):

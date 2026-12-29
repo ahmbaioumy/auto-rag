@@ -50,6 +50,29 @@ FORBIDDEN_NAMES = ("staff_cost", "staff cost", "cost_amount", "cost_date")
 SECRETS: list[str] = []
 
 
+def configure_utf8_output() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+def publish_test_app(config_service) -> bool:
+    """Open the test installation through the production publication state object."""
+    from autorag import app_main
+    from autorag.engine.publish_state import PublishState
+
+    name = Path(str(config_service.engine_setting("app_main", "publish_state_file")))
+    if name.name != str(name) or name.is_absolute():
+        raise ValueError("publish_state_file_must_be_local_name")
+    state = PublishState(app_main.app_root(config_service) / name)
+    return state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                          "update_succeeded": True, "user_with_rights": True})
+
+
+configure_utf8_output()
+
+
 def redact(text: object) -> str:
     out = str(text)
     for value in SECRETS:
@@ -500,12 +523,17 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
         run.step("model page: company server locked, said plainly, no form",
                  text("UI-ADMIN-MODEL-COMPANY-LOCKED") in body and admin.locator("input[name=api_key], input[name=endpoint]").count() == 0)
         run.step("no model chosen: no model server runs", not servers())
-        number("no model chosen: the number answer is right")
+        response = user.goto(url + "/chat")
+        closed = user.locator("body").inner_text()
+        run.step("before Publish, the user sees a calm closed-app page", response is not None and response.status == 503
+                 and text("UI-PUBLISH-CLOSED") in closed and text("UI-LOGOUT") in user.content(), closed[:300])
 
         run.timing["model_test"] = choose(name)
         body = page_text()
         pictures(run, admin, "M2-model-ready")
         run.step("choose and Test: the model is ready", "Status: Ready" in body and name in body, body[body.find("Status:"):][:600])
+        published = publish_test_app(svc)
+        run.step("the tested installation opens through PublishState", published)
         running = servers()
         addresses = sorted({c.laddr.ip for s in running for c in s.net_connections(kind="inet")})
         run.step("one model server, its address is only 127.0.0.1", len(running) == 1 and addresses == ["127.0.0.1"],
@@ -928,6 +956,8 @@ def fill_connection(page, url: str, name: str, database: Path) -> None:
     page.goto(url + "/admin/sources")
     if page.locator("a[href*='add=1']").count():  # a connection exists: the empty forms are behind "Add"
         press(page, "a[href*='add=1']")
+    if page.locator("a[href*='kind=database']").count():
+        press(page, "a[href*='kind=database']")
     press(page, "a[href*='kind=sqlite']")  # the type first, then only its form
     page.fill("#sqlite-name", name)
     page.fill("#sqlite-database", str(database))
@@ -944,8 +974,9 @@ def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> No
              page.url.endswith("/help#connect-data") and page.locator("section#connect-data h2").is_visible(), page.url)
     run.step(tag + " the manual page does not scroll sideways", wide <= 0, str(wide))
     page.goto(url + "/admin/sources")
-    run.step(tag + " the page starts without a connection", text("UI-SOURCE-TABLES-NEED-CONNECTION") in page.inner_text("body"))
+    run.step(tag + " the page asks for a data type first", text("UI-SOURCE-CHOOSE-DATA") in page.inner_text("body"))
     run.step(tag + " no form before a type is chosen", page.locator("#sql-source-form, #sqlite-source-form").count() == 0)
+    press(page, "a[href*='kind=database']")
     press(page, "a[href*='kind=sql_server']")
     pictures(run, page, tag + "-1b-sql-server-chosen")
     run.step(tag + " SQL Server is locked and says so before any form",
@@ -954,19 +985,21 @@ def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> No
     pictures(run, page, tag + "-2-test-and-save")
     run.step(tag + " Test and save", text("UI-SOURCE-TEST-OK") in page.inner_text("body"), page.url)
     page.goto(url + "/admin/sources?select=all")
+    chosen = page.locator("form[action='/admin/sources/choice'] input[type=checkbox]:checked").count()
     press(page, "form[action='/admin/sources/choice'] button")
     pictures(run, page, tag + "-3-tables-chosen")
-    chosen = page.locator("form[action='/admin/sources/choice'] input[type=checkbox]:checked").count()
     run.step(tag + " choose tables and save", chosen == 6, f"{chosen} tables checked")
+    page.goto(url + "/admin/sources")
     assign = page.locator("form[action='/admin/sources/pack'] select")
     if assign.count():  # the pack run: the administrator assigns the industry pack to this database
+        page.locator(".source-options > summary").click()
         assign.first.select_option(PACK_ID)
         press(page, "form[action='/admin/sources/pack'] button")
         run.step(tag + " the industry pack is assigned to this database", assign.first.input_value() == PACK_ID)
 
 
 def press_build(page, url: str) -> None:
-    page.goto(url + "/admin/sources")
+    page.goto(url + "/admin/data")
     press(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
 
 
@@ -984,7 +1017,7 @@ def wait_build(run: Run, page, url: str, name: str, limit: float = 300.0) -> str
             break
         if build_state().get("state") != "running" and time.monotonic() - began > 30:
             run.fault(name, "the build ended but the page did not show it by itself; loaded again by hand")
-            page.goto(url + "/admin/sources")
+            page.goto(url + "/admin/data")
             break
         time.sleep(0.5)
     run.timing[name] = round(time.monotonic() - began, 2)
@@ -1001,6 +1034,7 @@ def remove_connection(run: Run, app: App, url: str, passwords: dict[str, str]) -
         admin = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
         sign_in_on(admin, url, ADMIN_USER, passwords["admin"])
         admin.goto(url + "/admin/sources")
+        admin.locator(".source-options > summary").click()
         form = "form[action='/admin/sources/remove']"
         admin.check(form + " input[name=confirmed]")
         press(admin, form + " button")
@@ -1079,6 +1113,7 @@ def kill_first_build(run: Run, app: App, url: str, database: Path, work: Path, s
 
 def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passwords: dict[str, str]) -> None:
     from playwright.sync_api import sync_playwright
+    from autorag.engine.config import ConfigService
 
     def watch(page) -> None:
         def on_request(req) -> None:
@@ -1228,14 +1263,13 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             shot(user, "error-" + step.replace(" ", "-"))
             run.crashed(step, exc)
 
-        step = "number question before the admin's review is refused"
+        step = "before Publish the user gets the calm closed-app page"
         try:
-            got = ask(user, QUESTIONS[0][2])
+            response = user.goto(url + "/chat")
             shot(user, "04-before-review-refused")
-            own = sql(QUESTIONS[0][3])[0][0]
-            clear = bool(got["answer"].strip()) and got["answer"].strip() != got["message_id"] and len(got["answer"]) > 20
-            run.step(step, got["status"] == 200 and not got["card"] and not shows(got["all"], own) and bool(got["message_id"]) and clear,
-                     f"http={got['status']} id={got['message_id']} text={got['answer']!r}")
+            body = user.locator("body").inner_text()
+            run.step(step, response is not None and response.status == 503 and text("UI-PUBLISH-CLOSED") in body
+                     and text("UI-LOGOUT") in user.content(), f"http={response.status if response else ''} text={body[:300]!r}")
         except Exception as exc:  # noqa: BLE001
             shot(user, "error-before-review")
             run.crashed(step, exc)
@@ -1253,6 +1287,9 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
         except Exception as exc:  # noqa: BLE001
             shot(page, "error-confirm-data")
             run.crashed(step, exc)
+
+        published = publish_test_app(ConfigService())
+        run.step("the script opens through PublishState after the recorded review", published)
 
         for name, kind, question, statement in QUESTIONS:
             try:

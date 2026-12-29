@@ -16,6 +16,9 @@ def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] 
                       csrf: str = "") -> str:
     message = '<p role="status">{}</p>'.format(_escape(result.get("message") or _text(
         config, str(result.get("message_id") or "UI-FLOW-CALC-NOT-CHECKED"))))
+    if result.get("status") == "no_rights":
+        return message + '<p><a href="/admin/users#my-account">{}</a></p>'.format(
+            _escape(_text(config, "UI-FLOW-OWN-RIGHTS-LINK")))
     if result.get("status") == "choose_reading":
         choices = "".join('<label><input type="radio" name="reading_question" value="{}" required>{}</label>'.format(
             _escape(choice), _escape(choice)) for choice in result.get("choices", ()))
@@ -55,9 +58,11 @@ def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] 
 
 
 def publish_status(config: Any, readiness: dict[str, bool], steps: list[dict[str, Any]], csrf: str = "",
-                   *, published: bool = False, published_at: str = "") -> str:
+                   *, published: bool = False, published_at: str = "", users_with_rights: int = 0) -> str:
     if published:
-        return "<p role=\"status\">{}</p>".format(_escape(_text(config, "UI-PUBLISH-OPENED-AT", at=published_at)))
+        detail = _escape(_text(config, "UI-PUBLISH-OPENED-DETAIL", at=published_at, users=users_with_rights))
+        users_link = _escape(_text(config, "UI-ADMIN-USERS"))
+        return '<p role="status">{}</p><p><a href="/admin/users">{}</a></p>'.format(detail, users_link)
     step_states = {step.get("step"): step.get("state", "open") for step in steps}
     requirements = (("ai_tested", "ai", "UI-PUBLISH-NEEDS-AI_TESTED", "/admin/model"),
                     ("data_built_read", "build", "UI-PUBLISH-NEEDS-DATA_BUILT_READ", "/admin/data"),
@@ -119,9 +124,12 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         admin, token, data = checked
         checks = getattr(app.state, "flow_checks", None)
         try:
-            result = await run_in_threadpool(checks.own_number, admin, data.get("question", ""),
-                data.get("known_number", ""), data.get("unit", ""), data.get("reading_question", "")) \
-                if checks is not None else {"status": "not_checked", "message_id": "UI-SETUP-NOT-READY"}
+            resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
+            no_rights = bool(resources) and not ctx.knowledge.may_see_any(admin, resources)
+            result = ({"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"} if no_rights else
+                      await run_in_threadpool(checks.own_number, admin, data.get("question", ""),
+                          data.get("known_number", ""), data.get("unit", ""), data.get("reading_question", ""))
+                      if checks is not None else {"status": "not_checked", "message_id": "UI-SETUP-NOT-READY"})
         except Exception as error:
             logging.getLogger(__name__).error("setup_own_number_failed error_type=%s", type(error).__name__)
             result = {"status": "not_checked", "message": _text(ctx.config, "UI-FLOW-OWN-NUMBER-ERROR",
@@ -147,10 +155,16 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if not isinstance(readiness, dict):
             readiness = {}
         state = ctx.publish_state.snapshot() if ctx.publish_state is not None else {}
+        users_with_rights = 0
+        if ctx.knowledge is not None:
+            resources = ctx.knowledge.resources()
+            users_with_rights = sum(1 for principal, active, _roles in ctx.auth.policy_snapshot()[1]
+                                    if active and ctx.knowledge.may_see_any(principal, resources))
         body = '<h1>{}</h1>{}'.format(_escape(_text(ctx.config, "w2.screen.step_publish")),
             publish_status(ctx.config, readiness, steps, request.cookies.get("csrf", ""),
                            published=state.get("published") is True,
-                           published_at=_local_time(ctx.config, state.get("published_at", ""))))
+                           published_at=_local_time(ctx.config, state.get("published_at", "")),
+                           users_with_rights=users_with_rights))
         response = ctx.page(body, 200)
         ctx.keep_session(response, token)
         return response

@@ -222,5 +222,5 @@ def test_no_own_number_reports_connected_without_comparing(tmp_path) -> None:
     checks, answers, state = _checks(tmp_path, object())
     state.record_step("step_4a", True)
     result = checks.own_number("admin", "What is confirmed measure?", None, "items")
-    assert result["status"] == "connected_not_checked"
+    assert result["status"] == "not_checked"
     answers.ask.assert_not_called()

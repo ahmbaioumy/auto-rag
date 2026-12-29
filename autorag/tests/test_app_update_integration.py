@@ -25,6 +25,28 @@ from autorag.tests.test_app6_integrated import _sign_in
 
 
 class ProductionUpdateIntegration(unittest.TestCase):
+    def test_planned_update_requires_yes_only_before_the_first_generation(self) -> None:
+        from autorag.engine import knowledge_build as kb
+
+        app = _App(self)
+        service = create_update_service(store=app.store, source=app.source, pack=app.pack,
+                                        config_service=app.svc, audit=app.audit)
+        self.addCleanup(service.stop)
+        sentinel = object()
+        with mock.patch.object(service.scheduler, "run_refresh", return_value=sentinel) as refresh:
+            self.assertFalse(service._run("daily", lambda: False))
+            refresh.assert_not_called()
+            state_path = app.store.root / kb.BUILD_STATE_FILE
+            state_path.write_text('{"local_storage_consent":true}', encoding="utf-8")
+            self.assertIs(service._run("daily", lambda: False), sentinel)
+            refresh.assert_called_once()
+
+        app.build()
+        (app.store.root / kb.BUILD_STATE_FILE).write_text('{"local_storage_consent":false}', encoding="utf-8")
+        with mock.patch.object(service.scheduler, "run_refresh", return_value=sentinel) as refresh:
+            self.assertIs(service._run("daily", lambda: False), sentinel)
+            refresh.assert_called_once()
+
     def test_build_read_time_suppresses_startup_until_next_daily_due(self) -> None:
         from datetime import datetime
 

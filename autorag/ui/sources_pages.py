@@ -890,7 +890,9 @@ class SourcesController:
 
     def start_build(self, admin_id: str = "") -> None:
         with self._lock:
-            if self._state.get("local_storage_consent") is not True:
+            consented = ((self.store.active_generation() is not None or kb.local_storage_consent_recorded(self.store))
+                         if self.store is not None else self._state.get("local_storage_consent") is True)
+            if not consented:
                 raise SourceOperationError("UI-SOURCE-STORAGE-CONSENT-REQUIRED")
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("build_already_running")
@@ -1122,6 +1124,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         if state.get("last_reading_at"):
             state["last_reading"] = _local_time(ctx.config, state["last_reading_at"])
         cfg = ctx.config.load()
+        state["tables_saved"] = bool(cfg.get("sources.selected_tables"))
         state["sql_policy_text"] = ("UI-SOURCE-SQL-LOCAL-ONLY" if
                                     cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled") else
                                     "UI-SOURCE-SQL-LOCKED")
@@ -1265,7 +1268,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_excel_confirm_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_excel_publish", str(entry.get("id") or ""))
-        return done(ctx, token, "/admin/sources")
+        return done(ctx, token, "/admin/data?tables_saved=1")
 
     @app.post("/admin/sources/connect")
     async def sources_connect(request: Request) -> Response:
@@ -1322,7 +1325,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_choice_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_tables", str(data.get("id") or ""))
-        return done(ctx, token, "/admin/sources")
+        return done(ctx, token, "/admin/data?tables_saved=1")
 
     @app.post("/admin/sources/pdfs")
     async def sources_pdfs(request: Request) -> Response:
@@ -1366,7 +1369,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             exc = SourceOperationError("UI-SOURCE-BUILD-RUNNING")
             return failure(request, token, admin, "source_build_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_build", "knowledge")
-        return done(ctx, token, "/admin/sources")
+        return done(ctx, token, "/admin/data")
 
     @app.post("/admin/sources/storage-consent")
     async def storage_consent(request: Request) -> Response:
@@ -1384,7 +1387,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             return failure(request, token, admin, "source_build_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_storage_consent", "company_data_on_this_pc")
         ctx.auth.audit_admin_action(admin, "source_build", "knowledge")
-        return done(ctx, token, "/admin/sources")
+        return done(ctx, token, "/admin/data")
 
     @app.post("/admin/sources/stop")
     async def sources_stop(request: Request) -> Response:
@@ -1394,4 +1397,4 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         admin, token, _data = checked
         controller.request_stop()
         ctx.auth.audit_admin_action(admin, "source_build_stop", "knowledge")
-        return done(ctx, token, "/admin/sources")
+        return done(ctx, token, "/admin/data")

@@ -22,9 +22,9 @@ from starlette.concurrency import run_in_threadpool
 from autorag.engine.ai_path import admin_choice, save_choices, setting_entry
 from autorag.engine import value_store
 from autorag.engine.auth_session import AuthError
-from autorag.ui import columns_view, links_view
+from autorag.ui import columns_view, links_view, sources_view
 from autorag.ui.csv_import import preview_users_csv
-from autorag.ui.server import _error_response, _escape, _post_is_same_origin, _request_form, _text, _ui_setting, step_states
+from autorag.ui.server import _error_response, _escape, _post_is_same_origin, _request_form, _text, _ui_setting, _local_time, step_states
 
 _BOX = "r:"  # a rights check box: name "r:<ACL path>" (unique names: the form reader refuses repeated keys)
 _SHOWN = "s:"  # hidden: one table the rights form showed
@@ -110,9 +110,10 @@ def refused(ctx: AdminContext, request: Request, token: str, key: str, status: i
 def _users_body(ctx: AdminContext, request: Request) -> str:
     _epoch, users, rules = ctx.auth.policy_snapshot()
     roles = ctx.auth.role_names()
-    rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(
-        _escape(user), _escape(", ".join(user_roles)), _t(ctx, "UI-ADMIN-ACTIVE" if active else "UI-ADMIN-BLOCKED"))
-        for user, active, user_roles in users)
+    current_admin, _token = ctx.identity(request)
+    rows = "".join('<tr{}><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
+        ' id="my-account"' if user == current_admin else "", _escape(user), _escape(", ".join(user_roles)),
+        _t(ctx, "UI-ADMIN-ACTIVE" if active else "UI-ADMIN-BLOCKED")) for user, active, user_roles in users)
     table = "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>".format(
         _t(ctx, "UI-USERNAME"), _t(ctx, "UI-ROLE"), _t(ctx, "UI-ADMIN-STATE"), rows)
     options = "".join('<option value="{0}">{0}</option>'.format(_escape(role)) for role in roles)
@@ -323,13 +324,27 @@ def _complete_box(ctx: AdminContext, request: Request) -> str:
 def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     """The open source review in simple words: each column with what it is now and what is proposed, each proposed binding, and
     one button. Names and tags only, never a value (hidden entries are left out by AdminKnowledge.review)."""
+    source_state = ctx.sources.state() if ctx.sources is not None else {}
+    if source_state.get("last_reading_at"):
+        source_state["last_reading"] = _local_time(ctx.config, source_state["last_reading_at"])
+    has_source = bool(ctx.sources and (ctx.sources._connections() or source_state.get("pdf_files")))
+    store = getattr(ctx.sources, "store", None)
+    has_generation = bool(store is not None and store.active_generation() is not None)
+    build = sources_view.build_section(source_state, lambda key, **values: _text(ctx.config, key, **values),
+                                       request.cookies.get("csrf", ""),
+                                       progress_poll_sec=int(ctx.config.engine_setting("sources_admin", "progress_poll")),
+                                       has_source=has_source, has_generation=has_generation)
+    if request.query_params.get("tables_saved") == "1":
+        build = '<p role="status">{}</p>{}'.format(_t(ctx, "UI-SOURCE-TABLES-SAVED"), build)
+    if source_state.get("state") == "running":
+        return '<div class="admin-data-page">{}</div>'.format(build)
     if ctx.knowledge is None:
-        return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-NO-DATA"))
+        return '<div class="admin-data-page">{}{}</div>'.format(build, "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA")))
     review = ctx.knowledge.review(principal)
     undecided = "".join("<li>{}</li>".format(_escape(path) if path else _t(ctx, "UI-ADMIN-PROTECTED-COLUMN", number=number))
                         for number, path in enumerate(review["undecided"], 1))
     if undecided:  # not part of the button: these stay hidden from users and from the AI
-        undecided = "<details><summary>{} ({})</summary><p>{}</p><ul>{}</ul></details>".format(
+        undecided = "<details open><summary>{} ({})</summary><p>{}</p><ul>{}</ul></details>".format(
             _t(ctx, "UI-ADMIN-DECIDE"), len(review["undecided"]), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
     links = _links_body(ctx, request)
     # a link or a way under its heading, or a column still asked about: "nothing to confirm" would not be true
@@ -340,7 +355,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if not (review["open"] and (review["columns"] or review["bindings"])):
         waits = any(sum(columns_view.counts(entries)[:2]) for _, entries in ctx.knowledge.columns(principal)["tables"])
         nothing = "" if asked or waits else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
-        return "{}{}{}{}{}".format(head, nothing, undecided, doubtful, listed)
+        return '<div class="admin-data-page">{}<section id="understood-review">{}{}{}{}{}</section></div>'.format(
+            build, head, nothing, undecided, doubtful, listed)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
     columns = "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}" \
@@ -348,8 +364,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
                                             _t(ctx, "UI-ADMIN-COLUMN"), _t(ctx, "UI-ADMIN-NOW"), _t(ctx, "UI-ADMIN-PROPOSED"), rows)
     bindings = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-BINDING", field=field, place=place)) for field, place in review["bindings"])
     button = form(ctx, request, "/admin/data/confirm", _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM")
-    return "{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}".format(
-        head, _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
+    return '<div class="admin-data-page">{}<section id="understood-review">{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}</section></div>'.format(
+        build, head, _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
         bindings, button, doubtful, undecided, listed)
 
 
@@ -392,7 +408,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         understood = '<p><a href="/admin/understood">{}</a></p>'.format(_t(ctx, "UI-UNDERSTOOD-TITLE"))
         works = '<p class="works" role="status">{}</p>'.format(_t(ctx, "w2.screen.it_works")) \
             if any(state["state"] == "done" for state in states) else ""
-        return "<h1>{}</h1>{}<ol>{}</ol>{}".format(_t(ctx, "w2.screen.setup_title"), works, cards, understood)
+        return '<h1>{}</h1>{}<ol class="setup-cards">{}</ol>{}'.format(
+            _t(ctx, "w2.screen.setup_title"), works, cards, understood)
 
     def _setup_card(ctx: AdminContext, key: str, href: str | None, description: str, state: dict[str, Any],
                     first_open: dict[str, Any] | None, labels: dict[str, str]) -> str:
@@ -402,8 +419,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         lock_note = (_t(ctx, "w2.screen.first_finish", number=first_open["number"])
                      if locked and first_open is not None else "")
         if locked or href is None:
-            action = '<button type="button" class="secondary" disabled>{}</button>'.format(
-                _t(ctx, "w2.screen.not_available"))
+            action = '<button type="button" class="secondary" disabled>{}</button>'.format(step)
         elif state["state"] == "open" and first_open is state:
             action = '<a class="button-link" href="{}">{}</a>'.format(_escape(href), step)
         else:

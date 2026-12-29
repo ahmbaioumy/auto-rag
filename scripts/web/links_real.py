@@ -24,6 +24,8 @@ sys.path.insert(0, str(REPO / "scripts" / "web"))
 
 import real_start as rs  # noqa: E402
 
+rs.configure_utf8_output()
+
 CHINOOK = "https://github.com/lerocha/chinook-database/releases/download/v1.4.5/Chinook_Sqlite.sqlite"
 MOST_CLICKS = 25
 LINES: list[str] = []
@@ -132,7 +134,7 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
             rs.sign_in_on(page, url, rs.ADMIN_USER, passwords)
             clicks.append(("sign in", 1))
 
-            go(page, "/admin/sources", "open data sources")
+            go(page, "/admin/data", "open Build page")
             if page.locator("form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button").count():
                 submit(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button", "build")
                 page.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=600000)
@@ -165,6 +167,8 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
             with page.expect_navigation():
                 rights.locator("button[type=submit]").click()
             clicks.append(("save rights", 1))
+            if not rs.publish_test_app(ConfigService()):
+                raise RuntimeError("scripted PublishState prerequisites were refused")
 
             def ask(text: str, own: str) -> None:
                 page.fill("#question", text)

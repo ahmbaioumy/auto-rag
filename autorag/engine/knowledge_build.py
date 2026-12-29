@@ -44,6 +44,15 @@ STEPS = ("scan", "joins", "import", "publish", "bindings")
 _RUNNING_STATE = "running"  # technical state word of the stored build file, not a setting
 _NO_BASE_REASON = "UI-SOURCE-BUILD-NO-BASE"
 _RESTORE_FAILED_REASON = "UI-SOURCE-BUILD-RESTORE-FAILED"
+
+
+def local_storage_consent_recorded(store: KnowledgeStore) -> bool:
+    """The one durable Yes used by startup, manual Build and planned updates."""
+    try:
+        state = json.loads((Path(store.root) / BUILD_STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    return isinstance(state, dict) and state.get("local_storage_consent") is True
 _STOPPED_KEPT_REASON = "UI-SOURCE-BUILD-STOPPED-KEPT"
 _ADMIN_KIND = "admin_confirmation"
 _CONFIRM_STEP = "confirm"  # step and error type of a refused republish: internal codes, never shown as text

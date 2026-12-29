@@ -9,7 +9,7 @@ import threading
 from unittest.mock import Mock
 
 from autorag.engine.config import ConfigService
-from autorag.ui.sources_view import build_page, connection_result
+from autorag.ui.sources_view import build_page, build_section, connection_result
 
 
 ENTERED_WORD = "new secret"  # invented test value
@@ -21,24 +21,22 @@ LONG_WORD = "long-invented-" * 200  # invented test value
 
 
 class SourcesViewTests(unittest.TestCase):
-    def test_admin_page_has_four_steps_one_password_field_and_unique_ids(self) -> None:
+    def test_step_two_type_page_has_one_password_field_and_unique_ids(self) -> None:
         html = build_page([], [], (), {}, lambda key, **values: key, kind="sql_server")
         self.assertIn("UI-SOURCE-STEP-CONNECT", html)
         self.assertIn("UI-SOURCE-STEP-CHOOSE", html)
-        self.assertIn("UI-SOURCE-STEP-BUILD", html)
-        self.assertIn("UI-SOURCE-STEP-CONFIRM", html)
         self.assertIn("UI-SOURCE-TEST-AND-SAVE", html)
         ids = re.findall(r'\bid="([^"]+)"', html)
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(html.count('name="password"'), 1)
-        self.assertIn("UI-SOURCE-ONE-DATABASE", html)
+        self.assertIn("UI-SOURCE-STATUS-CONNECT", html)
 
     def test_excel_confirmation_shows_file_name_preview_and_explicit_total_choice(self) -> None:
         html = build_page([], [], (), {"excel_preview": {"pending_id": "p1", "file_name": "sales.xlsx",
             "tables": [{"name": "Orders", "sheet": "Orders", "header_row": 1, "total_candidate": 3,
                         "columns": [{"name": "Amount", "type": "text", "reason": "UI-SOURCE-EXCEL-MIXED-TYPES"}],
                         "preview_first": [["A", 12]], "preview_last": [["Total", 12]]}]}},
-                          lambda key, **values: key)
+                              lambda key, **values: key)
         self.assertIn("sales.xlsx", html)
         self.assertIn("UI-SOURCE-EXCEL-MIXED-TYPES", html)
         self.assertIn("UI-SOURCE-EXCEL-EXCLUDE-TOTAL", html)
@@ -51,6 +49,8 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn('name="workbook_path"', upload)
         self.assertIn("UI-SOURCE-EXCEL-ONE-TIME", upload)
         self.assertIn("UI-SOURCE-EXCEL-CHOOSE-WINDOW", upload)
+        self.assertEqual(upload.count('class="source-primary"'), 1)
+        self.assertLess(upload.index("UI-SOURCE-EXCEL-MORE-OPTIONS"), upload.index('name="workbook_path"'))
         self.assertNotIn("C:\\private\\", html)
 
     def test_one_database_page_has_no_activation_or_legacy_save_routes(self) -> None:
@@ -64,10 +64,10 @@ class SourcesViewTests(unittest.TestCase):
     def test_build_panel_has_live_progress_and_only_shows_available_actions(self) -> None:
         from autorag.engine.config import ConfigService
 
-        html = build_page([], [], (), {"state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING",
-                                       "done": 2, "total": 9, "started_by": "admin", "elapsed_seconds": 4},
-                          lambda key, **values: key,
-                          progress_poll_sec=ConfigService().engine_setting("sources_admin", "progress_poll"))
+        html = build_section({"state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING",
+                              "done": 2, "total": 9, "started_by": "admin", "elapsed_seconds": 4},
+                             lambda key, **values: key,
+                             progress_poll_sec=ConfigService().engine_setting("sources_admin", "progress_poll"), has_source=True)
         self.assertIn("hx-get=\"/admin/sources/state\"", html)
         self.assertIn("UI-SOURCE-BUILD-STOP", html)
         self.assertNotIn("UI-SOURCE-BUILD-START", html)
@@ -78,19 +78,23 @@ class SourcesViewTests(unittest.TestCase):
                            "reason": "UI-SOURCE-BUILD-NO-BASE", "tables": 2, "rows": 12,
                            "last_reading": "today", "local_storage_consent": True},
                           lambda key, **values: key if not values else key + str(values), active_id="sales")
-        self.assertIn("UI-SOURCE-BUILD-RESULT", html)
-        self.assertIn("tables", html)
-        self.assertIn("rows", html)
-        self.assertIn("today", html)
-        self.assertIn("UI-SOURCE-BUILD-NO-BASE", html)
-        self.assertIn('action="/admin/sources/build"', html)
+        self.assertNotIn('action="/admin/sources/build"', html)
+        build = build_section({"state": "failed", "step_text": "UI-SOURCE-BUILD-FAILED", "reason": "UI-SOURCE-BUILD-NO-BASE",
+                               "tables": 2, "rows": 12, "last_reading": "today", "local_storage_consent": True},
+                              lambda key, **values: key, has_source=True)
+        self.assertIn('action="/admin/sources/build"', build)
+        self.assertIn("UI-SOURCE-BUILD-RESULT", build)
+        self.assertIn("UI-SOURCE-BUILD-NO-BASE", build)
+        self.assertEqual(build.count('class="source-primary"'), 1)
 
     def test_first_build_has_one_clear_storage_consent_choice(self) -> None:
         html = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}], [], (), {},
                           lambda key, **values: key, active_id="sales")
-        self.assertEqual(html.count('action="/admin/sources/storage-consent"'), 1)
-        self.assertIn("UI-SOURCE-STORAGE-CONSENT", html)
-        self.assertIn("UI-SOURCE-STORAGE-CONSENT-YES", html)
+        build = build_section({}, lambda key, **values: key, has_source=True)
+        self.assertEqual(build.count('class="source-primary"'), 1)
+        self.assertIn("UI-SOURCE-STORAGE-CONSENT", build)
+        self.assertIn("UI-SOURCE-STORAGE-CONSENT-YES", build)
+        self.assertNotIn('action="/admin/sources/storage-consent"', html)
         self.assertNotIn('action="/admin/sources/build"', html)
 
     def test_table_preview_is_read_only_and_page_choice_count_is_visible(self) -> None:
@@ -115,9 +119,10 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn('name="csrf_token" value="token"', html)
 
     def test_saved_pdf_selection_can_start_build_and_progress_escapes_warnings(self) -> None:
-        html = build_page([], [], (), {"state": "ready", "pdf_files": ["guide.pdf"],
-                                     "pdf_indexed": ["guide.pdf"], "pdf_warnings": ["<scan.pdf> has no readable text"]},
-                          lambda key, **values: key)
+        html = build_section({"state": "ready", "pdf_files": ["guide.pdf"],
+                              "pdf_indexed": ["guide.pdf"], "pdf_warnings": ["<scan.pdf> has no readable text"],
+                              "local_storage_consent": True},
+                             lambda key, **values: key, has_source=True)
         self.assertIn('action="/admin/sources/build"', html)
         self.assertIn("guide.pdf", html)
         self.assertIn("&lt;scan.pdf&gt; has no readable text", html)
@@ -137,14 +142,20 @@ class SourcesViewTests(unittest.TestCase):
         self.assertNotIn("saved-secret", html)
         self.assertIn('name="password"', html)
         self.assertIn("UI-SOURCE-PW-HELP", html)
-        self.assertIn("UI-SOURCE-EXCEL-LATER", html)
-        self.assertIn("UI-SOURCE-PDF-LATER", html)
+        self.assertNotIn('action="/admin/sources/build"', html)
 
     def test_the_type_is_chosen_first_and_only_its_form_is_shown(self) -> None:
         t = lambda key, **values: key
         none = build_page([], [], (), {}, t)
         self.assertNotIn("sql-source-form", none)
         self.assertNotIn("sqlite-source-form", none)
+        self.assertIn("UI-SOURCE-KIND-DATABASE", none)
+        self.assertIn("UI-SOURCE-KIND-EXCEL", none)
+        self.assertNotIn("UI-SOURCE-KIND-SQL", none)
+        database = build_page([], [], (), {}, t, kind="database")
+        self.assertIn("UI-SOURCE-KIND-SQL", database)
+        self.assertIn("UI-SOURCE-KIND-SQLITE", database)
+        self.assertNotIn("sql-source-form", database)
         file_form = build_page([], [], (), {}, t, kind="sqlite")
         self.assertIn("sqlite-source-form", file_form)
         self.assertNotIn("sql-source-form", file_form)
@@ -153,6 +164,34 @@ class SourcesViewTests(unittest.TestCase):
                              form_error="UI-SOURCE-PROTECTED-PATH")
         self.assertEqual(refused.count("UI-SOURCE-PROTECTED-PATH"), 1)
         self.assertEqual(refused.count("C:/refused.db"), 1)
+
+    def test_step_two_has_one_primary_action_for_connection_or_saved_table_choice(self) -> None:
+        messages = lambda key, **values: key
+        chosen_kind = build_page([], [], (), {}, messages, kind="sqlite")
+        self.assertEqual(chosen_kind.count('class="source-primary"'), 1)
+        self.assertIn('action="/admin/sources/connect"', chosen_kind)
+        connected = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}],
+                               [{"name": "orders", "columns": 4}], ("orders",), {}, messages,
+                               active_id="sales", chosen_count=1, total_count=1)
+        self.assertEqual(connected.count('class="source-primary"'), 1)
+        self.assertIn("UI-SOURCE-SAVE-TABLES", connected)
+        self.assertNotIn('action="/admin/sources/build"', connected)
+        folded = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}],
+                            [{"name": "orders", "columns": 4}], ("orders",), {"tables_saved": True}, messages,
+                            active_id="sales", chosen_count=1, total_count=1)
+        self.assertIn("UI-SOURCE-TABLES-DONE", folded)
+        self.assertNotIn('class="source-primary"', folded)
+
+    def test_build_page_uses_one_primary_for_yes_build_or_stop(self) -> None:
+        messages = lambda key, **values: key
+        for state, action in (({}, "storage-consent"), ({"local_storage_consent": True}, "build"),
+                              ({"state": "running"}, "stop")):
+            page = build_section(state, messages, has_source=True)
+            self.assertEqual(page.count('class="source-primary"'), 1)
+            self.assertIn('action="/admin/sources/{}"'.format(action), page)
+        existing = build_section({}, messages, has_source=True, has_generation=True)
+        self.assertIn('action="/admin/sources/build"', existing)
+        self.assertNotIn('action="/admin/sources/storage-consent"', existing)
 
     def test_a_locked_sql_server_says_so_before_the_form(self) -> None:
         html = build_page([], [], (), {"sql_policy_text": "UI-SOURCE-SQL-LOCKED"}, lambda key, **values: key, kind="sql_server")
@@ -172,7 +211,7 @@ class SourcesViewTests(unittest.TestCase):
                           active_id="sales")
         self.assertNotIn("source-form", html)
         self.assertIn("UI-SOURCE-ADD", html)
-        self.assertGreater(html.index('action="/admin/sources/remove"'), html.index("UI-SOURCE-STEP-CONFIRM"))
+        self.assertGreater(html.index('action="/admin/sources/remove"'), html.index("UI-SOURCE-EXCEL-MORE-OPTIONS"))
 
     def test_no_figure_and_no_time_leave_their_lines_out(self) -> None:
         from autorag.ui.sources_view import progress_html
@@ -555,13 +594,19 @@ class SourcesControllerTests(unittest.TestCase):
         controller.start_build("admin")
         self.assertEqual(controller.state()["connection_checks"], {"sales": {"ok": True}})
         self.assertEqual(controller.state()["table_choices"], {"sales": ["a"]})
+        existing = SourcesController(Mock(), store=Mock(active_generation=8))
+        existing._run_build = existing._run_lock.release
+        existing.start_build("admin")
+        self.assertNotIn("local_storage_consent", existing.state())
 
     def test_local_storage_consent_is_saved_once_and_survives_controller_restart(self) -> None:
         from pathlib import Path
         from autorag.ui.sources_pages import SourcesController
 
         with tempfile.TemporaryDirectory() as folder:
+            import contextlib
             store = Mock(root=Path(folder))
+            store.coordination_lock.return_value = contextlib.nullcontext()
             controller = SourcesController(Mock(), store=store)
             controller.confirm_local_storage("ada")
             first = controller.state()
@@ -747,11 +792,13 @@ class SourcesAdminRouteTests(unittest.TestCase):
             "include_0": "1", "header_0": "1", "table_name_0": "sales",
             "type_0_0": "text", "type_0_1": "number", "replace_source": "1"}, _POST)
         self.assertEqual(saved.status_code, 303)
-        page = admin.get("/admin/sources", headers=_POST)
+        self.assertEqual(saved.headers.get("location"), "/admin/data?tables_saved=1")
+        page = admin.get(saved.headers["location"], headers=_POST)
+        self.assertIn(self._shown("UI-SOURCE-TABLES-SAVED"), page.text)
         self.assertNotIn(str(self.controller.data_root), page.text)
 
     def test_every_sources_route_uses_the_admin_and_origin_guard(self) -> None:
-        from autorag.tests.test_app8_admin_users import _EVIL, _HOST
+        from autorag.tests.test_app8_admin_users import _EVIL, _HOST, _POST
 
         anonymous = self.world.client()
         self.assertEqual(anonymous.get("/admin/sources", headers=_HOST).headers.get("location"), "/login")
@@ -782,16 +829,24 @@ class SourcesAdminRouteTests(unittest.TestCase):
                 self.assertEqual(user.get(path, headers=_HOST).status_code, 403)
 
     def test_first_build_requires_and_records_one_explicit_storage_yes(self) -> None:
+        import sqlite3
+        from pathlib import Path
         from unittest.mock import patch
         from autorag.tests.test_app8_admin_users import _POST
 
-        self.controller.test_and_save({"name": "Sales", "dialect": "sqlite", "database": str(self.world.app.db)})
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        database = Path(folder.name) / "sales.sqlite"
+        with sqlite3.connect(database) as conn:
+            conn.execute("CREATE TABLE sales (sale_id INTEGER PRIMARY KEY, amount INTEGER)")
+        self.controller.test_and_save({"name": "Sales", "dialect": "sqlite", "database": str(database)})
         admin = self.world.signed_in("ada")
-        page = admin.get("/admin/sources", headers=_POST)
+        page = admin.get("/admin/data", headers=_POST)
         consent = self._shown("UI-SOURCE-STORAGE-CONSENT")
         self.assertIn(consent, page.text)
         self.assertIn('action="/admin/sources/storage-consent"', page.text)
         self.assertNotIn('action="/admin/sources/build"', page.text)
+        self.assertNotIn('action="/admin/sources/storage-consent"', admin.get("/admin/sources", headers=_POST).text)
         refused = self.world.post(admin, "/admin/sources/build", {}, _POST)
         self.assertIn(self._shown("UI-SOURCE-STORAGE-CONSENT-REQUIRED"), refused.text)
         self.assertNotEqual(self.controller.state().get("state"), "running")
@@ -802,9 +857,31 @@ class SourcesAdminRouteTests(unittest.TestCase):
         saved = self.controller.state()
         self.assertIs(saved["local_storage_consent"], True)
         self.assertEqual(saved["local_storage_consent_by"], "ada")
-        reopened = admin.get("/admin/sources", headers=_POST)
+        reopened = admin.get("/admin/data", headers=_POST)
         self.assertNotIn(consent, reopened.text)
         self.assertIn('action="/admin/sources/build"', reopened.text)
+
+    def test_saving_table_choices_opens_build_step_with_a_saved_result(self) -> None:
+        import sqlite3
+        from pathlib import Path
+        from autorag.tests.test_app8_admin_users import _POST
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        database = Path(folder.name) / "orders.sqlite"
+        with sqlite3.connect(database) as conn:
+            conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY)")
+        entry = self.controller.test_and_save({"name": "Orders", "dialect": "sqlite", "database": str(database)})
+        admin = self.world.signed_in("ada")
+        result = self.world.post(admin, "/admin/sources/choice",
+                                 {"id": entry["id"], "visible:orders": "1", "chosen:orders": "1"}, _POST)
+        self.assertEqual(result.status_code, 303)
+        self.assertEqual(result.headers.get("location"), "/admin/data?tables_saved=1")
+        step_three = admin.get(result.headers["location"], headers=_POST)
+        self.assertIn(self._shown("UI-SOURCE-TABLES-SAVED"), step_three.text)
+        saved_step_two = admin.get("/admin/sources", headers=_POST)
+        self.assertIn(self._shown("UI-SOURCE-TABLES-DONE"), saved_step_two.text)
+        self.assertNotIn('class="source-primary"', saved_step_two.text)
 
     def test_publish_route_checks_prerequisites_and_persists_only_success(self) -> None:
         from autorag.engine.publish_state import PublishState

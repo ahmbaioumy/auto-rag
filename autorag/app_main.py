@@ -1607,7 +1607,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             if source is not None and not source_recovery_ready:
                 source = None  # the admin Build action must replace a partial first generation
                 refusal = "UI-SOURCE-NOT-CONNECTED"
-            if source is not None and store.active_generation() is None:  # first start: build once; a failure keeps nothing half-made
+            if source is not None and store.active_generation() is None and kb.local_storage_consent_recorded(store):
+                # A prior explicit Yes permits the unattended first Build; otherwise the admin page asks first.
                 try:
                     kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit,
                                        pack=src.assigned_pack(cfg, svc, pack) or None)

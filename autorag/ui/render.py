@@ -37,6 +37,12 @@ def render_app_shell(metadata: dict[str, Any], content: str) -> str:
         title = ' title="{}"'.format(_text(item["title"])) if item.get("title") else ""
         if item.get("href") is None:
             links.append('<span class="menu-unavailable"{}>{}</span>'.format(title, text))
+        elif item.get("href") == "/logout":
+            csrf = _text(metadata.get("csrf_token", ""))
+            links.append('<form class="menu-action" method="post" action="/logout"><input type="hidden" name="csrf_token" value="{}">'
+                         '<button type="submit" aria-label="{}" title="{}"{}>{}</button></form>'.format(
+                             csrf, _text(item["label"]), _text(item.get("title", item["label"])),
+                             ' data-icon="logout"' if item.get("icon") else "", text))
         else:
             icon = ' data-icon="{}"'.format(_text(item["icon"])) if item.get("icon") else ""
             current = ' aria-current="page"' if item.get("current") else ""

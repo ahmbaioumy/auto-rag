@@ -4,6 +4,7 @@ when no user exists, binds 127.0.0.1, never logs a secret and stops cleanly. Unt
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import sqlite3
 import tempfile
@@ -15,6 +16,7 @@ from typing import Any
 from unittest.mock import Mock
 
 from autorag import app_main
+from autorag.engine import knowledge_build as kb
 from autorag.engine.auth_store import InMemoryVault
 from autorag.engine.config import SETTINGS_LOCK, ConfigService
 from autorag.testsupport import g3_netguard
@@ -103,6 +105,9 @@ class AppMainTests(unittest.TestCase):
         entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
         svc = _fixed(cfg)
+        state_path = app_main._under(self.root, cfg.get("knowledge.store_folder")) / kb.BUILD_STATE_FILE
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"local_storage_consent": True}), encoding="utf-8")
         code, steps, _ = self._run(cfg, svc)
         self.assertEqual((code, steps), (0, list(app_main.STEPS)))
         parts = self.servers[0].parts
@@ -112,6 +117,37 @@ class AppMainTests(unittest.TestCase):
         # WO-APP5 point 2: the documented admin call accepts the build's review in the app's own store, without a new build
         self.assertEqual(app_main.confirm_source_review(svc, data_dir=self.root), "confirmed")
         self.assertGreater(parts.store.active_generation(), built)
+
+    def test_first_generation_is_not_read_or_built_without_storage_yes(self) -> None:
+        db = self.root.parent / (self.root.name + "-no-consent.sqlite")
+        self.addCleanup(lambda: db.unlink(missing_ok=True))
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, handled INTEGER)")
+        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
+        cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
+        code, _steps, _logs = self._run(cfg, _fixed(cfg))
+        self.assertEqual(code, 0)
+        self.assertIsNone(self.servers[-1].parts.store.active_generation())
+        state_path = app_main._under(self.root, cfg.get("knowledge.store_folder")) / kb.BUILD_STATE_FILE
+        self.assertFalse(state_path.exists())
+
+    def test_existing_generation_survives_startup_without_a_new_storage_yes(self) -> None:
+        db = self.root.parent / (self.root.name + "-existing.sqlite")
+        self.addCleanup(lambda: db.unlink(missing_ok=True))
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, handled INTEGER)")
+        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
+        cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
+        state_path = app_main._under(self.root, cfg.get("knowledge.store_folder")) / kb.BUILD_STATE_FILE
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"local_storage_consent": True}), encoding="utf-8")
+        first, _steps, _logs = self._run(cfg, _fixed(cfg))
+        self.assertEqual(first, 0)
+        generation = self.servers[-1].parts.store.active_generation()
+        state_path.write_text(json.dumps({"local_storage_consent": False}), encoding="utf-8")
+        second, _steps, _logs = self._run(cfg, _fixed(cfg))
+        self.assertEqual(second, 0)
+        self.assertEqual(self.servers[-1].parts.store.active_generation(), generation)
 
     def test_restart_recovers_in_progress_source_build_step(self) -> None:
         import contextlib

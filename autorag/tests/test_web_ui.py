@@ -344,6 +344,12 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual([item["label"] for item in admin["navigation"][-6:]],
                          [_STRINGS["w2.screen.new_chat"], _STRINGS["UI-MEAN-TITLE"], _STRINGS["UI-STATUS"],
                           _STRINGS["w2.screen.settings"], _STRINGS["UI-HELP"], _STRINGS["UI-LOGOUT"]])
+        model_items = [item for item in admin["navigation"] if item.get("current")]
+        self.assertEqual([item["href"] for item in model_items if item.get("href") == "/admin/model"], [])
+        self.assertEqual(sum(bool(item.get("current")) for item in admin["navigation"]), 0)
+        current_model = _shell(Config(), current="/admin/model", role="admin", states=step_states({}))
+        self.assertEqual([item["href"] for item in current_model["navigation"] if item.get("current")],
+                         ["/admin/model"])
         self.assertIn(_STRINGS["w2.screen.state.open"], admin["navigation"][1]["label"])
         self.assertIn(_STRINGS["w2.screen.state.locked"], admin["navigation"][2]["label"])
         self.assertIn(_STRINGS["UI-SETUP-NOT-READY"], admin["navigation"][2]["title"])
@@ -360,6 +366,29 @@ class WebUiTests(unittest.TestCase):
         user_html = render_app_shell(user, "<h1>Chat</h1>")
         self.assertIn('class="menu-toggle"', user_html)
         self.assertIn('data-icon="new-chat"', user_html)
+        self.assertIn('method="post" action="/logout"', user_html)
+        self.assertNotIn('href="/logout"', user_html)
+        admin_html = render_app_shell(admin, "<h1>Setup</h1>")
+        self.assertIn('method="post" action="/logout"', admin_html)
+        self.assertNotIn('href="/logout"', admin_html)
+
+    def test_unpublished_user_gets_a_calm_page_with_sign_out(self) -> None:
+        from autorag.engine.publish_state import PublishState
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            state = PublishState(Path(folder) / "publish.json")
+            app = create_app(Config(), self.auth, self.sessions, self.answers, publish_state=state)
+            app.state.bound_port = 8000
+            client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                                client=("127.0.0.1", 50123))
+            self.login(client)
+            response = client.get("/chat", headers=self.headers())
+            self.assertEqual(response.status_code, 503)
+            self.assertIn(_STRINGS["UI-PUBLISH-CLOSED"], response.text)
+            self.assertIn('method="post" action="/logout"', response.text)
+            self.assertNotIn('class="error-card"', response.text)
 
     def test_setup_cards_have_step_specific_copy_and_only_the_first_open_action_is_active(self) -> None:
         self.auth.admin = True
@@ -372,6 +401,11 @@ class WebUiTests(unittest.TestCase):
         self.assertIn(_STRINGS["w2.screen.first_finish"].format(number=1), setup)
         self.assertIn("1. " + _STRINGS["UI-SETUP-MODEL"], setup)
         self.assertNotIn("1. 1.", setup)
+
+    def test_recorded_publication_is_done_even_if_old_step_facts_are_unavailable(self) -> None:
+        states = step_states({"publish": {"done": True}})
+        self.assertEqual(states[-1]["state"], "done")
+        self.assertEqual(states[-1]["reason"], "UI-SETUP-READY")
 
     def test_chat_has_single_menu_actions_full_width_composer_and_no_empty_document_search(self) -> None:
         self.auth.admin = True
@@ -815,9 +849,10 @@ class WebUiTests(unittest.TestCase):
                        "/admin/update/schedule", "/admin/update/changes", "/admin/model/folder", "/admin/model/test", "/admin/model/settings",
                        "/admin/understood/ai-columns", "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/pause", "/admin/understood/sums", "/admin/understood/names",
                        "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",
-                       "/admin/understood/unpublish")
+                       "/admin/understood/unpublish", "/admin/setup/check", "/admin/setup/own-number",
+                       "/admin/model/answers")
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
-                      "/admin/understood")
+                      "/admin/understood", "/admin/setup/check", "/admin/setup/publish")
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
                          for method in route.methods - {"HEAD", "OPTIONS"}}
@@ -1013,7 +1048,7 @@ class WebUiTests(unittest.TestCase):
         self.login()
         self.answers.fail = True
         self._ask_htmx("broken")
-        self.assertIn('<ul id="history-list"></ul>', self.client.get("/chat").text)
+        self.assertNotIn('<ul id="history-list"></ul>', self.client.get("/chat").text)
 
     def test_a_fault_outside_the_answer_call_is_a_card_too(self) -> None:
         self.login()

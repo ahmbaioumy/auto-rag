@@ -475,6 +475,8 @@ class AppUpdateService:
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
         schedule, source = self.supervisor.schedule, None
         daily_time = schedule.daily_time
+        if self.store.active_generation() is None and not kb.local_storage_consent_recorded(self.store):
+            return False
         try:
             with self.store.coordination_lock():
                 self._apply_pending()

@@ -325,6 +325,8 @@ def run(out: Path, ai_on: bool = False, ai_model: bool = False) -> None:
                 demo.submit(user, "button[type=submit]")
                 if "/login" in user.url:
                     demo.sign_in(user, url, rs.PLAIN_USER, passwords["chosen"])
+            if not rs.publish_test_app(ConfigService()):
+                raise RuntimeError("scripted PublishState prerequisites were refused")
             steps = (lambda: twenty(user, url, database, asked, out), lambda: owner_cases(user, url, database, out))
             if ai_model:
                 import ai_proof

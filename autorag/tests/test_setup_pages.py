@@ -15,7 +15,8 @@ class Messages:
                 "UI-FLOW-RESULT-PERIOD": "Period: {value}",
                 "UI-FLOW-RESULT-VERSION": "Data version: {value}",
                 "UI-FLOW-CHANGE-MEANING": "Change the meaning on Confirm data.",
-                "UI-PUBLISH-OPENED-AT": "Published at {at}."}.get(key, key)
+                "UI-PUBLISH-OPENED-AT": "Published at {at}.",
+                "UI-PUBLISH-OPENED-DETAIL": "Published since {at}. {users} users have rights to the data."}.get(key, key)
         return text.format(**values) if "{" in text else text
 
 
@@ -63,13 +64,20 @@ def test_own_number_reading_choice_keeps_the_private_comparison_on_the_admin_for
     assert 'name="csrf_token" value="csrf-value"' in shown
 
 
+def test_own_number_without_table_rights_explains_the_gap_and_links_to_own_account() -> None:
+    shown = connection_result(Messages(), {"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"})
+    assert "UI-FLOW-OWN-NO-RIGHTS" in shown
+    assert 'href="/admin/users#my-account"' in shown
+    assert "action=\"/admin/setup/own-number\"" not in shown
+
+
 def test_results_name_each_number_and_reading_part_once() -> None:
     result = {"status": "different", "message_id": "UI-FLOW-NUMBER-DIFFERENT", "reader": "UI-FLOW-READER-APP",
               "expected": "12", "calculated": "11", "difference": "1", "unit": "items",
               "calculated_unit": "items", "reading": [{"measure": "Invoices", "filters": "Canada",
               "period": "year", "data_version": "generation", "read_at": "now"}]}
     shown = connection_result(Messages(), result)
-    for key in ("Your number: 12 items", "The app's number: 11 items", "Difference: 1",
+    for key in ("Your number: 12 items", "The app&#x27;s number: 11 items", "Difference: 1",
                 "How it was read", "Measure: Invoices", "Filter: Canada", "Period: year", "Data version: generation"):
         assert key in shown
     assert 'href="/admin/data"' in shown and "Change the meaning on Confirm data." in shown
@@ -114,7 +122,8 @@ def test_pages_use_real_server_for_admin_and_deny_signed_in_user_and_do_not_add_
                                       "period": "year", "data_version": "generation"}]},
                                      {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ENTER"},
                                      {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ONE-FIGURE"}]))
-    admin = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    admin = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                       client=("127.0.0.1", 50123))
     headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
     admin.get("/login", headers=headers)
     admin.post("/login", data={"username": "alice", "password": "correct password",
@@ -152,7 +161,8 @@ def test_pages_use_real_server_for_admin_and_deny_signed_in_user_and_do_not_add_
     opened = admin.post("/admin/publish", data={"csrf_token": admin.cookies["csrf"]}, headers=headers)
     assert opened.status_code == 303 and app.state.publish_state.is_open()
     published = admin.get("/admin/setup/publish", headers=headers)
-    assert "Published at " in published.text and 'action="/admin/publish"' not in published.text
+    assert "Published since " in published.text and 'href="/admin/users"' in published.text
+    assert 'action="/admin/publish"' not in published.text
     assert not app.state.history.for_principal("alice")
     user_auth = Auth()
     user_app = create_app(Config(), user_auth, Sessions(), Answers(), publish_state=PublishState(tmp_path / "user-publish.json"))
@@ -167,8 +177,9 @@ def test_pages_use_real_server_for_admin_and_deny_signed_in_user_and_do_not_add_
 def test_published_page_shows_time_and_hides_publish_action() -> None:
     shown = publish_status(Messages(), {"ai_tested": True, "data_built_read": True, "step_4a": True,
                                         "update_succeeded": True, "user_with_rights": True}, [],
-                           published=True, published_at="published time")
-    assert "UI-PUBLISH-OPENED-AT" in shown and "published time" in shown
+                           published=True, published_at="published time", users_with_rights=2)
+    assert "Published since published time. 2 users have rights to the data." in shown
+    assert 'href="/admin/users"' in shown
     assert 'action="/admin/publish"' not in shown
 
 

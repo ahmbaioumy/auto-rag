@@ -213,7 +213,9 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
                   "UI-SETUP-CONFIRM-HELP" if built else "UI-SETUP-BUILD-HELP"},
         "check": {"done": publish_readiness is not None and ready.get("step_4a") is True, "reason": check_reason or ("w2.screen.reason.check_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY")},
         "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
-        "publish": {"done": publish_state is not None and publish_readiness is not None and published.get("published") is True and ready.get("user_with_rights") is True, "reason": "w2.screen.reason.no_user_rights" if ready.get("user_with_rights") is False else publish_reason},
+        "publish": {"done": publish_state is not None and published.get("published") is True,
+                    "reason": "UI-SETUP-READY" if published.get("published") is True else
+                             "w2.screen.reason.no_user_rights" if ready.get("user_with_rights") is False else publish_reason},
     }
 
 
@@ -473,6 +475,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     states_context: contextvars.ContextVar[list[dict[str, Any]]] = contextvars.ContextVar("ui_step_states", default=[])
     frame_context: contextvars.ContextVar[bool] = contextvars.ContextVar("ui_frame_required", default=True)
     current_path_context: contextvars.ContextVar[str] = contextvars.ContextVar("ui_current_path", default="")
+    csrf_context: contextvars.ContextVar[str] = contextvars.ContextVar("ui_csrf", default="")
 
     def current_steps(principal: str = "") -> list[dict[str, Any]]:
         return step_states(_step_facts(config_service, sources, admin, model_service, update_service,
@@ -497,7 +500,19 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         states = states_context.get() if role == "admin" else []
         if role == "admin" and not states and frame_context.get():
             states = current_steps(principal_context.get())
-        return _shell(config_service, nav, current, role, states)
+        result = _shell(config_service, nav, current, role, states)
+        result["csrf_token"] = csrf_context.get()
+        return result
+
+    def not_published_response(request: Request) -> HTMLResponse:
+        role = getattr(request.state, "role", "user")
+        provider = getattr(request.state, "step_state_provider", None)
+        states = provider() if role == "admin" and callable(provider) else None
+        metadata = _shell(config_service, current="/chat", role=role, states=states)
+        metadata["csrf_token"] = request.cookies.get("csrf", "")
+        body = '<section class="card"><p>{}</p></section>'.format(
+            _escape(_text(config_service, "UI-PUBLISH-CLOSED")))
+        return response_html(render_app_shell(metadata, body), 503)
 
     def response_html(body: str, status_code: int = 200) -> HTMLResponse:
         return HTMLResponse(body, status_code=status_code, headers={
@@ -547,13 +562,14 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         elif publish_state is not None and request.state.role != "admin" and request.url.path not in {
                 "/", "/login", "/first-run", "/password-change", "/logout"} \
                 and not request.url.path.startswith(("/admin", "/static")) and not publish_state.is_open():
-            response = _error_response(config_service, request, "UI-PUBLISH-CLOSED", 503)
+            response = not_published_response(request)
         else:
             help_path.set(help_section(request.url.path))
             principal_token = principal_context.set(principal)
             states_token = states_context.set(request.state.step_states)
             frame_token = frame_context.set(request.headers.get("hx-request", "").lower() != "true")
             path_token = current_path_context.set(request.url.path)
+            csrf_token = csrf_context.set(request.cookies.get("csrf", ""))
             runner = getattr(answers, "_ai", None)
             polled = request.method == "GET" and request.headers.get("hx-request", "").lower() == "true"
             if runner is not None and not polled and not request.url.path.startswith("/static"):
@@ -568,6 +584,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 states_context.reset(states_token)
                 frame_context.reset(frame_token)
                 current_path_context.reset(path_token)
+                csrf_context.reset(csrf_token)
         response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
@@ -1185,7 +1202,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     def admin_page(body: str, code: int) -> HTMLResponse:
         label = _escape(_text(config_service, "UI-HELP"))
         link = '<p class="help-link"><a href="/help#{}">{}</a></p>'.format(help_path.get(), label)
-        return response_html(render_app_shell(shell(role="admin"), link + body), code)
+        return response_html(render_app_shell(shell(current=current_path_context.get(), role="admin"), link + body), code)
 
     admin_context = admin_pages.AdminContext(
         config_service, auth_store, sessions, identity, admin_page,
@@ -1362,7 +1379,8 @@ def step_states(facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     states: list[dict[str, Any]] = []
     for number, key in enumerate(order, 1):
         fact = facts.get(key, {}); locked = bool(states and states[-1]["state"] != "done")
-        state = "locked" if locked else fact.get("state") if fact.get("state") in ("working", "problem") else "done" if fact.get("done") is True else "open"
+        published = key == "publish" and fact.get("done") is True
+        state = "done" if published else "locked" if locked else fact.get("state") if fact.get("state") in ("working", "problem") else "done" if fact.get("done") is True else "open"
         reason = states[-1]["reason"] if locked else "UI-SETUP-READY" if state == "done" else fact.get("reason", "UI-SETUP-NOT-READY")
         states.append({"number": number, "step": key, "state": state, "reason": str(reason)})
     return states
@@ -1389,7 +1407,7 @@ def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
         links.extend(({"href": "/chat", "label": _text(config, "w2.screen.new_chat"), "title": _text(config, "w2.screen.new_chat"), "icon": "new-chat", "current": current == "/chat"},
                       {"href": "/words", "label": _text(config, "UI-MEAN-TITLE"), "title": _text(config, "UI-MEAN-TITLE"), "current": current == "/words"},
                       {"href": "/status", "label": _text(config, "UI-STATUS"), "title": _text(config, "UI-STATUS"), "current": current == "/status"},
-                      {"href": "/admin/model", "label": _text(config, "w2.screen.settings"), "title": _text(config, "w2.screen.settings"), "icon": "settings", "current": current == "/admin/model"},
+                      {"href": "/admin/model", "label": _text(config, "w2.screen.settings"), "title": _text(config, "w2.screen.settings"), "icon": "settings", "current": False},
                       {"href": "/help", "label": _text(config, "UI-HELP"), "title": _text(config, "UI-HELP"), "icon": "help", "current": current == "/help"},
                       {"href": "/logout", "label": _text(config, "UI-LOGOUT"), "title": _text(config, "UI-LOGOUT"), "icon": "logout", "current": False}))
     elif nav:

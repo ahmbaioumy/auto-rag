@@ -29,21 +29,20 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str],
                  messages_text: Callable[..., str]) -> str:
     proposal = state.get("excel_preview")
     if not isinstance(proposal, Mapping):
-        return ('<form id="excel-upload-form" method="post" action="/admin/sources/excel/preview" '
+        return ('<form method="post" action="/admin/sources/excel/pick">{}<button class="source-primary">{}</button></form>'
+                '<details><summary>{}</summary><form id="excel-upload-form" method="post" action="/admin/sources/excel/preview" '
                 'enctype="application/x-www-form-urlencoded" data-read-error="{}">{}'
                 '<label for="excel-workbook">{}</label><input id="excel-workbook" type="file" '
                 'accept=".xlsx,.csv" required><input type="hidden" name="workbook_name">'
                 '<input type="hidden" name="workbook_data"><p id="excel-upload-status" role="status"></p>'
-                '<button>{}</button></form><p>{}</p>'
-                '<form method="post" action="/admin/sources/excel/path-preview">{}'
+                '<button class="secondary">{}</button></form><p>{}</p><form method="post" action="/admin/sources/excel/path-preview">{}'
                 '<label for="excel-workbook-path">{}</label><input id="excel-workbook-path" name="workbook_path" '
-                'type="text" autocomplete="off"><p>{}</p><button>{}</button></form>'
-                '<form method="post" action="/admin/sources/excel/pick">{}<button>{}</button></form>'
+                'type="text" autocomplete="off"><button class="secondary">{}</button></form>'
+                '</details>'
                 '<script src="/static/excel_upload.js" defer></script>').format(
+                    csrf, t("UI-SOURCE-EXCEL-CHOOSE-WINDOW"), t("UI-SOURCE-EXCEL-MORE-OPTIONS"),
                     t("UI-SOURCE-EXCEL-READ-FAILED"), csrf, t("UI-SOURCE-EXCEL-ONE-TIME"), t("UI-SOURCE-EXCEL-PREVIEW"),
-                    t("UI-SOURCE-EXCEL-ONE-TIME"), csrf, t("UI-SOURCE-EXCEL-PATH-LABEL"),
-                    t("UI-SOURCE-EXCEL-PATH-HELP"), t("UI-SOURCE-EXCEL-READ-PATH"), csrf,
-                    t("UI-SOURCE-EXCEL-CHOOSE-WINDOW"))
+                    csrf, t("UI-SOURCE-EXCEL-PATH-LABEL"), t("UI-SOURCE-EXCEL-READ-PATH"))
     parts = ['<section aria-labelledby="excel-confirm-heading"><h3 id="excel-confirm-heading">{}</h3>'.format(
         t("UI-SOURCE-EXCEL-CONFIRM")), '<p>{}</p>'.format(escape(str(proposal.get("file_name") or ""))),
         '<form method="post" action="/admin/sources/excel/confirm">{}<input type="hidden" name="pending_id" value="{}">'.format(
@@ -106,8 +105,35 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str],
                 *proposal.get("excluded_columns", ())]
     if excluded:
         parts.append('<p>{}: {}</p>'.format(t("UI-SOURCE-EXCEL-EXCLUDED"), escape(", ".join(map(str, excluded)))))
-    parts.append('<button>{}</button></form></section>'.format(t("UI-SOURCE-EXCEL-PUBLISH")))
+    parts.append('<button class="source-primary">{}</button></form></section>'.format(t("UI-SOURCE-EXCEL-PUBLISH")))
     return "".join(parts)
+
+
+def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *,
+                  progress_poll_sec: int | None = None, has_source: bool = False,
+                  has_generation: bool = False) -> str:
+    """Step 3 only: first consent or Build, then the existing progress and result view."""
+    t = lambda key, **values: escape(messages(key, **values))
+    csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(escape(csrf_token))
+    running = state.get("state") == "running"
+    reason = str(state.get("reason") or "")
+    failure = '<p role="alert">{}</p>'.format(t(reason)) if reason and reason != state.get("step_text") else ""
+    if running:
+        action = '<form method="post" action="/admin/sources/stop">{}<button class="source-primary">{}</button></form>'.format(
+            csrf, t("UI-SOURCE-BUILD-STOP"))
+    elif has_source and not has_generation and state.get("local_storage_consent") is not True:
+        action = '<p>{}</p><form method="post" action="/admin/sources/storage-consent">{}<button class="source-primary">{}</button></form>'.format(
+            t("UI-SOURCE-STORAGE-CONSENT"), csrf, t("UI-SOURCE-STORAGE-CONSENT-YES"))
+    elif has_source:
+        action = '<form method="post" action="/admin/sources/build">{}<button class="source-primary">{}</button></form>'.format(
+            csrf, t("UI-SOURCE-BUILD-START"))
+    else:
+        action = '<p>{} <a href="/admin/sources">{}</a></p>'.format(
+            t("UI-SOURCE-BUILD-NEEDS-CONNECTION"), t("UI-SOURCE-STEP-CONNECT"))
+    progress = progress_html(state, messages, csrf_token, poll_seconds=progress_poll_sec)
+    return '<section class="source-build"><h1>{}</h1><p>{}</p>{}{}{}{}{}</section>'.format(
+        t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), failure, action, progress,
+        '<script src="/static/refresh.js" defer></script>' if running else "", "")
 
 
 def connection_result(result: Mapping[str, Any]) -> str:
@@ -135,8 +161,11 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     t = lambda key, **values: escape(messages(key, **values))
     values = form_values or {}
     selected_set = set(str(name) for name in selected)
-    if selected_set == {NO_TABLES_SELECTED}:
+    no_tables_saved = selected_set == {NO_TABLES_SELECTED}
+    if no_tables_saved:
         selected_set.clear()
+    elif not selected_set:
+        selected_set = {str(row.get("name") or "") for row in tables}
     if chosen_count is None:
         chosen_count = len(selected_set)
     if total_count is None:
@@ -158,14 +187,15 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     hidden_id_sqlite = '<input type="hidden" name="id" value="{}">'.format(escape(str(values.get("id") or "")))
     # one type at a time: the posted values, the connection being changed or the link chosen say which
     kind = str(values.get("dialect") or edit.get("dialect") or kind)
-    kind = kind if kind in _KINDS else ""
+    kind = "excel" if state.get("excel_preview") else kind
+    kind = kind if kind in (*_KINDS, "database", "excel") else ""
     locked = str(state.get("sql_policy_text") or "") == "UI-SOURCE-SQL-LOCKED"
     shown_form = kind == "sqlite" or (kind == "sql_server" and not locked)
     form_reason = "<p role=\"alert\">{}</p>".format(t(form_error)) if form_error else ""
     sql_form = ('<form id="sql-source-form" method="post" action="/admin/sources/connect">{}{}'
                 '<input type="hidden" name="dialect" value="sql_server">{}{}{}{}{}'
                 '<details><summary>{}</summary>{}{}</details>{}'
-                '<p>{}</p><button type="submit">{}</button></form>').format(
+                 '<p>{}</p><button class="source-primary" type="submit">{}</button></form>').format(
         csrf, hidden_id_sql,
         input_field("sql", "name", "UI-SOURCE-NAME", help_id="UI-SOURCE-NAME-HELP"),
         input_field("sql", "server", "UI-SOURCE-SERVER", help_id="UI-SOURCE-SERVER-HELP"),
@@ -178,17 +208,18 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         t("UI-SOURCE-CHANGE-IDENTITY-HELP"), t("UI-SOURCE-TEST-AND-SAVE"))
     sqlite_form = ('<form id="sqlite-source-form" method="post" action="/admin/sources/connect">{}{}'
                    '<input type="hidden" name="dialect" value="sqlite">{}{}{}'
-                   '<p>{}</p><button type="submit">{}</button></form>').format(
+                   '<p>{}</p><button class="source-primary" type="submit">{}</button></form>').format(
         csrf, hidden_id_sqlite,
         input_field("sqlite", "name", "UI-SOURCE-NAME", help_id="UI-SOURCE-NAME-HELP"),
         input_field("sqlite", "database", "UI-SOURCE-FILE", help_id="UI-SOURCE-FILE-HELP"),
         form_reason, t("UI-SOURCE-CHANGE-IDENTITY-HELP"), t("UI-SOURCE-TEST-AND-SAVE"))
 
-    cards, removals = [], []
+    cards, removals, pack_forms = [], [], []
     for item in connections:
         ident = str(item.get("id") or "")
         name = str(item.get("name") or ident)
-        card = ['<article><h3>{}</h3><p>{}</p>'.format(escape(name), t(str(item.get("status_text") or "UI-SOURCE-NOT-TESTED")))]
+        card = ['<details><summary>{} — {}</summary><article><h3>{}</h3><p>{}</p>'.format(
+            escape(name), t("UI-SOURCE-CHANGE"), escape(name), t(str(item.get("status_text") or "UI-SOURCE-NOT-TESTED")))]
         if item.get("active"):
             card.append('<p>{}</p>'.format(t("UI-SOURCE-ACTIVE")))
         if item.get("excel_file_name"):
@@ -213,11 +244,11 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             options = "".join('<option value="{}"{}>{}</option>'.format(
                 escape(value), " selected" if value == str(item.get("domain_pack") or "") else "", label)
                 for value, label in (("", t("UI-SOURCE-PACK-NONE")), (pack, escape(pack))))
-            card.append('<form method="post" action="/admin/sources/pack">{}<input type="hidden" name="id" value="{}">'
+            pack_forms.append('<form method="post" action="/admin/sources/pack">{}<input type="hidden" name="id" value="{}">'
                         '<label for="pack-{}">{}</label><select id="pack-{}" name="pack">{}</select><button>{}</button></form>'.format(
                             csrf, escape(ident), escape(ident), t("UI-SOURCE-PACK"), escape(ident), options,
                             t("UI-SOURCE-PACK-SAVE")))
-        card.append('</article>')
+        card.append('</article></details>')
         cards.append("".join(card))
         removals.append('<form method="post" action="/admin/sources/remove">{}<input type="hidden" name="id" value="{}">'
                         '<label class="check"><input type="checkbox" name="confirmed" value="yes" required><span>{}</span></label>'
@@ -226,20 +257,25 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     removal = "<section><h2>{}</h2>{}</section>".format(t("UI-SOURCE-REMOVE-HEADING"), "".join(removals)) if removals else ""
 
     # the connect area: folded away behind "Add" or "Change" once a connection exists
-    if connections and not (add or kind or edit_id):
-        connect = '<p><a href="/admin/sources?add=1#connect">{}</a></p>'.format(t("UI-SOURCE-ADD"))
-    else:
-        choices = " ".join('<a class="button-link" href="/admin/sources?kind={}{}#connect"{}>{}</a>'.format(
-            name, "&edit=" + escape(quote_plus(edit_id)) if edit_id else "", ' aria-current="true"' if name == kind else "", t(label))
-            for name, label in zip(_KINDS, ("UI-SOURCE-KIND-SQL", "UI-SOURCE-KIND-SQLITE")))
+    choice_rows = (("database", "UI-SOURCE-KIND-DATABASE"), ("excel", "UI-SOURCE-KIND-EXCEL")) if not kind else (
+        ("sql_server", "UI-SOURCE-KIND-SQL"), ("sqlite", "UI-SOURCE-KIND-SQLITE")) if kind == "database" else ()
+    choices = " ".join('<a class="button-link secondary" href="/admin/sources?kind={}{}#connect"{}>{}</a>'.format(
+        name, "&edit=" + escape(quote_plus(edit_id)) if edit_id else "", ' aria-current="true"' if name == kind else "", t(label))
+        for name, label in choice_rows)
+    if kind == "excel":
+        connect = _excel_panel(state, csrf, t, messages)
+    elif kind == "sql_server":
+        connect = "<p>{}</p>{}".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")), sql_form)
+    elif kind == "sqlite":
+        connect = sqlite_form
+    elif kind == "database":
         connect = '<h3>{}</h3><p class="choices kind-choice">{}</p>'.format(t("UI-SOURCE-KIND"), choices)
-        if kind == "sql_server":
-            connect += "<p>{}</p>".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")))
-        if shown_form:
-            connect += sql_form if kind == "sql_server" else sqlite_form
-    said = str(state.get("test_result") or "")  # a card says the same when the test just worked: told once
-    if said == "UI-SOURCE-TEST-OK" and any(str(item.get("status_text") or "") == said for item in connections):
-        said = ""
+    else:
+        connect = '<h3>{}</h3><p class="choices kind-choice">{}</p>'.format(t("UI-SOURCE-CHOOSE-DATA"), choices)
+    connection_step = ('<details><summary><span class="mark done">✓ {}</span> — {}</summary>{}{}</details>'.format(
+        t("UI-SOURCE-CONNECTION-DONE"), t("UI-SOURCE-CHANGE"), "".join(cards), "") if connections and not (add or kind or edit_id)
+        else '<div id="connect">{}</div>'.format(connect))
+    said = str(state.get("test_result") or "")
     step_messages = (
         ("<p role=\"status\">{}</p>".format(t(said)) if said else "")
         + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "")
@@ -281,43 +317,33 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
              '<button>{}</button></form>'.format(
                  csrf, escape(pdf_folder), pdf_rows or t("UI-SOURCE-PDF-EMPTY"), t("UI-SOURCE-PDF-SAVE"))
              if pdf_folder else "")
-    cannot_choose = t("UI-SOURCE-TABLES-NEED-CONNECTION") if not connections else ""
-    reason = str(state.get("reason") or "")
-    build_reason = '<p role="alert">{}</p>'.format(t(reason)) if reason and reason != state.get("step_text") else ""
-    running = state.get("state") == "running"
-    has_build_source = bool(connections or state.get("pdf_files"))
-    build_actions = ('<form method="post" action="/admin/sources/stop">{}<button>{}</button></form>'.format(
-        csrf, t("UI-SOURCE-BUILD-STOP")) if running else
-        '<p>{}</p><form method="post" action="/admin/sources/storage-consent">{}<button>{}</button></form>'.format(
-            t("UI-SOURCE-STORAGE-CONSENT"), csrf, t("UI-SOURCE-STORAGE-CONSENT-YES"))
-        if has_build_source and state.get("local_storage_consent") is not True else
-        '<form method="post" action="/admin/sources/build">{}<button>{}</button></form>'.format(
-            csrf, t("UI-SOURCE-BUILD-START")) if has_build_source else "<p>{}</p>".format(t("UI-SOURCE-BUILD-NEEDS-CONNECTION")))
-    progress = progress_html(state, messages, csrf_token, poll_seconds=progress_poll_sec)
-    choose = ("<p>{}</p>".format(cannot_choose) if not connections else (
+    choose = ("<p>{}</p>".format(t("UI-SOURCE-TABLES-NEED-CONNECTION")) if not connections else (
         '<p>{}</p><form method="get" action="/admin/sources">'
         '<label for="table-connection">{}</label><select id="table-connection" name="connection">{}</select>'
         '<label for="table-search">{}</label><input id="table-search" name="search" type="search" value="{}">'
-        '<button>{}</button></form><p>{}</p><form method="post" action="/admin/sources/choice">{}'
-        '<input type="hidden" name="id" value="{}">{}<button>{}</button></form>{} {} {} {}{}').format(
+        '<button class="secondary">{}</button></form><p>{}</p><form method="post" action="/admin/sources/choice">{}'
+        '<input type="hidden" name="id" value="{}">{}<button class="source-primary">{}</button></form>{} {} {} {}{}').format(
             t("UI-SOURCE-STATUS-CHOOSE"), t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"),
             escape(search), t("UI-SOURCE-SEARCH-BUTTON"), choice_count, csrf, escape(selected_connection), table_rows,
             t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
             '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
-    return (
-        '<div class="admin-forms"><h1>{}</h1><p>{}</p>'
-        '<section><h2>{}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div>{}</section>'
-        '<section><h2>{}</h2><p>{}</p>{}<div>{}</div>{}</section><section><h2>{}</h2>{}{}</section>'
-        '<section><h2>{}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
-    ).format(
-        t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
-        t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
-        str(state.get("notice") or "") + step_messages, "".join(cards), connect, _excel_panel(state, csrf, t, messages),
-        t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
-        progress + ('<script src="/static/refresh.js" defer></script>' if running else ""), build_actions,
-        t("UI-SOURCE-STEP-CHOOSE"), choose, pdf_controls,
-        t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"),
-        t("UI-SOURCE-CONFIRM-HELP"), t("UI-SOURCE-EXCEL-LATER"), t("UI-SOURCE-PDF-LATER"), removal)
+    if connections and not (add or kind or edit_id):
+        if state.get("tables_saved"):
+            tables_step = '<details><summary><span class="mark done">✓ {}</span> — {}</summary>{}</details>'.format(
+                t("UI-SOURCE-TABLES-DONE"), t("UI-SOURCE-CHANGE"), choose)
+        else:
+            tables_step = '<section><h2>{}</h2><p>{}</p>{}</section>'.format(
+                t("UI-SOURCE-STEP-CHOOSE"), t("UI-SOURCE-STATUS-CHOOSE"), choose)
+    else:
+        tables_step = ""
+    add_link = '<p><a href="/admin/sources?add=1#connect">{}</a></p>'.format(t("UI-SOURCE-ADD")) if connections else ""
+    extras = add_link + "".join(pack_forms) + pdf_controls + removal
+    return ('<div class="admin-forms source-workflow"><h1>{}</h1>{}'
+            '<section><h2>{}</h2><p>{}</p>{}</section>{}'
+            '<details class="source-options"><summary>{}</summary>{}</details></div>').format(
+        t("UI-SOURCES-PAGE"), str(state.get("notice") or "") + step_messages,
+        t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), connection_step, tables_step,
+        t("UI-SOURCE-EXCEL-MORE-OPTIONS"), extras)
 
 
 def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *, poll_seconds: int | None = None) -> str:

@@ -21,7 +21,8 @@ header strong { font-size: 1.2rem; }
 .menu-icon { display: none; }
 body:has(.menu-toggle[open]) .app-frame { grid-template-columns: 5rem minmax(0, 1fr); }
 body:has(.menu-toggle[open]) .app-menu { padding: .5rem .25rem; }
-body:has(.menu-toggle[open]) .app-menu nav a, body:has(.menu-toggle[open]) .app-menu nav .menu-unavailable {
+body:has(.menu-toggle[open]) .app-menu nav a, body:has(.menu-toggle[open]) .app-menu nav .menu-unavailable,
+body:has(.menu-toggle[open]) .app-menu nav .menu-action button {
   flex-direction: column; justify-content: center; gap: .15rem; min-height: 4rem; padding: .25rem; text-align: center; }
 body:has(.menu-toggle[open]) .menu-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 body:has(.menu-toggle[open]) .menu-number { font-weight: 800; }
@@ -36,12 +37,18 @@ a[data-icon="new-chat"] .menu-icon::before { content: "+"; }
 a[data-icon="chats"] .menu-icon::before { content: "◷"; }
 a[data-icon="password"] .menu-icon::before { content: "▣"; }
 a[data-icon="logout"] .menu-icon::before { content: "↪"; }
+button[data-icon="logout"] .menu-icon::before { content: "↪"; }
 .app-frame { display: grid; grid-template-columns: minmax(13rem, 18rem) minmax(0, 1fr); min-height: calc(100vh - 3.75rem); }
 .app-menu { padding: 1rem .75rem; background: var(--side); border-right: 1px solid var(--line); }
 .app-menu nav { display: flex; flex-direction: column; gap: .25rem; }
 .app-menu nav:empty { display: none; }
 .app-menu nav a, .app-menu nav .menu-unavailable { display: flex; align-items: center; gap: .45rem; min-height: 2.75rem;
   padding: .5rem .75rem; border-radius: .5rem; color: var(--muted); text-decoration: none; font-weight: 600; }
+.app-menu nav .menu-action { margin: 0; }
+.app-menu nav .menu-action button { display: flex; width: 100%; align-items: center; justify-content: flex-start; gap: .45rem;
+  min-height: 2.75rem; padding: .5rem .75rem; border-color: transparent; border-radius: .5rem;
+  background: transparent; color: var(--muted); text-align: left; }
+.app-menu nav .menu-action button:hover { background: var(--soft); }
 .menu-state { margin-left: auto; font-size: 1rem; }
 .menu-state::before { content: "● "; }
 .menu-state[data-state="done"] { color: var(--ok); }
@@ -89,6 +96,11 @@ button.secondary { background: var(--surface); color: var(--accent); }
 button:disabled { cursor: progress; background: var(--line); border-color: var(--line); color: var(--text); }
 button.secondary:disabled { cursor: not-allowed; background: var(--surface); border-color: var(--line); color: var(--muted); }
 .page form > button { width: 100%; margin-top: 1.25rem; }
+.source-workflow button, .admin-data-page button:not(.source-primary) { background: var(--surface); color: var(--accent); border-color: var(--edge); }
+.source-workflow button.source-primary, .admin-data-page button.source-primary { background: var(--button); color: var(--on-accent); border-color: var(--button); }
+.source-workflow .source-options, .source-workflow details { margin-top: 1rem; }
+.source-build { border-bottom: 1px solid var(--line); padding-bottom: 1rem; margin-bottom: 1rem; }
+.source-build form { max-width: 32rem; }
 summary { min-height: 2.75rem; padding: .6rem 0; cursor: pointer; color: var(--accent); }
 
 .error-card, .send-failed { background: var(--danger-soft); border: 1px solid var(--danger); border-radius: .75rem; padding: 1rem 1.25rem; margin: 1rem 0; }
@@ -123,6 +135,7 @@ td { font-variant-numeric: tabular-nums; }
 .delete-action::before { content: "× "; }
 .setup-step.done { border-color: var(--ok); }
 .setup-step h2 { display: flex; align-items: center; gap: .35rem; }
+.setup-cards { list-style: none; margin: 0; padding: 0; }
 .setup-step .mark { margin-left: auto; flex: none; }
 .setup-lock { color: var(--muted); }
 .setup-action { margin-top: .75rem; }

@@ -95,6 +95,7 @@ def run(out: Path) -> None:
         admin.goto(url + "/admin/sources?select=all")
         submit(admin, "form[action='/admin/sources/choice'] button")
         began = time.monotonic()
+        admin.goto(url + "/admin/data")
         submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
         state = ""
         while time.monotonic() - began < 600:
@@ -140,6 +141,7 @@ def run(out: Path) -> None:
 
             rs.fill_connection(admin, url, "shop_db", database)
             admin.goto(url + "/admin/sources")
+            admin.locator(".source-options > summary").click()
             admin.fill("#pdf-folder", str(folder))
             submit(admin, "form:has(#pdf-folder) button")
             boxes = admin.locator("form[action='/admin/sources/pdfs'] input[type=checkbox]")
@@ -153,7 +155,8 @@ def run(out: Path) -> None:
             pdf_list(admin, body, "database and PDF files")
             one(admin, "ul.u-docs", "1-pdf-list")
 
-            admin.goto(url + "/admin/sources")
+            admin.goto(url + "/admin/sources?kind=excel")
+            admin.locator("#connect details summary").click()
             admin.fill("#excel-workbook-path", f'"{orchard}"')
             submit(admin, "form[action='/admin/sources/excel/path-preview'] button")
             submit(admin, "form[action='/admin/sources/excel/confirm'] button")

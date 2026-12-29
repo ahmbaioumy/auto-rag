@@ -23,6 +23,8 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import real_start as rs  # noqa: E402
 
+rs.configure_utf8_output()
+
 CHECKS: list[dict] = []
 SIZES = ((1100, 800), (360, 760))
 TOTAL = "What is total units in March 2025?"
@@ -178,21 +180,24 @@ def main(out_dir: str) -> int:
                 target = page.locator(".setup-step a.button-link").nth(index).get_attribute("href")
                 page.locator(".setup-step a.button-link").nth(index).click()
                 check("admin setup card opens {}".format(target), "This page does not exist" not in page.locator("body").inner_text(), page.url)
-            menu_count = page.locator(".app-menu nav a").count()
-            menu_hrefs = [page.locator(".app-menu nav a").nth(index).get_attribute("href") for index in range(menu_count)]
-            for index, target in enumerate(menu_hrefs):
+            menu_items = page.locator(".app-menu nav a, .app-menu nav form.menu-action button")
+            menu_count = menu_items.count()
+            menu_targets = [menu_items.nth(index).evaluate(
+                "element => element.closest('form')?.getAttribute('action') || element.getAttribute('href')")
+                for index in range(menu_count)]
+            for index, target in enumerate(menu_targets):
                 if target == "/logout":
                     continue
                 page.goto(url + "/admin")
-                page.locator(".app-menu nav a").nth(index).click()
+                menu_items.nth(index).click()
                 check("admin menu opens {}".format(target), "This page does not exist" not in page.locator("body").inner_text(), page.url)
-            page.goto(url + "/admin/sources")
+            page.goto(url + "/admin/data")
             yes = "form[action='/admin/sources/storage-consent'] button"
             if page.locator(yes).count():  # the first Build needs one Yes
                 submit(page, yes)
                 page.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=240000)
             page.goto(url + "/admin")
-            page.locator('.app-menu nav a[href="/logout"]').click()
+            page.locator('.app-menu nav form.menu-action[action="/logout"] button').click()
             check("administrator menu sign out works", page.url.endswith("/login"), page.url)
             context.clear_cookies()
             done = subprocess.run([sys.executable, "-m", "autorag.app_main", "--confirm-review"], cwd=rs.REPO, capture_output=True,
@@ -204,13 +209,18 @@ def main(out_dir: str) -> int:
             for target in ("model", "sources", "data", "setup/check", "update", "users", "understood"):
                 page.goto(url + "/admin/" + target)
                 shot(page, out, "admin-" + target.replace("/", "-"))
+                if target == "data":
+                    check("step 3 exposes one primary action", page.locator(".source-build .source-primary").count() == 1)
+                if target == "sources":
+                    check("step 2 exposes at most one primary action", page.locator(".source-workflow .source-primary").count() <= 1)
             page.goto(url + "/admin/setup/check")
             page.fill("#setup-question", TOTAL)
             page.fill("#known-number", str(sqlite3.connect(database).execute(rs.QUESTIONS[0][3]).fetchone()[0]))
             submit(page, "form[action='/admin/setup/own-number'] button")
             compared = page.locator("body").inner_text()
             shot(page, out, "admin-number-compared")
-            check("the administrator's own number is compared", rs.text("UI-FLOW-NUMBER-SAME") in compared, compared[-600:])
+            check("the administrator sees their missing table right", rs.text("UI-FLOW-OWN-NO-RIGHTS") in compared
+                  and 'href="/admin/users#my-account"' in page.content(), compared[-600:])
             page.goto(url + "/admin/setup/publish")
             shot(page, out, "admin-setup-publish")
             context.clear_cookies()
@@ -234,18 +244,20 @@ def main(out_dir: str) -> int:
             probe_context = browser.new_context(viewport={"width": 1100, "height": 800})
             probe = probe_context.new_page()
             sign_in(probe, url, rs.PLAIN_USER, passwords["chosen"])
-            user_hrefs = [probe.locator(".app-menu nav a").nth(index).get_attribute("href")
-                          for index in range(probe.locator(".app-menu nav a").count())]
-            check("user menu contains no administrator destinations", not any(str(href).startswith("/admin") for href in user_hrefs),
-                  str(user_hrefs))
-            for index, target in enumerate(user_hrefs):
+            user_items = probe.locator(".app-menu nav a, .app-menu nav form.menu-action button")
+            user_targets = [user_items.nth(index).evaluate(
+                "element => element.closest('form')?.getAttribute('action') || element.getAttribute('href')")
+                for index in range(user_items.count())]
+            check("user menu contains no administrator destinations", not any(str(href).startswith("/admin") for href in user_targets),
+                  str(user_targets))
+            for index, target in enumerate(user_targets):
                 if target == "/logout":
                     continue
                 probe.goto(url + "/chat")
-                probe.locator(".app-menu nav a").nth(index).click()
+                user_items.nth(index).click()
                 check("user menu opens {}".format(target), "This page does not exist" not in probe.locator("body").inner_text(), probe.url)
             probe.goto(url + "/chat")
-            probe.locator('.app-menu nav a[href="/logout"]').click()
+            probe.locator('.app-menu nav form.menu-action[action="/logout"] button').click()
             check("user menu sign out works", probe.url.endswith("/login"), probe.url)
             probe_context.close()
 

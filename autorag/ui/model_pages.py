@@ -246,7 +246,8 @@ def _answer_switch(ctx: AdminContext, csrf: str) -> str:
         value, " selected" if value == current else "", _t(ctx, label)) for value, label in pairs)
     return ('<form class="answer-switch" method="post" action="/admin/model/answers">'
             '<input type="hidden" name="csrf_token" value="{}"><label for="answers-questions">{}</label>'
-            '<select id="answers-questions" name="answers_questions">{}</select><p>{}</p><button>{}</button></form>').format(
+            '<select id="answers-questions" name="answers_questions">{}</select><p>{}</p>'
+            '<button class="secondary">{}</button></form>').format(
                 csrf, _t(ctx, "UI-ADMIN-AI-ANSWERS"), options, _t(ctx, "UI-ADMIN-AI-ANSWERS-HELP"),
                 _t(ctx, "UI-ADMIN-AI-ANSWERS-SAVE"))
 
@@ -281,7 +282,8 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
                      '<input type="hidden" name="folder" value="{}"><button>{}</button></form>'.format(
                          csrf, _escape(folder_path), _t(ctx, "w2.screen.model.use_folder"))) if not listing.get("error") else ""
     browse_error = '<p class="error-card">{}</p>'.format(_escape(str(listing["error"]))) if listing.get("error") else ""
-    empty_models = '<p>{}</p>'.format(_t(ctx, "w2.screen.model.empty")) if not listing.get("files") else ""
+    empty_models = '<p>{}</p>'.format(_t(ctx, "w2.screen.model.empty")) \
+        if not listing.get("files") and not listing.get("error") else ""
     browse = ('<section class="card"><h2>{}</h2>{}<form class="folder-path" method="get" action="/admin/model">'
               '<label for="model-folder">{}</label><input id="model-folder" name="folder" value="{}">'
               '<button>{}</button></form>{}<div class="model-browser-list">{}{}</div>{}</section>').format(
@@ -305,14 +307,25 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
         if words_per_second < _now(ctx, _SLOW):
             slow_notice = "<p class=\"notice\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-SLOW"))
     result = snapshot.get("test_result") or {}
-    status_text = _escape(_text(ctx.config, "UI-ADMIN-MODEL-STATUS", state=_text(
-        ctx.config, "UI-ADMIN-MODEL-STATE-" + str(snapshot["state"]).upper())))
+    state_name = str(snapshot["state"])
+    if state_name == "not_chosen" and not snapshot.get("selected"):
+        status_text = _escape(_text(ctx.config, "UI-ADMIN-MODEL-STATE-NOT_CHOSEN"))
+        result_text = ""
+    elif state_name == "not_chosen":
+        status_text = _escape(_text(ctx.config, "UI-ADMIN-MODEL-STATE-SAVED"))
+        result_text = ""
+    else:
+        status_text = _escape(_text(ctx.config, "UI-ADMIN-MODEL-STATUS", state=_text(
+            ctx.config, "UI-ADMIN-MODEL-STATE-" + state_name.upper())))
+        result_text = _escape(str(result.get("text") or _text(ctx.config, "w2.ai.test.untested")))
     if snapshot["state"] == "ready":
         test_result = '<div class="model-test-result ready" role="status"><p>{}</p>{}</div>'.format(status_text, measured)
+    elif not result_text:
+        test_result = '<div class="model-test-result untested" role="status"><p>{}</p></div>'.format(status_text)
     else:
         test_result = '<div class="model-test-result {}" role="status"><p>{}</p><p>{}</p></div>'.format(
             "failed" if snapshot["state"] == "failed" else "working" if snapshot["state"] == "starting" else "untested",
-            status_text, _escape(str(result.get("text") or _text(ctx.config, "w2.ai.test.untested"))))
+            status_text, result_text)
     selected = snapshot.get("selected", {})
     if selected.get("source") == "local":
         selected_text = _t(ctx, "UI-ADMIN-MODEL-SELECTED-LOCAL",
@@ -321,12 +334,13 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
         selected_text = _t(ctx, "UI-ADMIN-MODEL-SELECTED-COMPANY", address=selected.get("endpoint", ""))
     else:
         selected_text = _t(ctx, "UI-ADMIN-MODEL-NOT-CHOSEN")
+    if state_name == "not_chosen" and not selected:
+        selected_text = ""
     in_use = Path(str(selected.get("model_file") or "")).name  # the list starts at the model in use, not at the first file
-    options = "".join('<option value="{}"{}>{}</option>'.format(
-        _escape(item["name"]), " selected" if item["name"] == in_use else "",
-        _escape("{} — {} — {}".format(item["name"],
-            _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN") if item.get("broken") else _t(ctx, "UI-ADMIN-MODEL-FILE-SIZE", size=_mb(item["size"])),
-            _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN") if item.get("broken") else _t(ctx, fits_keys[item["fits"]]))))
+    options = "".join('<option value="{}"{}>{} — {} — {}</option>'.format(
+        _escape(item["name"]), " selected" if item["name"] == in_use else "", _escape(item["name"]),
+        _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN") if item.get("broken") else _t(ctx, "UI-ADMIN-MODEL-FILE-SIZE", size=_mb(item["size"])),
+        _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN") if item.get("broken") else _t(ctx, fits_keys[item["fits"]]))
         for item in listing.get("files", ()))
     if company:
         source = ('<label>{}</label><select name="source"><option value="local">{}</option>'
@@ -353,10 +367,11 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
     if shown and not notice:
         notice = '<p class="card" role="status">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-SAVED"))
     server_notice = '<p class="notice model-server-notice" role="status">{}</p>'.format(_escape(str(snapshot["server_notice"]))) if snapshot.get("server_notice") else ""
-    return ('<h1>{}</h1><p>{}</p>{}<section id="model-panel" ' + refresh + '><div class="model-test-row">{}{}{}</div>'
+    return ('<h1>{}</h1><p>{}</p>{}<section id="model-panel" ' + refresh + '><div class="model-test-row">{}{}{}</div>{}'
             '<p>{}</p>{}<h2>{}</h2>{}</section>{}').format(
         _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), browse, test_result,
-        _answer_switch(ctx, csrf), slow_notice, selected_text, reason, _t(ctx, "UI-ADMIN-MODEL-CHOOSE"), form,
+        _answer_switch(ctx, csrf), slow_notice, server_notice, selected_text, reason,
+        _t(ctx, "UI-ADMIN-MODEL-CHOOSE"), form,
         _settings_form(ctx, csrf, notice, snapshot))
 
 

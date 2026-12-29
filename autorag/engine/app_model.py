@@ -152,6 +152,8 @@ class AppModelService:
         self._server_ctx_per_slot: int | None = None
         self._server_notice: str | None = None
         self._model_folder: Path | None = self._load_model_folder()
+        if self._model_folder is None:
+            self._default_model_folder().mkdir(parents=True, exist_ok=True)
 
     def _setting(self, key: str) -> Any:
         return self.config_service.engine_setting("app_model", key)

@@ -25,6 +25,8 @@ sys.path.insert(0, str(REPO / "scripts" / "web"))
 
 import real_start as rs  # noqa: E402
 
+rs.configure_utf8_output()
+
 SOURCE_ID, ROLE, USER = "columns_src", "analyst", "colette"
 LINES: list[str] = []
 FAULTS: list[str] = []
@@ -166,6 +168,8 @@ def run(out: Path) -> None:
             submit(user, "button[type=submit]")
             if "/login" in user.url:
                 rs.sign_in_on(user, url, USER, passwords["chosen"])
+            if not rs.publish_test_app(ConfigService()):
+                raise RuntimeError("scripted PublishState prerequisites were refused")
 
             question, total = "What is total sales in March 2025?", f"SELECT SUM(net_amt) FROM orders WHERE {_MARCH}"
             got = ask(user, question)
@@ -213,7 +217,7 @@ def run(out: Path) -> None:
 
             # the build and update pages refresh by themselves, with no htmx file at all (never F5)
             admin.route("**/htmx.min.js", lambda route: route.abort())
-            admin.goto(url + "/admin/sources")
+            admin.goto(url + "/admin/data")
             submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
             try:
                 admin.wait_for_function("() => !document.querySelector('#source-build-progress[hx-get]')", timeout=240000)

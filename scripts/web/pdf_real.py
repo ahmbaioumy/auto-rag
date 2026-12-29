@@ -150,10 +150,10 @@ def run(out: Path) -> None:
         record(label, question, got, ok, str({k: str(v) for k, v in numbers.items()}))
 
     def build(admin, name: str) -> str:
-        admin.goto(url + "/admin/sources")
+        admin.goto(url + "/admin/data")
         if "/login" in admin.url:
             rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
-            admin.goto(url + "/admin/sources")
+            admin.goto(url + "/admin/data")
         began = time.monotonic()
         submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
         state = ""
@@ -163,7 +163,7 @@ def run(out: Path) -> None:
                 break
             time.sleep(1)
         RESULT["seconds"][name] = round(time.monotonic() - began, 2)
-        admin.goto(url + "/admin/sources")
+        admin.goto(url + "/admin/data")
         return state
 
     try:
@@ -188,6 +188,7 @@ def run(out: Path) -> None:
             linked = work / "linked_docs"
             __import__("_winapi").CreateJunction(str(folder), str(linked))
             admin.goto(url + "/admin/sources")
+            admin.locator(".source-options > summary").click()
             admin.fill("#pdf-folder", str(linked))
             submit(admin, "form:has(#pdf-folder) button")
             check(rs.text("UI-SOURCE-PDF-FOLDER-LINKED") in admin.inner_text("body")
@@ -196,6 +197,7 @@ def run(out: Path) -> None:
             os.rmdir(linked)
 
             admin.goto(url + "/admin/sources")
+            admin.locator(".source-options > summary").click()
             admin.fill("#pdf-folder", str(folder))
             submit(admin, "form:has(#pdf-folder) button")
             boxes = admin.locator("form[action='/admin/sources/pdfs'] input[type=checkbox]")
@@ -357,6 +359,8 @@ def run(out: Path) -> None:
                 if "/login" in admin.url:
                     rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
                     admin.goto(url + path)
+                if path == "/admin/sources":
+                    admin.locator(".source-options > summary").click()
                 return admin.inner_text("body")
 
             planned = (datetime.now() + timedelta(minutes=4)).replace(second=0, microsecond=0)

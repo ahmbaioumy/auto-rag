@@ -125,6 +125,19 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn(self.model.server_notice, page)
         self.assertNotIn("12288", page)
 
+    def test_saved_untested_model_has_one_true_status_and_folder_error_is_not_doubled(self):
+        self.sign_in("ada")
+        self.model.state = "not_chosen"
+        self.model.extra = {"selected": {"source": "local", "model_file": "model.gguf"}}
+        page = self._get()
+        self.assertIn("Saved, not tested yet", page)
+        self.assertNotIn("Status: Not chosen", page)
+        self.assertNotIn("Choose a model and test it.", page)
+        self.model.listing = {"path": "models/missing", "folders": (), "files": (), "error": "Folder is unavailable."}
+        page = self._get()
+        self.assertIn("Folder is unavailable.", page)
+        self.assertNotIn("No model files were found in this folder.", page)
+
     def test_testing_same_ai_does_not_reopen_publish_step(self):
         from autorag.engine.publish_state import PublishState
 

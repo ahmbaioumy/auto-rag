@@ -282,6 +282,10 @@ def differences(before: dict[str, str], after: dict[str, str]) -> list[str]:
 def page_words(page, url: str, path: str) -> str:
     """A page as read, folded parts included, without dates, times and tokens."""
     page.goto(url + path)
+    if path == "/admin/data" and page.locator("#understood-review").count():
+        text = page.locator("#understood-review").text_content() or ""
+        text = re.sub(r"\d{4}-\d{2}-\d{2}[T ]?[\d:.+]*|\d{1,2} [A-Z][a-z]{2} \d{4},?( \d{1,2}:\d{2}(:\d{2})?)?|\d{1,2}:\d{2}(:\d{2})?", "", text)
+        return " ".join(text.split())
     text = page.locator("main" if page.locator("main").count() else "body").text_content() or ""
     text = re.sub(r"\d{4}-\d{2}-\d{2}[T ]?[\d:.+]*|\d{1,2} [A-Z][a-z]{2} \d{4},?( \d{1,2}:\d{2}(:\d{2})?)?|\d{1,2}:\d{2}(:\d{2})?", "", text)
     return " ".join(text.split())
@@ -482,7 +486,8 @@ def run_database(database: str, out: Path, ai: str) -> int:
             connect_ok = False
             try:
                 if database == "excel":
-                    page.goto(url + "/admin/sources")
+                    page.goto(url + "/admin/sources?kind=excel")
+                    page.locator("#connect details summary").click()
                     page.fill("#excel-workbook-path", f'"{excel_path}"')
                     submit(page, "form[action='/admin/sources/excel/path-preview'] button")
                     snap(page, "02a-connect-check")
@@ -492,7 +497,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
                     real.fill_connection(page, url, database, sqlite_path)
                     snap(page, "02a-connect-check")
                     page.goto(url + "/admin/sources")
-                    connect_ok = database in page.inner_text("body") or page.locator("form[action='/admin/sources/build']").count() > 0
+                    connect_ok = database in page.inner_text("body") or page.locator(".source-primary").count() > 0
                 snap(page, "02-connect")
                 add_step("connect", int(connect_ok), int(not connect_ok), 0, time.monotonic() - t_step,
                          "connected" if connect_ok else "connection missing on page", fatal=not connect_ok)
@@ -506,9 +511,10 @@ def run_database(database: str, out: Path, ai: str) -> int:
                 page.goto(url + "/admin/sources?select=all")
                 if page.locator("form[action='/admin/sources/choice'] button").count() > 0:
                     submit(page, "form[action='/admin/sources/choice'] button")
+                page.goto(url + "/admin/data")
                 submit(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
                 state = wait_for_build(timeout=900)
-                page.goto(url + "/admin/sources")
+                page.goto(url + "/admin/data")
                 return state
 
             t_step = time.monotonic()
@@ -532,10 +538,10 @@ def run_database(database: str, out: Path, ai: str) -> int:
             compared = ("/admin/understood", "/admin/data") if full else ("/admin/data",)
             pages_1 = {p: page_words(page, url, p) for p in compared}
             stored_1 = store_state(full)
-            page.goto(url + "/admin/sources")
+            page.goto(url + "/admin/data")
             submit(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
             state_2 = wait_for_build(timeout=900)
-            page.goto(url + "/admin/sources")
+            page.goto(url + "/admin/data")
             snap(page, "04-build-second")
             learned_2 = wait_learned(page, url, limit)[1] if full else "AI still learning"
             pages_2 = {p: page_words(page, url, p) for p in pages_1}
