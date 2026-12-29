@@ -5,8 +5,10 @@ from __future__ import annotations
 import datetime as dt
 import os
 import shutil
+import sqlite3
 import time
 import unittest
+from contextlib import closing
 from dataclasses import replace as dataclasses_replace
 from types import SimpleNamespace
 
@@ -23,7 +25,7 @@ from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_prompts import Instructions, settings
 from autorag.engine.build_read import Work
-from autorag.engine.build_runner import Stats, build_chain
+from autorag.engine.build_runner import ModelFailure, Stats, build_chain
 from autorag.engine.config import ConfigService
 from autorag.engine.copy_writer import CopyBuilder, copy_from_connector
 from autorag.engine.egress_guard import EgressGuard
@@ -74,13 +76,13 @@ def opening(snapshot, **given):
         (t.schema_name, t.name, c.name) for t in snapshot.tables for c in t.columns if c.name in OPENED), **given)
 
 
-def build(sources, *, svc, config, data):
+def build(sources, *, svc, data):
     """Connect and Build as build_layer does, with the complete copy the questions are computed from.
     To be replaced by the app's own Build once the pages branch (which wires the copy) is joined."""
     registry = SourceRegistry(data / "build_ids.sqlite")
     with pytest.MonkeyPatch.context() as patched:  # build_layer has no way yet to hand on what the admin opened
         patched.setattr(build_layer, "package_snapshot", opening)
-        looked = [(source, build_layer.source_packages(source, svc=svc, config=config, registry=registry))
+        looked = [(source, build_layer.source_packages(source, svc=svc, config=svc.load(), registry=registry))
                   for source in sources]
     packages = [p for _source, mine in looked for p in mine]
     copy = data / "build_copy.sqlite"
@@ -106,11 +108,16 @@ def build(sources, *, svc, config, data):
             getattr(reader, "close", lambda: None)()
         builder.finish()
     facts = CopyFacts(copy, frozenset(closed))
-    work = Work(run_id="layer-test", journal=BuildJournal(data / "build_journal.sqlite"),
-                model=build_layer.AppBuildModel(Scripted(), CancelToken()), instructions=Instructions(),
-                settings=settings(), tokenizer=lambda text: range(len(text) // 3), stats=Stats(), stopped=lambda: False)
-    return SimpleNamespace(outcome=build_chain(work, tuple(packages), facts), packages=tuple(packages), copy=copy,
-                           facts=facts, source_ids=tuple(sorted(s.source_id for s in sources)))
+    adapter = Scripted()
+    outcome = build_chain(work_of(data / "build_journal.sqlite", adapter), tuple(packages), facts)
+    return SimpleNamespace(outcome=outcome, calls=adapter.seen, packages=tuple(packages), copy=copy, facts=facts,
+                           source_ids=tuple(sorted(s.source_id for s in sources)))
+
+
+def work_of(journal_file, adapter, stopped=lambda: False):
+    return Work(run_id="layer-test", journal=BuildJournal(journal_file),
+                model=build_layer.AppBuildModel(adapter, CancelToken()), instructions=Instructions(), settings=settings(),
+                tokenizer=lambda text: range(len(text) // 3), stats=Stats(), stopped=stopped)
 
 
 def answered(journal_file):
@@ -151,7 +158,7 @@ def built(tmp_path_factory):
     sources = [layer_publish.reading(name, lambda path=path: path, svc, None, egress)  # noqa: SLF001 - a file as a source
                for name, path in databases.items()]
     data.mkdir()
-    made = build(sources, svc=svc, config=config, data=data)
+    made = build(sources, svc=svc, data=data)
 
     columns = {c.resource.id: (p.resource_id, c.resource.name) for p in made.packages for c in p.payload.columns}
     admin = scripted.ScriptedAdmin(SimpleNamespace(column_name=columns))
@@ -185,12 +192,8 @@ def built(tmp_path_factory):
             for hand in ("queue_name", "team_name"):
                 if hand in behind:
                     names[hand] = column.name
-    if os.environ.get("CORE_DEBUG"):
-        print("DBG-C", {p.payload.table.name: [(c.resource.name, c.privacy, c.comment) for c in p.payload.columns if c.privacy != "public"] for p in made.packages if p.payload.table.name.endswith("2024_05")})
-        model = engine._catalogue_for(store.active_generation())  # noqa: SLF001
-        print("DBG", approved.table_name, names, [c.name for c in group.columns], source.source_id)
-        print("DBG", [(e.id, e.role) for e in model.model.entries if e.kind != "link"], model.hidden_names, model.topic is not None)
     yield {"engine": Renamed(engine, approved.table_name, names), "made": made, "store": store, "source": source,
+           "auth": auth, "databases": databases, "svc": svc, "data": data,
            "names": names, "wanted": {r["id"]: r for r in expected.build_expected(calls_per_month=SIZE)}}
     case.doCleanups()
 
@@ -215,3 +218,52 @@ def test_the_forty_questions_after_the_admins_answers(built):
     print(built["names"])
     assert not wrong, (len(wrong), wrong)
     assert len(lines) == 40
+
+
+def test_a_right_taken_away_takes_effect_at_once(built):
+    ident = built["source"].source_id
+    assert published._answer(built["engine"], "calls_2024")  # noqa: SLF001
+    built["auth"].revoke_resource("analyst", [ident])
+    try:
+        with pytest.raises(LookupError):
+            published._answer(built["engine"], "calls_2024")  # noqa: SLF001
+    finally:
+        built["auth"].grant_resource("analyst", [ident])
+
+
+def test_stop_after_every_model_call_goes_on_where_it_was(built, tmp_path):
+    made, adapter, stops = built["made"], Scripted(), 0
+    every = max(1, made.calls // 6)  # spread over reading, connecting and asking; each restart replays the journal
+    began = time.monotonic()
+    while True:
+        allowed = adapter.seen + every
+        work = work_of(tmp_path / "journal.sqlite", adapter, stopped=lambda: adapter.seen >= allowed)
+        try:
+            outcome = build_chain(work, made.packages, made.facts)
+            break
+        except ModelFailure as exc:
+            assert str(exc) == "cancelled"
+            stops += 1
+            assert stops <= 2 * made.calls // every, "a stop loses what was already read"
+    print(f"{made.calls} calls, {stops} stops, {time.monotonic() - began:.0f} s")
+    assert stops and adapter.seen <= made.calls + stops  # at most the interrupted call is made again
+    assert {(q.id, q.proposal_hash) for q in outcome.questions} == {(q.id, q.proposal_hash) for q in made.outcome.questions}
+
+
+def test_a_build_over_a_new_month_leaves_the_published_layer_answering(built, tmp_path):
+    before = published._answer(built["engine"], "calls_complete")  # noqa: SLF001
+    changed = {name: shutil.copyfile(path, tmp_path / f"{name}.sqlite") for name, path in built["databases"].items()}
+    with closing(sqlite3.connect(changed["call_lab_2025"])) as db:
+        made_as = db.execute("SELECT sql FROM sqlite_master WHERE name='calls_2025_11'").fetchone()[0]
+        db.execute(made_as.replace("calls_2025_11", "calls_2026_01"))
+        names = [r[1] for r in db.execute("PRAGMA table_info(calls_2025_11)")]
+        values = ",".join("date(call_date,'+2 months')" if n == "call_date" else "'N' || call_id" if n == "call_id"
+                          else f'"{n}"' for n in names)
+        db.execute(f"INSERT INTO calls_2026_01 SELECT {values} FROM calls_2025_11")
+        db.execute("ALTER TABLE calls_2026_01 RENAME COLUMN wait_minutes TO queue_wait_min")
+        db.commit()
+    sources = [layer_publish.reading(name, lambda path=path: path, built["svc"], None, None)
+               for name, path in changed.items()]
+    again = build(sources, svc=built["svc"], data=built["data"])
+    assert any("queue_wait_min" in q.wording for q in again.outcome.questions)
+    assert published._answer(built["engine"], "calls_complete") == before  # noqa: SLF001 - nothing was published
