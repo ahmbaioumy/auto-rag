@@ -321,11 +321,21 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         date_column.yes.append(grain_question)  # the question named it
 
     # ---- which tables
+    sure = set(member_ids) - set(topic.doubtful)
     members_question = next((q for q in asked("select_members", "yes")
-                             if set(member_ids) <= set(q.choices[0].effect.target_ids)), None)
+                             if sure <= set(q.choices[0].effect.target_ids)), None)
     members_yes = members_question is not None and given.choice(members_question) == "yes"
     group_blocked, excluded = False, {}
+    belongs: dict[str, Question] = {}
+    for question in asked("select_members", "belongs"):  # a list that only resembles the others counts after its own yes
+        ids = question.choices[0].effect.target_ids
+        if given.choice(question) == "belongs":
+            belongs.update({t: question for t in ids})
+        elif given.choice(question) == "out":
+            excluded.update({t: question for t in ids})
     for question in asked("select_members", "out"):
+        if any(c.id == "belongs" for c in question.choices):
+            continue
         if given.choice(question) == "out":
             excluded.update({t: question for t in question.choices[0].effect.target_ids})
         else:
@@ -347,7 +357,16 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
 
     # ---- the columns of the one table
     canonical_columns, encodings, types = [], [], {}
+    typed_meanings: dict[str, str] = {}
+    for question in given.questions:
+        found = given.own(question).get("meanings") if question.kind == "conflict" else None
+        if isinstance(found, dict):
+            typed_meanings.update({str(k): str(v).strip() for k, v in found.items() if str(v).strip()})
     columns = [c for c in columns if not c.private and not (c.ids() <= keys and c is not identity)]
+    # a field that only lists hold which the admin said are something else is no field of the one table
+    out_ids = {q_table for q in asked("select_members", "out") if given.choice(q) == "out"
+               for q_table in q.choices[0].effect.target_ids}
+    columns = [c for c in columns if set(c.members) - out_ids]
     columns.sort(key=lambda c: c.id)
     units = {column_id: found.get("unit") for column_id, found in _claims(outcome).items()}
     meanings = {column_id: found.get("meaning") for column_id, found in _claims(outcome).items()}
@@ -358,6 +377,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         types[column.id] = kind
         unit = next((units.get(c.resource.id) for c in sources if units.get(c.resource.id)), None)
         meaning = next((meanings.get(c.resource.id) for c in sources if meanings.get(c.resource.id)), None)
+        meaning = typed_meanings.get(column.name) or meaning
         canonical_columns.append(CanonicalColumn(
             id=column.id, name=column.name, type=_type(kind, places), meaning=meaning or column.name,
             unit=None if unit == "none" else unit, aliases=tuple(dict.fromkeys(c.resource.name for c in sources[1:]
@@ -368,14 +388,15 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
                                              exact_cast_policy="exact_only", aggregate_implementation="exact"))
 
     members, mappings, presence, coverage = [], [], [], []
-    for table_id in [*member_ids, *excluded]:
+    for table_id in dict.fromkeys([*member_ids, *excluded]):
         package = by_table[table_id]
         inside = table_id not in excluded
         period = next((m.period for m in topic.members if m.id == table_id), None)
         span = month_span(period) if period and inside else (None, None)
-        state = "excluded" if not inside else ("approved" if members_yes else "proposed")
+        said = belongs.get(table_id) if table_id in topic.doubtful else members_question if members_yes else None
+        state = "excluded" if not inside else ("approved" if said else "proposed")
         decision = (decisions.yes(excluded[table_id]) if not inside else
-                    decisions.yes(members_question) if members_yes else decisions.open(table_id))
+                    decisions.yes(said) if said else decisions.open(table_id))
         members.append(Member(table_id=table_id, source_id=package.source_id, schema_hash=package.payload.schema_hash,
                               content_hash=package.content_fingerprint, period_start=_utc(span[0]),
                               period_end=_utc(span[1]), period_meaning="data of the month" if span[0] else None,

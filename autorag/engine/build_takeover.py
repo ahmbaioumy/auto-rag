@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from autorag.engine.build_contract import Claim, StringListValue
-from autorag.engine.group_candidates import parse_period
+from autorag.engine.group_candidates import parse_period, stem
 from autorag.engine.source_package import Envelope
 
 SHOWN = ("size", "format", "written", "hours", "empty")  # differences the admin is asked about
@@ -66,12 +66,11 @@ def plan(tables: Mapping[str, Envelope], facts: Any, settings: Mapping[str, Any]
     rows, few, ratio = int(settings["profile_rows"]), int(settings["profile_values"]), float(settings["reread_ratio"])
     empty_gap = float(settings["reread_empty_share"])
     read: dict[str, list[tuple]] = {}  # column name -> (column, profile, family) as read
-    families: dict[str, tuple[str, set[str]]] = {}
+    families: dict[tuple, str] = {}
     result: dict[str, Take] = {}
     for package in sorted(tables.values(), key=_order):
         table_id, name = package.resource_id, package.payload.table.name
-        token = parse_period(name).token
-        family = (name.replace(token, "") if token else name).casefold()
+        family = stem(name)
         take, wanted = Take(), []
         columns = sorted(package.payload.columns, key=lambda c: c.ordinal)
         for column in columns:
@@ -91,10 +90,11 @@ def plan(tables: Mapping[str, Envelope], facts: Any, settings: Mapping[str, Any]
                 if reasons:
                     take.differs[column.resource.id] = reasons[-1]
         take.read = frozenset(wanted)
-        if family in families:  # the same list in another month or database: what one row is was asked once
-            take.table_level, take.table_from = False, families[family][0]
+        kind = (family, frozenset(c.resource.name.casefold() for c in columns))
+        if kind in families:  # the same list in another month or database: what one row is was asked once
+            take.table_level, take.table_from = False, families[kind]
         else:
-            families[family] = (table_id, set())
+            families[kind] = table_id
         result[table_id] = take
     return result
 

@@ -267,8 +267,13 @@ def check_period(ready: Readiness, columns: Sequence[str], first: dt.date, after
             possible = intersect(possible, known)
     if possible == asked:
         return PeriodCheck("complete", tuple(possible), ())
-    if not reasons or any(intersect([span], ready.proven.get(ready.date_column_id, [])) != [span] for span in asked):
-        reasons.append(text(service, "period_not_recorded", start=first.isoformat(), end=(after - dt.timedelta(1)).isoformat()))
+    missing = asked  # the parts no list covers are named one by one
+    for span in merge(ready.proven.get(ready.date_column_id, [])):
+        missing = subtract(missing, span)
+    if not reasons and not missing:
+        missing = asked
+    reasons += [text(service, "period_not_recorded", start=a.isoformat(), end=(b - dt.timedelta(1)).isoformat())
+                for a, b in missing]
     return PeriodCheck("partial" if possible else "not_possible", tuple(possible), tuple(dict.fromkeys(reasons)))
 
 

@@ -35,6 +35,7 @@ env:
     autorag/tests/test_topic_parcels.py
     autorag/tests/test_build_decide.py
     autorag/tests/test_build_publish.py
+    autorag/tests/test_build_general.py
     autorag/tests/test_build_takeover.py
     autorag/tests/test_engine_static_names.py
     autorag/tests/test_build_texts.py
