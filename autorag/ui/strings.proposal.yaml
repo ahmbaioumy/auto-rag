@@ -935,7 +935,7 @@ DIALOG-SAY-CANNOT: "I cannot calculate this from the data: {words}. So I show no
 DIALOG-SAY-MEANS: "{word} = {name}"
 DIALOG-SAY-CARD-NOTES: "{sentence} {notes}"
 DIALOG-SAY-READS-AS: "I read {said} as {stored}."
-DIALOG-SAY-NOT-USED: "Not used: {word}."
+PLAN-SAY-NOT-USED: "('{words}' is not used)"
 w2.chat.app_name: "AutoRAG"
 w2.chat.classifier: "Choose talk only for a greeting or ordinary conversation; choose capabilities for a question about what the app can do; choose date_time for the current date or time; choose model for the AI in use. For a data question, return a layer-backed plan or ask_user choice using only the supplied schema and visible list; never return a figure. Do not add filters, periods, or meanings the person did not say. Return only a schema-valid form."
 w2.chat.prompt: "APP: {app}\nQUESTION: {question}"

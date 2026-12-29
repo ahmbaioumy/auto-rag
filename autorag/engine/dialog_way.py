@@ -132,6 +132,9 @@ class DialogWay:
             if today.message_id in set(self._set("dialog_code_final")):
                 way._pending.pop(key, None)  # noqa: SLF001
                 return today, "code"
+            if today.message_id == plan_way.ASK and way._pending.get(key) is not None:  # noqa: SLF001
+                # PlanWay has already checked and held this card; the dialogue model cannot replace it with a refusal.
+                return today, "code"
             if today.choices:
                 return today, "code"
             if profile["reads_first"] == "code" and self._complete(today, question, principal_id, key):
@@ -327,18 +330,10 @@ class DialogWay:
     def _talk(self, question: str, principal_id: str, conversation_id: str, planner: Any,
               profile: Mapping[str, Any], began: float,
               catalogue: Any, entries: Sequence[Mapping[str, Any]], reason: str = "") -> Any:
-        """Classify data-free talk without sending a layer, then answer only with checked text or app-owned facts."""
+        """Classify talk, app facts, and data in one call; answer only with checked text, app facts, or a checked plan."""
         e = self.engine
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
-        data_question = bool(plan_rules.asked_operations(question, entries, words) or _YEAR.search(question)
-                             or _NUMBER.search(question) or any(plan_list.found(question, name) for entry in entries
-                             for name in (entry["name"], *(alias[0] for alias in entry.get("names", ())))))
         values = self.way._values(catalogue, entries, question, principal_id)  # noqa: SLF001
-        data_question = data_question or any(plan_list.found(question, value) for _, value in values)
-        if data_question:
-            if planner is None or not callable(getattr(planner, "plan_form", None)):
-                return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
-            return None
         if planner is None or not callable(getattr(planner, "plan_form", None)):
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
         app = get_message("w2.chat.app_name")
@@ -375,7 +370,7 @@ class DialogWay:
         except (AiStopped, EgressBlockedError):
             raise
         except Exception as error:
-            _LOG.warning("DIALOG chat classifier failed=%s", type(error).__name__)
+            _LOG.warning("DIALOG action=classifier error=%s", type(error).__name__)
             reply = None
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
@@ -685,9 +680,12 @@ class DialogWay:
                 if dangerous:
                     raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
                 state.readings[word] = ""
-            elif identifier not in form_ids:
-                raise self._asks({"words": word, "options": [entry["id"] for entry in seen]}, seen,
-                                 " ".join((first, *replies)))
+            elif identifier not in form_ids or (repeated := _repeats_table(
+                    word, identifier, reply, seen, " ".join((first, *replies)))):
+                # a second word for a table the sentence already names narrows it: never dropped, asked
+                raise self._asks({"words": word, "options": [entry["id"] for entry in seen
+                                                             if entry["id"] != (repeated or None)]},
+                                 seen, " ".join((first, *replies)))
             else:
                 state.readings[word] = identifier
         unresolved = [str(w) for w in reply.pop("unresolved")]
@@ -1004,7 +1002,7 @@ class DialogWay:
                          if item["column"] == identifier), "")
             name = name or (known[identifier]["name"] if identifier in known else identifier)
             notes.append(get_message("DIALOG-SAY-READS-AS", said=word, stored=name)
-                         if name else get_message("DIALOG-SAY-NOT-USED", word=word))
+                         if name else get_message("PLAN-SAY-NOT-USED", words=word))
         for number, (_, reply) in enumerate(state.turns):
             asked = state.words[number] if number < len(state.words) else ()
             if not asked or not any(plan_list.found(reply, phrase) for phrase in self._set("dialog_reply_words")):
@@ -1052,6 +1050,18 @@ def _tables_said(text: str, entries: Sequence[Mapping[str, Any]]) -> dict[str, s
             out.setdefault(table, said)
             text = text.replace(said, " | ")
     return out
+
+
+def _repeats_table(word: str, identifier: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                   text: str) -> str:
+    """The id of the table a leftover word is laid on (itself, or as "count the records") while another word of the
+    sentence already names it; else ""."""
+    target = form.get("column") if identifier == gm.ROWS else identifier
+    entry = next((x for x in entries if x["id"] == target and x["kind"] == gm.TABLE), None)
+    if entry is None:
+        return ""
+    others = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " | ", text, flags=re.IGNORECASE)
+    return entry["id"] if entry["table"] in _tables_said(others, entries) else ""
 
 
 def _own_words(identifier: str, operation: str, known: Mapping[str, Mapping[str, Any]],

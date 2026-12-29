@@ -2,6 +2,8 @@
 measurement with the real model is scripts/dialog31/measure.py)."""
 from __future__ import annotations
 
+import ast
+import string
 import sys
 import sqlite3
 import tempfile
@@ -9,6 +11,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts" / "dialog31"), str(ROOT / "scripts" / "catalog")]
@@ -150,22 +154,19 @@ class DialogWay(unittest.TestCase):
     def test_not_english_refusal_remains_code_owned(self) -> None:
         self.assertIn("MSG-SEM-05", self.engine._dialog_way._set("dialog_code_final"))  # noqa: SLF001
 
-    def test_left_word_is_asked_and_the_reply_continues(self) -> None:
-        form = plan(column=self.id(".customers"))
-        self.ai.forms = [form, form]
-        first = self.say("How many shoppers are there?")
-        self.assertEqual(("DIALOG-SAY-WORD", ()), (first.message_id, first.choices), first.message)
-        card = self.say("I mean customers")
+    def test_left_word_is_read_on_a_card_and_click_finishes_the_calculation(self) -> None:
+        self.ai.forms = [plan(column=self.id(".customers"))]
+        card = self.say("How many shoppers are there?")
         self.assertTrue(card.choices, card.message)
+        self.assertIn("shoppers = customers", card.message.casefold())
         self.assertNotIn("none", card.message.casefold())
-        self.assertIn("How many shoppers are there?", self.ai.asked[-1])
-        self.assertIn("I mean customers", self.ai.asked[-1])
+        self.assertNotIn("40", card.text + card.message)
         out = self.say(card.choices[0].value)
         self.assertIn("40", out.text, out.message)
+        self.assertEqual(1, len(self.ai.asked))
 
     def test_a_complete_new_question_replaces_the_open_question(self) -> None:
-        form = plan(column=self.id(".customers"))
-        self.ai.forms = [form, form]
+        self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
         first = self.say("How many shoppers are there?")
         self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
         out = self.say("How many customers are there?")
@@ -174,7 +175,7 @@ class DialogWay(unittest.TestCase):
         self.assertIn("40", out.text)
 
     def test_a_complete_new_request_without_a_question_mark_starts_fresh(self) -> None:
-        self.ai.forms = [plan(column=self.id(".customers"))]
+        self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
         first = self.say("How many shoppers are there?")
         self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
         out = self.say("Count orders")
@@ -182,17 +183,15 @@ class DialogWay(unittest.TestCase):
         self.assertIn("120", out.text)
         self.assertEqual(1, len(self.ai.asked))
 
-    def test_a_whole_sentence_answer_is_kept_as_the_answer_to_the_open_word(self) -> None:
-        form = plan(column=self.id(".customers"))
-        self.ai.forms = [form, form]
-        first = self.say("How many shoppers are there?")
-        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
-        card = self.say("By shoppers I mean customers; count those customers.")
+    def test_a_whole_sentence_question_gets_one_reading_card(self) -> None:
+        self.ai.forms = [plan(column=self.id(".customers"))]
+        card = self.say("How many shoppers are there?")
         self.assertTrue(card.choices, card.message)
         self.assertIn("shoppers = customers", card.message.casefold())
+        self.assertNotIn("40", card.text + card.message)
         out = self.say(card.choices[0].value)
         self.assertIn("40", out.text, out.message)
-        self.assertIn("PERSON ANSWERED: By shoppers I mean customers", self.ai.asked[-1])
+        self.assertEqual(1, len(self.ai.asked))
         self.assertTrue(any(row["phrase"] == "shoppers" for row in self.engine._meanings.own(cat_world.USER)))  # noqa: SLF001
 
     def test_a_nonsense_reply_is_asked_again_then_refused_without_a_figure(self) -> None:
@@ -215,30 +214,32 @@ class DialogWay(unittest.TestCase):
         self.assertTrue(out.choices, out.message)
         self.assertIn("customers", out.choices[0].label.casefold())
 
-    def test_a_suggested_meaning_needs_its_click_then_a_calculation_card(self) -> None:
-        self.ai.forms = [
-            {"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]},
-            plan(column=self.id(".customers")),
-        ]
-        question = self.say("How many shoppers are there?")
-        self.assertTrue(question.choices, question.message)
-        card = self.say(question.choices[0].value)
+    def test_a_suggested_meaning_card_click_calculates_without_a_second_model_call(self) -> None:
+        self.ai.forms = [plan(column=self.id(".customers"))]
+        card = self.say("How many shoppers are there?")
         self.assertTrue(card.choices, card.message)
         self.assertIn("shoppers = customers", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
+        answer = self.say(card.choices[0].value)
+        self.assertIn("40", answer.text, answer.message)
+        self.assertFalse(answer.choices, answer.message)
+        self.assertEqual(1, len(self.ai.asked))
 
     def test_an_unread_word_can_be_left_out_with_a_note_on_the_calculation_card(self) -> None:
-        self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
-        question = self.say("How many customers are there, shoppers?")
-        button = next(choice for choice in question.choices if "calculate without" in choice.label.casefold())
-        self.ai.asked.clear()
-        card = self.say(button.value)
+        def omit(schema):
+            words = schema["anyOf"][0]["properties"]["read"]["items"]["properties"]["word"]["enum"]
+            return plan(column=self.id(".customers"), read=[{"word": word, "as": "adds_nothing"} for word in words])
+
+        self.ai.forms = [omit]
+        card = self.say("How many customers are there, shoppers?")
         self.assertTrue(card.choices, card.message)
-        self.assertIn("shoppers", card.choices[0].label.casefold())
+        self.assertIn("shoppers", card.message.casefold())
+        self.assertNotIn("40", card.text + card.message)
         answer = self.say(card.choices[0].value)
         self.assertTrue(any("shoppers" in note.casefold() and "not used" in note.casefold()
                             for note in answer.note_texts), answer.note_texts)
-        self.assertFalse(self.ai.asked)
+        self.assertIn("40", answer.text)
+        self.assertEqual(1, len(self.ai.asked))
 
     def test_the_model_question_is_written_by_code(self) -> None:
         self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
@@ -424,6 +425,32 @@ class AmbiguousDateDialog(unittest.TestCase):
         self.assertIn("40", answer.text + (answer.message or ""))
         self.assertEqual(1, len(self.ai.asked))
         self.assertTrue(any(row["phrase"] == "riders" for row in self.engine._meanings.own(cat_world.USER)))  # noqa: SLF001
+
+    def test_a_second_word_for_a_named_table_is_never_read_as_that_table(self) -> None:
+        target = self.id(".customers")
+
+        def laid_on(identifier):
+            return lambda schema: plan(column=target, read=[
+                {"word": word, "as": identifier} for word in schema["anyOf"][0]["properties"]["read"]["items"]
+                ["properties"]["word"]["enum"]])
+
+        for number, identifier in enumerate((target, "rows")):
+            with self.subTest(identifier=identifier):
+                self.conversation = f"twice-{number}"
+                self.ai.forms = [laid_on(identifier)]
+                out = self.say("How many zorvan customers are there?")
+                self.assertNotEqual("", out.message)
+                self.assertNotIn("zorvan", " ".join(choice.value for choice in out.choices))
+                self.assertNotIn("I read zorvan", out.message)
+                self.assertNotIn("40", out.text + out.message)
+                self.assertTrue(out.choices, out.message)
+                self.assertTrue(out.message_id, out.message)
+        with self.subTest("no other word names the table"):
+            self.conversation = "once"
+            self.ai.forms = [laid_on(target)]
+            card = self.say("How many zorvans are there?")
+            self.assertIn("zorvans", card.message.casefold())
+            self.assertIn("40", self.say(card.choices[0].value).text)
 
     def test_silent_read_form_shows_no_number(self) -> None:
         self.ai.forms = [None]
@@ -642,17 +669,16 @@ class AmbiguousDateDialog(unittest.TestCase):
         model = self.say("Which AI are you?")
         self.assertIn("stub-model", model.message)
 
-    def test_a_suggested_meaning_click_still_needs_the_calculation_click(self) -> None:
-        self.ai.forms = [
-            {"action": "ask_user", "words": "transactions", "options": [self.table]},
-            plan(column=self.table),
-        ]
-        question = self.say("How many transactions are there?")
-        self.assertTrue(question.choices, question.message)
-        card = self.say(question.choices[0].value)
+    def test_a_suggested_meaning_click_calculates_without_a_second_model_call(self) -> None:
+        self.ai.forms = [plan(column=self.table)]
+        card = self.say("How many transactions are there?")
         self.assertTrue(card.choices, card.message)
         self.assertIn("transactions = payments", card.message.casefold())
         self.assertNotIn("24", card.text + card.message)
+        answer = self.say(card.choices[0].value)
+        self.assertIn("24", answer.text, answer.message)
+        self.assertFalse(answer.choices, answer.message)
+        self.assertEqual(1, len(self.ai.asked))
 
     def test_date_buttons_accept_a_typed_part_and_the_first_choice(self) -> None:
         self.assertEqual(2, len(self.date_names), self.date_names)
@@ -671,29 +697,6 @@ class AmbiguousDateDialog(unittest.TestCase):
                 out = self.say(card.choices[0].value)
                 self.assertIsNone(out.message_id, out.message)
                 self.assertFalse(out.choices, out.message)
-
-    def test_every_w2_chat_text_formats_with_its_fields(self) -> None:
-        examples = "How many payments are there?"
-        fields = {
-            "w2.chat.app_name": {}, "w2.chat.classifier": {},
-            "w2.chat.prompt": {"app": "AutoRAG", "question": "Hi"},
-            "w2.chat.mean_question": {"options": "payments", "words": "transactions"},
-            "w2.chat.calculate_without": {"words": "transactions"},
-            "w2.chat.meaning_reply": {"words": "transactions", "name": "payments"},
-            "w2.chat.talk_fallback": {"examples": examples},
-            "w2.chat.talk_guard": {"examples": examples},
-            "w2.chat.capabilities": {"topics": "payments", "examples": examples},
-            "w2.chat.examples": {"table": "payments"},
-            "w2.chat.example_total": {"column": "amount"},
-            "w2.chat.example_group": {"table": "payments", "column": "channel"},
-            "w2.chat.date_time": {"date": "today", "time": "now"},
-            "w2.chat.model": {"model": "stub-model"},
-            "w2.chat.model_unknown": {}, "w2.chat.no_examples": {},
-            "w2.chat.if_data": {"reason": "No matching rows.", "examples": examples},
-        }
-        for key, values in fields.items():
-            with self.subTest(key=key):
-                self.assertTrue(get_message(key, **values))
                 with sqlite3.connect(self.db) as connection:
                     column = "settled_date" if date_name == self.date_names[1] else "opened_date"
                     expected = connection.execute(
@@ -702,26 +705,22 @@ class AmbiguousDateDialog(unittest.TestCase):
                 self.assertIn(f"{expected:.2f}", out.text)
 
     def test_every_w2_chat_text_formats_with_its_fields(self) -> None:
-        examples = "How many payments are there?"
-        fields = {
-            "w2.chat.app_name": {}, "w2.chat.classifier": {},
-            "w2.chat.prompt": {"app": "AutoRAG", "question": "Hi"},
-            "w2.chat.mean_question": {"options": "payments", "words": "transactions"},
-            "w2.chat.calculate_without": {"words": "transactions"},
-            "w2.chat.meaning_reply": {"words": "transactions", "name": "payments"},
-            "w2.chat.talk_fallback": {"examples": examples},
-            "w2.chat.talk_guard": {"examples": examples},
-            "w2.chat.capabilities": {"topics": "payments", "examples": examples},
-            "w2.chat.examples": {"table": "payments"},
-            "w2.chat.example_total": {"column": "amount"},
-            "w2.chat.example_group": {"table": "payments", "column": "channel"},
-            "w2.chat.date_time": {"date": "today", "time": "now"},
-            "w2.chat.model": {"model": "stub-model"},
-            "w2.chat.model_unknown": {}, "w2.chat.no_examples": {},
-            "w2.chat.if_data": {"reason": "No matching rows.", "examples": examples},
-        }
-        for key, values in fields.items():
+        prefixes = ("PLAN-SAY-", "DIALOG-SAY-", "w2.chat.")
+        keys = set()
+        for name in ("dialog_way.py", "plan_way.py"):
+            source = (ROOT / "autorag" / "engine" / name).read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            keys.update(node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+                        and isinstance(node.value, str) and node.value.startswith(prefixes))
+            keys.update(call.args[0].value for call in ast.walk(tree) if isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name) and call.func.id == "get_message" and call.args
+                        and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str))
+        proposals = yaml.safe_load((ROOT / "autorag" / "ui" / "strings.proposal.yaml").read_text(encoding="utf-8"))
+        for key in sorted(keys):
             with self.subTest(key=key):
+                template = proposals.get(key)
+                self.assertIsInstance(template, str, key)
+                values = {field: "sample" for _, field, _, _ in string.Formatter().parse(template) if field}
                 self.assertTrue(get_message(key, **values))
 
     def test_a_near_stored_value_is_shown_on_a_card_before_it_is_used(self) -> None:

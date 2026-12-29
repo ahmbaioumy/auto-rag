@@ -37,6 +37,18 @@ class BenchTraceTests(unittest.TestCase):
         self.assertEqual([("admin", "first", "yes", "items"), ("admin", "second", "yes", "events")],
                          page.decisions)
 
+    def test_learnt_words_of_the_first_run_are_removed_before_the_second(self) -> None:
+        rows = {"asker": [{"id": 1}, {"id": 2}], "other": [{"id": 3}]}
+
+        def forget(user, ident):
+            rows[user] = [row for row in rows[user] if row["id"] != ident]
+            return True
+
+        way = SimpleNamespace(_meaning_store=lambda: SimpleNamespace(own=lambda user: list(rows[user])),
+                              forget=forget)
+        self.assertEqual(2, runner._forget_learnt(way, "asker"))
+        self.assertEqual(([], [{"id": 3}]), (rows["asker"], rows["other"]))
+
     def test_schema_trace_keeps_only_layer_ids_and_redacts_closed_names(self) -> None:
         schema = {"properties": {"column": {"enum": ["main.calls.wait_seconds", "main.calls.customer_email"]},
                                  "action": {"enum": ["plan"]}, "words": {"type": "string"}}}

@@ -239,6 +239,13 @@ def _confirm_layer(way: Any, admin: str, entries: list[dict[str, Any]]) -> int:
             saved += 1
 
 
+def _forget_learnt(way: Any, user: str) -> int:
+    """Remove what this person's clicks of the first run taught, so that the second run starts without it."""
+    store = way._meaning_store()  # noqa: SLF001
+    rows = [] if store is None else store.own(user)
+    return sum(bool(way.forget(user, row["id"])) for row in rows)
+
+
 def _place(entry: dict[str, Any]) -> str:
     return (str(entry["table"]).split(".")[-1] + "." + str(entry["id"]).split(".")[-1]).casefold()
 
@@ -635,6 +642,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
             save()
         for run_name in ("recommended", "confirmed"):
             if run_name == "confirmed":
+                payload["learnt_cleared"] = _forget_learnt(bench.engine._plan_way, bench.user)  # noqa: SLF001
+                print(f"CLEARED {database} learnt={payload['learnt_cleared']}", flush=True)
                 _, entries = bench.entries()
                 payload["confirmed_tables"] = _confirm_layer(bench.engine._plan_way, bench.user, entries)  # noqa: SLF001
                 print(f"CONFIRMED {database} tables={payload['confirmed_tables']}", flush=True)
@@ -724,7 +733,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         + f" (databases {len(covered)} of {len(databases)}) missing={dict(kinds.most_common())}",
         f"RECOMMENDED (today's run): {_figures(records)}",
         f"CONFIRMED (one Yes per table): {_figures(confirmed)} "
-        f"tables_accepted={sum(s.get('confirmed_tables', 0) for s in shards)}",
+        f"tables_accepted={sum(s.get('confirmed_tables', 0) for s in shards)} "
+        f"learnt_cleared_before={sum(s.get('learnt_cleared', 0) for s in shards)}",
         f"OWN:   {_figures([r for r in records if not r['short']])}",
         f"SHORT: {_figures([r for r in records if r['short']])}",
         *[f"{d}: {_figures([r for r in records if r['database'] == d])}" for d in databases],
