@@ -1609,7 +1609,7 @@ class PlanWay:
                     key_text = qp.plan_words(unfiltered, entries)
                     plain.setdefault(key_text, (unfiltered, qp.sentence(unfiltered, entries)))
             if any(item["value"] in values for item in form["filters"]) \
-                    and self._computes(form, principal_id) is None:
+                    and self._computes(form, principal_id, require_rows=True) is None:
                 kept.append((value, pair))
         shown = dict([*plain.items(), *kept][:most])
         if not shown:
@@ -2013,7 +2013,7 @@ class PlanWay:
                             places=e._clean(self._named(f["column"], known)))  # noqa: SLF001
                 for f in form["filters"]]
 
-    def _computes(self, form: Mapping[str, Any], principal_id: str) -> Any:
+    def _computes(self, form: Mapping[str, Any], principal_id: str, *, require_rows: bool = False) -> Any:
         """The guarded path up to the query (rights, links, formula), tried with nothing read, shown or recorded. None:
         it computes; else the refusal."""
         e = self.engine
@@ -2021,8 +2021,9 @@ class PlanWay:
         try:  # a split by year or month reads the data for its days: the rest of the reading is what is tried
             form = {**form, "split": [s for s in form["split"] if s not in (cg.YEAR, cg.MONTH)]}
             form["top"] = form["top"] if form["split"] else 0
-            answer = e.calculate(form, principal_id).answer
-            return None if answer.message_id is None else answer
+            calculated = e.calculate(form, principal_id)
+            answer = calculated.answer
+            return None if answer.message_id is None and (not require_rows or calculated.rows) else answer
         finally:
             e._tls.trial = False  # noqa: SLF001
             e._tls.catalogue = None  # noqa: SLF001

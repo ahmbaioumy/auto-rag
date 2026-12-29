@@ -412,8 +412,37 @@ class DialogWay:
         action = reply.get("action")
         if action in (QUERY, ASK_USER):
             state = _Open(question, access, mark, began=began)
-            return self._turn(state, (principal_id, conversation_id), principal_id, catalogue, planner, profile,
-                              prefetched=(reply, schema, shown))
+            try:
+                return self._turn(state, (principal_id, conversation_id), principal_id, catalogue, planner, profile,
+                                  prefetched=(reply, schema, shown))
+            except _Stop as stop:
+                if stop.message_id == "PLAN-SAY-WHICH-DATE":
+                    return self._date_question(state, (principal_id, conversation_id), principal_id,
+                                               self.way._listing(catalogue, principal_id))  # noqa: SLF001
+                from autorag.engine.answer_engine import Answer
+                if stop.message_id == "DIALOG-SAY-OPTIONS" and stop.choices:
+                    names = stop.choices[:int(self.way._set("question_plan_choices"))]  # noqa: SLF001
+                    message = get_message("w2.chat.mean_question", options=", ".join(names), words=", ".join(stop.word))
+                    none = get_message("PLAN-SAY-NONE")
+                    buttons = (*tuple(ask_back.Choice(name, name) for name in names),
+                               ask_back.Choice(get_message("w2.chat.calculate_without", words=", ".join(stop.word)),
+                                               get_message("w2.chat.calculate_without", words=", ".join(stop.word))),
+                               ask_back.Choice(none, none))
+                    state.asked, state.word, state.options = message, stop.word, names
+                    state.offered = names[0] if len(names) == 1 else ""
+                    self._keep((principal_id, conversation_id), state)
+                    self.way._direct.pop((principal_id, conversation_id), None)  # noqa: SLF001
+                    self.way._confirmed.pop((principal_id, conversation_id), None)  # noqa: SLF001
+                    return self.engine._hidden_now_pass(Answer(ar.REFUSAL, message_id=stop.message_id,  # noqa: SLF001
+                                                                message=message, choices=buttons))
+                fields = {key: self.engine._clean(value) for key, value in stop.fields.items()}  # noqa: SLF001
+                message = stop.text or get_message(stop.message_id, **fields)
+                if stop.ask:
+                    state.asked, state.word = message, stop.word
+                    self._keep((principal_id, conversation_id), state)
+                    self.way._direct.pop((principal_id, conversation_id), None)  # noqa: SLF001
+                    self.way._confirmed.pop((principal_id, conversation_id), None)  # noqa: SLF001
+                return self._said(message, stop.message_id)
         if action == "capabilities":
             return self._talk_fallback(principal_id, catalogue, entries, capabilities=True)
         if action == "date_time":
@@ -695,8 +724,9 @@ class DialogWay:
         read_words = [item.get("word") for item in readings]
         if len(read_words) != len(unread) or set(read_words) != set(unread):
             raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
-        form_ids = {reply.get("column"), reply.get("operation"), *reply.get("split", ()),
-                    *(item["column"] for item in reply.get("filters", ()))}
+        form_ids = {reply.get("column"), reply.get("operation"), reply.get("per"), *reply.get("split", ()),
+                    *(item["column"] for item in reply.get("filters", ())),
+                    *(item["value"] for item in reply.get("filters", ()))}
         words = qp.words_of_the_app(e._service)  # noqa: SLF001
         for item in readings:
             word, identifier = item["word"], item["as"]
@@ -775,8 +805,10 @@ class DialogWay:
         text = " . ".join((first, *replies))
         state.readings.update({item["word"]: item["as"] for item in form.pop("_readings", ())})
         known = {x["id"]: x for x in entries}
-        used = {form.get("column"), *form.get("split", ()), *(f["column"] for f in form["filters"])}
-        explained = [*state.explained, *state.readings,
+        used = {form.get("column"), form.get("operation"), form.get("per"), *form.get("split", ()),
+                *(f["column"] for f in form["filters"]), *(f["value"] for f in form["filters"])}
+        explained = [*state.explained, *(word for word, identifier in state.readings.items()
+                                         if not identifier or identifier in used),
                      *(w for w, i in meant.items() if i in used)]
         unresolved = [w for w in form.pop("words_not_understood", ())
                       if w and plan_list.found(text, w) and w not in explained]
@@ -842,7 +874,11 @@ class DialogWay:
         if left:
             named = ", ".join(left)
             raise _Stop("DIALOG-SAY-WORD", ask=True, word=left, words=named)
-        extra = _not_asked(text, form, known, entries, words, meant)
+        form_ids = {form["column"], form["operation"], form.get("per"), *form["split"],
+                    *(item["column"] for item in form["filters"]), *(item["value"] for item in form["filters"])}
+        read_as = {word: identifier for word, identifier in state.readings.items()
+                   if identifier and identifier in form_ids}
+        extra = _not_asked(text, form, known, entries, words, {**meant, **read_as})
         if extra:
             raise _Stop("DIALOG-SAY-EXTRA", ask=True, part=extra)
         if plan_rules.misplaced(first, form, entries, values) or \
@@ -879,6 +915,9 @@ class DialogWay:
                  for x in (known[i], *(t for t in entries if t["kind"] == gm.TABLE and t["table"] == known[i]["table"]))
                  for name, state_ in plan_list.every_name(x) if state_ == "sure"]
         parts += [f["value"] for f in form["filters"]]
+        form_ids = {form["column"], form["operation"], form.get("per"), *form["split"],
+                    *(item["column"] for item in form["filters"]), *(item["value"] for item in form["filters"])}
+        covered = [word for word, identifier in state.readings.items() if not identifier or identifier in form_ids]
         waived, resolved = [], []
         for number, (_, reply) in enumerate(state.turns):
             word = state.words[number] if number < len(state.words) else ()
@@ -892,7 +931,7 @@ class DialogWay:
         for number, part in enumerate((first, *replies)):
             if number and plan_way._said(state.turns[number - 1][1], no_matter):
                 continue
-            fine = [*waived, *resolved, *meant, *spelling, *self._set("dialog_small_words"),
+            fine = [*waived, *resolved, *covered, *meant, *spelling, *self._set("dialog_small_words"),
                     *plan_way._related(part, form),
                     *plan_rules.explained_verbs(part, form, entries),
                     *plan_way._said(part.casefold(), words["roles"].get(entry["role"], ())),
@@ -1030,9 +1069,11 @@ class DialogWay:
                 notes.append(get_message("DIALOG-SAY-READS-AS", said=typed, stored=stored))
         known = {entry["id"]: entry for entry in entries}
         for word, identifier in state.readings.items():
-            name = next((item["value"] for form, _ in shown.values() for item in form["filters"]
-                         if item["column"] == identifier), "")
-            name = name or (known[identifier]["name"] if identifier in known else identifier)
+            used = [form for form, _ in shown.values()
+                    if identifier in {form.get("column"), form.get("operation"), form.get("per"), *form.get("split", ()),
+                                      *(item["column"] for item in form["filters"]), *(item["value"] for item in form["filters"])}]
+            name = next((item["value"] for form in used for item in form["filters"] if item["column"] == identifier), "")
+            name = name or (known[identifier]["name"] if identifier in known and used else identifier if used else "")
             notes.append(get_message("DIALOG-SAY-READS-AS", said=word, stored=name)
                          if name else get_message("PLAN-SAY-NOT-USED", words=word))
         for number, (_, reply) in enumerate(state.turns):
@@ -1064,7 +1105,10 @@ class DialogWay:
         if "learnt" in plan_way._Pending.__dataclass_fields__:
             replies = " ".join(reply for _, reply in state.turns)
             extra["learnt"] = {
-                value: {**{w: i for w, i in state.readings.items() if i},
+                value: {**{w: i for w, i in state.readings.items() if i in
+                           {form.get("column"), form.get("operation"), form.get("per"), *form.get("split", ()),
+                            *(item["column"] for item in form["filters"]),
+                            *(item["value"] for item in form["filters"])}},
                         **{w: i for w in state.explained for i in (form["column"], *form["split"])
                            if plan_list.found(replies, " ".join(gm.words_of(i.split(".")[-1])))}}
                 for value, (form, _) in shown.items()}

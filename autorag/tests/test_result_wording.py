@@ -215,7 +215,7 @@ class ReviewOneTests(unittest.TestCase):
             engine.catalogue_now = lambda: SimpleNamespace(entries=[])
             prepared = SimpleNamespace(
                 plan=SimpleNamespace(operation=operation, split=("country",), time_split="", top=0, per="", year=0, filters=()),
-                edge="", text=False, overlap=False, operation=operation, name=name,
+                edge="", text=False, overlap=False, operation=operation, name=name, shown_filters=(),
                 spec=SimpleNamespace(formula="AVG(x)" if operation == "average" else "COUNT(x)"),
                 measures=(SimpleNamespace(additivity="additive"),))
             out = ae.Answer("data", text=lines)

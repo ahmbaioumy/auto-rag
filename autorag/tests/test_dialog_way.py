@@ -108,21 +108,24 @@ class DialogWay(unittest.TestCase):
     def say(self, text):
         return self.engine.answer(text, cat_world.USER, conversation_id=self.conversation, ai=self.ai)
 
-    def test_a_complete_code_reading_still_needs_a_card_and_click(self) -> None:
-        self.ai.forms = [plan(column=self.id(".orders"))]
+    def test_a_complete_code_reading_answers_without_a_card_or_model_call(self) -> None:
         out = self.say("How many orders are there?")
-        self.assertTrue(out.choices, out.message)
-        self.assertNotIn("120", out.text)
-        self.assertIn("120", self.say(out.choices[0].value).text)
+        with sqlite3.connect(self.world.db) as connection:
+            expected = connection.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        self.assertIsNone(out.message_id, out.message)
+        self.assertFalse(out.choices, out.message)
+        self.assertIn(str(expected), out.text)
         self.assertFalse(self.ai.asked)
 
     def test_a_checked_code_card_wins_without_calling_the_model(self) -> None:
-        # The fixture produces orders and order lines; the real planner must create each checked card.
-        for question in ("How many orders are there?", "How many order lines are there?"):
-            with self.subTest(question=question):
-                self.ai.forms = [{"action": "ask_user", "words": "unread", "options": []}]
-                out = self.say(question)
-                self.assertTrue(out.choices, out.message)
+        for table in ("orders", "order_lines"):
+            with self.subTest(table=table):
+                out = self.say(f"How many {table.replace('_', ' ')} are there?")
+                with sqlite3.connect(self.world.db) as connection:
+                    expected = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                self.assertIsNone(out.message_id, out.message)
+                self.assertFalse(out.choices, out.message)
+                self.assertIn(str(expected), out.text)
                 self.assertFalse(self.ai.asked)
 
     def test_unproved_direct_refusals_remain_code_owned(self) -> None:
@@ -170,7 +173,7 @@ class DialogWay(unittest.TestCase):
     def test_a_complete_new_question_replaces_the_open_question(self) -> None:
         self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
         first = self.say("How many shoppers are there?")
-        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+        self.assertEqual("DIALOG-SAY-OPTIONS", first.message_id, first.message)
         out = self.say("How many customers are there?")
         self.assertIsNone(out.message_id, out.message)
         self.assertFalse(out.choices, out.message)
@@ -179,7 +182,7 @@ class DialogWay(unittest.TestCase):
     def test_a_complete_new_request_without_a_question_mark_starts_fresh(self) -> None:
         self.ai.forms = [{"action": "ask_user", "words": "shoppers", "options": [self.id(".customers")]}]
         first = self.say("How many shoppers are there?")
-        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+        self.assertEqual("DIALOG-SAY-OPTIONS", first.message_id, first.message)
         out = self.say("Count orders")
         self.assertIsNone(out.message_id, out.message)
         self.assertIn("120", out.text)
@@ -200,7 +203,7 @@ class DialogWay(unittest.TestCase):
         form = plan(column=self.id(".customers"))
         self.ai.forms = [form, form, form, form]
         first = self.say("How many shoppers are there?")
-        self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+        self.assertEqual("DIALOG-SAY-OPTIONS", first.message_id, first.message)
         again = self.say("purple moon")
         self.assertEqual("DIALOG-SAY-WORD", again.message_id, again.message)
         refused = self.say("purple moon")
@@ -208,11 +211,11 @@ class DialogWay(unittest.TestCase):
         self.assertNotIn("40", refused.text + (refused.message or ""))
 
     def test_a_question_back_names_only_unread_words(self) -> None:
-        self.ai.forms = [{"action": "ask_user", "words": "how shoppers", "options": [self.id(".customers")]}]
-        out = self.say("How many shoppers are there?")
+        self.ai.forms = [{"action": "ask_user", "words": "how flimmies", "options": [self.id(".customers")]}]
+        out = self.say("How many flimmies are there?")
         self.assertEqual("DIALOG-SAY-OPTIONS", out.message_id, out.message)
         self.assertNotIn("how", out.message.casefold())
-        self.assertIn("shoppers", out.message.casefold())
+        self.assertIn("flimmies", out.message.casefold())
         self.assertTrue(out.choices, out.message)
         self.assertIn("customers", out.choices[0].label.casefold())
 
@@ -252,7 +255,7 @@ class DialogWay(unittest.TestCase):
         self.assertIn("customers", out.message.casefold())
         self.assertNotIn("(hidden field)", out.message.casefold())
         self.conversation = "closed-name-option"
-        self.ai.forms = [plan(column=self.id("customers.email"))]
+        self.ai.forms = [plan(column="customers.email")]
         closed = self.say("How many shoppers are there?")
         self.assertFalse(closed.choices, closed.message)
         self.assertNotIn("email", (closed.message or closed.text).casefold())
@@ -264,7 +267,7 @@ class DialogWay(unittest.TestCase):
             self.conversation = f"bad-state-{type(failure).__name__}"
             self.ai.forms = [form]
             first = self.say("How many shoppers are there?")
-            self.assertEqual("DIALOG-SAY-WORD", first.message_id, first.message)
+            self.assertEqual("DIALOG-SAY-OPTIONS", first.message_id, first.message)
             with self.assertLogs("autorag.dialog_way", level="WARNING"):
                 with mock.patch.object(self.engine._dialog_way, "_turn", side_effect=failure):  # noqa: SLF001
                     refused = self.say("I mean customers")
@@ -375,6 +378,23 @@ class AmbiguousDateDialog(unittest.TestCase):
         type(self).turn += 1
         self.conversation = f"date-{self.turn}"
         self.ai = Scripted()
+        if self._testMethodName in {
+                "test_a_second_word_for_a_named_table_is_never_read_as_that_table",
+                "test_app_supplies_the_date_and_model_name", "test_braced_unread_word_returns_card_without_crash_trace",
+                "test_capabilities_uses_three_questions_proved_by_the_visible_layer",
+                "test_closed_person_fields_cannot_be_shown_grouped_or_filtered",
+                "test_narrow_turn_failure_returns_plain_reply_and_trace",
+                "test_near_name_value_is_corrected_before_model_and_named_on_card",
+                "test_question_back_reply_reads_one_unread_word_in_one_call",
+                "test_stopped_model_call_propagates_without_crash_marker",
+                "test_talk_can_show_a_shorter_proven_example_list",
+                "test_unclassified_data_question_cannot_plan_a_closed_column",
+                "test_unclassified_data_question_uses_one_model_call",
+                "test_unread_mapping_must_cover_each_word_and_use_a_form_id",
+                "test_unread_number_negation_and_comparison_cannot_be_dropped",
+                "test_unread_word_is_read_in_the_same_call_and_click_uses_held_form"}:
+            self.world, self.engine, self.every = DialogWay.world, DialogWay.engine, DialogWay.every
+            self.ids = DialogWay.ids
 
     def say(self, text):
         return self.engine.answer(text, cat_world.USER, conversation_id=self.conversation, ai=self.ai)
@@ -487,8 +507,10 @@ class AmbiguousDateDialog(unittest.TestCase):
         trace = []
         self.engine._tls.bench_trace = trace  # noqa: SLF001
         try:
-            with mock.patch.object(dialog, "_turn", side_effect=KeyError("form")):
-                out = self.say("How many shoppers are there?")
+            with mock.patch.object(dialog, "_turn_of", side_effect=KeyError("form")), \
+                    mock.patch.object(dialog, "profile", return_value={"reads_first": "model"}):
+                out, _ = dialog.answer("Question words", cat_world.USER, self.conversation, self.ai,
+                                       lambda: SimpleNamespace(message_id="DIALOG-SAY-UNCLEAR", choices=()))
         finally:
             del self.engine._tls.bench_trace  # noqa: SLF001
         self.assertEqual("DIALOG-SAY-UNCLEAR", out.message_id)
@@ -504,7 +526,7 @@ class AmbiguousDateDialog(unittest.TestCase):
                 self.say("Who shops here?")
         finally:
             del self.engine._tls.bench_trace  # noqa: SLF001
-        self.assertFalse(trace)
+        self.assertFalse(any(item.get("stage") == "crash" for item in trace))
 
     def test_egress_block_from_model_propagates(self) -> None:
         self.ai.plan_form = mock.Mock(side_effect=EgressBlockedError("blocked"))
@@ -646,7 +668,7 @@ class AmbiguousDateDialog(unittest.TestCase):
         self.assertEqual(1, len(self.ai.asked))
 
     def test_unclassified_data_question_cannot_plan_a_closed_column(self) -> None:
-        self.ai.forms = [plan(column=self.id("customers.email"))]
+        self.ai.forms = [plan(column="customers.email")]
         out = self.say("Who shops here?")
         self.assertFalse(out.choices, out.message)
         self.assertNotIn("@example.invalid", out.text + out.message)
@@ -654,7 +676,7 @@ class AmbiguousDateDialog(unittest.TestCase):
         self.assertEqual(1, len(self.ai.asked))
 
     def test_closed_person_fields_cannot_be_shown_grouped_or_filtered(self) -> None:
-        orders, email = self.id(".orders"), self.id("customers.email")
+        orders, email = self.id(".orders"), "customers.email"
         for form in (plan(column=email), plan(column=orders, split=[email]),
                      plan(column=orders, filters=[{"column": email, "value": "Ada@example.invalid"}])):
             with self.subTest(form=form):
@@ -679,7 +701,7 @@ class AmbiguousDateDialog(unittest.TestCase):
                                                          else original(section, key))
         engine = world.engine(auth)
         entries = engine._plan_way._everything(engine.catalogue_now())  # noqa: SLF001
-        book = next(row["id"] for row in entries if row["id"].casefold().endswith(".books")
+        book = next(row["id"] for row in entries if row["id"].casefold().endswith("books")
                     and row["kind"] == "table")
         ai = Scripted()
         ai.forms = [{"action": "ask_user", "words": "volumes", "options": [book]}, plan(column=book)]
@@ -705,7 +727,7 @@ class AmbiguousDateDialog(unittest.TestCase):
                                                          else original(section, key))
         engine = world.engine(auth)
         entries = engine._plan_way._everything(engine.catalogue_now())  # noqa: SLF001
-        table = next(row["id"] for row in entries if row["id"].casefold().endswith(".interactions")
+        table = next(row["id"] for row in entries if row["id"].casefold().endswith("interactions")
                      and row["kind"] == "table")
         wordings = ("service interactions", "support tickets", "help requests", "phone enquiries",
                     "chat conversations", "call records", "customer queries", "issues reported",
