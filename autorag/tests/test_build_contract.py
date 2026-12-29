@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import datetime as dt
 import tempfile
@@ -36,9 +36,9 @@ class BuildContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             journal = BuildJournal(Path(folder) / "run.sqlite")
             journal.create_run("r", H)
-            journal.checkpoint_unit("u1", "r", "READ_TABLE", H, "out", H)
-            journal.checkpoint_unit("u2", "r", "READ_TEXT", H, "out2", H, dependencies=("u1",))
-            journal.checkpoint_unit("u3", "r", "READ_TEXT", H, "out3", H)
+            journal.checkpoint_unit("u1", "r", "READ_TABLE", H, "out")
+            journal.checkpoint_unit("u2", "r", "READ_TEXT", H, "out2", dependencies=("u1",))
+            journal.checkpoint_unit("u3", "r", "READ_TEXT", H, "out3")
             journal.store_question("q", H, "proposal")
             answer_id = journal.submit_answer("q", H, "actor", "approve")
             self.assertEqual(journal.submit_answer("q", H, "actor", "approve"), answer_id)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 from decimal import Decimal
 from typing import Annotated, Literal, Union
@@ -42,7 +43,7 @@ class RowKindValue(StrictModel):
 TypedClaimValue = Annotated[Union[StringValue, StringListValue, DecimalValue, BooleanValue, RowKindValue], Field(discriminator="kind")]
 
 class ChoiceEffect(StrictModel):
-    kind: Literal["approve", "reject", "defer", "select_members", "set_mapping", "set_period", "set_identity", "set_coverage", "set_relationship"]
+    kind: Literal["approve", "reject", "defer", "other", "select_members", "set_mapping", "set_period", "set_identity", "set_coverage", "set_relationship", "set_grain", "set_unit", "set_codes", "set_duplicate_rule", "set_correction_rule", "set_document_rule"]
     target_ids: tuple[ID, ...]
     values: tuple[StringValue | StringListValue | DecimalValue | BooleanValue | RowKindValue, ...]
 
@@ -236,7 +237,6 @@ def validate_reply(reply: Reply, expected_slice: str, ordered_handles: tuple[str
     if reply.slice != expected_slice: raise ValueError("reply_slice_mismatch")
     combined = reply.items + reply.remaining
     if len(combined) != len(set(combined)) or set(combined) != set(ordered_handles): raise ValueError("reply_not_exhaustive")
-    if tuple(x for x in ordered_handles if x in set(reply.items)) != reply.items: raise ValueError("reply_order_mismatch")
     return reply.items
 
 class EvidenceQuote(StrictModel):
@@ -244,16 +244,6 @@ class EvidenceQuote(StrictModel):
     quote: Annotated[str, Field(max_length=240)] | None
 class Assertion(StrictModel):
     value: str | tuple[str, ...] | None
-    evidence: tuple[EvidenceQuote, ...]
-    unknown_reason: Annotated[str, Field(max_length=160)] | None
-    @model_validator(mode="after")
-    def _support(self):
-        if len(self.evidence) > 3: raise ValueError("too_many_evidence_refs")
-        if (self.value is None) != (self.unknown_reason is not None): raise ValueError("assertion_reason_mismatch")
-        if self.value is not None and not self.evidence: raise ValueError("assertion_evidence_required")
-        return self
-class TransformAssertion(StrictModel):
-    value: "Transform" | None
     evidence: tuple[EvidenceQuote, ...]
     unknown_reason: Annotated[str, Field(max_length=160)] | None
     @model_validator(mode="after")
@@ -317,6 +307,16 @@ class Transform(StrictModel):
         if len(set(sources)) != len(sources): raise ValueError("duplicate_code_source")
         if self.cast == "identity" and (self.scale != "1" or self.offset != "0" or self.codes): raise ValueError("invalid_identity_transform")
         return self
+class TransformAssertion(StrictModel):
+    value: Transform | None
+    evidence: tuple[EvidenceQuote, ...]
+    unknown_reason: Annotated[str, Field(max_length=160)] | None
+    @model_validator(mode="after")
+    def _support(self):
+        if len(self.evidence) > 3: raise ValueError("too_many_evidence_refs")
+        if (self.value is None) != (self.unknown_reason is not None): raise ValueError("assertion_reason_mismatch")
+        if self.value is not None and not self.evidence: raise ValueError("assertion_evidence_required")
+        return self
 class ColumnItem(StrictModel):
     item: ID
     relation: Literal["same", "different", "unknown"]
@@ -329,6 +329,7 @@ class ColumnItem(StrictModel):
     def _relation(self):
         if self.relation == "same" and self.target is None: raise ValueError("same_requires_target")
         if self.relation != "same" and self.target is not None: raise ValueError("nonmatch_target_forbidden")
+        if self.relation != "same" and self.transform.value is not None: raise ValueError("nonmatch_transform_forbidden")
         return self
 class ColumnReply(StrictModel):
     version: Literal["1.0"]
@@ -360,18 +361,18 @@ class QuestionWording(StrictModel):
     question: ID
     text: Annotated[str, Field(max_length=240)]
 
+def parse_reply(model: type[BaseModel], text: str) -> BaseModel:
+    def _pairs(pairs):
+        found = dict(pairs)
+        if len(found) != len(pairs): raise ValueError("duplicate_json_key")
+        return found
+    json.loads(text, object_pairs_hook=_pairs)
+    return model.model_validate_json(text)
+
 def validate_work_items(reply: object, expected_slice: str, ordered_handles: tuple[str, ...]) -> tuple[str, ...]:
     if getattr(reply, "slice", None) != expected_slice: raise ValueError("reply_slice_mismatch")
     item_handles = tuple(item.item for item in getattr(reply, "items", ()))
     remaining = tuple(getattr(reply, "remaining", ()))
     combined = item_handles + remaining
     if len(combined) != len(set(combined)) or set(combined) != set(ordered_handles): raise ValueError("reply_not_exhaustive")
-    if tuple(handle for handle in ordered_handles if handle in set(item_handles)) != item_handles: raise ValueError("reply_order_mismatch")
     return item_handles
-
-
-
-
-
-
-

@@ -1,6 +1,9 @@
-﻿"""Sequential resumable model runner for bounded Build units."""
+"""Sequential resumable model runner for bounded Build units."""
 from __future__ import annotations
-from dataclasses import dataclass
+import hashlib
+import json
+import time
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol, Sequence
 
 @dataclass(frozen=True)
@@ -35,6 +38,7 @@ class UnitResult:
     value: object
     calls: int
     continuation: tuple[str, ...]
+    usage: tuple[object, ...] = ()
 
 @dataclass(frozen=True)
 class Progress:
@@ -84,12 +88,18 @@ class BuildRunner:
         self.max_no_progress = max_no_progress
         self._no_progress: dict[str, int] = {}
         self._cancelled = False
+        self.usage: list[object] = []
+        self.calls = 0
+        self.repairs = 0
     def cancel(self) -> None:
         self._cancelled = True
         cancel = getattr(self.model, "cancel", None)
         if callable(cancel): cancel()
     def _complete(self, unit: UnitPlan) -> str:
+        self.calls += 1
         response = self.model.complete(unit.instruction, unit.evidence, unit.schema, unit.limits)
+        if self._cancelled: raise ModelFailure("cancelled")  # a reply that arrives after Stop is thrown away
+        if isinstance(response, ModelReply) and response.usage is not None: self.usage.append(response.usage)
         return response.text if isinstance(response, ModelReply) else response
     def run(self, unit: UnitPlan, retry_scheduled: bool = False, remaining: tuple[str, ...] = ()) -> UnitResult:
         if self._cancelled: raise ModelFailure("cancelled")
@@ -100,7 +110,7 @@ class BuildRunner:
                 text = self._complete(unit)
                 calls += 1
             except ModelFailure:
-                if not retry_scheduled: raise
+                if not retry_scheduled or self._cancelled: raise
                 retry_scheduled = False
                 continue
             try:
@@ -108,6 +118,7 @@ class BuildRunner:
                 break
             except (ValueError, TypeError, KeyError):
                 if calls > 1: raise ModelFailure("malformed_reply_after_repair")
+                self.repairs += 1
                 repair = UnitPlan(unit.id, unit.kind, unit.instruction + "\nReturn a corrected response matching the schema.", unit.evidence, unit.schema, unit.limits)
                 text = self._complete(repair)
                 calls += 1
@@ -120,7 +131,7 @@ class BuildRunner:
             if self._no_progress[unit.id] >= self.max_no_progress: raise ModelFailure("MODEL_INCOMPLETE")
         else:
             self._no_progress[unit.id] = 0
-        return UnitResult(value, calls, next_remaining)
+        return UnitResult(value, calls, next_remaining, tuple(self.usage))
 
     def run_remaining(self, first: UnitPlan, make_slice: Callable[[tuple[str, ...]], UnitPlan], retry_scheduled: bool = False) -> tuple[UnitResult, ...]:
         results = []
@@ -132,3 +143,153 @@ class BuildRunner:
             remaining = result.continuation
             if not remaining: return tuple(results)
             plan = make_slice(remaining)
+
+
+@dataclass
+class Stats:
+    calls: int = 0
+    repairs: int = 0
+    failed_units: list[tuple[str, str]] = field(default_factory=list)
+    reused_units: int = 0
+    seconds: list[float] = field(default_factory=list)  # one entry per call
+    usage: list[object] = field(default_factory=list)
+
+
+class _Timed:
+    def __init__(self, model: Model, stats: Stats): self.model, self.stats = model, stats
+    def complete(self, instruction, evidence, schema, limits):
+        began = time.monotonic()
+        try: return self.model.complete(instruction, evidence, schema, limits)
+        finally: self.stats.seconds.append(time.monotonic() - began)
+
+
+@dataclass(frozen=True)
+class Call:
+    """One request of a unit, for the items still open."""
+    evidence: str
+    schema: object
+    validate: Callable[[str], Any]  # reply text -> checked reply with `.remaining`; ValueError = malformed
+
+
+def input_hash(instruction: str, call: Call) -> str:
+    body = json.dumps([instruction, call.evidence, call.schema], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def run_unit(journal: Any, run_id: str, unit_id: str, kind: str, model: Model, instruction: str,
+             handles: tuple[str, ...], make: Callable[[tuple[str, ...]], Call], limits: object, max_no_progress: int,
+             stats: Stats, claims: Callable[[list[Any]], Sequence[tuple[str, str]]] = lambda replies: (),
+             stopped: Callable[[], bool] = lambda: False) -> list[dict] | None:
+    """One journalled unit with its continuations. Returns the checked replies as data, or None when the unit failed.
+    A succeeded unit with the same input is not asked again; a stop leaves it pending."""
+    first = make(handles)
+    digest = input_hash(instruction, first)
+    stored = journal.unit_output(unit_id, digest)
+    if stored is not None:
+        stats.reused_units += 1
+        return json.loads(stored)
+    journal.add_unit(unit_id, run_id, kind, digest)
+    if stopped(): raise ModelFailure("cancelled")
+    journal.mark_running(unit_id)
+    runner = BuildRunner(_Timed(model, stats), parse=lambda text: text, validator=lambda value: value,
+                         max_no_progress=max_no_progress)
+    replies: list[Any] = []
+    remaining, call = handles, first
+    try:
+        while True:
+            runner.validator = call.validate
+            result = runner.run(UnitPlan(unit_id, kind, instruction, call.evidence, call.schema, limits),
+                                retry_scheduled=True, remaining=remaining)
+            replies.append(result.value)
+            remaining = result.continuation
+            if stopped(): raise ModelFailure("cancelled")
+            if not remaining: break
+            call = make(remaining)
+    except ModelFailure as failure:
+        if failure.reason == "cancelled":
+            journal.transition_unit(unit_id, "pending", "stopped")
+            raise
+        stats.failed_units.append((unit_id, failure.reason))
+        journal.transition_unit(unit_id, "failed", failure.reason)
+        return None
+    finally:
+        stats.calls += runner.calls
+        stats.repairs += runner.repairs
+        stats.usage += runner.usage
+    data = [reply.model_dump(mode="json") for reply in replies]
+    journal.checkpoint_unit(unit_id, run_id, kind, digest, json.dumps(data, ensure_ascii=False), claims=claims(replies))
+    return data
+
+
+
+@dataclass
+class BuildOutcome:
+    claims: list
+    groups: list
+    questions: tuple
+    statements: list
+    unassigned: tuple
+
+
+def supported_claims(claims: Sequence[Any]) -> tuple[dict[str, dict[str, str]], dict[str, tuple[str, ...]]]:
+    """Only what passed the checks is carried forward: resource id -> {field: text}, table id -> identity columns."""
+    texts: dict[str, dict[str, str]] = {}
+    identity: dict[str, tuple[str, ...]] = {}
+    for claim in claims:
+        if claim.validation != "supported" or claim.value is None: continue
+        if claim.field == "identity": identity[claim.subject_ids[0]] = tuple(claim.value.value)
+        else: texts.setdefault(claim.subject_ids[0], {})[claim.field] = str(claim.value.value)
+    return texts, identity
+
+
+def register_chain(registry: HandlerRegistry) -> None:
+    """READ, CONNECT and ASK. Later steps (MATERIALIZE, CARDS_INDEX, PUBLISH) register themselves the same way."""
+    from autorag.engine import build_connect, build_questions, build_read
+    registry.register("READ_TABLE", build_read.read_table)
+    registry.register("READ_TEXT", build_read.read_text)
+    registry.register("CONNECT_COLUMNS", build_connect.connect)
+    registry.register("CONNECT_TEXT", build_connect.connect_text)
+    registry.register("ASK", build_questions.make_questions)
+
+
+def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowed: frozenset[str] | None = None,
+                read_scope: frozenset[str] | None = None) -> BuildOutcome:
+    """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
+    the same call again goes on where it was."""
+    from autorag.engine.build_connect import PackageFacts
+    from autorag.engine.group_candidates import candidate_tables_from_packages, score_candidates
+    from autorag.engine.package_render import tables_of
+
+    registry = HandlerRegistry()
+    register_chain(registry)
+    tables = {p.resource_id: p for p in tables_of(packages, allowed)}
+    texts = [p for p in packages if p.payload_kind == "TEXT" and (allowed is None or p.resource_id in allowed)]
+    inventory = hashlib.sha256(json.dumps(sorted(p.package_hash for p in (*tables.values(), *texts))).encode("utf-8")).hexdigest()
+    work.journal.create_run(work.run_id, inventory)
+    work.journal.recover_running()
+    facts = facts or PackageFacts(tuple(tables.values()))
+    candidates = score_candidates(candidate_tables_from_packages(tuple(tables.values())))
+
+    claims: list[Any] = []
+    statements: list[Any] = []
+    for table_id in sorted(tables, key=lambda i: (tables[i].payload.table.name, i)):
+        if read_scope is None or table_id in read_scope:
+            claims += registry.handler("READ_TABLE")(work, tables[table_id])
+    for package in texts:
+        found_claims, found = registry.handler("READ_TEXT")(work, package)
+        claims += found_claims
+        statements += found
+    meanings, identity = supported_claims(claims)
+
+    groups = []
+    for candidate in candidates.groups:
+        group = registry.handler("CONNECT_COLUMNS")(work, tables, candidate.member_ids, facts, meanings, identity)
+        if statements:
+            links = registry.handler("CONNECT_TEXT")(work, statements, group)
+            group = replace(group, text_links=links)
+        groups.append(group)
+
+    questions = registry.handler("ASK")(groups, meanings, work.settings)
+    for question in questions:
+        work.journal.store_question(question.id, question.proposal_hash, question.model_dump_json())
+    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids)

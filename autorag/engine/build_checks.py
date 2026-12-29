@@ -1,7 +1,7 @@
 ﻿"""Evidence integrity and scope checks for Build claims."""
 from __future__ import annotations
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, Inexact, InvalidOperation
 from typing import Mapping
 
 from autorag.engine.source_package import Envelope, TablePayload, package_hash
@@ -14,6 +14,8 @@ class EvidenceRecord:
     artifact_hash: str
     complete: bool
     start: int = 0
+    quote_required: bool = True
+    parents: tuple[str, ...] = ()
 @dataclass(frozen=True)
 class CheckContext:
     allowed_subject_ids: frozenset[str]
@@ -90,11 +92,12 @@ def context_from_packages(packages: tuple[Envelope, ...]) -> CheckContext:
     return CheckContext(frozenset(allowed), evidence, examples, profiles)
 
 def check_exact_conversion(value: str, scale: str, offset: str, target_scale: int) -> ConversionCheck:
+    exact = Context(prec=200, traps=[Inexact, InvalidOperation])  # the default context rounds silently after 28 digits
     try:
-        converted = Decimal(value) * Decimal(scale) + Decimal(offset)
-        quantum = Decimal(1).scaleb(-target_scale)
-        quantized = converted.quantize(quantum)
-    except (InvalidOperation, ValueError):
+        converted = exact.add(exact.multiply(Decimal(value), Decimal(scale)), Decimal(offset))
+        if not converted.is_finite(): raise ValueError("not_finite")
+        quantized = converted.quantize(Decimal(1).scaleb(-target_scale), context=Context(prec=200))
+    except (Inexact, InvalidOperation, ValueError):
         return ConversionCheck("fail", None, "invalid_decimal")
     if quantized != converted: return ConversionCheck("fail", None, "conversion_would_round")
     return ConversionCheck("pass", format(quantized, "f"), "exact_affine_conversion")
@@ -120,11 +123,13 @@ def check_claim(claim: ClaimProposal, context: CheckContext) -> ClaimCheck:
     if claim.value is None: return ClaimCheck("unknown", "explicit_unknown", True, False)
     if claim.evidence_id is None or claim.evidence_id not in context.evidence: return ClaimCheck("unsupported", "evidence_missing", False, False)
     evidence = context.evidence[claim.evidence_id]
-    if evidence.subject_id != claim.subject_id: return ClaimCheck("unsupported", "evidence_subject_mismatch", False, False)
+    if evidence.subject_id != claim.subject_id and claim.subject_id not in evidence.parents: return ClaimCheck("unsupported", "evidence_subject_mismatch", False, False)
     if claim.expected_artifact_hash is not None and evidence.artifact_hash != claim.expected_artifact_hash: return ClaimCheck("unsupported", "evidence_revision_mismatch", False, False)
-    if claim.quote is None: return ClaimCheck("unsupported", "quote_not_exact", False, False)
-    if claim.quote_start is None and claim.quote_end is None:
-        exact = claim.quote == evidence.text
+    if claim.quote is None:
+        if evidence.quote_required: return ClaimCheck("unsupported", "quote_not_exact", False, False)
+        exact = True  # the cited handle is one registered metadata record
+    elif claim.quote_start is None and claim.quote_end is None:
+        exact = bool(claim.quote.strip()) and claim.quote in evidence.text
     elif claim.quote_start is not None and claim.quote_end is not None and claim.quote_start >= evidence.start and claim.quote_end >= claim.quote_start:
         local_start = claim.quote_start - evidence.start
         local_end = claim.quote_end - evidence.start

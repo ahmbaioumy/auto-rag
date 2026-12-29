@@ -23,10 +23,10 @@ class BuildChecksTests(unittest.TestCase):
         self.assertEqual(foreign.validation, "unsupported")
 
     def test_sample_population_claim_and_conflict_stay_explicit(self):
-        profile = Profile(column_id="table-col-1", scope_hash="a" * 64, method="sample", examined_rows=4, population_rows=100,
+        profile = Profile(column_id="table-col-0", scope_hash="a" * 64, method="sample", examined_rows=4, population_rows=100,
                           truncated=False, null_count=0, distinct_count=3, minimum=None, maximum=None, examples=(), limitations=())
         context = context_from_packages((_package(count=1, profiles=(profile,)),))
-        sample_claim = check_claim(ClaimProposal(subject_id="table-col-1", field="count", value="100", evidence_id=None, quote=None,
+        sample_claim = check_claim(ClaimProposal(subject_id="table-col-0", field="count", value="100", evidence_id=None, quote=None,
                                                  profile_claim=True, profile_field="population", population_claim=True), context)
         self.assertEqual(sample_claim.validation, "unsupported")
 

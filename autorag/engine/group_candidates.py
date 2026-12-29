@@ -6,7 +6,7 @@ import statistics
 from dataclasses import dataclass
 from typing import Iterable
 
-from autorag.engine.source_package import Envelope, package_hash
+from autorag.engine.source_package import Envelope, package_hash, recombine_packages
 
 @dataclass(frozen=True)
 class SettingSpec:
@@ -57,10 +57,13 @@ class CandidateTable:
 
 def candidate_tables_from_packages(packages: Iterable[object]) -> tuple[CandidateTable, ...]:
     result = []
+    tables: dict[str, list] = {}
     for envelope in packages:
         if not isinstance(envelope, Envelope) or package_hash(envelope) != envelope.package_hash: raise ValueError("invalid_source_package")
-        if getattr(envelope, "payload_kind", None) != "TABLE": continue
-        payload = getattr(envelope, "payload")
+        if getattr(envelope, "payload_kind", None) == "TABLE": tables.setdefault(envelope.resource_id, []).append(envelope)
+    for parts in tables.values():  # a wide table arrives in several parts and is one candidate
+        envelope = parts[0] if len(parts) == 1 else recombine_packages(parts)
+        payload = envelope.payload
         columns = tuple(sorted(payload.columns, key=lambda item: item.ordinal))
         profiles = {profile.column_id: profile for profile in payload.profiles}
         values, codes = [], []
@@ -143,10 +146,13 @@ def snapshot_overlap(earlier_keys: tuple[str, ...], later_keys: tuple[str, ...],
     return ChangeFlag("snapshot_overlap", denominator > 0 and overlap >= threshold, (("earlier_count", len(earlier)), ("later_count", len(later)), ("shared_count", len(earlier & later)), ("overlap", overlap), ("threshold", threshold)), "high_key_overlap" if denominator > 0 and overlap >= threshold else "overlap_below_threshold_or_empty")
 
 def duplicate_payloads(rows: tuple[tuple[str, str], ...]) -> ChangeFlag:
-    by_key: dict[str, set[str]] = {}
-    for key, payload in rows: by_key.setdefault(key, set()).add(payload)
-    duplicates = tuple(sorted((key, len(values)) for key, values in by_key.items() if len(values) > 1))
-    return ChangeFlag("duplicate_candidate", bool(duplicates), tuple((key, count) for key, count in duplicates), "conflicting_payloads_for_key" if duplicates else "no_conflicting_duplicate_payloads")
+    """rows = (business key, all other fields). Equal repeats and conflicting repeats are counted apart."""
+    by_key: dict[str, list[str]] = {}
+    for key, payload in rows: by_key.setdefault(key, []).append(payload)
+    repeated = tuple(values for values in by_key.values() if len(values) > 1)
+    conflicting = sum(len(set(values)) > 1 for values in repeated)
+    reason = "conflicting_payloads_for_key" if conflicting else "equal_repeats_for_key" if repeated else "no_repeated_key"
+    return ChangeFlag("duplicate_candidate", bool(repeated), (("equal_keys", len(repeated) - conflicting), ("conflicting_keys", conflicting)), reason)
 
 _PERIOD_PATTERNS = (re.compile(r"(?<!\d)(\d{4})_(\d{2})(?!\d)"), re.compile(r"(?<!\d)(\d{4})(\d{2})(?!\d)"), re.compile(r"(?<!\d)(\d{4})-(\d{2})(?!\d)"))
 def parse_period(name: str) -> ParsedPeriod:
@@ -183,7 +189,7 @@ def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSett
             period_score = 1.0 if lp and rp else 0.0
             score = settings.name_weight * name_score + settings.schema_weight * schema_score + settings.period_weight * period_score
             key = (left.id, right.id)
-            forced = key in forced_pairs or left.explicit_candidate or right.explicit_candidate
+            forced = key in forced_pairs or (left.explicit_candidate and right.explicit_candidate)
             pairs[key] = PairScore(*key, name_score, schema_score, period_score, score, score >= settings.threshold, forced)
     groups, assigned = [], set()
     for seed in ordered:
