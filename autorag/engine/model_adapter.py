@@ -510,6 +510,7 @@ class LocalModelAdapter:
         cut_template_args: Mapping[str, Any] | None = None,
         id_slot: int | None = None,
         abandon_seconds: float | None = None,
+        free_text: str = "",
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -526,6 +527,8 @@ class LocalModelAdapter:
 
         `abandon_seconds`: a stopped request that has not ended after this long is given up on the side and the place is free
         for the next one at once (the advance reading of a list; nobody waits for its reply).
+
+        `free_text`: no schema is forced; the reply as written is returned under this key.
 
         `trace` is for measuring runs on invented data only (it holds the unmasked raw reply); the product passes none.
         """
@@ -570,6 +573,8 @@ class LocalModelAdapter:
                 },
             },
         }
+        if free_text:
+            del payload["response_format"]
         if template_args:
             payload["ch" + "at_template_kwargs"] = dict(template_args)
         if id_slot is not None and not active.company_endpoint:  # the local server's place that holds this beginning
@@ -710,7 +715,8 @@ class LocalModelAdapter:
                         raise ModelAdapterError(self.config_service.get_message("MSG-MOD-04", error=_CUT))
                     if not isinstance(content, str) or not content.strip():
                         raise ModelEmptyAnswerError(self.config_service.get_message(ModelEmptyAnswerError.message_id))
-                    parsed_json = parse_json_schema_content(content, required_keys)
+                    parsed_json = ({free_text: str(content or "").strip()} if free_text
+                                   else parse_json_schema_content(content, required_keys))
                     late_stop = self._stop_reason(deadline, cancel)
                     if late_stop is not None:
                         self._record_audit(

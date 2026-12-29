@@ -21,6 +21,11 @@ env:
     autorag/tests/test_sql_package_adapter.py
     autorag/tests/test_copy_writer.py
     autorag/tests/test_copy_privacy_by_name.py
+    autorag/tests/test_sql_notation.py
+    autorag/tests/test_condition_check.py
+    autorag/tests/test_notation_check.py
+    autorag/tests/test_question_plan.py
+    autorag/tests/test_confirm_way.py
     autorag/tests/test_build_contract.py
     autorag/tests/test_build_checks.py
     autorag/tests/test_build_runner.py
@@ -73,7 +78,7 @@ env:
     autorag/tests/test_web_ui.py
 jobs:
   unit:
-    if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && (!startsWith(github.ref_name, 'ci/core-chat-') || contains(github.event.head_commit.message, '[unit]')) }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -93,10 +98,10 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -rs -p no:cacheprovider $env:TEST_FILES.Split(" ")
+          python -m pytest -q -rs -p no:cacheprovider @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   protection:
-    if: ${{ !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && !startsWith(github.ref_name, 'ci/core-chat-') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -116,11 +121,11 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -rs -p no:cacheprovider $env:PROTECTION_FILES.Split(" ")
+          python -m pytest -q -rs -p no:cacheprovider @($env:PROTECTION_FILES.Split(" ") | Where-Object { Test-Path $_ })
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   sqlserver:
     # package-format and file-reader branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') && !startsWith(github.ref_name, 'ci/core-pages-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') && !startsWith(github.ref_name, 'ci/core-pages-') && !startsWith(github.ref_name, 'ci/core-chat-') && !startsWith(github.ref_name, 'ci/core-live-') }}
     runs-on: windows-2022
     timeout-minutes: 100
     steps:
@@ -186,7 +191,7 @@ jobs:
           retention-days: 7
   copy:
     # package-format and file-reader branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') && !startsWith(github.ref_name, 'ci/core-pages-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') && !startsWith(github.ref_name, 'ci/core-pages-') && !startsWith(github.ref_name, 'ci/core-chat-') && !startsWith(github.ref_name, 'ci/core-live-') }}
     strategy:
       fail-fast: false
       matrix:
@@ -317,4 +322,125 @@ jobs:
         with:
           name: core-map-sqlserver
           path: out/*.json
+          retention-days: 7
+  # core3: the strict SQL notation against the database itself, 28 invented databases, 190 queries each
+  proof:
+    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') && contains(github.event.head_commit.message, '[proof]') }}
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Proof by comparison (four at a time)
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          # the system drive of the runner is many times slower than the work drive, and every calculation writes its audit
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          mkdir -p out
+          pids=()
+          for k in 0 1 2 3; do
+            shard=$(( ${{ matrix.part }} * 4 + k ))
+            NOTATION_SHARD=$shard NOTATION_SHARDS=72 NOTATION_DATABASES=1 NOTATION_QUERIES=150 NOTATION_OUT=out/proof-$shard.json \
+              python -m pytest -q -s -p no:cacheprovider autorag/tests/test_notation_proof.py > out/proof-$shard.log 2>&1 &
+            pids+=($!)
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait $pid || failed=1; done
+          grep -hE '"queries"|built after|passed|failed|^E ' out/*.log | cut -c1-900 | head -120
+          exit $failed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-proof-${{ matrix.part }}
+          path: out/**
+          retention-days: 7
+  # the chat tests that read plan_rules and question_plan
+  chat:
+    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') && contains(github.event.head_commit.message, '[chat]') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Chat tests
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          $files = "ccwords dialog_way followup layer_chat layer_rules no_substitute open_filter plan_way read_words refuse35 run_layer_c run_namepath run_personal sentence_facts share_words value_paths".Split(" ") | ForEach-Object { "autorag/tests/test_$_.py" }
+          python -m pytest -q -rf -p no:cacheprovider $files
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+  # N3: the stored replies of the comparison (run 52504827069) through the strict translator; nothing of them is committed
+  measure:
+    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') && contains(github.event.head_commit.message, '[proof]') }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Stored replies, databases, question sets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for name in E-hard H-hard E-new H-new; do
+            gh run download 52504827069 -R "$GITHUB_REPOSITORY" -n "aiprobe-$name" -D "replies/$name"
+          done
+          python -u scripts/bench/sqlite_fetch.py --databases car_retails beer_factory books superstore --out bench-sqlite --work .bench-sqlite-work
+          git fetch -q --depth=1 origin 29f59493b78d2bc43d7e474a6f983ce9bcf3defe
+          git show 29f59493b78d2bc43d7e474a6f983ce9bcf3defe:scripts/bench/sentences.json > "$RUNNER_TEMP/new.json"
+          cp scripts/bench/sentences.json "$RUNNER_TEMP/hard.json"
+      - name: Measure
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          mkdir -p out
+          for name in E-hard H-hard E-new H-new; do
+            echo "== $name"
+            python -u scripts/bench/notation_check.py "replies/$name" --sqlite-dir bench-sqlite --sentences "$RUNNER_TEMP/${name#*-}.json" --details "out/$name.json" | tee "out/$name.txt"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-measure
+          path: out/**
           retention-days: 7

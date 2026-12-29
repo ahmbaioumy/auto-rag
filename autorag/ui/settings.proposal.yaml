@@ -1324,6 +1324,13 @@ ai:
     range: ["on", "off"]
     topic: "AI model"
     help: "Off: the app reads the question itself and asks the model only when it has to. On: the model leads the chat and asks back until the question is clear; numbers still come from the data."
+  confirm_way:
+    name: "Ask me to confirm what is calculated"
+    default: "off"
+    recommended: "off"
+    range: ["on", "off"]
+    topic: "AI model"
+    help: "Off: the app answers as before. On: the app says in one sentence what it will calculate; what the question did not say is marked as assumed and waits for a click. Numbers still come from the data."
   closes_columns:
     name: "AI closes columns by itself"
     default: false
