@@ -858,8 +858,11 @@ class WebUiTests(unittest.TestCase):
                        "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",
                        "/admin/understood/unpublish", "/admin/setup/check", "/admin/setup/own-number",
                        "/admin/model/answers")
+        core = "/admin/core-settings"
+        admin_posts += tuple(core + tail for tail in ("/group/{group}", "/reset", "/confirm", "/instructions", "/import"))
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
                       "/admin/understood", "/admin/setup/check", "/admin/setup/publish")
+        admin_gets += tuple(core + tail for tail in ("", "/group/{group}", "/instructions", "/file", "/export"))
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
                          for method in route.methods - {"HEAD", "OPTIONS"}}

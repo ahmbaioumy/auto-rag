@@ -1,461 +1,643 @@
-"""Editable controls for the staged Build, backed by ConfigService's core options overlay."""
+"""The settings pages of the new core for an administrator who is not technical.
+
+What may be changed and which values are allowed is decided by the engine (engine/core_options.py with
+config/core_settings.yaml); the words are in core_settings_texts.yaml and strings.proposal.yaml. A page never shows a
+setting's internal name or a structured value. A setting that protects numbers or privacy is changed only after a second
+confirmation, and an import leaves it as it is unless the administrator ticks it.
+"""
 from __future__ import annotations
 
 import json
-import os
-from functools import lru_cache
 import re
 import secrets
-import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
-import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from autorag.ui.admin_pages import AdminContext, done, guard, refused, _escape, _hidden, _t
+from autorag.engine import core_options
+from autorag.engine.core_options import Rule
+from autorag.tools.config_loader import shared_yaml
+from autorag.ui.admin_pages import AdminContext, done, guard, _escape, _hidden, _t
 
-_CONFIG = Path(__file__).resolve().parents[1] / "config" / "g1_config.yaml"
-_PROPOSAL = Path(__file__).with_name("settings.proposal.yaml")
-BUILD_PROMPTS = ("build_read_table_prompt", "build_read_text_prompt", "build_connect_columns_prompt",
-                 "build_connect_text_prompt", "build_question_wording_prompt")
-CORE_SECTIONS = ("build", "build_route", "topic_table", "copy_writer", "generated_measures", "answer", "update",
-         "doc_ingest", "doc_retrieval")
-_GROUPS = {"build": "BUILD-SETTINGS-READ", "build_route": "BUILD-SETTINGS-READ", "topic_table": "BUILD-SETTINGS-JOIN",
-           "generated_measures": "BUILD-SETTINGS-CHECK", "answer": "BUILD-SETTINGS-CHAT",
-           "copy_writer": "BUILD-SETTINGS-COPY", "update": "BUILD-SETTINGS-COPY",
-           "doc_ingest": "BUILD-SETTINGS-PAGES", "doc_retrieval": "BUILD-SETTINGS-PAGES"}
-
-
-@lru_cache(maxsize=1)
-def _configuration() -> dict[str, Any]:
-    raw = yaml.safe_load(_CONFIG.read_text(encoding="utf-8"))
-    return raw if isinstance(raw, dict) else {}
-
-
-@lru_cache(maxsize=1)
-def _settings_proposal() -> dict[str, Any]:
-    raw = yaml.safe_load(_PROPOSAL.read_text(encoding="utf-8"))
-    return raw if isinstance(raw, dict) else {}
-
-
-def read_config_section(section: str) -> dict[str, Any]:
-    data = _configuration().get(section, {})
-    return data if isinstance(data, dict) else {}
+_TEXTS = Path(__file__).with_name("core_settings_texts.yaml")
+_BASE = "/admin/core-settings"
+GROUPS = {  # page -> (title, sections)
+    "reading": ("CORE-GROUP-READING", ("build", "build_route")),
+    "joining": ("CORE-GROUP-JOINING", ("topic_table",)),
+    "checks": ("CORE-GROUP-CHECKS", ("generated_measures",)),
+    "chat": ("CORE-GROUP-CHAT", ("answer",)),
+    "copy": ("CORE-GROUP-COPY", ("copy_writer", "update")),
+    "pages": ("CORE-GROUP-PAGES", ("doc_ingest", "doc_retrieval")),
+}
+_PROMPT_NAMES = {key: "CORE-PROMPT-" + key.removeprefix("build_").removesuffix("_prompt").replace("_", "-").upper()
+                 for key in core_options.PROMPTS}
+_WHEN = {"answer": "CORE-WHEN-RESTART", "update": "CORE-WHEN-RESTART", "doc_retrieval": "CORE-WHEN-NOW"}
+_BLOCKED_NAMES = ("password", "secret", "api_key", "credential", "company_address", "hostname", "email",
+                  "server_address", "server", "host", "url", "key", "token")
+_PRIVATE_VALUE = re.compile(  # an address, a sign-in or a key written inside a value
+    r"[a-z][a-z0-9+.-]*://\S|\bwww\.\S|[\w.+-]+@[\w-]+\.\w|\b(?:\d{1,3}\.){3}\d{1,3}\b|\\\\[\w.-]+\\|"
+    r"\b(?:password|passwd|pwd|secret|token|api[ _-]?key|server|host)\s*[:=]\s*\S", re.IGNORECASE)
+_PENDING_MOST = 50
 
 
-def _setting_entries(section: str, values: dict[str, Any]) -> list[dict[str, Any]]:
-    proposals = _settings_proposal().get(section, {})
-    rows = []
-    for key, item in values.items():
-        proposed = proposals.get(key) if isinstance(proposals, dict) else None
-        current = item if isinstance(item, dict) else {"default": item}
-        proposed = proposed if isinstance(proposed, dict) else {}
-        default = current.get("default", item)
-        range_value = current.get("range", proposed.get("range"))
-        if range_value is None:
-            range_value = "BUILD-SETTINGS-DEFAULT-ONLY" if isinstance(default, (int, float)) and not isinstance(default, bool) else "BUILD-SETTINGS-SAME-KIND"
-        name = current.get("name", current.get("label", proposed.get("name", key)))
-        help_text = current.get("help", proposed.get("help", key))
-        recommended = current.get("recommended", proposed.get("recommended", default))
-        advanced = bool(proposed.get("advanced", current.get("advanced", False)))
-        rows.append({"section": section, "key": key, "name": name, "help": help_text, "default": default,
-                     "range": range_value, "recommended": recommended, "advanced": advanced,
-                     "when": "BUILD-SETTINGS-NOW" if section in ("answer", "doc_retrieval") else "BUILD-SETTINGS-NEXT-BUILD"})
-    return rows
+def texts() -> Mapping[str, Any]:
+    return shared_yaml(_TEXTS)
 
 
-def setting_row(section: str, key: str) -> dict[str, Any] | None:
-    value = read_config_section(section)
-    if key not in value:
-        return None
-    return _setting_entries(section, {key: value[key]})[0]
+def name_of(ctx: AdminContext, dotted: str) -> str:
+    """The plain name of a setting or instruction; never its internal name."""
+    section, _, key = dotted.partition(".")
+    if section == "prompts" and key in _PROMPT_NAMES:
+        return _plain(ctx, _PROMPT_NAMES[key])
+    entry = texts()["settings"].get(dotted)
+    return entry[0] if entry else _plain(ctx, "CORE-UNKNOWN-SETTING")
 
 
-def catalogue() -> list[dict[str, Any]]:
-    return [row for section in CORE_SECTIONS for row in _setting_entries(section, read_config_section(section))]
+def _plain(ctx: AdminContext, key: str, **values: Any) -> str:
+    """A catalogue text, not yet escaped."""
+    from autorag.ui.server import _text
+
+    return _text(ctx.config, key, **values)
 
 
-def default_prompt(key: str) -> str:
-    spec = read_config_section("paths").get(key)
-    path = spec.get("default") if isinstance(spec, dict) else ""
-    target = _CONFIG.parents[2] / str(path)
-    return target.read_text(encoding="utf-8").strip()
+def _number(value: float) -> str:
+    return str(int(value)) if value == int(value) else repr(round(float(value), 6))
 
 
-def prompt_placeholders(text: str) -> list[str]:
-    return list(dict.fromkeys(re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", text)))
+def shown(ctx: AdminContext, rule: Rule, value: Any) -> str:
+    """A value as the page says it."""
+    labels = texts()["choices"]
+    if rule.kind == "switch":
+        return _plain(ctx, "CORE-ON" if value else "CORE-OFF")
+    if rule.kind in ("onoff", "choice"):
+        return labels[value]
+    if rule.kind == "multi":
+        return ", ".join(labels[item] for item in value)
+    if rule.kind == "lines":
+        return ", ".join(map(str, value)) if value else _plain(ctx, "CORE-NONE")
+    return _number(value / rule.scale)
 
 
-def prompt_is_valid(text: str, required: list[str]) -> bool:
-    return all(placeholder in prompt_placeholders(text) for placeholder in required)
+def _current(ctx: AdminContext, rule: Rule) -> Any:
+    return ctx.config.engine_setting(rule.section, rule.key)
 
 
-def _range(row: dict[str, Any]) -> tuple[float, float | None] | None:
-    allowed = row.get("range")
-    if allowed in ("BUILD-SETTINGS-POSITIVE", "BUILD-SETTINGS-NONNEGATIVE"):
-        return (1.0 if allowed == "BUILD-SETTINGS-POSITIVE" else 0.0), None
-    if isinstance(allowed, (list, tuple)) and len(allowed) == 2 and all(isinstance(v, (int, float)) for v in allowed):
-        return float(allowed[0]), float(allowed[1])
-    if isinstance(allowed, str) and ".." in allowed:
-        try:
-            low, high = allowed.split("..", 1)
-            return float(low), float(high)
-        except ValueError:
-            return None
-    return None
+def _store(ctx: AdminContext) -> Path | None:
+    base = getattr(ctx.config, "settings_file", lambda: None)()
+    return None if base is None else core_options.options_file(base)
 
 
-def value_allowed(row: dict[str, Any], value: Any) -> bool:
-    default = row.get("default")
-    if isinstance(default, bool):
-        return isinstance(value, bool)
-    if isinstance(default, int):
-        allowed = _range(row)
-        return isinstance(value, int) and not isinstance(value, bool) and (
-            value == default if allowed is None else value >= allowed[0] and (allowed[1] is None or value <= allowed[1]))
-    if isinstance(default, float):
-        allowed = _range(row)
-        return isinstance(value, (float, int)) and not isinstance(value, bool) and (
-            value == default if allowed is None else value >= allowed[0] and (allowed[1] is None or value <= allowed[1]))
-    if isinstance(default, str):
-        allowed = row.get("range")
-        if isinstance(allowed, (list, tuple)):
-            return value in allowed
-        if allowed == "BUILD-SETTINGS-LOCAL-FILE":
-            return isinstance(value, str) and bool(value) and Path(value).name == value and "/" not in value and "\\" not in value
-        return isinstance(value, str)
-    if isinstance(default, list):
-        allowed = row.get("range")
-        if isinstance(allowed, (list, tuple)) and all(isinstance(item, str) for item in default):
-            return isinstance(value, list) and all(item in allowed for item in value)
-        return isinstance(value, list) and all(isinstance(item, type(default[0])) for item in value) if default else isinstance(value, list)
-    if isinstance(default, dict):
-        same_shape = isinstance(value, dict) and set(value) == set(default) and all(
-            isinstance(value[key], type(default[key])) for key in default)
-        if same_shape and row.get("section") == "topic_table" and row.get("key") == "texts":
-            return all(set(prompt_placeholders(value[key])) >= set(prompt_placeholders(default[key])) for key in default)
-        return same_shape
-    return value == default
+def damage_notice(ctx: AdminContext) -> str:
+    """The sentence an administrator must see when saved values cannot be used; "" when all is well."""
+    path = _store(ctx)
+    if path is None:
+        return ""
+    state = core_options.load(path)
+    if state.damaged:
+        key = "CORE-DAMAGED-LAST" if core_options.good_file(path).is_file() else "CORE-DAMAGED"
+        return '<p class="error-card" role="alert">{}</p>'.format(_t(ctx, key))
+    if state.bad:
+        names = ", ".join(dict.fromkeys(name_of(ctx, dotted) for dotted in state.bad))
+        return '<p class="error-card" role="alert">{}</p>'.format(_t(ctx, "CORE-BAD-VALUES", names=names))
+    return ""
 
 
-
-def safe_export(value: Any) -> Any:
-    """Drop credentials and company address fields recursively before settings leave the app."""
-    blocked = ("password", "secret", "api_key", "credential", "company_address", "hostname", "email", "server_address", "server", "host", "url", "key", "token")
-    if isinstance(value, dict):
-        return {key: safe_export(item) for key, item in value.items()
-                if str(key).casefold() not in blocked and not str(key).casefold().endswith(("_password", "_secret", "_api_key", "_address", "_hostname", "_email", "_server", "_key", "_token"))}
-    if isinstance(value, list):
-        return [safe_export(item) for item in value]
-    return value
+def rules_of(group: str) -> list[Rule]:
+    sections = GROUPS[group][1]
+    return [rule for rule in core_options.rules().values() if rule.section in sections]
 
 
-def current_value(ctx: AdminContext, row: dict[str, Any]) -> Any:
-    value = ctx.config.engine_setting(row["section"], row["key"])
-    return value.get("default") if isinstance(value, dict) and "default" in value else value
+def group_of(rule: Rule) -> str:
+    return next(name for name, (_title, sections) in GROUPS.items() if rule.section in sections)
 
 
-def export_values(ctx: AdminContext) -> dict[str, Any]:
-    values = {}
-    for row in catalogue():
-        values.setdefault(row["section"], {})[row["key"]] = current_value(ctx, row)
-    for key in BUILD_PROMPTS:
-        values.setdefault("prompts", {})[key] = ctx.config.load_prompt(key)
+def _range_text(ctx: AdminContext, rule: Rule) -> str:
+    unit = texts()["units"].get(rule.unit, "")
+    return _plain(ctx, "CORE-RANGE", low=_number(rule.low), high=_number(rule.high), unit=unit).strip()
+
+
+def _effects(ctx: AdminContext, rule: Rule, higher: str, lower: str) -> str:
+    labels = texts()["choices"]
+    if rule.kind in ("switch", "onoff"):
+        pairs = ((_plain(ctx, "CORE-IF-ON"), higher.removeprefix("On: ")),
+                 (_plain(ctx, "CORE-IF-OFF"), lower.removeprefix("Off: ")))
+    elif rule.kind == "choice" and len(rule.choices) == 2:
+        pairs = ((labels[rule.choices[0]], higher), (labels[rule.choices[1]], lower))
+    elif rule.kind in ("int", "float"):
+        pairs = ((_plain(ctx, "CORE-HIGHER"), higher), (_plain(ctx, "CORE-LOWER"), lower))
+    else:
+        pairs = (("", higher), ("", lower))
+    return "".join("<li>{}{}</li>".format("<strong>{}:</strong> ".format(_escape(head)) if head else "", _escape(text))
+                   for head, text in pairs)
+
+
+def _control(ctx: AdminContext, rule: Rule, ident: str, name: str, value: Any, typed: str | None) -> str:
+    """The input of one setting. `typed`: what a refused form held, shown again."""
+    field, labels = _escape(rule.dotted), texts()["choices"]
+    presence = _hidden("h:" + rule.dotted, "1")
+    if rule.kind in ("switch", "onoff"):
+        checked = " checked" if value in (True, "on") else ""
+        return '{}<label class="switch-row" for="{}"><input id="{}" class="switch" type="checkbox" role="switch" name="v:{}" value="on"{}>' \
+               "<span>{}</span></label>".format(presence, ident, ident, field, checked, _escape(name))
+    if rule.kind == "multi":
+        boxes = "".join('<label class="check"><input type="checkbox" name="m:{}:{}" value="on"{}> {}</label>'.format(
+            field, _escape(choice), " checked" if choice in value else "", _escape(labels[choice])) for choice in rule.choices)
+        return "{}<fieldset><legend>{}</legend>{}</fieldset>".format(presence, _escape(name), boxes)
+    label = '<label for="{}">{}</label>'.format(ident, _escape(name))
+    if rule.kind == "choice":
+        options = "".join('<option value="{}"{}>{}</option>'.format(
+            _escape(choice), " selected" if choice == value else "", _escape(labels[choice])) for choice in rule.choices)
+        return '{}<select id="{}" name="v:{}">{}</select>'.format(label, ident, field, options)
+    if rule.kind == "lines":
+        text = typed if typed is not None else "\n".join(map(str, value))
+        return '{}<textarea id="{}" name="v:{}" rows="4">{}</textarea><p class="muted">{}</p>'.format(
+            label, ident, field, _escape(text), _t(ctx, "CORE-ONE-PER-LINE"))
+    step = "1" if rule.kind == "int" and rule.scale == 1 else "any"
+    return ('{}<span class="number-row"><input id="{}" name="v:{}" type="number" inputmode="decimal" value="{}" min="{}" '
+            'max="{}" step="{}"><span>{}</span></span><p class="muted">{}</p>').format(
+                label, ident, field, _escape(typed if typed is not None else shown(ctx, rule, value)), _number(rule.low),
+                _number(rule.high), step, _escape(texts()["units"].get(rule.unit, "")), _escape(_range_text(ctx, rule)))
+
+
+def _setting(ctx: AdminContext, rule: Rule, error: str = "", typed: str | None = None) -> str:
+    name, help_, higher, lower = texts()["settings"][rule.dotted]
+    value = _current(ctx, rule)
+    ident = "s-" + rule.dotted.replace(".", "-")
+    changed = value != rule.default
+    marks = '<span class="mark open changed">{}</span>'.format(_t(ctx, "CORE-CHANGED")) if changed else ""
+    warning = ""
+    if rule.protects:
+        marks += '<span class="mark problem">{}</span>'.format(_t(ctx, "CORE-PROTECTS-" + rule.protects.upper()))
+        warning = '<p class="warn">{}</p>'.format(_t(ctx, "CORE-PROTECTED-WARNING"))
+    reset = ('<button type="submit" class="linklike" form="core-reset" name="name" value="{}">{}</button>'.format(
+        _escape(rule.dotted), _t(ctx, "CORE-BACK")) if changed else "")
+    return ('<article class="opt" id="{}">{}<p class="marks">{}</p><p>{}</p>{}{}<p class="muted">{} <strong>{}</strong> · {}</p>'
+            '<ul class="effects muted">{}</ul>{}</article>').format(
+                "o-" + ident, _control(ctx, rule, ident, name, value, typed), marks, _escape(help_),
+                '<p class="field-error" role="alert">{}</p>'.format(_escape(error)) if error else "", warning,
+                _t(ctx, "CORE-RECOMMENDED"), _escape(shown(ctx, rule, rule.default)), _t(ctx, _WHEN.get(rule.section, "CORE-WHEN-BUILD")),
+                _effects(ctx, rule, higher, lower), reset)
+
+
+def _csrf(request: Request) -> str:
+    return _hidden("csrf_token", request.cookies.get("csrf", ""))
+
+
+def _back(ctx: AdminContext, href: str = _BASE, key: str = "CORE-ALL-GROUPS") -> str:
+    return '<p><a href="{}">← {}</a></p>'.format(href, _t(ctx, key))
+
+
+def group_page(ctx: AdminContext, request: Request, group: str, errors: Mapping[str, str] | None = None,
+               typed: Mapping[str, str] | None = None) -> str:
+    errors, typed = errors or {}, typed or {}
+    rules = rules_of(group)
+
+    def block(rare: bool) -> str:
+        return "".join(_setting(ctx, rule, errors.get(rule.dotted, ""), typed.get("v:" + rule.dotted))
+                       for rule in rules if rule.rare is rare)
+
+    body = [_back(ctx), "<h1>{}</h1>".format(_t(ctx, GROUPS[group][0])), damage_notice(ctx)]
+    if request.query_params.get("saved"):
+        body.append('<p class="works" role="status">{}</p>'.format(_t(ctx, "CORE-SAVED")))
+    if errors:
+        body.append('<p class="error-card" role="alert">{}</p>'.format(_t(ctx, "CORE-REFUSED")))
+    body.append('<form class="core-form" method="post" action="{}/group/{}" novalidate>{}{}'.format(
+        _BASE, group, _csrf(request), block(False)))
+    rare = [rule for rule in rules if rule.rare]
+    if rare:
+        opened = request.query_params.get("open") or any(rule.dotted in errors for rule in rare)
+        body.append('<details class="more"{}><summary>{}</summary>{}</details>'.format(
+            " open" if opened else "", _t(ctx, "CORE-MORE", count=len(rare)), block(True)))
+    body.append('<button type="submit">{}</button></form>'.format(_t(ctx, "CORE-SAVE")))
+    body.append('<form id="core-reset" method="post" action="{}/reset">{}</form>'.format(_BASE, _csrf(request)))
+    return "".join(body)
+
+
+def matches(word: str) -> list[Rule]:
+    """Search by the words a person sees."""
+    wanted = word.casefold().split()
+    found = []
+    for rule in core_options.rules().values():
+        said = " ".join(texts()["settings"][rule.dotted]).casefold()
+        if wanted and all(part in said for part in wanted):
+            found.append(rule)
+    return found
+
+
+def start_page(ctx: AdminContext, request: Request) -> str:
+    word = request.query_params.get("q", "").strip()
+    body = ["<h1>{}</h1><p>{}</p>".format(_t(ctx, "CORE-TITLE"), _t(ctx, "CORE-INTRO")), damage_notice(ctx),
+            '<form method="get" action="{}" class="core-search"><label for="core-search">{}</label>'
+            '<input id="core-search" name="q" value="{}"><button type="submit">{}</button></form>'.format(
+                _BASE, _t(ctx, "CORE-SEARCH"), _escape(word), _t(ctx, "CORE-FIND"))]
+    if word:
+        hits = matches(word)
+        items = "".join('<li><a href="{}/group/{}{}#o-s-{}">{}</a> <span class="muted">{} · {}</span></li>'.format(
+            _BASE, group_of(rule), "?open=1" if rule.rare else "", rule.dotted.replace(".", "-"),
+            _escape(texts()["settings"][rule.dotted][0]), _t(ctx, GROUPS[group_of(rule)][0]),
+            _escape(shown(ctx, rule, _current(ctx, rule)))) for rule in hits)
+        body.append('<section class="card search-hits"><p>{}</p><ul>{}</ul></section>'.format(
+            _t(ctx, "CORE-FOUND", count=len(hits)), items))
+    tiles = []
+    for group, (title, _sections) in GROUPS.items():
+        rules = rules_of(group)
+        changed = sum(1 for rule in rules if _current(ctx, rule) != rule.default)
+        note = _t(ctx, "CORE-COUNT", count=len(rules))
+        if changed:
+            note += " · " + _t(ctx, "CORE-COUNT-CHANGED", count=changed)
+        tiles.append((f"{_BASE}/group/{group}", _t(ctx, title), note))
+    tiles.append((f"{_BASE}/instructions", _t(ctx, "CORE-GROUP-PROMPTS"), _t(ctx, "CORE-TILE-PROMPTS")))
+    tiles.append((f"{_BASE}/file", _t(ctx, "CORE-GROUP-FILE"), _t(ctx, "CORE-TILE-FILE")))
+    body.append('<div class="tiles">{}</div>'.format("".join(
+        '<a class="tile" href="{}"><strong>{}</strong><span class="muted">{}</span></a>'.format(*tile) for tile in tiles)))
+    return "".join(body)
+
+
+def _prompt(ctx: AdminContext, key: str) -> str:
+    return ctx.config.load_prompt(key)
+
+
+def instructions_page(ctx: AdminContext, request: Request, error: str = "",
+                      typed: Mapping[str, str] | None = None) -> str:
+    typed = typed or {}
+    body = [_back(ctx), "<h1>{}</h1>".format(_t(ctx, "CORE-GROUP-PROMPTS")), damage_notice(ctx),
+            '<p class="warn">{}</p>'.format(_t(ctx, "CORE-PROMPT-WARNING"))]
+    if request.query_params.get("saved"):
+        body.append('<p class="works" role="status">{}</p>'.format(_t(ctx, "CORE-SAVED")))
+    if error:
+        body.append('<p class="error-card" role="alert">{}</p>'.format(_escape(error)))
+    body.append('<form class="core-form" method="post" action="{}/instructions">{}'.format(_BASE, _csrf(request)))
+    for key in core_options.PROMPTS:
+        current, default = _prompt(ctx, key), core_options.default_prompt(key)
+        changed = current != default
+        needed = core_options.placeholders(default)
+        body.append('<details class="opt"{}><summary>{}{}</summary><label for="p-{}">{}</label>'
+                    '<textarea id="p-{}" name="{}" rows="12">{}</textarea>{}{}</details>'.format(
+                        " open" if "v:" + key in typed else "", _escape(name_of(ctx, "prompts." + key)),
+                        ' <span class="mark open changed">{}</span>'.format(_t(ctx, "CORE-CHANGED")) if changed else "",
+                        key, _t(ctx, "CORE-PROMPT-TEXT"), key, "v:" + key, _escape(typed.get("v:" + key, current)),
+                        '<p class="muted">{}</p>'.format(_t(ctx, "CORE-PROMPT-KEEP", marks=", ".join(needed))) if needed else "",
+                        '<button type="submit" class="linklike" form="core-reset" name="name" value="prompts.{}">{}</button>'.format(
+                            key, _t(ctx, "CORE-BACK")) if changed else ""))
+    body.append('<button type="submit">{}</button></form>'.format(_t(ctx, "CORE-SAVE")))
+    body.append('<form id="core-reset" method="post" action="{}/reset">{}</form>'.format(_BASE, _csrf(request)))
+    return "".join(body)
+
+
+# ---- a form -> the changes it asks for -----------------------------------------------------------------------------------
+
+def read_form(ctx: AdminContext, group: str, data: Mapping[str, str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """(changed values, refusals by setting). A setting the form did not send stays as it is."""
+    changes: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    for rule in rules_of(group):
+        dotted, field = rule.dotted, "v:" + rule.dotted
+        current = _current(ctx, rule)
+        if rule.kind in ("switch", "onoff", "multi"):
+            if "h:" + dotted not in data:
+                continue
+            if rule.kind == "switch":
+                value: Any = field in data
+            elif rule.kind == "onoff":
+                value = "on" if field in data else "off"
+            else:
+                value = [choice for choice in rule.choices if f"m:{dotted}:{choice}" in data]
+        elif field not in data:
+            continue
+        elif rule.kind == "choice":
+            value = data[field]
+        elif rule.kind == "lines":
+            value = [line.strip() for line in data[field].splitlines() if line.strip()]
+            if rule.default and not isinstance(rule.default[0], str):
+                try:
+                    value = [type(rule.default[0])(line) for line in value]
+                except ValueError:
+                    value = None
+        else:
+            text = data[field].strip()
+            if text == shown(ctx, rule, current):
+                continue
+            try:
+                value = float(text.replace(",", "."))
+                if rule.scale != 1:
+                    value = round(value * rule.scale)
+                elif rule.kind == "int" and value == int(value):
+                    value = int(value)
+            except (ValueError, OverflowError):
+                value = None
+        if value == current:
+            continue
+        if core_options.value_allowed(rule.section, rule.key, value):
+            changes[dotted] = value
+        else:
+            errors[dotted] = _refusal(ctx, rule)
+    return changes, errors
+
+
+def _refusal(ctx: AdminContext, rule: Rule) -> str:
+    name = texts()["settings"][rule.dotted][0]
+    if rule.kind in ("int", "float"):
+        return _plain(ctx, "CORE-REFUSED-NUMBER", name=name, range=_range_text(ctx, rule))
+    if rule.kind == "multi":
+        return _plain(ctx, "CORE-REFUSED-TICK", name=name)
+    if rule.kind == "lines":
+        return _plain(ctx, "CORE-REFUSED-LINES", name=name, count=core_options.LINE_ITEMS)
+    return _plain(ctx, "CORE-REFUSED-CHOICE", name=name)
+
+
+def protected(dotted: str) -> bool:
+    rule = core_options.rules().get(dotted)
+    return dotted.startswith("prompts.") or bool(rule and rule.protects)
+
+
+def _value_of(ctx: AdminContext, dotted: str) -> Any:
+    section, _, key = dotted.partition(".")
+    return _prompt(ctx, key) if section == "prompts" else ctx.config.engine_setting(section, key)
+
+
+def _after(dotted: str, value: Any) -> Any:
+    """What holds after the change; None in a change means back to recommended."""
+    if value is not None:
+        return value
+    section, _, key = dotted.partition(".")
+    return core_options.default_prompt(key) if section == "prompts" else core_options.rules()[dotted].default
+
+
+def _said(ctx: AdminContext, dotted: str, value: Any) -> str:
+    rule = core_options.rules().get(dotted)
+    return shown(ctx, rule, value) if rule else value
+
+
+def _change_list(ctx: AdminContext, changes: Mapping[str, Any]) -> str:
+    items = []
+    for dotted, value in changes.items():
+        old, new = _said(ctx, dotted, _value_of(ctx, dotted)), _said(ctx, dotted, _after(dotted, value))
+        if dotted.startswith("prompts."):
+            items.append('<li><strong>{}</strong><p class="muted">{}</p><pre>{}</pre><p class="muted">{}</p><pre>{}</pre></li>'.format(
+                _escape(name_of(ctx, dotted)), _t(ctx, "CORE-OLD"), _escape(old), _t(ctx, "CORE-NEW"), _escape(new)))
+        else:
+            items.append("<li><strong>{}</strong>: {} &rarr; {}</li>".format(
+                _escape(name_of(ctx, dotted)), _escape(old), _escape(new)))
+    return '<ul class="changes">{}</ul>'.format("".join(items))
+
+
+# ---- the file: export and import ------------------------------------------------------------------------------------------
+
+def safe_export(values: Mapping[str, Mapping[str, Any]]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """(what may leave the app, the names left out): no password, key or address, neither by its name nor inside a value."""
+    def private(value: Any) -> bool:
+        if isinstance(value, str):
+            return bool(_PRIVATE_VALUE.search(value))
+        if isinstance(value, dict):
+            return any(private(item) for item in (*value.keys(), *value.values()))
+        return isinstance(value, list) and any(private(item) for item in value)
+
+    clean: dict[str, dict[str, Any]] = {}
+    left: list[str] = []
+    for section, entries in values.items():
+        for key, value in entries.items():
+            low = str(key).casefold()
+            named = low in _BLOCKED_NAMES or low.endswith(tuple("_" + word for word in _BLOCKED_NAMES if word != "url"))
+            named = named and f"{section}.{key}" not in core_options.rules()  # "chars per token" is a size, not a key
+            if named or private(value):
+                left.append(f"{section}.{key}")
+            else:
+                clean.setdefault(section, {})[key] = value
+    return clean, left
+
+
+def export_values(ctx: AdminContext) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    values: dict[str, dict[str, Any]] = {}
+    for rule in core_options.rules().values():
+        values.setdefault(rule.section, {})[rule.key] = _current(ctx, rule)
+    for key in core_options.PROMPTS:
+        values.setdefault("prompts", {})[key] = _prompt(ctx, key)
     return safe_export(values)
 
 
-def validate_import(incoming: Any) -> dict[str, Any] | None:
-    if not isinstance(incoming, dict):
-        return None
-    rows = {(row["section"], row["key"]): row for row in catalogue()}
-    updates: dict[str, Any] = {}
+def read_import(incoming: Any) -> tuple[dict[str, Any], int, str]:
+    """(values by name, entries that are not on any page, the first refused name or "?"; "" = the file is usable)."""
+    if not isinstance(incoming, dict) or not incoming or not all(isinstance(group, dict) for group in incoming.values()):
+        return {}, 0, "?"
+    hidden = core_options.left_out()
+    values: dict[str, Any] = {}
+    skipped = 0
     for section, entries in incoming.items():
-        if not isinstance(entries, dict):
-            return None
         for key, value in entries.items():
-            if section == "prompts" and key in BUILD_PROMPTS:
-                required = prompt_placeholders(default_prompt(key))
-                if not isinstance(value, str) or not prompt_is_valid(value, required):
-                    return None
+            dotted = f"{section}.{key}"
+            if section == "prompts" and key in core_options.PROMPTS:
+                ok = core_options.prompt_allowed(key, value)
+            elif dotted in core_options.rules():
+                ok = core_options.value_allowed(section, key, value)
+            elif dotted in hidden:
+                skipped += 1
+                continue
             else:
-                row = rows.get((section, key))
-                if row is None or not value_allowed(row, value):
-                    return None
-            updates[section + "." + key] = value
-    return updates
+                return {}, 0, "?"
+            if not ok:
+                return {}, 0, dotted
+            values[dotted] = value
+    return values, skipped, ""
 
 
-def _file(ctx: AdminContext) -> Path | None:
-    base = ctx.config.settings_file()
-    if base is None:
-        return None
-    suffix = ctx.config.engine_setting("paths", "core_options_suffix")
-    suffix = suffix.get("default") if isinstance(suffix, dict) else suffix
-    return Path(str(base) + str(suffix))
-
-
-def _overrides(ctx: AdminContext) -> dict[str, Any]:
-    path = _file(ctx)
-    if path is None or not path.is_file():
-        return {}
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return raw if isinstance(raw, dict) else {}
-
-
-def _write(ctx: AdminContext, updates: dict[str, Any], reset: str = "") -> bool:
-    path = _file(ctx)
-    if path is None:
-        return False
-    raw = _overrides(ctx)
-    if reset:
-        section, key = reset.split(".", 1)
-        if isinstance(raw.get(section), dict):
-            raw[section].pop(key, None)
-            if not raw[section]:
-                raw.pop(section)
-    for dotted, value in updates.items():
-        section, key = dotted.split(".", 1)
-        raw.setdefault(section, {})[key] = value
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=".core-options-", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            yaml.safe_dump(raw, stream, sort_keys=True, allow_unicode=True)
-        os.replace(temporary, path)
-    except Exception:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-        raise
-    return True
-
-
-def _page(ctx: AdminContext, request: Request) -> str:
-    overrides = _overrides(ctx)
-    rows = catalogue()
-    sections = []
-    for section in CORE_SECTIONS:
-        grouped = [row for row in rows if row["section"] == section]
-        query = request.query_params.get("q", "").casefold()
-        if query:
-            grouped = [row for row in grouped if query in str(row["name"]).casefold() or query in str(row["help"]).casefold()
-                       or query in row["key"].casefold()]
-        if not grouped:
-            continue
-        pieces = ['<details class="group" open><summary>{}</summary>'.format(_t(ctx, _GROUPS[section]))]
-        primary = not sections
-        for row in (item for item in grouped if not item["advanced"]):
-            current = overrides.get(section, {}).get(row["key"], row["default"])
-            pieces.append('<article class="setting"><h3>{}</h3><p>{}</p><p>{}: {}; {}: {}; {}: {}</p>'.format(
-                _t(ctx, "BUILD-SETTINGS-NAME", name=row["name"]), _t(ctx, row["help"]),
-                _t(ctx, "BUILD-SETTINGS-DEFAULT"), _escape(yaml.safe_dump(row["default"], allow_unicode=True).strip()),
-                _t(ctx, "BUILD-SETTINGS-RANGE"), _t(ctx, row["range"]) if isinstance(row["range"], str) and row["range"].startswith("BUILD-") else _escape(row["range"]),
-                _t(ctx, "BUILD-SETTINGS-RECOMMENDED"), _escape(yaml.safe_dump(row["recommended"], allow_unicode=True).strip())))
-            pieces.append('<p class="muted">{}</p>'.format(_t(ctx, row["when"])))
-            pieces.append('<form method="post" action="/admin/core-settings/save">{}<input type="hidden" name="section" value="{}">'
-                          '<input type="hidden" name="key" value="{}"><label>{}</label><textarea name="value" required>{}</textarea>'
-                          '<button{} type="submit">{}</button></form>'.format(
-                              _hidden("csrf_token", request.cookies.get("csrf", "")), section, row["key"],
-                              _t(ctx, "BUILD-SETTINGS-VALUE"), _escape(yaml.safe_dump(current, allow_unicode=True).strip()),
-                              "" if primary else ' class="secondary"', _t(ctx, "BUILD-SETTINGS-SAVE")))
-            primary = False
-            pieces.append('<form method="post" action="/admin/core-settings/reset">{}<input type="hidden" name="section" value="{}">'
-                          '<input type="hidden" name="key" value="{}"><button class="secondary" type="submit">{}</button></form></article>'.format(
-                              _hidden("csrf_token", request.cookies.get("csrf", "")), section, row["key"], _t(ctx, "BUILD-SETTINGS-RESET")))
-        rare = [item for item in grouped if item["advanced"]]
-        if rare:
-            pieces.append('<details class="more"><summary>{}</summary>'.format(_t(ctx, "BUILD-SETTINGS-MORE")))
-            for row in rare:
-                current = overrides.get(section, {}).get(row["key"], row["default"])
-                pieces.append('<article class="setting"><h3>{}</h3><p>{}</p><p>{}: {}; {}: {}; {}: {}</p>'.format(
-                    _t(ctx, "BUILD-SETTINGS-NAME", name=row["name"]), _t(ctx, row["help"]),
-                    _t(ctx, "BUILD-SETTINGS-DEFAULT"), _escape(yaml.safe_dump(row["default"], allow_unicode=True).strip()),
-                    _t(ctx, "BUILD-SETTINGS-RANGE"), _t(ctx, row["range"]) if isinstance(row["range"], str) and row["range"].startswith("BUILD-") else _escape(row["range"]),
-                    _t(ctx, "BUILD-SETTINGS-RECOMMENDED"), _escape(yaml.safe_dump(row["recommended"], allow_unicode=True).strip())))
-                pieces.append('<p class="muted">{}</p>'.format(_t(ctx, row["when"])))
-                pieces.append('<form method="post" action="/admin/core-settings/save">{}<input type="hidden" name="section" value="{}">'
-                              '<input type="hidden" name="key" value="{}"><label>{}</label><textarea name="value" required>{}</textarea>'
-                              '<button class="secondary" type="submit">{}</button></form>'.format(
-                                  _hidden("csrf_token", request.cookies.get("csrf", "")), section, row["key"],
-                                  _t(ctx, "BUILD-SETTINGS-VALUE"), _escape(yaml.safe_dump(current, allow_unicode=True).strip()),
-                                  _t(ctx, "BUILD-SETTINGS-SAVE")))
-                pieces.append('<form method="post" action="/admin/core-settings/reset">{}<input type="hidden" name="section" value="{}">'
-                              '<input type="hidden" name="key" value="{}"><button class="secondary" type="submit">{}</button></form></article>'.format(
-                                  _hidden("csrf_token", request.cookies.get("csrf", "")), section, row["key"], _t(ctx, "BUILD-SETTINGS-RESET")))
-            pieces.append("</details>")
-        sections.append("".join(pieces) + "</details>")
-    search = '<form method="get" action="/admin/core-settings"><label for="core-search">{}</label><input id="core-search" name="q" value="{}"><button class="secondary" type="submit">{}</button></form>'.format(
-        _t(ctx, "BUILD-SETTINGS-SEARCH"), _escape(request.query_params.get("q", "")), _t(ctx, "BUILD-SETTINGS-SEARCH"))
-    prompts = _prompt_editor(ctx, request, overrides, primary=not sections)
-    tools = ('<p><a href="/admin/core-settings/export">{}</a></p><form method="post" action="/admin/core-settings/import">{}'
-             '<label>{}</label><textarea name="payload" required></textarea><button class="secondary" type="submit">{}</button></form>').format(
-                 _t(ctx, "BUILD-SETTINGS-EXPORT"), _hidden("csrf_token", request.cookies.get("csrf", "")),
-                 _t(ctx, "BUILD-SETTINGS-IMPORT"), _t(ctx, "BUILD-SETTINGS-PREVIEW"))
-    return '<h1>{}</h1>{}{}{}{}{}{}'.format(_t(ctx, "BUILD-SETTINGS-TITLE"), search, "".join(sections), prompts, tools,
-                                            '<p class="notice">{}</p>'.format(_t(ctx, "BUILD-SETTINGS-NEXT-BUILD")),
-                                            '<p class="notice">{}</p>'.format(_t(ctx, "BUILD-PROMPT-WARNING")))
-
-
-
-def _prompt_editor(ctx: AdminContext, request: Request, overrides: dict[str, Any], primary: bool) -> str:
-    pieces = ['<details class="group"><summary>{}</summary>'.format(_t(ctx, "BUILD-PROMPT-GROUP"))]
-    for key in BUILD_PROMPTS:
-        spec = read_config_section("paths")[key]
-        text = overrides.get("prompts", {}).get(key, default_prompt(key))
-        required = prompt_placeholders(default_prompt(key))
-        pieces.append('<article class="setting"><h3>{}</h3><p>{}</p>'.format(
-            _t(ctx, "BUILD-SETTINGS-NAME", name=spec["name"]), _t(ctx, "BUILD-SETTINGS-HELP", name=spec["help"])))
-        pieces.append('<form method="post" action="/admin/core-settings/instruction">{}<input type="hidden" name="key" value="{}">'
-                      '<label>{}</label><textarea name="value" required>{}</textarea><button{} type="submit">{}</button></form>'.format(
-                          _hidden("csrf_token", request.cookies.get("csrf", "")), key, _t(ctx, "BUILD-PROMPT-INSTRUCTION"),
-                          _escape(text), "" if primary else ' class="secondary"', _t(ctx, "BUILD-SETTINGS-SAVE")))
-        primary = False
-        pieces.append('<p>{}</p><form method="post" action="/admin/core-settings/instruction-reset">{}'
-                      '<input type="hidden" name="key" value="{}"><button class="secondary" type="submit">{}</button></form></article>'.format(
-                          _t(ctx, "BUILD-PROMPT-PLACEHOLDERS", placeholders=", ".join(required) if required else _t(ctx, "BUILD-PROMPT-NONE")),
-                          _hidden("csrf_token", request.cookies.get("csrf", "")), key, _t(ctx, "BUILD-SETTINGS-RESET")))
-    return "".join(pieces) + "</details>"
+def file_page(ctx: AdminContext, request: Request, error: str = "") -> str:
+    _clean, left = export_values(ctx)
+    body = [_back(ctx), "<h1>{}</h1>".format(_t(ctx, "CORE-GROUP-FILE")), damage_notice(ctx),
+            "<h2>{}</h2><p>{}</p>".format(_t(ctx, "CORE-EXPORT-TITLE"), _t(ctx, "CORE-EXPORT-NEVER"))]
+    if left:
+        body.append('<p class="warn">{}</p>'.format(_t(ctx, "CORE-EXPORT-LEFT", names=", ".join(
+            name_of(ctx, dotted) for dotted in left))))
+    body.append('<p><a class="button-link secondary" href="{}/export">{}</a></p>'.format(_BASE, _t(ctx, "CORE-EXPORT")))
+    body.append("<h2>{}</h2>".format(_t(ctx, "CORE-IMPORT-TITLE")))
+    if error:
+        body.append('<p class="error-card" role="alert">{}</p>'.format(_escape(error)))
+    body.append('<form class="core-form" method="post" action="{}/import">{}<label for="core-payload">{}</label>'
+                '<textarea id="core-payload" name="payload" rows="8" required></textarea>'
+                '<button type="submit">{}</button></form>'.format(
+                    _BASE, _csrf(request), _t(ctx, "CORE-IMPORT-PASTE"), _t(ctx, "CORE-IMPORT-SHOW")))
+    return "".join(body)
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
-    @app.get("/admin/core-settings")
-    async def core_settings(request: Request) -> Response:
-        checked = await guard(ctx, request, post=False)
-        if isinstance(checked, Response):
-            return checked
-        _principal, token, _data = checked
-        result = ctx.page(await run_in_threadpool(_page, ctx, request), 200)
+    pending: dict[str, dict[str, Any]] = {}  # one waiting confirmation per marker
+
+    def page(token: str, body: str, status: int = 200) -> Response:
+        result = ctx.page(body, status)
         ctx.keep_session(result, token)
         return result
 
-    async def change(request: Request, reset: bool) -> Response:
-        checked = await guard(ctx, request, post=True)
-        if isinstance(checked, Response):
-            return checked
-        principal, token, data = checked
-        section, key = data.get("section", ""), data.get("key", "")
-        row = next((item for item in catalogue() if (item["section"], item["key"]) == (section, key)), None)
-        if row is None:
-            return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 400)
-        if reset:
-            ok = await run_in_threadpool(_write, ctx, {}, section + "." + key)
-        else:
-            try:
-                value = yaml.safe_load(data.get("value", ""))
-            except yaml.YAMLError:
-                value = None
-            if not value_allowed(row, value):
-                return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 400)
-            ok = await run_in_threadpool(_write, ctx, {section + "." + key: value})
-        if not ok:
-            return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 409)
-        ctx.auth.audit_admin_action(principal, "core_setting_reset" if reset else "core_setting_save", section + "." + key)
-        return done(ctx, token, "/admin/core-settings")
+    def not_possible(request: Request, token: str, key: str, status: int = 409) -> Response:
+        return page(token, '{}<p class="error-card" role="alert">{}</p>'.format(_back(ctx), _t(ctx, key)), status)
 
-    async def instruction(request: Request, reset: bool) -> Response:
-        checked = await guard(ctx, request, post=True)
-        if isinstance(checked, Response):
-            return checked
-        principal, token, data = checked
-        key = data.get("key", "")
-        if key not in BUILD_PROMPTS:
-            return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 400)
-        default = await run_in_threadpool(default_prompt, key)
-        value = default if reset else data.get("value", "")
-        required = prompt_placeholders(default)
-        if not reset and (not value.strip() or not prompt_is_valid(value, required)):
-            return refused(ctx, request, token, "BUILD-PROMPT-PLACEHOLDER-REFUSED", 400)
-        ok = await run_in_threadpool(_write, ctx, {"prompts." + key: value} if not reset else {},
-                                     "prompts." + key if reset else "")
-        if not ok:
-            return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 409)
-        ctx.auth.audit_admin_action(principal, "core_prompt_reset" if reset else "core_prompt_save", key)
-        return done(ctx, token, "/admin/core-settings")
+    def apply(principal: str, changes: Mapping[str, Any], action: str) -> bool:
+        path = _store(ctx)
+        if path is None:
+            return False
+        core_options.write(path, dict(changes))
+        for dotted, value in changes.items():
+            ctx.auth.audit_admin_action(principal, "core_setting_reset" if value is None else action, dotted)
+        return True
 
-    @app.post("/admin/core-settings/instruction")
-    async def core_instruction_save(request: Request) -> Response:
-        return await instruction(request, False)
+    def ask(request: Request, principal: str, changes: dict[str, Any], back: str, skipped: int | None = None) -> str:
+        """The page before a change that needs a second yes. `skipped` is given for an import."""
+        while len(pending) >= _PENDING_MOST:
+            pending.pop(next(iter(pending)))
+        marker = secrets.token_urlsafe(24)
+        pending[marker] = {"principal": principal, "changes": changes, "back": back, "import": skipped is not None,
+                           "old": {dotted: _value_of(ctx, dotted) for dotted in changes}}
+        guarded = {dotted: value for dotted, value in changes.items() if protected(dotted)}
+        plain = {dotted: value for dotted, value in changes.items() if dotted not in guarded}
+        imported = skipped is not None
+        body = [_back(ctx, back, "CORE-CANCEL"), "<h1>{}</h1>".format(_t(ctx, "CORE-IMPORT-TITLE" if imported else "CORE-CONFIRM-TITLE"))]
+        if skipped:
+            body.append('<p class="notice">{}</p>'.format(_t(ctx, "CORE-IMPORT-SKIPPED", count=skipped)))
+        if not changes:
+            body.append("<p>{}</p>".format(_t(ctx, "CORE-IMPORT-SAME")))
+            return "".join(body)
+        body.append('<form class="core-form" method="post" action="{}/confirm">{}{}'.format(
+            _BASE, _csrf(request), _hidden("marker", marker)))
+        if imported and plain:
+            body.append(_change_list(ctx, plain))
+        if imported and guarded:
+            body.append('<section class="card"><h2>{}</h2><p class="warn">{}</p>{}'
+                        '<label class="check"><input type="checkbox" name="protected_too" value="on"> {}</label></section>'.format(
+                            _t(ctx, "CORE-IMPORT-PROTECTED"), _t(ctx, "CORE-PROTECTED-WARNING"), _change_list(ctx, guarded),
+                            _t(ctx, "CORE-IMPORT-PROTECTED-TICK")))
+        if not imported:
+            body.append('<p class="warn">{}</p>{}'.format(_t(ctx, "CORE-PROTECTED-WARNING"), _change_list(ctx, changes)))
+        body.append('<button type="submit">{}</button></form>'.format(
+            _t(ctx, "CORE-IMPORT-CONFIRM" if imported else "CORE-CONFIRM")))
+        return "".join(body)
 
-    @app.post("/admin/core-settings/instruction-reset")
-    async def core_instruction_reset(request: Request) -> Response:
-        return await instruction(request, True)
+    async def change(request: Request, principal: str, token: str, changes: dict[str, Any], back: str) -> Response:
+        """Save at once, or ask first when a protecting setting is among the changes."""
+        if any(protected(dotted) for dotted in changes):
+            return page(token, await run_in_threadpool(ask, request, principal, changes, back))
+        if changes and not await run_in_threadpool(apply, principal, changes, "core_setting_save"):
+            return not_possible(request, token, "CORE-NO-FILE")
+        return done(ctx, token, back + ("?saved=1" if changes else ""))
 
-    previews: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {}
+    def get(route: str, render: Any) -> None:
+        async def shown_page(request: Request) -> Response:
+            checked = await guard(ctx, request, post=False)
+            if isinstance(checked, Response):
+                return checked
+            _principal, token, _data = checked
+            return page(token, await run_in_threadpool(render, ctx, request))
 
-    @app.get("/admin/core-settings/export")
-    async def core_settings_export(request: Request) -> Response:
+        app.get(route)(shown_page)
+
+    get(_BASE, start_page)
+    get(_BASE + "/instructions", instructions_page)
+    get(_BASE + "/file", file_page)
+
+    @app.get(_BASE + "/group/{group}")
+    async def core_group(request: Request, group: str) -> Response:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
         _principal, token, _data = checked
-        payload = json.dumps(export_values(ctx), ensure_ascii=False, indent=2, sort_keys=True)
-        response = Response(payload, media_type="application/json",
-                            headers={"Content-Disposition": 'attachment; filename="' + _t(ctx, "BUILD-SETTINGS-FILENAME") + '"'})
-        ctx.keep_session(response, token)
-        return response
+        if group not in GROUPS:
+            return not_possible(request, token, "CORE-NO-PAGE", 404)
+        return page(token, await run_in_threadpool(group_page, ctx, request, group))
 
-    @app.post("/admin/core-settings/import")
-    async def core_settings_import(request: Request) -> Response:
+    @app.post(_BASE + "/group/{group}")
+    async def core_group_save(request: Request, group: str) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        principal, token, data = checked
+        if group not in GROUPS:
+            return not_possible(request, token, "CORE-NO-PAGE", 404)
+        changes, errors = await run_in_threadpool(read_form, ctx, group, data)
+        if errors:  # nothing is saved, the form comes back as typed
+            return page(token, await run_in_threadpool(group_page, ctx, request, group, errors, data), 400)
+        return await change(request, principal, token, changes, f"{_BASE}/group/{group}")
+
+    @app.post(_BASE + "/reset")
+    async def core_reset(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        principal, token, data = checked
+        dotted = data.get("name", "")
+        rule = core_options.rules().get(dotted)
+        if rule is not None:
+            back = f"{_BASE}/group/{group_of(rule)}"
+        elif dotted.startswith("prompts.") and dotted[8:] in core_options.PROMPTS:
+            back = _BASE + "/instructions"
+        else:
+            return not_possible(request, token, "CORE-NO-PAGE", 400)
+        return await change(request, principal, token, {dotted: None}, back)
+
+    @app.post(_BASE + "/instructions")
+    async def core_instructions_save(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        principal, token, data = checked
+        changes: dict[str, Any] = {}
+        for key in core_options.PROMPTS:
+            text = data.get("v:" + key)
+            if text is None:
+                continue
+            text = text.replace("\r\n", "\n").strip()
+            if text == _prompt(ctx, key).replace("\r\n", "\n"):
+                continue
+            if not core_options.prompt_allowed(key, text):
+                error = _plain(ctx, "CORE-PROMPT-REFUSED", name=name_of(ctx, "prompts." + key))
+                return page(token, await run_in_threadpool(instructions_page, ctx, request, error, data), 400)
+            changes["prompts." + key] = text
+        return await change(request, principal, token, changes, _BASE + "/instructions")
+
+    @app.get(_BASE + "/export")
+    async def core_export(request: Request) -> Response:
+        checked = await guard(ctx, request, post=False)
+        if isinstance(checked, Response):
+            return checked
+        _principal, token, _data = checked
+        clean, _left = await run_in_threadpool(export_values, ctx)
+        result = Response(json.dumps(clean, ensure_ascii=False, indent=2, sort_keys=True), media_type="application/json",
+                          headers={"Content-Disposition": 'attachment; filename="core-settings.json"'})
+        ctx.keep_session(result, token)
+        return result
+
+    @app.post(_BASE + "/import")
+    async def core_import(request: Request) -> Response:
         checked = await guard(ctx, request, post=True)
         if isinstance(checked, Response):
             return checked
         principal, token, data = checked
         try:
             incoming = json.loads(data.get("payload", ""))
-        except (ValueError, TypeError):
+        except (ValueError, RecursionError):
             incoming = None
-        updates = validate_import(incoming)
-        if updates is None:
-            return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 400)
-        changes = []
-        old_values = {}
-        rows = {(row["section"], row["key"]): row for row in catalogue()}
-        for dotted, value in updates.items():
-            section, key = dotted.split(".", 1)
-            old = ctx.config.load_prompt(key) if section == "prompts" else current_value(ctx, rows[(section, key)])
-            old_values[dotted] = old
-            if old != value:
-                changes.append((dotted, old, value))
-        marker = secrets.token_urlsafe(24)
-        previews[marker] = (principal, updates, old_values)
-        listing = "".join("<li>{}: {} &rarr; {}</li>".format(_escape(dotted), _escape(old), _escape(new))
-                          for dotted, old, new in changes)
-        body = '<h1>{}</h1><ul>{}</ul><form method="post" action="/admin/core-settings/import-confirm">{}'
-        body = body.format(_t(ctx, "BUILD-SETTINGS-PREVIEW"), listing,
-                           _hidden("csrf_token", token) + '<input type="hidden" name="preview" value="' + _escape(marker) + '">' +
-                           '<button type="submit">' + _t(ctx, "BUILD-SETTINGS-CONFIRM") + '</button>')
-        body = body.replace(_hidden("csrf_token", token), _hidden("csrf_token", request.cookies.get("csrf", "")))
-        response = ctx.page(body, 200)
-        ctx.keep_session(response, token)
-        return response
+        values, skipped, refused_name = read_import(incoming)
+        if refused_name:
+            error = (_plain(ctx, "CORE-IMPORT-BROKEN") if refused_name == "?" else
+                     _plain(ctx, "CORE-IMPORT-BAD-VALUE", name=name_of(ctx, refused_name)))
+            return page(token, await run_in_threadpool(file_page, ctx, request, error), 400)
+        changes = {dotted: value for dotted, value in values.items()
+                   if value != (_prompt(ctx, dotted[8:]) if dotted.startswith("prompts.") else _value_of(ctx, dotted))}
+        return page(token, await run_in_threadpool(ask, request, principal, changes, _BASE + "/file", skipped))
 
-    @app.post("/admin/core-settings/import-confirm")
-    async def core_settings_import_confirm(request: Request) -> Response:
+    @app.post(_BASE + "/confirm")
+    async def core_confirm(request: Request) -> Response:
         checked = await guard(ctx, request, post=True)
         if isinstance(checked, Response):
             return checked
         principal, token, data = checked
-        preview = previews.pop(data.get("preview", ""), None)
-        if preview is None or preview[0] != principal:
-            return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 409)
-        updates, old_values = preview[1], preview[2]
-        rows = {(row["section"], row["key"]): row for row in catalogue()}
-        for dotted, expected in old_values.items():
-            section, key = dotted.split(".", 1)
-            current = ctx.config.load_prompt(key) if section == "prompts" else current_value(ctx, rows[(section, key)])
-            if current != expected:
-                return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 409)
-        if not await run_in_threadpool(_write, ctx, updates):
-            return refused(ctx, request, token, "BUILD-SETTINGS-REFUSED", 409)
-        ctx.auth.audit_admin_action(principal, "core_settings_import", "core")
-        return done(ctx, token, "/admin/core-settings")
-
-    @app.post("/admin/core-settings/save")
-    async def core_settings_save(request: Request) -> Response:
-        return await change(request, False)
-
-    @app.post("/admin/core-settings/reset")
-    async def core_settings_reset(request: Request) -> Response:
-        return await change(request, True)
+        waiting = pending.pop(data.get("marker", ""), None)
+        if waiting is None or waiting["principal"] != principal or any(
+                _value_of(ctx, dotted) != old for dotted, old in waiting["old"].items()):
+            return not_possible(request, token, "CORE-STALE")
+        changes = waiting["changes"]
+        if waiting["import"] and data.get("protected_too") != "on":
+            changes = {dotted: value for dotted, value in changes.items() if not protected(dotted)}
+        action = "core_settings_import" if waiting["import"] else "core_setting_save"
+        if changes and not await run_in_threadpool(apply, principal, changes, action):
+            return not_possible(request, token, "CORE-NO-FILE")
+        return done(ctx, token, waiting["back"] + "?saved=1")

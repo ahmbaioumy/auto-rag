@@ -432,8 +432,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         first_open = next((state for state in states if state["state"] != "done"), None)
         cards = "".join(_setup_card(ctx, key, href, description, state, first_open, labels)
                         for (key, href), description, state in zip(steps, descriptions, states))
-        understood = '<p><a href="/admin/understood">{}</a></p><p><a href="/admin/core-settings">{}</a></p>'.format(
-            _t(ctx, "UI-UNDERSTOOD-TITLE"), _t(ctx, "BUILD-SETTINGS-TITLE"))
+        from autorag.ui import build_settings_pages
+        understood = '<p><a href="/admin/understood">{}</a></p><p><a href="/admin/core-settings">{}</a></p>{}'.format(
+            _t(ctx, "UI-UNDERSTOOD-TITLE"), _t(ctx, "CORE-HOME-LINK"), build_settings_pages.damage_notice(ctx))
         works = '<p class="works" role="status">{}</p>'.format(_t(ctx, "w2.screen.it_works")) \
             if any(state["state"] == "done" for state in states) else ""
         return '<h1>{}</h1>{}<ol class="setup-cards">{}</ol>{}'.format(
