@@ -34,6 +34,7 @@ class TestLiveSqlProofAndIsolation(unittest.TestCase):
         allowed = {
             (_REPO_ROOT / "autorag" / "proofs" / "prove_g1_live_sql.py").resolve(),
             (_REPO_ROOT / "autorag" / "proofs" / "prove_g2_discovery.py").resolve(),
+            (_REPO_ROOT / "autorag" / "proofs" / "prove_g5_refresh.py").resolve(),
             (_REPO_ROOT / "autorag" / "tests" / "test_live_sql_proof.py").resolve(),
             (_REPO_ROOT / "autorag" / "tests" / "test_config.py").resolve(),
         }
@@ -197,6 +198,8 @@ class TestLiveSqlProofAndIsolation(unittest.TestCase):
             manifest_file.write_text(json.dumps({"evidence_anchors": {"OWNER-SQL-02": proof_sha}}), encoding="utf-8")
             anchor_file.write_text(hashlib.sha256(manifest_file.read_bytes()).hexdigest().upper(), encoding="utf-8")
 
+            original_engine_setting = svc.engine_setting
+
             def _fake_setting(group: str, key: str) -> object:
                 if group == "owner_sql_02":
                     return {
@@ -204,7 +207,7 @@ class TestLiveSqlProofAndIsolation(unittest.TestCase):
                         "offline_manifest_path": str(manifest_file),
                         "manifest_anchor_path": str(anchor_file),
                     }[key]
-                return svc.engine_setting(group, key)
+                return original_engine_setting(group, key)
 
             with patch.object(svc, "engine_setting", side_effect=_fake_setting):
                 with self.assertRaises(ConfigError):
