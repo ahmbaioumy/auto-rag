@@ -337,6 +337,8 @@ class _Reader:
             if not is_name(word) or (index + 1 < len(words) and words[index + 1] in ("=", ":=")):
                 continue
             name = bare_name(word)
+            if index >= 2 and words[index - 1] == "." and bare_name(words[index - 2]) in {"application", "debug", "err"}:
+                continue
             # a function of another module that is not among the given files looks like any other call
             elsewhere = (index + 1 < len(words) and words[index + 1] == "(" and (index == 0 or words[index - 1] != ".")
                          and name not in _BUILT_IN and name not in self.locals and name not in state.values
