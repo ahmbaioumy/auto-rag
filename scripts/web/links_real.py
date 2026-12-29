@@ -134,6 +134,9 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
             rs.sign_in_on(page, url, rs.ADMIN_USER, passwords)
             clicks.append(("sign in", 1))
 
+            go(page, "/admin/sources?select=all", "open table choices")
+            submit(page, "form[action='/admin/sources/choice'] button", "save table choices")
+            submit(page, 'a[href="/admin/data"].source-primary', "go on to Build")
             go(page, "/admin/data", "open Build page")
             if page.locator("form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button").count():
                 submit(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button", "build")

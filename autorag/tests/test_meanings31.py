@@ -120,7 +120,8 @@ class SetupChecksDoNotLearn(_Case):
         import html
         import re
         from types import SimpleNamespace
-        from fastapi.testclient import TestClient
+        import asyncio
+        import httpx
         from autorag.engine.flow_checks import FlowChecks
         from autorag.engine.publish_state import PublishState
         from autorag.tests.test_web_ui import Auth, Config, Sessions
@@ -153,22 +154,28 @@ class SetupChecksDoNotLearn(_Case):
         app = create_app(Config(), auth, sessions, api, publish_state=state)
         app.state.bound_port = 8000
         app.state.flow_checks = checks
-        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
         headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
-        client.get("/login", headers=headers)
-        client.post("/login", data={"username": "alice", "password": "correct password",
-                                    "csrf_token": client.cookies["csrf"]}, headers=headers)
-        connection = client.post("/admin/setup/check", data={"csrf_token": client.cookies["csrf"]}, headers=headers)
-        self.assertEqual(connection.status_code, 200, connection.text)
-        self.assertEqual(self.store.own("ann"), before)
-        self.assertNotIn(("ann", ""), self.way._pending)  # noqa: SLF001
-        offered = client.post("/admin/setup/own-number", data={"csrf_token": client.cookies["csrf"],
-            "question": QUESTION, "known_number": "20", "unit": "invoices"}, headers=headers)
-        self.assertIn("Which one do you mean?", offered.text)
-        selected = html.unescape(re.search(r'name="reading_question" value="([^"]+)"', offered.text).group(1))
-        result = client.post("/admin/setup/own-number", data={"csrf_token": client.cookies["csrf"],
-            "question": QUESTION, "known_number": "20", "unit": "invoices", "reading_question": selected}, headers=headers)
-        self.assertEqual(result.status_code, 200, result.text)
+        async def exercise_routes() -> tuple[str, str]:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000",
+                                         follow_redirects=False) as client:
+                await client.get("/login", headers=headers)
+                await client.post("/login", data={"username": "alice", "password": "correct password",
+                                                  "csrf_token": client.cookies["csrf"]}, headers=headers)
+                connection = await client.post("/admin/setup/check",
+                                                data={"csrf_token": client.cookies["csrf"]}, headers=headers)
+                self.assertEqual(connection.status_code, 200, connection.text)
+                offered = await client.post("/admin/setup/own-number", data={"csrf_token": client.cookies["csrf"],
+                    "question": QUESTION, "known_number": "20", "unit": "invoices"}, headers=headers)
+                self.assertIn("Which one do you mean?", offered.text)
+                selected = html.unescape(re.search(r'name="reading_question" value="([^"]+)"', offered.text).group(1))
+                result = await client.post("/admin/setup/own-number", data={"csrf_token": client.cookies["csrf"],
+                    "question": QUESTION, "known_number": "20", "unit": "invoices", "reading_question": selected},
+                    headers=headers)
+                return result.text, result.status_code
+
+        result_text, result_status = asyncio.run(exercise_routes())
+        self.assertEqual(result_status, 200, result_text)
         self.assertEqual(self.store.own("ann"), before)
         self.assertNotIn(("ann", ""), self.way._pending)  # noqa: SLF001
         self.assertFalse(any(not conversation for _principal, conversation in self.way._pending))  # noqa: SLF001

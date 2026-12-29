@@ -82,6 +82,10 @@ class ModelPageTests(unittest.TestCase):
         page = self.client.get("/admin/model?folder=C%3A%5CAI%20models", headers=_HOST)
         self.assertEqual(page.status_code, 200)
         self.assertIn('title="Open folder small">small</button>', page.text)
+        browser = page.text.split('class="folder-nav"', 1)[1].split('</div>', 1)[0]
+        self.assertNotIn('class="source-primary"', browser)
+        self.assertIn('action="/admin/model/folder"', page.text)
+        self.assertRegex(page.text, r'<form method="post" action="/admin/model/folder">.*?<button class="secondary">')
         self.assertEqual(page.text.count('<option value="new.gguf"'), 1)
         self.assertIn("Fits into this PC's available memory: yes", page.text)
         browser = page.text.split('class="model-browser-list">', 1)[1].split("</div>", 1)[0]

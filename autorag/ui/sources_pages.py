@@ -552,8 +552,13 @@ class SourcesController:
             if entry["dialect"] == "sql_server" and not keep_saved_password:
                 self._vault_delete(self._vault_service(credential_id), str(entry["username"]))
             raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
-        if not had_connections and selected == [app_sources.NO_TABLES_SELECTED]:
-            self._choose_all_tables(str(entry["id"]))
+        with self._lock:
+            if "table_choices" not in self._state:
+                choices: dict[str, list[str]] = {}
+                if previous is not None and same_database and self.store is not None and self.store.active_generation() is not None:
+                    choices[ident] = [str(name) for name in selected]
+                self._state["table_choices"] = choices
+                self._write_state()
         if was_active and same_database and self.on_published:
             try:
                 cfg = self.svc.load()
@@ -574,16 +579,6 @@ class SourcesController:
         with self._lock:
             self._verified.pop(fingerprint, None)
         return entry
-
-    def _choose_all_tables(self, ident: str) -> None:
-        """A first connection starts with all its tables chosen, up to the limit; more than that, or a list that cannot be
-        read, leaves the choice to the admin. The names are stored: a table added later is not taken by itself."""
-        try:
-            names = sorted(str(row["name"]) for row in self.list_tables(ident))
-            if 0 < len(names) <= int(self.svc.engine_setting("sources_admin", "new_connection_table_limit")):
-                self.save_tables(names, ident)
-        except Exception as exc:  # noqa: BLE001 - the connection is saved; the page asks for the tables
-            _LOG.warning("source_table_choice_left_open error_type=%s", type(exc).__name__)
 
     def assign_pack(self, ident: str, name: str) -> None:
         """The admin assigns the industry pack named in the settings to one database, or takes it away ("")."""
@@ -673,11 +668,7 @@ class SourcesController:
         page_count = max(1, math.ceil(len(filtered) / page_size))
         current_page = min(max(page, 0), page_count - 1)
         start = current_page * page_size
-        selected = set(self.selected_for(ident))
-        if selected == {app_sources.NO_TABLES_SELECTED}:
-            selected = set()
-        elif not selected and ident == self.active_id():
-            selected = {str(row["name"]) for row in rows}
+        selected = self._ticked_tables(ident, rows)
         visible_names = {str(row["name"]) for row in filtered[start:start + page_size]}
         if selection == "all":
             selected.update(visible_names)
@@ -701,14 +692,24 @@ class SourcesController:
             self._write_state()
 
     def save_visible_choice(self, ident: str, visible: Sequence[str], selected: Sequence[str]) -> int:
-        previous = set(self.selected_for(ident))
-        if previous == {app_sources.NO_TABLES_SELECTED}:
-            previous.clear()
-        elif not previous:
-            previous = {str(row["name"]) for row in self.list_tables(ident)}
+        previous = self._ticked_tables(ident, self.list_tables(ident))
         chosen = (previous - {str(name) for name in visible}) | {str(name) for name in selected}
         self.save_tables(sorted(chosen), ident)
         return len(chosen)
+
+    def choice_saved(self, ident: str) -> bool:
+        """Has the administrator saved a table choice for this connection? (Before choices were kept: the built data tells.)"""
+        choices = self._state.get("table_choices")
+        if isinstance(choices, dict):
+            return ident in choices
+        return self.store is not None and self.store.active_generation() is not None
+
+    def _ticked_tables(self, ident: str, rows: Sequence[Mapping[str, Any]]) -> set[str]:
+        """The ticked tables, on every page. Nothing named and no choice saved yet: all of them. A saved "none" stays none."""
+        selected = set(self.selected_for(ident)) - {app_sources.NO_TABLES_SELECTED}
+        if not selected and not self.choice_saved(ident):
+            return {str(row["name"]) for row in rows}
+        return selected
 
     def active_id(self) -> str:
         connections = self._configured_connections()
@@ -890,6 +891,13 @@ class SourcesController:
 
     def start_build(self, admin_id: str = "") -> None:
         with self._lock:
+            entries = self._configured_connections()
+            active_id = str(entries[0].get("id") or "") if entries else ""
+            choices = self._state.get("table_choices")
+            legacy_generation = (not isinstance(choices, dict) and self.store is not None
+                                 and self.store.active_generation() is not None)
+            if active_id and active_id not in (choices if isinstance(choices, dict) else {}) and not legacy_generation:
+                raise SourceOperationError("UI-SOURCE-TABLES-REQUIRED")
             consented = ((self.store.active_generation() is not None or kb.local_storage_consent_recorded(self.store))
                          if self.store is not None else self._state.get("local_storage_consent") is True)
             if not consented:
@@ -1124,13 +1132,12 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         if state.get("last_reading_at"):
             state["last_reading"] = _local_time(ctx.config, state["last_reading_at"])
         cfg = ctx.config.load()
-        state["tables_saved"] = bool(cfg.get("sources.selected_tables"))
+        active_id = controller.active_id()
         state["sql_policy_text"] = ("UI-SOURCE-SQL-LOCAL-ONLY" if
                                     cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled") else
                                     "UI-SOURCE-SQL-LOCKED")
         if test_result:
             state["test_result"] = test_result
-        active_id = controller.active_id()
         query = request.query_params
         pdf_folder = str(query.get("pdf_folder") or state.get("pdf_folder") or "")
         pdf_preview: dict[str, Any] = {"folder": pdf_folder, "files": [], "selected": []}
@@ -1141,6 +1148,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             except Exception as exc:
                 pdf_error = str(getattr(exc, "message_id", "UI-SOURCE-PDF-FOLDER-INVALID"))
         ident = str(query.get("connection") or active_id)
+        state["tables_saved"] = controller.choice_saved(ident)
         search = str(query.get("search") or "")
         try:
             page_number = int(query.get("page") or 0)
@@ -1268,7 +1276,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_excel_confirm_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_excel_publish", str(entry.get("id") or ""))
-        return done(ctx, token, "/admin/data?tables_saved=1")
+        return done(ctx, token, "/admin/sources")
 
     @app.post("/admin/sources/connect")
     async def sources_connect(request: Request) -> Response:
@@ -1325,7 +1333,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_choice_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_tables", str(data.get("id") or ""))
-        return done(ctx, token, "/admin/data?tables_saved=1")
+        return done(ctx, token, "/admin/sources")
 
     @app.post("/admin/sources/pdfs")
     async def sources_pdfs(request: Request) -> Response:

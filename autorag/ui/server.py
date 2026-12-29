@@ -1379,8 +1379,7 @@ def step_states(facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     states: list[dict[str, Any]] = []
     for number, key in enumerate(order, 1):
         fact = facts.get(key, {}); locked = bool(states and states[-1]["state"] != "done")
-        published = key == "publish" and fact.get("done") is True
-        state = "done" if published else "locked" if locked else fact.get("state") if fact.get("state") in ("working", "problem") else "done" if fact.get("done") is True else "open"
+        state = "locked" if locked else fact.get("state") if fact.get("state") in ("working", "problem") else "done" if fact.get("done") is True else "open"
         reason = states[-1]["reason"] if locked else "UI-SETUP-READY" if state == "done" else fact.get("reason", "UI-SETUP-NOT-READY")
         states.append({"number": number, "step": key, "state": state, "reason": str(reason)})
     return states

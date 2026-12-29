@@ -150,10 +150,19 @@ def run(out: Path) -> None:
         record(label, question, got, ok, str({k: str(v) for k, v in numbers.items()}))
 
     def build(admin, name: str) -> str:
-        admin.goto(url + "/admin/data")
+        admin.goto(url + "/admin/sources")
         if "/login" in admin.url:
             rs.sign_in_on(admin, url, rs.ADMIN_USER, passwords["admin"])
-            admin.goto(url + "/admin/data")
+            admin.goto(url + "/admin/sources")
+        if not admin.locator("form[action='/admin/sources/choice'] button").count():
+            if admin.locator('a[href*="edit_tables=1"]').count():
+                admin.goto(url + "/admin/sources?edit_tables=1")
+            else:
+                admin.goto(url + "/admin/sources?select=all")
+        if admin.locator("form[action='/admin/sources/choice'] button").count():
+            submit(admin, "form[action='/admin/sources/choice'] button")
+        submit(admin, 'a[href="/admin/data"].source-primary')
+        admin.goto(url + "/admin/data")
         began = time.monotonic()
         submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
         state = ""

@@ -42,7 +42,8 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str],
                 '<script src="/static/excel_upload.js" defer></script>').format(
                     csrf, t("UI-SOURCE-EXCEL-CHOOSE-WINDOW"), t("UI-SOURCE-EXCEL-MORE-OPTIONS"),
                     t("UI-SOURCE-EXCEL-READ-FAILED"), csrf, t("UI-SOURCE-EXCEL-ONE-TIME"), t("UI-SOURCE-EXCEL-PREVIEW"),
-                    csrf, t("UI-SOURCE-EXCEL-PATH-LABEL"), t("UI-SOURCE-EXCEL-READ-PATH"))
+                    t("UI-SOURCE-EXCEL-PATH-HELP"), csrf, t("UI-SOURCE-EXCEL-PATH-LABEL"),
+                    t("UI-SOURCE-EXCEL-READ-PATH"))
     parts = ['<section aria-labelledby="excel-confirm-heading"><h3 id="excel-confirm-heading">{}</h3>'.format(
         t("UI-SOURCE-EXCEL-CONFIRM")), '<p>{}</p>'.format(escape(str(proposal.get("file_name") or ""))),
         '<form method="post" action="/admin/sources/excel/confirm">{}<input type="hidden" name="pending_id" value="{}">'.format(
@@ -111,7 +112,7 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str],
 
 def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *,
                   progress_poll_sec: int | None = None, has_source: bool = False,
-                  has_generation: bool = False) -> str:
+                  has_generation: bool = False, has_tables: bool = True) -> str:
     """Step 3 only: first consent or Build, then the existing progress and result view."""
     t = lambda key, **values: escape(messages(key, **values))
     csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(escape(csrf_token))
@@ -121,12 +122,16 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     if running:
         action = '<form method="post" action="/admin/sources/stop">{}<button class="source-primary">{}</button></form>'.format(
             csrf, t("UI-SOURCE-BUILD-STOP"))
+    elif has_source and not has_tables:
+        action = '<p>{} <a href="/admin/sources">{}</a></p>'.format(
+            t("UI-SOURCE-BUILD-NEEDS-TABLES"), t("UI-SOURCE-STEP-CHOOSE"))
     elif has_source and not has_generation and state.get("local_storage_consent") is not True:
         action = '<p>{}</p><form method="post" action="/admin/sources/storage-consent">{}<button class="source-primary">{}</button></form>'.format(
             t("UI-SOURCE-STORAGE-CONSENT"), csrf, t("UI-SOURCE-STORAGE-CONSENT-YES"))
     elif has_source:
-        action = '<form method="post" action="/admin/sources/build">{}<button class="source-primary">{}</button></form>'.format(
-            csrf, t("UI-SOURCE-BUILD-START"))
+        button_class = "secondary" if has_generation else "source-primary"
+        action = '<form method="post" action="/admin/sources/build">{}<button class="{}">{}</button></form>'.format(
+            csrf, button_class, t("UI-SOURCE-BUILD-START"))
     else:
         action = '<p>{} <a href="/admin/sources">{}</a></p>'.format(
             t("UI-SOURCE-BUILD-NEEDS-CONNECTION"), t("UI-SOURCE-STEP-CONNECT"))
@@ -157,15 +162,11 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
                form_error: str = "", page: int = 0, page_count: int = 1, search: str = "", edit_id: str = "",
                view_id: str = "", progress_poll_sec: int | None = None, kind: str = "", add: bool = False,
                pdf_folder: str = "", pdf_files: Sequence[Mapping[str, Any]] = (),
-               pdf_selected: Sequence[str] = (), pdf_error: str = "") -> str:
+                pdf_selected: Sequence[str] = (), pdf_error: str = "", edit_tables: bool = False) -> str:
     t = lambda key, **values: escape(messages(key, **values))
     values = form_values or {}
-    selected_set = set(str(name) for name in selected)
-    no_tables_saved = selected_set == {NO_TABLES_SELECTED}
-    if no_tables_saved:
-        selected_set.clear()
-    elif not selected_set:
-        selected_set = {str(row.get("name") or "") for row in tables}
+    # the caller says what is ticked (all of them until a choice is saved); nothing named = nothing ticked
+    selected_set = set(str(name) for name in selected) - {NO_TABLES_SELECTED}
     if chosen_count is None:
         chosen_count = len(selected_set)
     if total_count is None:
@@ -265,7 +266,10 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     if kind == "excel":
         connect = _excel_panel(state, csrf, t, messages)
     elif kind == "sql_server":
-        connect = "<p>{}</p>{}".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")), sql_form)
+        connect = "<p>{}</p>{}".format(
+            t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")),
+            ('<p><a class="button-link secondary" href="/admin/sources?kind=sqlite#connect">{}</a></p>'.format(
+                t("UI-SOURCE-KIND-SQLITE")) if locked else sql_form))
     elif kind == "sqlite":
         connect = sqlite_form
     elif kind == "database":
@@ -328,11 +332,14 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
             '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     if connections and not (add or kind or edit_id):
-        if state.get("tables_saved"):
-            tables_step = '<details><summary><span class="mark done">✓ {}</span> — {}</summary>{}</details>'.format(
-                t("UI-SOURCE-TABLES-DONE"), t("UI-SOURCE-CHANGE"), choose)
+        if state.get("tables_saved") and not edit_tables:
+            tables_step = ('<details><summary><span class="mark done">✓ {}</span> — '
+                           '<a href="/admin/sources?connection={}{}#tables">{}</a></summary></details>'
+                           '<p><a class="button-link source-primary" href="/admin/data">{}</a></p>').format(
+                t("UI-SOURCE-TABLES-DONE"), escape(quote_plus(selected_connection)), "&amp;edit_tables=1",
+                t("UI-SOURCE-CHANGE"), t("UI-SOURCE-GO-BUILD"))
         else:
-            tables_step = '<section><h2>{}</h2><p>{}</p>{}</section>'.format(
+            tables_step = '<section id="tables"><h2>{}</h2><p>{}</p>{}</section>'.format(
                 t("UI-SOURCE-STEP-CHOOSE"), t("UI-SOURCE-STATUS-CHOOSE"), choose)
     else:
         tables_step = ""

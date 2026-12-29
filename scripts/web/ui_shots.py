@@ -191,12 +191,20 @@ def main(out_dir: str) -> int:
                 page.goto(url + "/admin")
                 menu_items.nth(index).click()
                 check("admin menu opens {}".format(target), "This page does not exist" not in page.locator("body").inner_text(), page.url)
-            for name, target in (("step2-choose", "?add=1"), ("step2-database", "?kind=sqlite"), ("step2-tables", "")):
+            for name, target in (("step2-choose", "?add=1"), ("step2-database", "?kind=sqlite")):
                 page.goto(url + "/admin/sources" + target)
                 shot(page, out, name)
+            rs.fill_connection(page, url, "depot", database)
+            shot(page, out, "step2-tables")
+            if not page.locator("form[action='/admin/sources/choice'] button").count():
+                if page.locator('a[href*="edit_tables=1"]').count():
+                    page.goto(url + "/admin/sources?edit_tables=1")
+                else:
+                    page.goto(url + "/admin/sources?select=all")
             submit(page, "form[action='/admin/sources/choice'] button")
             page.goto(url + "/admin/sources")
             shot(page, out, "step2-finished")
+            submit(page, 'a[href="/admin/data"].source-primary')
             page.goto(url + "/admin/data")
             yes = "form[action='/admin/sources/storage-consent'] button"
             if page.locator(yes).count():  # the first Build needs one Yes

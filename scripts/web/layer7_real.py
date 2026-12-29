@@ -94,6 +94,7 @@ def run(out: Path) -> None:
     def build(admin) -> str:
         admin.goto(url + "/admin/sources?select=all")
         submit(admin, "form[action='/admin/sources/choice'] button")
+        submit(admin, 'a[href="/admin/data"].source-primary')
         began = time.monotonic()
         admin.goto(url + "/admin/data")
         submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")

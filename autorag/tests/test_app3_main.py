@@ -127,6 +127,7 @@ class AppMainTests(unittest.TestCase):
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
         code, _steps, _logs = self._run(cfg, _fixed(cfg))
         self.assertEqual(code, 0)
+        self.addCleanup(self.servers[-1].parts.source.close)
         self.assertIsNone(self.servers[-1].parts.store.active_generation())
         state_path = app_main._under(self.root, cfg.get("knowledge.store_folder")) / kb.BUILD_STATE_FILE
         self.assertFalse(state_path.exists())
@@ -143,10 +144,12 @@ class AppMainTests(unittest.TestCase):
         state_path.write_text(json.dumps({"local_storage_consent": True}), encoding="utf-8")
         first, _steps, _logs = self._run(cfg, _fixed(cfg))
         self.assertEqual(first, 0)
+        self.addCleanup(self.servers[-1].parts.source.close)
         generation = self.servers[-1].parts.store.active_generation()
         state_path.write_text(json.dumps({"local_storage_consent": False}), encoding="utf-8")
         second, _steps, _logs = self._run(cfg, _fixed(cfg))
         self.assertEqual(second, 0)
+        self.addCleanup(self.servers[-1].parts.source.close)
         self.assertEqual(self.servers[-1].parts.store.active_generation(), generation)
 
     def test_restart_recovers_in_progress_source_build_step(self) -> None:
@@ -220,8 +223,12 @@ class AppMainTests(unittest.TestCase):
         entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
         svc = _fixed(cfg)
+        state_path = app_main._under(self.root, cfg.get("knowledge.store_folder")) / kb.BUILD_STATE_FILE
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"local_storage_consent": True}), encoding="utf-8")
         code, _steps, _logs = self._run(cfg, svc)
         self.assertEqual(code, 0)
+        self.addCleanup(self.servers[-1].parts.source.close)
         store = self.servers[-1].parts.store
         previous = store.active_generation()
         self.assertIsNotNone(previous)
@@ -232,6 +239,7 @@ class AppMainTests(unittest.TestCase):
 
         code, _steps, _logs = self._run(cfg, svc)
         self.assertEqual(code, 0)
+        self.addCleanup(self.servers[-1].parts.source.close)
         parts = self.servers[-1].parts  # the app is closed again, so its own entry point, not the closed answers
         self.assertEqual(parts.store.active_generation(), previous)
         self.assertEqual(parts.entrypoint.pin(None).generation, previous)

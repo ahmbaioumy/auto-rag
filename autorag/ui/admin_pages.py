@@ -330,10 +330,13 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     has_source = bool(ctx.sources and (ctx.sources._connections() or source_state.get("pdf_files")))
     store = getattr(ctx.sources, "store", None)
     has_generation = bool(store is not None and store.active_generation() is not None)
+    active_id = ctx.sources.active_id() if ctx.sources is not None else ""
+    choices = source_state.get("table_choices")
+    has_tables = not active_id or (active_id in choices if isinstance(choices, dict) else has_generation)
     build = sources_view.build_section(source_state, lambda key, **values: _text(ctx.config, key, **values),
                                        request.cookies.get("csrf", ""),
                                        progress_poll_sec=int(ctx.config.engine_setting("sources_admin", "progress_poll")),
-                                       has_source=has_source, has_generation=has_generation)
+                                       has_source=has_source, has_generation=has_generation, has_tables=has_tables)
     if request.query_params.get("tables_saved") == "1":
         build = '<p role="status">{}</p>{}'.format(_t(ctx, "UI-SOURCE-TABLES-SAVED"), build)
     if source_state.get("state") == "running":

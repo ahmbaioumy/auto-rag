@@ -25,6 +25,13 @@ from autorag.tests.test_app6_integrated import _sign_in
 
 
 class ProductionUpdateIntegration(unittest.TestCase):
+    def allow_first_build(self, settings: ConfigService, data_dir: Path) -> None:
+        from autorag.engine.knowledge_build import BUILD_STATE_FILE
+
+        path = app_main._under(data_dir, settings.load().get("knowledge.store_folder")) / BUILD_STATE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"local_storage_consent":true}', encoding="utf-8")
+
     def test_planned_update_requires_yes_only_before_the_first_generation(self) -> None:
         from autorag.engine import knowledge_build as kb
 
@@ -265,6 +272,8 @@ class ProductionUpdateIntegration(unittest.TestCase):
             settings = ConfigService(user_config_path=root / "settings.yaml")
             settings.save({"sources": {"sql_connections": [{"id": "update_sqlite", "dialect": "sqlite",
                                                               "server": "local", "database": str(database)}]}})
+            data_dir = root / "app-data"
+            self.allow_first_build(settings, data_dir)
             pack = copy.deepcopy(_PACK)
             pack["standard_fields"]["bonus"] = {"type": "amount", "unit": "count", "additivity": "additive"}
             pack["kpis"].append({"id": "TOTAL_BONUS", "name": "total bonus", "unit": "count", "formula": "SUM(bonus)"})
@@ -291,10 +300,10 @@ class ProductionUpdateIntegration(unittest.TestCase):
                     totals["answer_bonus"] = parts.answers.ask("owner", "update-check", "What is total bonus?").text
 
                 def shutdown(self) -> None:
-                    return None
+                    self.parts.source.close()
 
             with mock.patch.object(UpdateSupervisor, "start"):
-                result = app_main.run(lambda parts: _StartedApp(parts), config_service=settings, data_dir=root / "app-data",
+                result = app_main.run(lambda parts: _StartedApp(parts), config_service=settings, data_dir=data_dir,
                                       vault=InMemoryVault(), pack_loader=lambda _cfg: (pack, None), watchdog=False)
             self.assertEqual(result, 0)
             self.assertTrue(totals["update"])
@@ -346,6 +355,8 @@ class ProductionUpdateIntegration(unittest.TestCase):
             settings = ConfigService(user_config_path=root / "settings.yaml")
             settings.save({"sources": {"sql_connections": [{"id": "update_sqlite", "dialect": "sqlite",
                                                               "server": "local", "database": str(database)}]}})
+            data_dir = root / "app-data"
+            self.allow_first_build(settings, data_dir)
             seen: dict[str, object] = {}
 
             class _StartedApp:
@@ -371,10 +382,10 @@ class ProductionUpdateIntegration(unittest.TestCase):
                         gc.enable()
 
                 def shutdown(self) -> None:
-                    return None
+                    self.parts.source.close()
 
             with mock.patch.object(UpdateSupervisor, "start"):
-                result = app_main.run(lambda parts: _StartedApp(parts), config_service=settings, data_dir=root / "app-data",
+                result = app_main.run(lambda parts: _StartedApp(parts), config_service=settings, data_dir=data_dir,
                                       vault=InMemoryVault(), pack_loader=lambda _cfg: (copy.deepcopy(_PACK), None),
                                       watchdog=False)
             self.assertEqual(result, 0)

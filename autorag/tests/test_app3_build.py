@@ -242,6 +242,8 @@ class BuildKnowledge(unittest.TestCase):
 
         controller = SourcesController(self.svc, store=self.store, pack=_PACK)
         controller.confirm_local_storage("admin")
+        controller.save_tables([str(item["name"]) for item in controller.list_tables(self.source.source_id)],
+                               self.source.source_id)
         controller.start_build("admin")
         acquired = controller._run_lock.acquire(timeout=300)
         self.assertTrue(acquired)

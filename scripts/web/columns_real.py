@@ -217,6 +217,9 @@ def run(out: Path) -> None:
 
             # the build and update pages refresh by themselves, with no htmx file at all (never F5)
             admin.route("**/htmx.min.js", lambda route: route.abort())
+            admin.goto(url + "/admin/sources?select=all")
+            submit(admin, "form[action='/admin/sources/choice'] button")
+            submit(admin, 'a[href="/admin/data"].source-primary')
             admin.goto(url + "/admin/data")
             submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
             try:

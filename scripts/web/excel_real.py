@@ -282,8 +282,8 @@ def run(case: str, out: Path) -> None:
             began = time.monotonic()
             submit(admin, "form[action='/admin/sources/excel/confirm'] button", 300000)
             RESULT["seconds"]["confirm_and_write"] = round(time.monotonic() - began, 2)
-            check(rs.text("UI-SOURCE-TABLES-SAVED") in admin.inner_text("body"),
-                  "Excel table save goes on to Build", admin.url)
+            check(rs.text("UI-SOURCE-SAVE-TABLES") in admin.inner_text("body"),
+                  "Excel review opens the table choice step", admin.url)
             admin.goto(url + "/admin/sources")
             total_read = RESULT["seconds"]["read_and_propose"] + RESULT["seconds"]["confirm_and_write"]
             if case == "large":
@@ -294,6 +294,7 @@ def run(case: str, out: Path) -> None:
 
             admin.goto(url + "/admin/sources?select=all")
             submit(admin, "form[action='/admin/sources/choice'] button")
+            submit(admin, 'a[href="/admin/data"].source-primary')
             began = time.monotonic()
             admin.goto(url + "/admin/data")
             submit(admin, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")
