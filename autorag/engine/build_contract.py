@@ -302,7 +302,6 @@ class Transform(StrictModel):
     def _exact_values(self):
         decimal = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?"
         if not re.fullmatch(decimal, self.scale) or not re.fullmatch(decimal, self.offset): raise ValueError("invalid_affine_value")
-        if Decimal(self.scale) == 0: raise ValueError("zero_scale")
         sources = tuple(item.source for item in self.codes)
         if len(set(sources)) != len(sources): raise ValueError("duplicate_code_source")
         if self.cast == "identity" and (self.scale != "1" or self.offset != "0" or self.codes): raise ValueError("invalid_identity_transform")
@@ -313,6 +312,10 @@ class TransformAssertion(StrictModel):
     unknown_reason: Annotated[str, Field(max_length=160)] | None
     @model_validator(mode="after")
     def _support(self):
+        # a model writes scale "0" for "nothing to convert": that conversion is dropped, not the whole reply
+        if self.value is not None and Decimal(self.value.scale) == 0:
+            object.__setattr__(self, "value", None)
+            object.__setattr__(self, "unknown_reason", "no usable conversion")
         if len(self.evidence) > 3: raise ValueError("too_many_evidence_refs")
         if (self.value is None) != (self.unknown_reason is not None): raise ValueError("assertion_reason_mismatch")
         if self.value is not None and not self.evidence: raise ValueError("assertion_evidence_required")

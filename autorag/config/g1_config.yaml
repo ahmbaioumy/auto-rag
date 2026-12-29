@@ -2513,6 +2513,13 @@ build:
     range: "64..4096"
     help: "Tokens of document text in one call."
     topic: "build"
+  unit_sizes:
+    name: "Units the app can convert between, with their size"
+    default: {millisecond: 0.001, milliseconds: 0.001, ms: 0.001, second: 1, seconds: 1, sec: 1, s: 1, minute: 60, minutes: 60, min: 60, hour: 3600, hours: 3600, h: 3600}
+    recommended: {millisecond: 0.001, milliseconds: 0.001, ms: 0.001, second: 1, seconds: 1, sec: 1, s: 1, minute: 60, minutes: 60, min: 60, hour: 3600, hours: 3600, h: 3600}
+    range: "unit name to size, all sizes of one kind measured in the same base"
+    help: "When a renamed column is read in another unit, the app asks to convert by these sizes."
+    topic: "build"
   connect_items:
     name: "Columns compared in one call"
     default: 4
