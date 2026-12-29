@@ -20,6 +20,7 @@ from autorag.engine.config import ConfigService  # noqa: E402
 from scripts.coredata.ocr_compare import shaped  # noqa: E402
 
 PAGES = 400
+FIRST_PAGE = 1000  # the settings were chosen on pages 0-399; these pages were not used for that
 WIDTH, HEIGHT = 1700, 1300
 FONTS = ("arial.ttf", "times.ttf", "cour.ttf", "calibri.ttf", "tahoma.ttf")
 LABELS = ("Calls answered", "Abandoned", "Waiting seconds", "Amount due", "Parcels", "Share", "Balance")
@@ -145,7 +146,7 @@ def run() -> None:
     examples: dict[str, list] = {}
     numbers = 0
     for index in range(PAGES):
-        image, truth = page(index)
+        image, truth = page(FIRST_PAGE + index)
         numbers += len(truth)
         readings = {}
         started = time.perf_counter()

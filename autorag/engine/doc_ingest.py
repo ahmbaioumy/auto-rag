@@ -1280,6 +1280,7 @@ def extract_document(
         limit_mb = int(config.get("documents.max_file_mb"))
         if path.stat().st_size > limit_mb * int(_setting(svc, "bytes_per_mb")):
             refuse(svc, "MSG-DOC-04", name=path.name, limit_mb=limit_mb)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
         secs, unread_pages = _extract_picture(path, svc, stop=stop)
         return ExtractedDocument(source_path=path, format_name="image", sections=secs,
                                  text="\n\n".join(sec.text for sec in secs if not sec.unreadable),

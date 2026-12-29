@@ -652,8 +652,8 @@ sources_admin:
   ocr_numeric_confidence:
     name: "Minimum confidence for numbers read from scans"
     type: int
-    default: 70
-    recommended: 70
+    default: 90
+    recommended: 90
     range: [0, 100]
     topic: source_admin
     screen: Sources > Scanned pages
@@ -707,8 +707,8 @@ sources_admin:
     help: UI-SOURCE-OCR-TABLE-COLUMNS
   ocr_extra_readings:
     name: "Further readings of each scanned page"
-    default: "75:6,150:4"
-    recommended: "75:6,150:4"
+    default: "75:6,150:4,60:3"
+    recommended: "75:6,150:4,60:3"
     range: "size in percent:page layout mode, separated by commas"
     topic: source_admin
     screen: Sources > Scanned pages
