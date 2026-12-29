@@ -304,13 +304,15 @@ def _leaf(name: str) -> str:
 # SQL Server catalog statements (joins only, plain literals, exact sys.* names)
 # --------------------------------------------------------------------------------------------------
 def sqlserver_catalog_statements(
-    page_rows: int, cursor: int = 0, config_service: ConfigService | None = None
+    page_rows: int, cursor: int = 0, config_service: ConfigService | None = None, after_column: int | None = None
 ) -> dict[str, str]:
     """The fixed catalog SELECTs, one per topic, paged by object_id (`cursor` = last object_id already read)."""
     svc = config_service or ConfigService()
     tab, view, proc = (str(svc.engine_setting("discovery_catalog", k)) for k in ("object_type_table", "object_type_view", "object_type_procedure"))
     prop = str(svc.engine_setting("discovery_catalog", "comment_property_name"))
     n, c = int(page_rows), int(cursor)
+    # `after_column`: the rest of ONE object (`cursor`) that has more columns than a page holds
+    place = f"c.object_id > {c}" if after_column is None else f"c.object_id = {c} AND c.column_id > {int(after_column)}"
     return {
         "objects": (
             f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ, COUNT(c.column_id) AS columns "
@@ -328,7 +330,7 @@ def sqlserver_catalog_statements(
             f"SELECT TOP {n} c.object_id AS oid, c.column_id AS cid, c.name AS nm, t.name AS tp, c.is_nullable AS nul "
             "FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id "
             "JOIN sys.objects o ON o.object_id = c.object_id "
-            f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}') AND c.object_id > {c} "
+            f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}') AND {place} "
             "ORDER BY c.object_id, c.column_id"
         ),
         "indexes": (
@@ -487,9 +489,16 @@ class _Scanner:
             last = rows[-1]["oid"]
             kept = [r for r in rows if r["oid"] != last]
             if not kept:
-                raw.truncated = True
                 rows_all.extend(rows)
                 cursor = last
+                if name != "columns":
+                    raw.truncated = True
+                    continue
+                while len(rows) == n:  # one table is wider than a page: its other columns, page by page
+                    self.budget.take()
+                    rows = conn.execute_query(sqlserver_catalog_statements(
+                        n, last, self.svc, after_column=int(rows[-1]["cid"]))[name])
+                    rows_all.extend(rows)
             else:
                 rows_all.extend(kept)
                 cursor = kept[-1]["oid"]

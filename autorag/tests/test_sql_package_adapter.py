@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import datetime as dt
 
+from autorag.engine import discovery
+from autorag.engine.config import ConfigService
 from autorag.engine.discovery import BlindSpot, ColumnInfo, Snapshot, TableInfo
 from autorag.engine.sql_package_adapter import CatalogColumn, apply_mapped_privacy, copy_columns, package_snapshot
 from autorag.engine.source_package import Rights
@@ -83,3 +85,22 @@ def test_columns_mapped_to_one_meaning_take_the_strictest_state(tmp_path):
     assert closed.payload.columns[0].privacy == "private"
     assert closed.payload.columns[0].comment == "same meaning as a.caller_number"
     assert closed.payload.profiles[0].method == "none" and closed.package_hash != packages[1].package_hash
+
+
+def test_a_table_wider_than_a_catalogue_page_keeps_every_column():
+    columns = [{"oid": 5, "cid": i} for i in range(1, 8)] + [{"oid": 9, "cid": 1}]
+
+    class Connector:
+        def execute_query(self, sql):
+            after = re.search(r"c\.object_id = (\d+) AND c\.column_id > (\d+)", sql)
+            if after:
+                found = [r for r in columns if r["oid"] == int(after[1]) and r["cid"] > int(after[2])]
+            else:
+                found = [r for r in columns if r["oid"] > int(re.search(r"c\.object_id > (\d+)", sql)[1])]
+            return found[:3]
+
+    scanner = discovery._Scanner.__new__(discovery._Scanner)
+    scanner.page_rows, scanner.svc = 3, ConfigService()
+    scanner.budget = type("Budget", (), {"take": lambda self: None})()
+    raw = discovery._RawCatalog()
+    assert scanner._paged(Connector(), "columns", raw) == columns and not raw.truncated
