@@ -378,7 +378,8 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
                        tables_total=state.get("tables_total", 0)))
     if state.get("figures"):  # no figure was checked: no line, never "0"
         lines.append(t("UI-SOURCE-PROGRESS-FIGURES", figures=state["figures"]))
-    if state.get("state") in ("ready", "failed", "stopped"):
+    # the new Build says its own result (questions); it counts no tables and rows here, so no line says "0"
+    if state.get("state") in ("ready", "failed", "stopped") and state.get("step_text") != "UI-SOURCE-BUILD-QUESTIONS":
         lines.append(t("UI-SOURCE-BUILD-RESULT", tables=state.get("tables", 0), rows=state.get("rows", 0)))
         lines.append(t("UI-SOURCE-BUILD-LATEST", newest=state.get("last_reading") or
                        messages("UI-SOURCE-BUILD-LATEST-UNKNOWN")))
