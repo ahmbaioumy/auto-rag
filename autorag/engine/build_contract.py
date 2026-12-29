@@ -242,13 +242,20 @@ def validate_reply(reply: Reply, expected_slice: str, ordered_handles: tuple[str
 class EvidenceQuote(StrictModel):
     ref: ID
     quote: Annotated[str, Field(max_length=240)] | None
+_NOT_KNOWN = frozenset({"", "unknown", "not known", "not stated", "not specified", "not mentioned", "none", "n/a"})
+
+
 class Assertion(StrictModel):
     value: str | tuple[str, ...] | None
     evidence: tuple[EvidenceQuote, ...]
     unknown_reason: Annotated[str, Field(max_length=160)] | None
     @model_validator(mode="after")
     def _support(self):
-        # a model writes null and no reason: that says "not known", not that the whole reply is wrong
+        # a model writes null and no reason, or the word "unknown" with a reason or without a citation: that says
+        # "not known", not that the whole reply is wrong
+        if (isinstance(self.value, str) and self.value.strip().casefold() in _NOT_KNOWN
+                and (self.unknown_reason is not None or not self.evidence)):
+            object.__setattr__(self, "value", None)
         if self.value is None and self.unknown_reason is None: object.__setattr__(self, "unknown_reason", "not stated")
         if len(self.evidence) > 3: raise ValueError("too_many_evidence_refs")
         if (self.value is None) != (self.unknown_reason is not None): raise ValueError("assertion_reason_mismatch")

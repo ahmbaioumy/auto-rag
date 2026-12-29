@@ -121,6 +121,38 @@ def test_a_passage_gives_a_located_statement(tmp_path):
     assert claims[0].validation == "supported" and statements[0].text == "delay in minutes"
 
 
+class UnknownInWords(Depot):
+    """What a small model really writes where nothing says when a statement holds."""
+
+    def complete(self, instruction, evidence, schema_, limits):
+        reply = json.loads(super().complete(instruction, evidence, schema_, limits))
+        for item in reply["items"]:
+            for statement in item["statements"]:
+                statement["effective_period"] = {"value": "unknown", "evidence": [], "unknown_reason": "no period mentioned"}
+        return json.dumps(reply)
+
+
+def test_unknown_written_as_a_word_does_not_lose_the_reply(tmp_path):
+    run = work(tmp_path, UnknownInWords())
+    run.journal.create_run("run", "a" * 64)
+    _claims, statements = read_text(run, _text_package(("Loading delay is recorded in minutes.",)))
+    assert statements[0].text == "delay in minutes" and statements[0].period is None
+    assert "recorded in minutes" in statements[0].passage
+
+
+def test_a_layout_note_of_the_reader_does_not_unverify_an_exact_quote(tmp_path):
+    for reason, expected in (("markdown_full_heading_path_not_returned_by_reader", "supported"),
+                             ("pdf_page_has_no_readable_text", "pending")):
+        package = _text_package(("Loading delay is recorded in minutes.",))
+        payload = package.payload.model_copy(update={"extraction_limitations": (reason,)})
+        package = package.model_copy(update={"payload": payload})
+        package = package.model_copy(update={"package_hash": package_hash(package)})
+        run = work(tmp_path, Depot(), name=expected)
+        run.journal.create_run(expected, "a" * 64)
+        claims, _statements = read_text(run, package)
+        assert claims[0].validation == expected
+
+
 @pytest.fixture(scope="module")
 def months(tmp_path_factory):
     return step2_world.World(tmp_path_factory.mktemp("world"), 100, months=None)
