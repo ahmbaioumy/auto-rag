@@ -1,8 +1,8 @@
-# EXPERIMENT (scripts/bench/aiprobe.py). ci/aiprobe-pilot*: 5 questions per format; ci/aiprobe*: the full run.
+# EXPERIMENT (scripts/bench/aiprobe.py). ci/aiprobe2-pilot*: 5 questions and all keys; ci/aiprobe2-*: the full run.
 name: AI format probe
 on:
   push:
-    branches: ['ci/aiprobe*']
+    branches: ['ci/aiprobe2-*']
 permissions:
   contents: read
 concurrency:
@@ -27,10 +27,12 @@ jobs:
       - id: matrix
         shell: bash
         run: |
-          if [[ "$GITHUB_REF_NAME" == ci/aiprobe-pilot* ]]; then sets='["hard"]'; limit=5; else sets='["hard","new"]'; limit=0; fi
-          formats='["A","B","C","D","E"]'
-          if [[ "$GITHUB_REF_NAME" == ci/aiprobe-anew* ]]; then formats='["A"]'; sets='["new"]'; fi
-          echo "matrix={\"format\":$formats,\"set\":$sets,\"limit\":[$limit]}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_NAME" == *pilot* ]]; then
+            matrix='{"format":["H","G","G4"],"set":["hard"],"limit":[5],"include":[{"format":"keys","set":"hard","limit":0},{"format":"keys","set":"new","limit":0}]}'
+          else
+            matrix='{"format":["E","H","G","G4"],"set":["hard","new"],"limit":[0]}'
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - name: SQLite files out of BIRD train (stay on the runner and in a one-day artifact)
         run: python -u scripts/bench/sqlite_fetch.py --databases car_retails beer_factory books superstore --out bench-sqlite --work .bench-sqlite-work
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -66,7 +68,7 @@ jobs:
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: .bench-models
-          key: bench-model-b13269-${{ matrix.format == 'E' && '8b' || '4b' }}
+          key: bench-model-b13269-${{ (matrix.format == 'G4' || matrix.format == 'keys') && '4b' || '8b' }}
       - name: The new questions, as the measurement prove-w2chat2h2 had them
         shell: bash
         run: |

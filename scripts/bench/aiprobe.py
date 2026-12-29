@@ -10,6 +10,7 @@ Databases, keys and number matching: runner.py of this folder. Same visible entr
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import copy
 import faulthandler
@@ -30,7 +31,10 @@ import runner as R
 
 STARTED = time.monotonic()
 SETS = {"hard": ("car_retails", "beer_factory"), "new": ("books", "superstore")}
-MODEL_OF = {"A": "4b", "B": "4b", "C": "4b", "D": "4b", "E": "8b"}
+MODEL_OF = {"A": "4b", "B": "4b", "C": "4b", "D": "4b", "E": "8b", "H": "8b", "G": "8b", "G4": "4b"}
+FORMS = ("G", "G4")  # the named form with exactly the context of E
+# H: the one repair, the error as the database gave it, no other help
+REPAIR = "That statement cannot be run: {error}\nReply with the corrected statement only."
 SQL_TOKENS, THINK_TOKENS = 160, 200
 STEP_SECONDS = 90  # an engine step that does not end is named (stack in the log) and the next question goes on
 
@@ -54,6 +58,30 @@ QUESTION: Which two tiers have the highest average minutes per visit?
 SELECT m.tier, AVG(v.minutes) FROM visits v JOIN members m ON m.member_id = v.member_id GROUP BY m.tier ORDER BY AVG(v.minutes) DESC LIMIT 2
 QUESTION: How warm is the sauna?
 SELECT 'CANNOT: warm'"""
+
+# The same rules and the same three examples as SQL_RULES, written as the named form.
+FORM_RULES = """You turn a person's question about a company's data into one JSON form; the program calculates from it.
+Reply with the form only.
+Use only the tables and columns of the SCHEMA, written as table.column without quotes (a table alone stands for its records).
+operation: rows counts records (column = the table); different counts different values; sum, average, smallest, largest and
+last are taken from column; share is the part of the whole. filters are the conditions, each column, op and value, all of
+them must hold. split is what the figure is given for each of (columns, "year" or "month"); top is how many of the largest.
+year and month are the period and date is the date column they are read by. per is a table: add up for each of its records
+first, then take the average, smallest or largest of those totals.
+Compare a text column with a stored value written exactly as stored.
+Put every condition of the question into the form.
+If the question cannot be answered from these tables, or it is not clear what is meant, reply exactly
+{"cannot": "<word>"}
+where <word> is the word that cannot be answered.
+
+EXAMPLES on another database, with the tables clubs(club_id, district), members(member_id, club_id, tier),
+visits(visit_id, member_id, visit_date, minutes):
+QUESTION: How many visits were made in 2019 at clubs in Northside?
+{"operation": "rows", "column": "visits", "filters": [{"column": "clubs.district", "op": "=", "value": "Northside"}], "date": "visits.visit_date", "year": 2019}
+QUESTION: Which two tiers have the highest average minutes per visit?
+{"operation": "average", "column": "visits.minutes", "split": ["members.tier"], "top": 2}
+QUESTION: How warm is the sauna?
+{"cannot": "warm"}"""
 
 KEYWORDS = {"transaction", "order", "group", "select", "from", "where", "table", "index", "key", "values", "check", "default",
             "references", "to", "set", "case", "when", "end", "limit", "join", "on", "by", "all", "as", "in", "is"}
@@ -83,8 +111,9 @@ class Server:
     def messages(self, system: str, user: str) -> list[dict[str, str]]:
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
-    def chat(self, system: str, user: str, max_tokens: int, schema: Any = None) -> dict[str, Any]:
-        body: dict[str, Any] = {"model": self.model, "messages": self.messages(system, user), "temperature": 0,
+    def chat(self, system: str, user: str, max_tokens: int, schema: Any = None,
+             more: tuple[dict[str, str], ...] = ()) -> dict[str, Any]:
+        body: dict[str, Any] = {"model": self.model, "messages": [*self.messages(system, user), *more], "temperature": 0,
                                 "max_tokens": max_tokens, "cache_prompt": True,
                                 "chat_template_kwargs": {"enable_thinking": False}}
         if schema is not None:
@@ -409,6 +438,395 @@ class Database:
             engine._tls.catalogue = None  # noqa: SLF001
 
 
+def confirmed_copy(database: Database, ai: Any) -> Database:
+    """The same database after the admin said Yes to every column and link, so that calculate is stopped by nothing that is
+    only a setting. The schema text the model reads stays the one of `database`."""
+    import world as cat_world
+
+    other = Database(database.name, database.path)
+    cat_world.confirm(other.bench.w, everything=True)
+    other.bench.reload()
+    other.prepare(ai)
+    return other
+
+
+def form_schema(database: Database) -> dict[str, Any]:
+    """Everything `calculate` takes, over the listed names."""
+    from autorag.engine import catalogue as cg
+    from autorag.engine import generated_measures as gm
+
+    listed = database.listed
+    every = [e["id"] for e in listed]
+    columns = [e["id"] for e in listed if e["kind"] == gm.COLUMN]
+    tables = [e["id"] for e in listed if e["kind"] == gm.TABLE]
+    dates = [e["id"] for e in listed if e["kind"] == gm.COLUMN and e["role"] == gm.R_DATE]
+
+    def one(values: list[str]) -> dict[str, Any]:
+        return {"type": "string", "enum": values or [cg.NONE]}
+
+    condition = {"type": "object", "additionalProperties": False, "required": ["column", "op", "value"],
+                 "properties": {"column": one(columns), "op": one(list(cg.COMPARISONS)),
+                                "value": {"type": "string", "maxLength": 60}}}
+    form = {"type": "object", "additionalProperties": False, "required": ["operation", "column"], "properties": {
+        "operation": one(list(gm.OPERATIONS)), "column": one(every),
+        "filters": {"type": "array", "maxItems": 4, "items": condition},
+        "split": {"type": "array", "maxItems": 2, "items": one([*columns, *tables, cg.YEAR, cg.MONTH])},
+        "top": {"type": "integer"}, "date": one(dates), "year": {"type": "integer"},
+        "month": {"type": "integer"}, "per": one(tables)}}
+    cannot = {"type": "object", "additionalProperties": False, "required": ["cannot"],
+              "properties": {"cannot": {"type": "string", "maxLength": 40}}}
+    return {"anyOf": [form, cannot]}
+
+
+def form_system(database: Database) -> str:
+    from autorag.engine import generated_measures as gm
+
+    computed = [e["id"] for e in database.listed if e["kind"] == gm.PRODUCT]
+    schema = database.sql_system.split("\n\nSCHEMA\n", 1)[1]
+    return (FORM_RULES + "\n\nSCHEMA\n" + schema + "\n" + database.date_line
+            + ("\nCOMPUTED COLUMNS: " + "; ".join(computed) if computed else ""))
+
+
+def form_answer(database: Database, form: dict[str, Any], kind: str, key: list[tuple[Any, ...]]) \
+        -> tuple[str, str, list[tuple[Any, ...]]]:
+    done = limited(database._rows, dict(form))  # noqa: SLF001
+    return verdict_of(kind, done["columns"], done["rows"], done["why"], key), done["why"], done["rows"]
+
+
+class Names:
+    """The listed ids and the links of one database, for the translation of a SELECT."""
+
+    def __init__(self, database: Database) -> None:
+        from autorag.engine import generated_measures as gm
+
+        by_id = {e.id: e for e in database.catalogue.entries}
+        short = database._table  # noqa: SLF001
+        self.tables: dict[str, str] = {}
+        self.columns: dict[tuple[str, str], str] = {}
+        self.products: dict[tuple[str, frozenset], str] = {}
+        self.ids: set[str] = set()
+        for item in database.listed:
+            entry, table = by_id[item["id"]], short(item["table"]).casefold()
+            if entry.kind == gm.TABLE:
+                self.tables[table] = entry.id
+            elif entry.kind == gm.COLUMN:
+                self.columns[table, entry.column.casefold()] = entry.id
+                if entry.role == gm.R_ID:
+                    self.ids.add(entry.id)
+            elif len(entry.parts) == 2:
+                self.products[table, frozenset(c.casefold() for c, _ in entry.parts)] = entry.id
+        self.links: dict[frozenset, tuple[str, str]] = {}  # the two ends -> (child table, parent table)
+        for link in getattr(database.catalogue, "layer", ()):
+            if link.kind == gm.LINK and link.state != "rejected":
+                parent, _, column = str(link.to).rpartition(".")
+                child, parent = short(link.table).casefold(), short(parent).casefold()
+                self.links[frozenset({(child, link.column.casefold()), (parent, column.casefold())})] = (child, parent)
+
+
+class Cannot(Exception):
+    pass
+
+
+def _render(node: Any) -> str:
+    return node.sql(dialect="sqlite")
+
+
+def constructs(tree: Any) -> list[str]:
+    """What a SELECT holds that the form has no place for, all of them."""
+    from sqlglot import expressions as exp
+
+    found: set[str] = set()
+    if not isinstance(tree, exp.Select):
+        found.add("UNION / compound select")
+    compound = (exp.Union, exp.Except, exp.Intersect)
+    if tree.find(exp.Subquery) or any(x is not tree and not isinstance(x.parent, compound) for x in tree.find_all(exp.Select)):
+        found.add("subquery")
+    for node_type, name in ((exp.Union, "UNION / compound select"), (exp.With, "WITH"), (exp.Case, "CASE"),
+                            (exp.Having, "HAVING"), (exp.Window, "window"), (exp.Or, "OR"), (exp.In, "IN"),
+                            (exp.Like, "LIKE"), (exp.Between, "BETWEEN"), (exp.Is, "IS NULL"), (exp.Exists, "EXISTS")):
+        if tree.find(node_type):
+            found.add(name)
+    if any(s.args.get("distinct") for s in tree.find_all(exp.Select)):
+        found.add("SELECT DISTINCT")
+    if any(tree.find(t) for t in (exp.Add, exp.Sub, exp.Div, exp.Mod)):
+        found.add("arithmetic")
+    for node in tree.find_all(exp.Func):
+        if isinstance(node, (exp.Connector, exp.Case, exp.Exists)):
+            continue
+        text = _render(node)
+        name = text.split("(")[0].strip().upper()
+        if "(" in text and re.fullmatch(r"[A-Z_0-9]+", name) and name not in ("COUNT", "SUM", "AVG", "MIN", "MAX", "ROUND", "CAST",
+                                                               "STRFTIME"):
+            found.add(f"function {name}")
+    return sorted(found)
+
+
+def translate(sql: str, names: Names) -> tuple[dict[str, Any] | None, list[str]]:
+    """(the form that says the whole SELECT, []) or (None, what stands in the way). Nothing is dropped or guessed."""
+    import sqlglot
+
+    try:
+        tree = sqlglot.parse_one(sql, read="sqlite")
+        blocked = constructs(tree)
+        if blocked:
+            return None, blocked
+        return _form_of(tree, names), []
+    except Cannot as why:
+        return None, [str(why)]
+    except Exception as error:  # noqa: BLE001
+        traceback.print_exc()
+        return None, [f"translator error: {type(error).__name__}"]
+
+
+def _conjuncts(node: Any) -> list[Any]:
+    from sqlglot import expressions as exp
+
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.And):
+        return _conjuncts(node.this) + _conjuncts(node.expression)
+    return [] if node is None else [node]
+
+
+def _form_of(tree: Any, names: Names) -> dict[str, Any]:
+    from sqlglot import expressions as exp
+
+    joins = tree.args.get("joins") or []
+    source = tree.find(exp.From)
+    if source is None:
+        raise Cannot("no FROM")
+    used: dict[str, str] = {}  # alias -> table
+    for item in (source.this, *(j.this for j in joins)):
+        if not isinstance(item, exp.Table) or item.name.casefold() not in names.tables:
+            raise Cannot("table not in the list")
+        if item.name.casefold() in used.values():
+            raise Cannot("self join")
+        used[item.alias_or_name.casefold()] = item.name.casefold()
+
+    def place(column: Any) -> tuple[str, str]:
+        name = column.name.casefold()
+        if column.table:
+            table = used.get(column.table.casefold())
+        else:
+            table = next((t for t in used.values() if (t, name) in names.columns), None)
+        if table is None or (table, name) not in names.columns:
+            raise Cannot("column not in the list")
+        return table, name
+
+    def ident(column: Any) -> str:
+        return names.columns[place(column)]
+
+    up: dict[str, set[str]] = collections.defaultdict(set)
+    conditions: list[Any] = []
+
+    def joined(node: Any) -> bool:
+        if not (isinstance(node, exp.EQ) and isinstance(node.this, exp.Column) and isinstance(node.expression, exp.Column)):
+            return False
+        one, two = place(node.this), place(node.expression)
+        if one[0] == two[0]:
+            raise Cannot("column compared with column")
+        link = names.links.get(frozenset({one, two}))
+        if link is None:
+            raise Cannot("join not along a known link")
+        up[link[0]].add(link[1])
+        return True
+
+    for join in joins:
+        if join.args.get("side"):
+            raise Cannot("outer join")
+        if join.args.get("on") is None:
+            raise Cannot("join without ON")
+        conditions += [c for c in _conjuncts(join.args["on"]) if not joined(c)]
+    where = tree.args.get("where")
+    conditions += [c for c in _conjuncts(where.this if where else None) if not joined(c)]
+
+    def above(table: str, seen: set[str]) -> set[str]:
+        for parent in up.get(table, ()):
+            if parent not in seen:
+                seen.add(parent)
+                above(parent, seen)
+        return seen
+
+    leaf = next((t for t in used.values() if set(used.values()) <= above(t, {t})), None)
+    if leaf is None:
+        raise Cannot("join repeats rows")
+
+    out: dict[str, Any] = {"filters": [], "split": [], "year": 0, "month": 0, "top": 0}
+    dated = re.compile(r"^STRFTIME\('(%Y|%Y-%m)',\s*(.+)\)$", re.IGNORECASE)
+
+    def date_of(node: Any) -> tuple[str, str] | None:
+        """(format, column id) of strftime('%Y' or '%Y-%m', column)."""
+        if not dated.match(_render(node)):
+            return None
+        column = node.find(exp.Column)
+        return (dated.match(_render(node)).group(1), ident(column)) if column is not None else None
+
+    signs = {exp.EQ: "=", exp.NEQ: "!=", exp.LT: "<", exp.LTE: "<=", exp.GT: ">", exp.GTE: ">="}
+    turned = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
+    for node in conditions:
+        op = signs.get(type(node))
+        if op is None:
+            raise Cannot(f"condition {type(node).__name__}")
+        left, right = node.this, node.expression
+        if isinstance(left, (exp.Literal, exp.Neg)):
+            left, right, op = right, left, turned.get(op, op)
+        if not isinstance(right, (exp.Literal, exp.Neg)):
+            raise Cannot("column compared with column" if isinstance(right, exp.Column) else "computed condition")
+        value = _render(right) if isinstance(right, exp.Neg) else str(right.this)
+        period = date_of(left)
+        if period:
+            form, column = period
+            found = re.fullmatch(r"(\d{4})" if form == "%Y" else r"(\d{4})-(\d\d)", value)
+            if op != "=" or not found:
+                raise Cannot("date condition other than one year or month")
+            if out["year"]:
+                raise Cannot("two periods")
+            out["year"], out["date"] = int(found.group(1)), column
+            out["month"] = int(found.group(2)) if form == "%Y-%m" else 0
+        elif isinstance(left, exp.Column):
+            column = ident(left)
+            if any(f["column"] == column for f in out["filters"]):
+                raise Cannot("two conditions on one column")
+            out["filters"].append({"column": column, "op": op, "value": value})
+        else:
+            raise Cannot("computed condition")
+
+    aliases = {s.alias.casefold(): s.this for s in tree.expressions if isinstance(s, exp.Alias)}
+
+    def plain(node: Any) -> Any:
+        while True:
+            if isinstance(node, (exp.Alias, exp.Paren, exp.Round, exp.Cast)):
+                node = node.this
+            elif isinstance(node, exp.Column) and not node.table and node.name.casefold() in aliases:
+                node = aliases[node.name.casefold()]
+            else:
+                return node
+
+    chosen = [plain(s) for s in tree.expressions]
+    figures = [s for s in chosen if isinstance(s, exp.AggFunc)]
+    listed = [s for s in chosen if not isinstance(s, exp.AggFunc)]
+    group, order, limit = tree.args.get("group"), tree.args.get("order"), tree.args.get("limit")
+    first = order.expressions[0] if order else None
+    ordered = plain(first.this) if first is not None else None
+    if len({_render(f) for f in figures}) > 1:
+        raise Cannot("two figures")
+    figure = figures[0] if figures else (ordered if group and isinstance(ordered, exp.AggFunc) else None)
+    if figure is None:
+        raise Cannot("no figure (rows or values listed)")
+    argument = figure.this
+    if isinstance(figure, exp.Count):
+        if isinstance(argument, exp.Distinct):
+            if len(argument.expressions) != 1 or not isinstance(argument.expressions[0], exp.Column):
+                raise Cannot("count of different combinations")
+            out["operation"], out["column"] = "different", ident(argument.expressions[0])
+        else:
+            if isinstance(argument, exp.Column) and place(argument)[0] != leaf:
+                raise Cannot("figure over repeated rows")
+            out["operation"], out["column"] = "rows", names.tables[leaf]
+    else:
+        operation = {exp.Sum: "sum", exp.Avg: "average", exp.Min: "smallest", exp.Max: "largest"}.get(type(figure))
+        if operation is None:
+            raise Cannot(f"aggregate {type(figure).__name__}")
+        while isinstance(argument, exp.Paren):
+            argument = argument.this
+        if isinstance(argument, exp.Column):
+            table = place(argument)[0]
+            out["column"] = ident(argument)
+        elif isinstance(argument, exp.Mul) and isinstance(argument.this, exp.Column) \
+                and isinstance(argument.expression, exp.Column):
+            one, two = place(argument.this), place(argument.expression)
+            table = one[0]
+            out["column"] = names.products.get((table, frozenset({one[1], two[1]}))) if one[0] == two[0] else None
+            if not out["column"]:
+                raise Cannot("arithmetic")
+        else:
+            raise Cannot("arithmetic")
+        if operation in ("sum", "average") and table != leaf:
+            raise Cannot("figure over repeated rows")
+        out["operation"] = operation
+
+    grouped: list[tuple[str, str]] = []  # (table, column id)
+    for node in group.expressions if group else ():
+        node = plain(node)
+        period = date_of(node)
+        if period:
+            out["split"].append("year" if period[0] == "%Y" else "month")
+            out["date"] = period[1]
+        elif isinstance(node, exp.Column):
+            grouped.append((place(node)[0], ident(node)))
+        else:
+            raise Cannot("computed group")
+    for table, column in grouped:  # a name and its key: the form splits by the name, the engine takes care of the key
+        if column not in names.ids or not any(t == table and c not in names.ids for t, c in grouped):
+            out["split"].append(column)
+    for node in listed:
+        if not group:
+            raise Cannot("a column listed beside the figure")
+        if date_of(node) is None and (not isinstance(node, exp.Column) or place(node)[0] not in {t for t, _ in grouped}):
+            raise Cannot("a column listed that is not grouped")
+    if limit is not None:
+        many = int(limit.expression.this)
+        if group:
+            if first is None:
+                raise Cannot("LIMIT without ORDER BY")
+            if _render(ordered) != _render(figure):
+                raise Cannot("ordered by something else than the figure")
+            if not first.args.get("desc"):
+                raise Cannot("smallest first")
+            out["top"] = many
+    if tree.args.get("offset"):
+        raise Cannot("OFFSET")
+    return out
+
+
+def translated(record: dict[str, Any], sql: str, database: Database, confirmed: Database, names: Names) -> dict[str, Any]:
+    """Would "the model writes SQL, the app translates and calculates" keep this statement?"""
+    columns, rows, why = run_sql(database.path, sql) if sql else ([], [], "no select")
+    if why:
+        return {"outcome": "not a runnable select"}
+    if record.get("verdict") == "refused":
+        return {"outcome": "says it cannot"}
+    form, blocked = translate(sql, names)
+    if form is None:
+        return {"outcome": "not translatable", "constructs": blocked}
+    done = limited(confirmed._rows, dict(form))  # noqa: SLF001
+    if done["why"]:
+        return {"outcome": "engine refuses", "form": form, "why": done["why"]}
+    nothing = not rows or all(c is None for r in rows for c in r)
+    same = nothing and all(r[-1] in (None, 0) for r in done["rows"]) or not nothing \
+        and rows_match(done["columns"], done["rows"], rows)
+    return {"outcome": "same" if same else "different figure", "form": form,
+            "calculated": [list(r) for r in done["rows"][:10]]}
+
+
+def keys(args: argparse.Namespace) -> int:
+    """No model: which key statements can the form say, and does calculate then give the key's figure?"""
+    data = json.loads(args.sentences.read_text(encoding="utf-8"))
+    args.out.mkdir(parents=True, exist_ok=True)
+    out: list[dict[str, Any]] = []
+    for name in SETS[args.set]:
+        database = Database(name, (args.sqlite_dir / f"{name}.sqlite").resolve())
+        database.prepare(None)
+        other = confirmed_copy(database, None)
+        names = Names(other)
+        for row in data:
+            if row["database"] != name or R._sql_kind(row) != "answer":  # noqa: SLF001
+                continue
+            record: dict[str, Any] = {"id": row["id"], "database": name, "sql": str(row.get("sql") or row.get("expected"))}
+            try:
+                record.update(translated(record, record["sql"], database, other, names))
+            except Exception as error:  # noqa: BLE001
+                traceback.print_exc()
+                record.update(outcome="fault", why=f"{type(error).__name__}: {error}"[:200])
+            out.append(record)
+            print(f"KEY {row['id']} [{record['outcome']}] {record.get('constructs', '')} {record.get('why', '')} "
+                  f"{json.dumps(record.get('form'))}", flush=True)
+            (args.out / f"aiprobe-keys-{args.set}.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
+        database.bench.close()
+        other.bench.close()
+    return 0
+
+
 def ask(args: argparse.Namespace) -> int:
     fmt, model = args.format, MODEL_OF[args.format]
     data = json.loads(args.sentences.read_text(encoding="utf-8"))
@@ -418,7 +836,7 @@ def ask(args: argparse.Namespace) -> int:
     if args.limit:
         rows = rows[: args.limit]
         names = tuple(dict.fromkeys(r["database"] for r in rows))
-    if fmt == "E":  # three spread thirds: a run that is cut short is still a fair sample
+    if model == "8b":  # three spread thirds: a run that is cut short is still a fair sample
         passes = [(name, [r for r in rows[start::3] if r["database"] == name]) for start in range(3) for name in names]
     else:
         passes = [(name, [r for r in rows if r["database"] == name]) for name in names]
@@ -432,14 +850,18 @@ def ask(args: argparse.Namespace) -> int:
 
     databases = {name: Database(name, (args.sqlite_dir / f"{name}.sqlite").resolve()) for name in names}
     server = None
+    confirmed: dict[str, Database] = {}
     try:
         server, adapter, ai = R._serve(databases[names[0]].bench, model, args.model_cache.resolve())  # noqa: SLF001
         llm = Server(adapter)
         profile_tokens = int(databases[names[0]].bench.engine._dialog_way.profile()["out_tokens"])  # noqa: SLF001
         for name, database in databases.items():
             database.prepare(ai)
+            if fmt in FORMS or fmt in ("E", "H"):
+                confirmed[name] = confirmed_copy(database, ai)
             if fmt != "A":
-                system = database.sql_system + ("" if fmt == "B" else "\n" + database.date_line)
+                system = form_system(database) if fmt in FORMS \
+                    else database.sql_system + ("" if fmt == "B" else "\n" + database.date_line)
                 payload["prompts"][name] = system
                 print(f"SYSTEM {name} {fmt}\n{system}", flush=True)
         warmed: set[str] = set()
@@ -478,7 +900,19 @@ def ask(args: argparse.Namespace) -> int:
                     if fmt == "D":
                         got = llm.thinking(system, user)
                     else:
+                        if fmt in FORMS:
+                            schema = form_schema(confirmed[name])
                         got = llm.chat(system, user, profile_tokens if fmt == "A" else SQL_TOKENS, schema)
+                    if fmt == "H":
+                        first_sql = sql_of(got["raw"])
+                        _, _, error = run_sql(database.path, first_sql) if first_sql else ([], [], "no SELECT statement")
+                        if error:
+                            record.update(first_raw=got["raw"], first_why=error, repaired=True)
+                            again = llm.chat(system, user, SQL_TOKENS, more=(
+                                {"role": "assistant", "content": got["raw"]},
+                                {"role": "user", "content": REPAIR.format(error=error.split(": ", 1)[-1])}))
+                            again["output_tokens"] = (again["output_tokens"] or 0) + (got["output_tokens"] or 0)
+                            got = again
                     record["seconds"] = round(time.monotonic() - began, 2)
                     record.update(got)
                     if fmt == "A":
@@ -491,6 +925,20 @@ def ask(args: argparse.Namespace) -> int:
                         written = done.get("as_written")
                         record["verdict_as_written"] = record["verdict"] if written is None else verdict_of(
                             record["kind"], written["columns"], written["rows"], written["why"], key)
+                    elif fmt in FORMS:
+                        try:
+                            form = json.loads(got["raw"])
+                        except ValueError:
+                            form = None
+                        if form is None:
+                            record.update(verdict="not_runnable", why="broken form")
+                        elif "cannot" in form:
+                            record.update(verdict="refused", form=form)
+                        else:
+                            verdict, why, result = form_answer(confirmed[name], form, record["kind"], key)
+                            record.update(form=form, verdict=verdict, why=why, result=result[:20])
+                            record["verdict_as_set_up"] = form_answer(database, form, record["kind"], key)[0]
+                        record.setdefault("verdict_as_set_up", record["verdict"])
                     else:
                         sql = sql_of(got["raw"])
                         columns, result, why = run_sql(database.path, sql) if sql else ([], [], "no select")
@@ -499,6 +947,13 @@ def ask(args: argparse.Namespace) -> int:
                 except Exception as error:  # noqa: BLE001 - one broken question is shown as such, the rest still runs
                     traceback.print_exc()
                     record.update(verdict="fault", why=f"{type(error).__name__}: {error}"[:300])
+                if fmt in ("E", "H") and "sql" in record:  # afterwards, without the model
+                    try:
+                        record["translation"] = translated(record, record["sql"], database, confirmed[name],
+                                                           Names(confirmed[name]))
+                    except Exception as error:  # noqa: BLE001
+                        traceback.print_exc()
+                        record["translation"] = {"outcome": "fault", "why": f"{type(error).__name__}: {error}"[:200]}
                 payload["records"].append(record)
                 save()
                 print(f"SENT {fmt} {row['id']} [{record['verdict']}] {record.get('seconds')}s "
@@ -509,14 +964,14 @@ def ask(args: argparse.Namespace) -> int:
         if server is not None:
             with contextlib.suppress(Exception):
                 server.stop()
-        for database in databases.values():
+        for database in (*databases.values(), *confirmed.values()):
             database.bench.close()
     return 0 if any(r["verdict"] != "fault" for r in payload["records"]) else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AI answer format experiment")
-    parser.add_argument("--format", choices=sorted(MODEL_OF), required=True)
+    parser.add_argument("--format", choices=(*sorted(MODEL_OF), "keys"), required=True)
     parser.add_argument("--set", choices=sorted(SETS), required=True)
     parser.add_argument("--sqlite-dir", type=Path, required=True)
     parser.add_argument("--sentences", type=Path, required=True)
@@ -524,7 +979,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--minutes", type=float, default=0)
-    return ask(parser.parse_args(argv))
+    args = parser.parse_args(argv)
+    return keys(args) if args.format == "keys" else ask(args)
 
 
 if __name__ == "__main__":
