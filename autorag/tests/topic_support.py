@@ -144,7 +144,8 @@ class Hand:
         return table_id
 
     def approved(self, *, name: str, date: str, identity: tuple, namespace: str, compared: tuple, marker: tuple = (),
-                 repeat: str = "collapse_equal_same_identity", nulls: str = "distinct", lookups: tuple = ()) -> ApprovedMap:
+                 repeat: str = "collapse_equal_same_identity", nulls: str = "distinct", lookups: tuple = (),
+                 confirmed_far: frozenset = frozenset()) -> ApprovedMap:
         ids = tuple(c.id for c in self.columns)
         group = GroupCard(
             format=Version(major=1, minor=0), id=f"group-{name}", revision=1, name=name, members=tuple(self.members),
@@ -167,7 +168,7 @@ class Hand:
                                            null_marker_policy=nulls, tie_action="block", decision_ids=("d",)),
             numeric_encodings=tuple(self.encodings), coverage_rules=tuple(self.coverage), relationship_rules=())
         stamp = hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
-        return ApprovedMap(map=ExecutionMap(**parts, hash=stamp), lookups=lookups, table_name=name)
+        return ApprovedMap(map=ExecutionMap(**parts, hash=stamp), lookups=lookups, table_name=name, confirmed_far=confirmed_far)
 
 
 def lookup(found: dict, via: str, column: str, table: str, key: str, value: str, databases) -> LookupRule:

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from decimal import Context, Decimal, Inexact, InvalidOperation
 from pathlib import Path
 
+from autorag.engine import plausibility
 from autorag.engine.config import ConfigService
 from autorag.engine.copy_writer import CopyWriteError, register_exact_sum
 from autorag.engine.execution_map import (ALL, NUMERIC, ApprovedMap, Readiness, check_map, text, write_readiness)
@@ -45,6 +46,7 @@ class RelationResult:
     left_out: int
     readiness: Readiness
     findings: tuple[str, ...]
+    plausibility: dict[str, "plausibility.Figures"] | None = None  # column id -> what the comparison of its tables found
 
 
 def quote(name: str) -> str:
@@ -178,6 +180,7 @@ class _Materializer:
         self.ready = check_map(approved, {key: set(value) for key, value in self.layout.items()}, service)
         self.batch = int(service.engine_setting("topic_table", "batch_size"))
         self.findings: list[str] = []
+        self.figures: dict[str, plausibility.Figures] = {}
         self.late: list[tuple[str, int]] = []  # rows dated before their table: kept only as a correction of an earlier row
         self.members = [m for m in self.group.members if m.state == "approved" and m.table_id in self.layout
                         and m.period_start is not None]
@@ -405,6 +408,45 @@ class _Materializer:
                     self.findings.append(f"unit_jump:{column.id}:{later.table_id}")
                     break
 
+    def plausible(self) -> None:
+        """Every number column: its converted values table by table. A column that looks far waits for a second Yes."""
+        identity = set(self.group.identity.canonical_key_ids)
+        for column in self.columns:
+            if column.type.kind not in NUMERIC or column.id in identity:
+                continue
+            _sql_type, places = scaled_column(column, self.encodings)
+            shift = 10.0 ** (-places if _sql_type == "INTEGER" else 0)
+            factors = {m.table_id: float(Decimal(m.scale)) for m in self.group.mappings
+                       if m.canonical_column_id == column.id and not m.codes}
+            place, parts = f"v{self.place[column.id]}", []
+            for member in self.members:
+                if member.table_id not in factors:
+                    continue
+                values = [float(r[0]) * shift for r in self.db.execute(
+                    f"SELECT {place} FROM stage WHERE table_id=? AND state='accepted' AND {place} IS NOT NULL",
+                    (member.table_id,))]
+                parts.append(plausibility.Part(member.table_id, self.span_of(member)[0].isoformat(),
+                                               [v for v in values if v], sum(not v for v in values),
+                                               factors[member.table_id]))
+            found = plausibility.compare(
+                parts, least=int(self.setting("conversion_min_values")),
+                distinct=int(self.setting("conversion_min_distinct")), far_ratio=float(self.setting("conversion_far_ratio")),
+                better_margin=float(self.setting("conversion_better_margin")),
+                spread_limit=float(self.setting("conversion_spread_limit")),
+                usual_factors=[float(f) for f in self.setting("conversion_usual_factors")])
+            self.figures[column.id] = found
+            if found.result != plausibility.FAR:
+                continue
+            first = min(self.span_of(m)[0] for m in self.members if m.table_id in found.tables).isoformat()
+            self.findings.append(f"conversion_far:{column.id}:{first}:{found.ratio:.3g}:{found.better_factor or ''}")
+            if column.id not in self.approved.confirmed_far:
+                if found.better_factor:
+                    self.block(column.id, None, "conversion_better", column=str(column.name), start=first,
+                               better=f"{found.better_factor:g}", applied=f"{found.applied_factor:g}")
+                else:
+                    self.block(column.id, None, "conversion_far", column=str(column.name), start=first,
+                               ratio=f"{found.ratio:.3g}")
+
     def code_sets(self) -> None:
         """Tables read with the SAME code list must show the same codes; a different set asks for the meaning by period."""
         by_list: dict[tuple, dict[frozenset, list]] = {}
@@ -596,6 +638,7 @@ def materialize(copy_path: str | Path, approved: ApprovedMap, *, service: Config
             work.resolve()
             work.late_rows()
             work.unit_jumps()
+            work.plausible()
             work.code_sets()
             table, rows = work.write(approved.table_name or str(approved.map.group.name))
             source, superseded, rejected, left_out = work.account()
@@ -613,7 +656,7 @@ def materialize(copy_path: str | Path, approved: ApprovedMap, *, service: Config
             raise CopyWriteError("copy_in_use") from exc
     finally:
         stage.unlink(missing_ok=True)
-    return RelationResult(table, rows, source, superseded, rejected, left_out, work.ready, tuple(work.findings))
+    return RelationResult(table, rows, source, superseded, rejected, left_out, work.ready, tuple(work.findings), work.figures)
 
 
 def calculate(connection: sqlite3.Connection, sql: str, parameters: tuple = (),

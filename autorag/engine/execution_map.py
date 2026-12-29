@@ -59,6 +59,7 @@ class ApprovedMap:
     lookups: tuple[LookupRule, ...] = ()
     table_name: str = ""  # the name of the one table; "" = the group's name
     accepted_code_gaps: frozenset[str] = frozenset()  # columns where the admin said differing code sets are expected
+    confirmed_far: frozenset[str] = frozenset()  # columns whose far-looking conversion the admin confirmed a second time
 
 
 @dataclass(frozen=True)

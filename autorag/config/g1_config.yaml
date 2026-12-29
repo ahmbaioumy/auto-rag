@@ -89,6 +89,13 @@ topic_table:
   unit_jump_tolerance: 1.25   # how near the factor counts (1.01 to 2)
   unit_jump_min_values: 30    # values needed per table before it is judged
   unit_jump_sample_step: 1    # every n-th row is looked at
+  # after conversion the tables of a column are compared with each other; "far" asks the admin a second time
+  conversion_min_values: 30     # values (without zeros) a table needs to be compared (5 to 100000)
+  conversion_min_distinct: 20   # fewer different values (marks, small counts): not comparable (2 to 1000)
+  conversion_far_ratio: 1.5     # typical values further apart than this factor are far (1.1 to 10)
+  conversion_better_margin: 1.25  # how much better another usual factor must fit to be named (1.01 to 3)
+  conversion_spread_limit: 3    # a spread this many times different is "not comparable" (1.2 to 100)
+  conversion_usual_factors: [60, 100, 1000, 3600]
   texts:
     group_open: "The group {group} is not approved yet."
     grain_open: "It is not decided what one row of {group} stands for."
@@ -114,6 +121,8 @@ topic_table:
     conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
     marker_missing: "{count} events from {start} have a delivery without the correction mark."
     identity_repeats: "{count} events stand twice {start}."
+    conversion_far: "{column}: the typical value of the data from {start} is {ratio} times that of the other tables. Check the conversion and confirm it a second time."
+    conversion_better: "{column}: the data from {start} would fit the others with the factor {better} instead of {applied}. Check the conversion and confirm it a second time."
     unit_jump: "{column} changes by the factor of a unit around {start}; check the unit of every table."
     code_set_differs: "{column} shows other codes around {start} under the same meaning list; check the codes by period."
     code_not_defined: "The meaning {value} of {column} does not exist in the whole period."

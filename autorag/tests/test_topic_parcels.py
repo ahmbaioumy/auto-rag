@@ -134,7 +134,7 @@ def approved(found, *, namespace="source", new_factor=str(RATE)):
             hand.member(database, table_of(week), week_of(week), week_of(week + 1), parts)
     return hand.approved(name="parcels", date="ship_date", identity=("parcel_no",), namespace=namespace,
                          compared=("parcel_no", "ship_date", "depot_code", "charge", "insured", "status", "surcharge"),
-                         marker=("revision",),
+                         marker=("revision",), confirmed_far=frozenset({"charge", "insured"}),
                          lookups=(lookup(found, "depot_code", "depot_city", "depot_list", "depot_code", "city", DATABASES),))
 
 
@@ -169,7 +169,9 @@ def test_the_table_holds_exactly_the_true_parcels(built):
     wanted = {key: (v["ship_date"].isoformat(), CITIES[key[0]][("D1", "D2").index(v["depot"])], v["charge"], v["insured"],
                     v["status"]) for key, v in truth.items()}
     assert got == wanted
-    assert built["result"].superseded > 0 and report.in_more_than_one_source > 0 and not built["result"].findings
+    assert built["result"].superseded > 0 and report.in_more_than_one_source > 0
+    # the invented amounts are drawn alike before and after the currency change, so their true values jump: the app asks
+    assert all(f.startswith("conversion_far:") for f in built["result"].findings), built["result"].findings
 
 
 def test_sums_of_four_decimal_amounts_are_exact_and_periods_are_honest(built):

@@ -4,6 +4,7 @@ CORE_MAP_SIZE: calls per month (default 100; GitHub runs 2000 and 20000). CORE_M
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sqlite3
@@ -176,9 +177,19 @@ def test_wrong_factor_left_in_minutes_is_blocked(built):
     assert _state(copy, "wait_2025")[0] != "complete"
 
 
-def test_wrong_factor_hundred_is_seen_only_by_the_independent_answers(built):
-    copy, _map, _result = _variant(built, "factor100", wait_factor="100")
+def test_wrong_factor_hundred_is_far_names_sixty_and_waits_for_a_second_yes(built):
+    copy, approved, result = _variant(built, "factor100", wait_factor="100")
     assert not sqlserver_check.same(tc.by_sql("wait_2025", _asker(copy)), built["wanted"]["wait_2025"]["answer"])
+    found = result.plausibility["wait_seconds"]
+    assert found.result == "far" and found.applied_factor == 100 and found.better_factor == 60, found
+    assert _blocked(result, "conversion_better") and _state(copy, "wait_2025")[0] != "complete"
+    confirmed = materialize(copy, dataclasses.replace(approved, confirmed_far=frozenset({"wait_seconds"})))
+    assert not _blocked(confirmed, "conversion_better") and any(f.startswith("conversion_far") for f in confirmed.findings)
+
+
+def test_the_right_factor_is_near_in_every_column(built):
+    assert {k: v.result for k, v in built["result"].plausibility.items() if v.result == "far"} == {}
+    assert built["result"].plausibility["wait_seconds"].result == "near"
 
 
 @pytest.mark.parametrize("which", ["new", "old"])
