@@ -89,7 +89,9 @@ def _copy(copy: CopyBuilder, reader: Any, snapshot: Any, packages: Sequence[Enve
     for package in packages:
         table = package.payload.table.name
         columns = copy_columns(package, unsupported_types=unsupported)
+        # the Build, DECIDE and the one table know a table by the id of its resource
         template = copy_template(package, columns, data_time_id=registry.get_id("time", (package.source_id, table)))
+        template = template.model_copy(update={"table_id": package.resource_id})
         copy_from_connector(copy, connector=reader, schema=schema_of[table], table=table, table_id=package.resource_id,
                             columns=columns, timeout_sec=float(svc.engine_setting("copy_writer", "table_timeout_seconds")),
                             change_retries=int(svc.engine_setting("copy_writer", "change_retries")),
