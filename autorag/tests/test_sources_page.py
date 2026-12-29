@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 import re
+import json
 import tempfile
 import threading
 from unittest.mock import Mock
@@ -262,6 +263,63 @@ class SourcesViewTests(unittest.TestCase):
 
 
 class SourcesControllerTests(unittest.TestCase):
+    def test_empty_pending_replacement_fails_instead_of_building_active_database(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from autorag.ui.sources_pages import SourcesController
+
+        service, store = Mock(), Mock()
+        store.root = Path.cwd()
+        store.active_generation.return_value = "last-good"
+        service.load.return_value.get.side_effect = lambda key: (
+            [{"id": "sales", "dialect": "sqlite", "database": "old.sqlite"}]
+            if key == "sources.sql_connections" else ["orders"])
+        with patch.object(SourcesController, "_read_state", return_value={}):
+            controller = SourcesController(service, store=store)
+        controller._state.update({"pending_source": {"connections": [], "selected_tables": ["orders"]},
+                                  "source_change_pending": True})
+        controller.pending_source_change = True
+        with patch.object(controller, "_restore_previous", return_value=True), \
+                patch.object(controller, "_write_state"), \
+                patch("autorag.ui.sources_pages.kb.build_knowledge") as build:
+            controller._run_build_locked()
+        build.assert_not_called()
+        self.assertEqual(controller._state["state"], "failed")
+        self.assertTrue(controller.pending_source_change)
+
+    def test_table_choice_notifies_reopen_only_when_the_active_choice_changes(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from autorag.ui.sources_pages import SourcesController
+
+        current = {"sources.sql_connections": [{"id": "sales", "dialect": "sqlite", "database": "sales.sqlite"}],
+                   "sources.selected_tables": ["orders"]}
+        service = Mock()
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: current.get(key, [])
+        service.load.return_value = loaded
+        service.save.side_effect = lambda updates: current.update(
+            {"sources.selected_tables": updates["sources"].get("selected_tables", current["sources.selected_tables"])})
+        changed = Mock()
+        with tempfile.TemporaryDirectory() as folder, patch("autorag.ui.sources_pages.app_sources.knowledge_source",
+                                                             return_value=object()):
+            controller = SourcesController(service, on_published=changed, data_root=Path(folder))
+            from autorag.engine.publish_state import PublishState
+            state = PublishState(Path(folder) / "publish.json")
+            self.assertTrue(state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                                           "update_succeeded": True, "user_with_rights": True}))
+            controller.publish_state = state
+            controller.save_tables(["orders"], "sales")
+            changed.assert_not_called()
+            self.assertTrue(state.is_open())
+            controller.save_tables(["orders", "returns"], "sales")
+            self.assertTrue(state.is_open())
+            self.assertEqual(state.snapshot()["reopen_step"], "UI-PUBLISH-STEP-3")
+            self.assertTrue(controller.pending_source_change)
+            self.assertEqual(current["sources.selected_tables"], ["orders"])
+            self.assertEqual(controller._state["pending_source"]["selected_tables"], ["orders", "returns"])
+        changed.assert_not_called()
+
     def test_pdf_folder_preview_lists_only_pdfs_and_saved_choice_is_bound_to_that_folder(self) -> None:
         from pathlib import Path
         from autorag.ui.sources_pages import SourcesController
@@ -735,15 +793,62 @@ class SourcesControllerTests(unittest.TestCase):
         published, unavailable, source = Mock(), Mock(), Mock()
         controller = SourcesController(service, vault=vault, probe=Mock(return_value={"ok": True}),
                                        on_published=published, on_unavailable=unavailable)
+        controller._state["tables_saved"] = True
         values = {"id": "sales", "name": "Sales renamed", "dialect": "sql_server", "server": "db",
                   "database": "sales", "username": "reader", "password": CHANGED_WORD, "tls_cafile": "cert"}
         with patch.object(sources_pages.app_sources, "knowledge_source", return_value=source):
             controller.test_and_save(values)
             published.assert_called_once_with(source)
             unavailable.assert_not_called()
+            unchanged = dict(values, name="Sales renamed", password="")
+            controller.test_and_save(unchanged)
+            published.assert_called_once_with(source)
+            unavailable.assert_not_called()
+            self.assertFalse(controller.pending_source_change)
             values["database"] = "other"
             controller.test_and_save(values)
-        unavailable.assert_called_once()
+        unavailable.assert_not_called()
+        self.assertTrue(controller.pending_source_change)
+        self.assertFalse(controller._state["tables_saved"])
+        self.assertEqual(current["sources.sql_connections"][0]["database"], "sales")
+        self.assertEqual(controller._state["pending_source"]["connections"][0]["database"], "other")
+
+    def test_pending_source_is_persisted_for_restart_without_replacing_active_settings(self) -> None:
+        from contextlib import nullcontext
+        from pathlib import Path
+        from unittest.mock import patch
+        from autorag.ui.sources_pages import SourcesController
+
+        with tempfile.TemporaryDirectory() as folder, patch("autorag.ui.sources_pages.kb.recover_interrupted_build"):
+            root = Path(folder)
+            old, new = root / "old.sqlite", root / "new.sqlite"
+            for path, amount in ((old, 10), (new, 90)):
+                with sqlite3.connect(path) as db:
+                    db.execute("CREATE TABLE facts (amount INTEGER)")
+                    db.execute("INSERT INTO facts VALUES (?)", (amount,))
+            current = {"sources.sql_connections": [{"id": "facts", "name": "Facts", "dialect": "sqlite",
+                                                     "server": "local", "database": str(old),
+                                                     "password": "old-secret"}],
+                       "sources.selected_tables": ["facts"]}
+            service, store = Mock(), Mock()
+            store.root = root / "store"
+            store.root.mkdir()
+            store.coordination_lock.return_value = nullcontext()
+            service.load.return_value.get.side_effect = lambda key: current.get(key, [])
+            service.engine_setting.side_effect = lambda group, key: 1 if key == "connection_limit" else "test-service"
+            service.save.side_effect = lambda updates: current.update({
+                "sources.sql_connections": updates["sources"].get("sql_connections", current["sources.sql_connections"]),
+                "sources.selected_tables": updates["sources"].get("selected_tables", current["sources.selected_tables"])})
+            controller = SourcesController(service, store=store, probe=Mock(return_value={"ok": True}), data_root=root)
+            with patch.object(controller, "validate_sqlite_path", side_effect=lambda value: Path(value)):
+                controller.test_and_save({"id": "facts", "name": "Facts", "dialect": "sqlite", "database": str(new)})
+                restarted = SourcesController(service, store=store, data_root=root)
+            with sqlite3.connect(current["sources.sql_connections"][0]["database"]) as db:
+                self.assertEqual(db.execute("SELECT SUM(amount) FROM facts").fetchone()[0], 10)
+            self.assertEqual(current["sources.sql_connections"][0]["password"], "old-secret")
+            self.assertTrue(restarted.pending_source_change)
+            self.assertEqual(restarted._state["pending_source"]["connections"][0]["database"], str(new))
+            self.assertNotIn("old-secret", json.dumps(restarted._state["pending_source"]))
 
 
 class SourcesAdminRouteTests(unittest.TestCase):

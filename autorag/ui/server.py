@@ -183,7 +183,8 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
     if not isinstance(build_record, dict):
         build_record = {}
     build_succeeded = build_record.get("state") == "ready"
-    build_ok = built and build_succeeded and not bool(knowledge.review(principal).get("open"))
+    build_ok = built and build_succeeded and not bool(getattr(sources, "pending_source_change", False)) \
+        and not bool(knowledge.review(principal).get("open"))
     model_info = model.snapshot() if model is not None else {}
     model_state, ai_on = str(model_info.get("state", "")), bool(admin_choice(config, "answers_questions"))
     model_ready = model_state == "ready"
@@ -424,8 +425,20 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
     app.state.status_provider = status_provider
+    if sources is not None and callable(publish_readiness):
+        readiness_now = publish_readiness
+
+        def guarded_readiness() -> dict[str, bool]:
+            facts = dict(readiness_now())
+            if getattr(sources, "pending_source_change", False):
+                facts["data_built_read"] = False
+            return facts
+
+        publish_readiness = guarded_readiness
     app.state.publish_state = publish_state
     app.state.publish_readiness = publish_readiness  # read by the publish page of setup_pages
+    if sources is not None:
+        sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
     history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
     listen = getattr(answers, "on_drop", None)

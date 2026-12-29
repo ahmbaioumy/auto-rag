@@ -100,6 +100,7 @@ class SourcesController:
         self.svc, self.vault, self.probe = config_service, vault, probe
         self.egress, self.audit, self.store, self.pack = egress, audit, store, pack
         self.on_published, self.on_unavailable, self.auth_store = on_published, on_unavailable, auth_store
+        self.publish_state = None
         self.data_root = Path(data_root) if data_root is not None else (Path(store.root).parent if store is not None else Path.cwd())
         self.protected_roots = tuple(Path(path) for path in protected_roots)
         self._verified: dict[str, bool] = {}
@@ -113,6 +114,21 @@ class SourcesController:
         if self.store is not None:
             kb.recover_interrupted_build(self.store)
         self._state = self._read_state()
+        self.pending_source_change = bool(self._state.get("source_change_pending"))
+        if self.pending_source_change and self.on_unavailable:
+            connector = None
+            try:
+                active = self._configured_connections()
+                connector = self._connector(active[0]) if active else None
+                available = bool(connector and connector.test_connection().ok)
+            except Exception:
+                available = False
+            finally:
+                if connector is not None:
+                    with contextlib.suppress(Exception):
+                        connector.close()
+            if not available:
+                self.on_unavailable()
 
     def preview_excel(self, admin_id: str, filename: str, content: bytes) -> dict[str, Any]:
         with self._lock:
@@ -303,7 +319,7 @@ class SourcesController:
     def _connections(self) -> list[dict[str, Any]]:
         checks = self._state.get("connection_checks") or {}
         output = []
-        configured = self._configured_connections()
+        configured = list((self._state.get("pending_source") or {}).get("connections") or self._configured_connections())
         primary_id = str(configured[0].get("id") or "") if configured else ""
         for row in configured:
             check = checks.get(str(row.get("id") or ""), {})
@@ -537,11 +553,16 @@ class SourcesController:
         connections.append(entry)
         was_active = bool(previous is not None and str(previous.get("id") or "") == active_before)
         same_database = bool(previous is not None and self.same_database(previous, entry))
+        pending_replacement = bool(was_active and not same_database)
         try:
             selected = list(self.svc.load().get("sources.selected_tables") or [])
-            if (not had_connections and not selected) or (previous is not None and not same_database):
+            if (not had_connections and not selected) or pending_replacement:
                 selected = [app_sources.NO_TABLES_SELECTED]
-            self.svc.save({"sources": {"sql_connections": connections, "selected_tables": selected}})
+            if pending_replacement:
+                self._state["pending_source"] = {"connections": connections, "selected_tables": selected}
+                self._state["tables_saved"] = False
+            else:
+                self.svc.save({"sources": {"sql_connections": connections, "selected_tables": selected}})
             if previous is not None and not same_database:  # another database under this connection: the old ticks are not its
                 with self._lock:
                     choices = dict(self._state.get("table_choices") or {})
@@ -554,7 +575,7 @@ class SourcesController:
             raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
         if not had_connections and selected == [app_sources.NO_TABLES_SELECTED]:
             self._choose_all_tables(str(entry["id"]))
-        if was_active and same_database and self.on_published:
+        if was_active and same_database and entry != previous and self.on_published:
             try:
                 cfg = self.svc.load()
                 source = app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress,
@@ -566,9 +587,13 @@ class SourcesController:
                 if self.on_unavailable:
                     self.on_unavailable()
                 raise SourceOperationError("UI-SOURCE-RECONNECT-FAILED", exc) from exc
-        elif was_active and self.on_unavailable:
-            self.on_unavailable()
-        if previous and previous.get("dialect") == "sql_server" and previous.get("username") and not keep_saved_password:
+        elif pending_replacement:
+            self.pending_source_change = True
+            self._state["source_change_pending"] = True
+            self._write_state()
+            if self.publish_state is not None:
+                self.publish_state.reopen("UI-PUBLISH-STEP-2")
+        if previous and previous.get("dialect") == "sql_server" and previous.get("username") and not keep_saved_password and not pending_replacement:
             old_key = str(previous.get("credential_id") or previous.get("id") or "")
             self._vault_delete(self._vault_service(old_key), str(previous["username"]))
         with self._lock:
@@ -590,18 +615,28 @@ class SourcesController:
         cfg = self.svc.load()
         if name and name != str(cfg.get("knowledge.active_domain_pack") or ""):
             raise SourceOperationError("UI-SOURCE-CHANGE-REFUSED")
-        connections = self._configured_connections()
+        pending = dict(self._state.get("pending_source") or {})
+        connections = [dict(row) for row in pending.get("connections") or
+                       self.svc.load().get("sources.sql_connections") or []]
         entry = next((item for item in connections if str(item.get("id") or "") == ident), None)
         if entry is None:
             raise SourceOperationError("UI-SOURCE-CHANGE-REFUSED")
+        if str(entry.get("domain_pack") or "") == name:
+            return
         entry.pop("domain_pack", None)
         if name:
             entry["domain_pack"] = name
-        self.svc.save({"sources": {"sql_connections": connections}})
-        if ident == str(connections[0].get("id") or "") and self.on_published:
-            self.on_published(app_sources.knowledge_source(self.svc.load(), self.svc, audit=self.audit, egress=self.egress,
-                                                           entry=entry, data_root=self.data_root,
-                                                           protected_roots=self.protected_roots))
+        if ident == self.active_id():
+            pending.update({"connections": connections, "selected_tables": pending.get(
+                "selected_tables", self.svc.load().get("sources.selected_tables") or [])})
+            self._state["pending_source"] = pending
+            self.pending_source_change = True
+            self._state["source_change_pending"] = True
+            self._write_state()
+            if self.publish_state is not None:
+                self.publish_state.reopen("UI-PUBLISH-STEP-3")
+        else:
+            self.svc.save({"sources": {"sql_connections": connections}})
 
     def remove_connection(self, ident: str) -> None:
         guard = self.store.coordination_lock() if self.store is not None else contextlib.nullcontext()
@@ -690,15 +725,23 @@ class SourcesController:
         with self._lock:
             chosen = [str(name) for name in names]
             active = self.active_id()
-            if source_id and source_id == active:
-                try:
-                    self.svc.save({"sources": {"selected_tables": chosen or [app_sources.NO_TABLES_SELECTED]}})
-                except Exception as exc:
-                    raise SourceOperationError("UI-SOURCE-SETTINGS-FAILED", exc) from exc
+            changed = source_id == active and self.selected_for(source_id) != chosen
+            if source_id and source_id == active and (changed or self._state.get("pending_source")):
+                pending = dict(self._state.get("pending_source") or {})
+                if not pending:
+                    pending = {"connections": self.svc.load().get("sources.sql_connections") or []}
+                pending["selected_tables"] = chosen or [app_sources.NO_TABLES_SELECTED]
+                self._state["pending_source"] = pending
             choices = dict(self._state.get("table_choices") or {})
             choices[source_id] = chosen
             self._state["table_choices"] = choices
             self._write_state()
+            if changed:
+                self.pending_source_change = True
+                self._state["source_change_pending"] = True
+                self._write_state()
+                if self.publish_state is not None:
+                    self.publish_state.reopen("UI-PUBLISH-STEP-3")
 
     def save_visible_choice(self, ident: str, visible: Sequence[str], selected: Sequence[str]) -> int:
         previous = set(self.selected_for(ident))
@@ -945,14 +988,24 @@ class SourcesController:
 
     def _run_build_locked(self) -> None:
         previous_generation = None
+        settings_published = False
+        pending_source: dict[str, Any] = {}
         try:
             previous_generation = self.store.active_generation() if self.store is not None else None
             cfg = self.svc.load()
-            entries = self._configured_connections()
+            previous_connections = cfg.get("sources.sql_connections") or []
+            previous_tables = cfg.get("sources.selected_tables") or []
+            pending_source = dict(self._state.get("pending_source") or {})
+            entries = pending_source.get("connections") if pending_source else self._configured_connections()
+            if pending_source and not entries:
+                raise SourceOperationError("UI-SOURCE-BUILD-NO-CONNECTIONS")
             table_count = row_count = figure_count = 0
             completed_connections = 0
             last_source = None
-            chosen = list(cfg.get("sources.selected_tables") or [])
+            chosen = list(pending_source.get("selected_tables", cfg.get("sources.selected_tables") or []))
+            if pending_source:
+                sources = cfg.sources.model_copy(update={"sql_connections": entries, "selected_tables": chosen})
+                cfg = cfg.model_copy(update={"sources": sources})
             table_total = 0 if chosen == [app_sources.NO_TABLES_SELECTED] else len(chosen)
             if not chosen and entries:
                 table_total = len(self.list_tables(str(entries[0].get("id") or "")))
@@ -981,7 +1034,7 @@ class SourcesController:
 
                 result = kb.build_knowledge(source, store=self.store, config_service=self.svc, config=cfg,
                                             audit_store=self.audit, progress=progress,
-                                            pack=app_sources.assigned_pack(self.svc.load(), self.svc, self.pack) or None)
+                                            pack=app_sources.assigned_pack(cfg, self.svc, self.pack) or None)
                 last_source = source
                 completed_connections += 1
                 table_count += len(result.snapshot.tables)
@@ -1032,9 +1085,18 @@ class SourcesController:
                     self._write_state(pdf=True)
             if not self._stop.is_set():
                 self._publish_documents(pdf_folder, pdf_names, pdf_result.get("documents", ()))
+            if pending_source and (last_source is None or self.on_published is None):
+                raise SourceOperationError("UI-SOURCE-BUILD-FAILED")
+            if last_source is not None and pending_source:
+                self.svc.save({"sources": {"sql_connections": entries, "selected_tables": chosen}})
+                settings_published = True
             if last_source is not None and self.on_published is not None:
                 self.on_published(last_source)
+                self.pending_source_change = False
             with self._lock:
+                if last_source is not None:
+                    self._state.pop("pending_source", None)
+                    self._state.pop("source_change_pending", None)
                 has_pdf_source = bool(pdf_folder and pdf_names and not self._stop.is_set())
                 terminal = ("ready" if last_source is not None or has_pdf_source else
                             "failed" if not entries and not pdf_names else "stopped")
@@ -1051,6 +1113,10 @@ class SourcesController:
                 self._record_build_failure(SourceOperationError("UI-SOURCE-BUILD-NO-CONNECTIONS"),
                                            reason="UI-SOURCE-BUILD-NO-CONNECTIONS")
         except Exception as exc:
+            if settings_published:
+                with contextlib.suppress(Exception):
+                    self.svc.save({"sources": {"sql_connections": previous_connections,
+                                                "selected_tables": previous_tables}})
             restore_ok = self._restore_previous(previous_generation)
             stopped = self._stop.is_set() and restore_ok and previous_generation is not None
             with self._lock:

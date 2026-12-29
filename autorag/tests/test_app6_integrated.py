@@ -306,6 +306,78 @@ class IntegratedApp(unittest.TestCase):
         refund = _last_answer(_ask(self, self.client, _REFUND_Q))
         self.assertIn(self.app.total("refund", "refund_amount"), _numbers(refund), refund)
 
+    def test_pending_database_keeps_old_answer_across_restart_and_refresh_then_builds_new_data(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        _sign_in(self, self.client, "ann")
+        old_total = self.app.total("sale", "amount")
+        other = _db(self.app.root / "other.sqlite")
+        with sqlite3.connect(other) as db:
+            db.execute("UPDATE sale SET amount = amount + 1000")
+        changed = mock.Mock()
+        controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack, audit=self.app.audit,
+                                       on_published=changed,
+                                       on_unavailable=mock.Mock(), data_root=self.app.root)
+        controller.test_and_save({"id": SRC, "name": "Other", "dialect": "sqlite", "database": str(other)})
+        self.assertEqual(str(self.app.svc.load().get("sources.sql_connections")[0]["database"]), str(self.app.db))
+        self.assertIn(old_total, _numbers(_last_answer(_ask(self, self.client, _AMOUNT_Q))))
+        restarted = SourcesController(self.app.svc, store=self.app.store, data_root=self.app.root)
+        self.assertTrue(restarted.pending_source_change)
+        from autorag.engine.app_update import create_update_service
+        update = create_update_service(store=self.app.store, source=self.app.source, pack=self.app.pack,
+                                       config_service=self.app.svc, audit=self.app.audit)
+        self.addCleanup(update.stop)
+        self.assertTrue(update.supervisor.run_now("by_hand"))
+        _gate, _entry, answers = self.app.parts()
+        restarted_client = self.app.web(answers)
+        _sign_in(self, restarted_client, "ann")
+        self.assertIn(old_total, _numbers(_last_answer(_ask(self, restarted_client, _AMOUNT_Q))))
+        restarted.save_tables(["sale", "refund", "invoice"], SRC)
+        restarted._run_build_locked()
+        self.assertTrue(changed.called)
+        self.app.db, self.app.cfg = other, self.app.svc.load()
+        _gate, _entry, answers = self.app.parts()
+        built_client = self.app.web(answers)
+        _sign_in(self, built_client, "ann")
+        new_total = self.app.total("sale", "amount")
+        self.assertNotEqual(old_total, new_total)
+        self.assertIn(new_total, _numbers(_last_answer(_ask(self, built_client, _AMOUNT_Q))))
+
+    def test_pending_database_with_missing_previous_file_disconnects_answers_after_restart(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        other = _db(self.app.root / "other-missing-check.sqlite")
+        disconnected = mock.Mock()
+        controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
+                                       audit=self.app.audit, on_unavailable=disconnected, data_root=self.app.root)
+        controller.test_and_save({"id": SRC, "name": "Other", "dialect": "sqlite", "database": str(other)})
+        self.assertTrue(controller.pending_source_change)
+        self.app.db.unlink()
+        restarted_disconnect = mock.Mock()
+        SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack,
+                          audit=self.app.audit, on_unavailable=restarted_disconnect, data_root=self.app.root)
+        restarted_disconnect.assert_called_once_with()
+
+    def test_table_choice_keeps_last_good_answers_until_build_then_excludes_removed_table(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        _sign_in(self, self.client, "ann")
+        old_refund = self.app.total("refund", "refund_amount")
+        published = mock.Mock()
+        controller = SourcesController(self.app.svc, store=self.app.store, pack=self.app.pack, audit=self.app.audit,
+                                       on_published=published, data_root=self.app.root)
+        controller.save_tables(["sale"], SRC)
+        self.assertEqual(self.app.svc.load().get("sources.selected_tables"), [])
+        self.assertIn(old_refund, _numbers(_last_answer(_ask(self, self.client, _REFUND_Q))))
+        controller._run_build_locked()
+        self.assertTrue(published.called)
+        self.assertEqual(self.app.svc.load().get("sources.selected_tables"), ["sale"])
+        _gate, _entry, answers = self.app.parts()
+        client = self.app.web(answers)
+        _sign_in(self, client, "ann")
+        refused = _last_answer(_ask(self, client, _REFUND_Q))
+        self.assertNotIn(old_refund, _numbers(refused))
+
     def test_table_only_rights_answer_that_table_and_refuse_the_other(self) -> None:
         _sign_in(self, self.client, "cid")
         allowed = _last_answer(_ask(self, self.client, _AMOUNT_Q))

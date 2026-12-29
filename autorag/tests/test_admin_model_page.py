@@ -158,6 +158,30 @@ class ModelPageTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertEqual(state.snapshot()["reopen_step"], "")
 
+    def test_changed_ai_reopens_its_step_without_closing_existing_users(self):
+        from autorag.engine.publish_state import PublishState
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        state = PublishState(Path(folder.name) / "publish.json")
+        self.assertTrue(state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                                       "update_succeeded": True, "user_with_rights": True}))
+        self.model.extra["selected"] = {"source": "local", "model_file": "old.gguf"}
+        _gate, _entry, answers = self.world.app.parts()
+        app = create_app(self.world.app.svc, self.world.app.auth, self.world.app.auth.codec, answers,
+                         admin=self.world.knowledge, model_service=self.model, publish_state=state)
+        app.state.bound_port = 8000
+        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                            client=("127.0.0.1", 50301))
+        client.get("/login", headers=_HOST)
+        client.post("/login", data={"username": "ada", "password": _PASSWORD,
+                                    "csrf_token": client.cookies["csrf"]}, headers=_POST)
+        response = client.post("/admin/model/test", data={"source": "local", "model_file": "model.gguf",
+                                                           "csrf_token": client.cookies["csrf"]}, headers=_POST)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(state.snapshot()["reopen_step"], "UI-PUBLISH-STEP-1")
+        self.assertTrue(state.is_open())
+
     def test_ai_settings_are_saved_on_the_page_and_read_back(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

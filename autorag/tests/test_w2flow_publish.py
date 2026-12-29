@@ -50,6 +50,24 @@ def test_step_check_remains_valid_across_data_only_refresh(tmp_path: Path) -> No
     assert state.step_passed("step_4a")
 
 
+def test_unbuilt_source_replacement_blocks_publish_without_closing_last_good_app(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from autorag.tests.test_web_ui import Answers, Auth, Config, Sessions
+    from autorag.ui.server import create_app
+
+    state = PublishState(tmp_path / "publish-state.json", initial_open=True)
+    state.record_step("step_4a", True)
+    source = SimpleNamespace(pending_source_change=True)
+    ready = {"ai_tested": True, "data_built_read": True, "step_4a": True,
+             "update_succeeded": True, "user_with_rights": True}
+    app = create_app(Config(), Auth(), Sessions(), Answers(), sources=source,
+                     publish_state=state, publish_readiness=lambda: ready)
+    assert app.state.publish_readiness()["data_built_read"] is False
+    assert state.is_open()
+    source.pending_source_change = False
+    assert app.state.publish_readiness()["data_built_read"] is True
+
+
 def test_published_user_can_still_ask_after_data_generation_changes(tmp_path: Path) -> None:
     from fastapi.testclient import TestClient
     from autorag.tests.test_web_ui import Answers, Auth, Config, Sessions
