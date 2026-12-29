@@ -13,6 +13,7 @@ from autorag.engine.build_contract import ColumnReply, TextLinkReply, parse_repl
 from autorag.engine.build_prompts import schema
 from autorag.engine.build_read import Statement, Work, _dump, checked_evidence, open_items
 from autorag.engine.build_runner import Call
+from autorag.engine.build_texts import dated_from, segments
 from autorag.engine.group_candidates import CandidateSettings, detect_unit_jump, parse_period
 from autorag.engine.package_render import Item, Slice, _record, column_line, shown
 from autorag.engine.source_package import Envelope
@@ -597,24 +598,55 @@ def _side_tables(packages, members, facts) -> tuple[tuple[str, tuple[str, ...]],
     return tuple(sorted((name, tuple(sorted(ids))) for name, ids in found.items()))
 
 
-def connect_text(work: Work, statements: Sequence[Statement], group: ConnectedGroup) -> tuple[dict, ...]:
-    """Statements of documents against columns they name; at most the configured pairs per call. Nothing is applied."""
-    pairs = [(statement, canonical) for statement in statements if statement.validation == "supported"
-             for canonical in group.canonicals if not canonical.private
-             and any(name.casefold() in statement.text.casefold() for name in canonical.names)]
+# the fields of a column a statement of a document can say something else about; codes and dated changes have their own way
+_COMPARED = {"definition": "meaning", "unit": "unit", "formula": "formula"}
+_CODE_SAID = re.compile(r"(?<!\w)\w{1,3}\s*=\s*\w")
+_SMALL_WORDS = frozenset({"the", "and", "for", "per"})
+
+
+def _words(text: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"\w+", text.casefold()) if len(w) > 2 and w not in _SMALL_WORDS}
+
+
+def text_pairs(statements: Sequence[Statement], group: ConnectedGroup,
+               claims: Mapping[str, Mapping[str, str]]) -> list[tuple[Statement, Any, str, str]]:
+    """(statement, column, field, what the lists read it as): only where a contradiction is possible at all. The statement
+    names the column in its own words, the app holds a reading of the column, and the statement repeats none of it."""
+    columns = [c for c in group.canonicals if not c.private]
+    every = [name for c in columns for name in c.names]
+    pairs = []
+    for statement in statements:
+        field = _COMPARED.get(statement.kind)
+        if (field is None or statement.validation != "supported" or statement.period is not None
+                or dated_from(statement.text) is not None or _CODE_SAID.search(statement.text)):
+            continue
+        for canonical in columns:
+            said = " ".join(segments(statement.text, canonical.names, [n for n in every if n not in canonical.names]))
+            read = next((claims[c.resource.id][field] for c in canonical.members.values()
+                         if claims.get(c.resource.id, {}).get(field)), None)
+            if said and read and not _words(str(read)) & _words(said):
+                pairs.append((statement, canonical, field, str(read)))
+    return pairs
+
+
+def connect_text(work: Work, statements: Sequence[Statement], group: ConnectedGroup,
+                 claims: Mapping[str, Mapping[str, str]]) -> tuple[dict, ...]:
+    """The AI says of each possible contradiction whether it is one; at most the configured pairs per call. Nothing is
+    applied."""
+    pairs = text_pairs(statements, group, claims)
     size = int(work.settings["text_link_pairs"])
     links: list[dict] = []
     for number, start in enumerate(range(0, len(pairs), size), 1):
         batch = pairs[start:start + size]
         subjects, evidence, detail, lines, items = {}, {}, {}, [], []
-        for index, (statement, canonical) in enumerate(batch, 1):
+        for index, (statement, canonical, field, read) in enumerate(batch, 1):
             table_id, column = canonical.last()
             source, target, item = f"T{index}", f"C{index}", f"I{index}"
             subjects[source], subjects[target] = statement.id, column.resource.id
             member = next(m for m in group.members if m.id == table_id)
             for ref, record_id, subject, text in ((f"E{2 * index - 1}", statement.id, statement.id, statement.text),
                                                   (f"E{2 * index}", column.resource.id, column.resource.id,
-                                                   column_line(column, None, 0))):
+                                                   f"{column_line(column, None, 0)} | {field} read as: {read}")):
                 record = _record(member.package, column, text, False)
                 evidence[ref] = type(record)(record_id, subject, text, record.artifact_hash, True, quote_required=False)
                 lines.append(f"{ref} {source if subject == statement.id else target}: {text}")
@@ -640,7 +672,7 @@ def connect_text(work: Work, statements: Sequence[Statement], group: ConnectedGr
                          tuple(detail), make, "text_output_tokens")
         for raw in data or ():
             for item in TextLinkReply.model_validate_json(_dump(raw)).items:
-                statement, canonical = batch[int(item.item[1:]) - 1]
+                statement, canonical, field, _read = batch[int(item.item[1:]) - 1]
                 links.append({"statement": statement.id, "canonical": canonical.id, "relation": item.relation,
-                              "affected_field": item.affected_field})
+                              "affected_field": field})
     return tuple(links)

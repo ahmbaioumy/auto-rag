@@ -2680,6 +2680,41 @@ build:
     range: "list of words"
     help: "Words the AI may give as a unit that are none."
     topic: "build"
+  vague_units:
+    name: "Words for a unit that say none"
+    default: ["currency", "currency unit", "monetary unit", "unit of currency", "money", "unit", "amount"]
+    recommended: ["currency", "currency unit", "monetary unit", "unit of currency", "money", "unit", "amount"]
+    range: "list of words"
+    help: "When the AI can only give one of these as a unit, the app asks the administrator."
+    topic: "build"
+  money_units:
+    name: "Currencies the AI may give only when the source says them"
+    default: ["usd", "eur", "euro", "euros", "gbp", "dollar", "dollars", "pound", "pounds", "sar", "aed", "egp"]
+    recommended: ["usd", "eur", "euro", "euros", "gbp", "dollar", "dollars", "pound", "pounds", "sar", "aed", "egp"]
+    range: "list of words"
+    help: "A currency that stands neither in a column's name nor in its comment is asked, not taken."
+    topic: "build"
+  text_change_share:
+    name: "Share of rows that may stand on the other side of a date a document names"
+    default: 0.2
+    recommended: 0.2
+    range: "0..0.45"
+    help: "A list counts as before or after a date of a document when at most this share of its rows is on the other side."
+    topic: "build"
+  code_share_points:
+    name: "A code is shown when its share of the rows moves by this much"
+    default: 0.15
+    recommended: 0.15
+    range: "0.05..1"
+    help: "A code that keeps its letter but becomes much more or less frequent is shown to the administrator."
+    topic: "build"
+  code_share_times:
+    name: "and by this factor"
+    default: 1.4
+    recommended: 1.4
+    range: "1..100"
+    help: "The share of a code must also grow or shrink by this factor before it is shown."
+    topic: "build"
   take_over:
     name: "A column that looks the same in another table is read once"
     default: true
