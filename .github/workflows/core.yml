@@ -26,6 +26,9 @@ env:
     autorag/tests/test_build_runner.py
     autorag/tests/test_group_candidates.py
     autorag/tests/test_build_hostile.py
+    autorag/tests/test_plausibility.py
+    autorag/tests/test_distinct_days.py
+    autorag/tests/test_topic_publish.py
     autorag/tests/test_build_chain.py
     autorag/tests/test_topic_table.py
     autorag/tests/test_topic_parcels.py
