@@ -1,4 +1,4 @@
-﻿"""auditready f01: a word that only stands INSIDE a longer value ("books in our catalogue", a series "Exhibition Catalogue")
+"""auditready f01: a word that only stands INSIDE a longer value ("books in our catalogue", a series "Exhibition Catalogue")
 may be an ordinary word. The reading without it is offered first and says that the word is not used; a narrowed reading that
 finds no record is no button; a real part of a value stays possible; a value said in full or in quotes stays as it was.
 Three invented worlds, every released number checked against SQL written here."""
