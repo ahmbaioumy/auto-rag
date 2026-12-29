@@ -126,6 +126,8 @@ copy_writer:
   unsupported_types: [sql_variant, hierarchyid, geography, geometry]
   # how often a table that changed while it was read is read again before the admin is asked (0 to 10)
   change_retries: 2
+  # the slot of the app's key store that holds the secret key of the one-way codes of private columns
+  private_code_key_slot: private_code_key
 
 # The one table of an approved topic group (MATERIALIZE).
 topic_table:
@@ -179,6 +181,10 @@ topic_table:
     column_not_in_table: "{column} is not available for questions."
     period_not_recorded: "The data does not cover the whole period {start} to {end}."
     number_too_large: "The number is larger than the app can add up exactly."
+    private_column: "{column} is private: it is used only to recognise repeated entries and to count different ones. It is never shown, filtered, grouped or compared."
+    private_key_changed: "The secret key of the private columns is missing or changed: build again."
+    marker_unreadable: "{count} rows from {start} have a correction mark that cannot be put in order."
+    marker_missing_column: "A column that says which row is the later one is not in the copy."
     other_map: "The table was built with an older approval."
     rows_not_accounted: "The rows of {table} do not add up."
     rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
@@ -2757,6 +2763,41 @@ build:
     recommended: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel", "count"]
     range: "list of words"
     help: "Words the AI may give as a unit that are none."
+    topic: "build"
+  vague_units:
+    name: "Words for a unit that say none"
+    default: ["currency", "currency unit", "monetary unit", "unit of currency", "money", "unit", "amount"]
+    recommended: ["currency", "currency unit", "monetary unit", "unit of currency", "money", "unit", "amount"]
+    range: "list of words"
+    help: "When the AI can only give one of these as a unit, the app asks the administrator."
+    topic: "build"
+  money_units:
+    name: "Currencies the AI may give only when the source says them"
+    default: ["usd", "eur", "euro", "euros", "gbp", "dollar", "dollars", "pound", "pounds", "sar", "aed", "egp"]
+    recommended: ["usd", "eur", "euro", "euros", "gbp", "dollar", "dollars", "pound", "pounds", "sar", "aed", "egp"]
+    range: "list of words"
+    help: "A currency that stands neither in a column's name nor in its comment is asked, not taken."
+    topic: "build"
+  text_change_share:
+    name: "Share of rows that may stand on the other side of a date a document names"
+    default: 0.2
+    recommended: 0.2
+    range: "0..0.45"
+    help: "A list counts as before or after a date of a document when at most this share of its rows is on the other side."
+    topic: "build"
+  code_share_points:
+    name: "A code is shown when its share of the rows moves by this much"
+    default: 0.15
+    recommended: 0.15
+    range: "0.05..1"
+    help: "A code that keeps its letter but becomes much more or less frequent is shown to the administrator."
+    topic: "build"
+  code_share_times:
+    name: "and by this factor"
+    default: 1.4
+    recommended: 1.4
+    range: "1..100"
+    help: "The share of a code must also grow or shrink by this factor before it is shown."
     topic: "build"
   take_over:
     name: "A column that looks the same in another table is read once"

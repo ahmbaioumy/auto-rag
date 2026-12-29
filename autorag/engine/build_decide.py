@@ -347,7 +347,9 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
 
     # ---- the columns of the one table
     canonical_columns, encodings, types = [], [], {}
-    columns = [c for c in columns if not c.private and not (c.ids() <= keys and c is not identity)]
+    countable = getattr(facts, "countable", None)  # a private column is kept when the copy holds it as one-way codes
+    columns = [c for c in columns if not (c.ids() <= keys and c is not identity)
+               and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
     columns.sort(key=lambda c: c.id)
     units = {column_id: found.get("unit") for column_id, found in _claims(outcome).items()}
     meanings = {column_id: found.get("meaning") for column_id, found in _claims(outcome).items()}
@@ -461,7 +463,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     execution = ExecutionMap(**parts, hash=sha256_hex(b""))
     execution = execution.model_copy(update={"hash": map_hash(execution)})
     lookups = _lookups(findings, given, decisions, columns, topic, by_table, {c.name.casefold() for c in columns})
-    made = ApprovedMap(map=execution, lookups=lookups, table_name=name)
+    made = ApprovedMap(map=execution, lookups=lookups, table_name=name,
+                       private=frozenset(c.id for c in columns if c.private))
     verify(made, packages)
     return made
 
@@ -480,6 +483,8 @@ def _claims(outcome) -> dict[str, dict[str, str]]:
 
 def _column_type(column: _Column, is_date: bool, facts) -> tuple[str, int]:
     """One type for the values of every table after their conversion."""
+    if column.private:  # held as codes
+        return "text", 0
     if column.marker:
         return "int", 0
     if column.paged:
