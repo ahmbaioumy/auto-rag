@@ -1001,10 +1001,7 @@ def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> No
 def press_build(page, url: str) -> None:
     page.goto(url + "/admin/sources")
     choice = "form[action='/admin/sources/choice'] button"
-    if not page.locator(choice).count() and page.locator('a[href*="edit_tables=1"]').count():
-        page.goto(url + "/admin/sources?edit_tables=1")
     if page.locator(choice).count():
-        page.goto(url + "/admin/sources?select=all")
         press(page, choice)
     press(page, 'a[href="/admin/data"].source-primary')
     press(page, "form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button")

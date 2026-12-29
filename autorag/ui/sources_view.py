@@ -40,7 +40,7 @@ def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str],
                 'type="text" autocomplete="off"><button class="secondary">{}</button></form>'
                 '</details>'
                 '<script src="/static/excel_upload.js" defer></script>').format(
-                    csrf, t("UI-SOURCE-EXCEL-CHOOSE-WINDOW"), t("UI-SOURCE-EXCEL-MORE-OPTIONS"),
+                    csrf, t("UI-SOURCE-EXCEL-CHOOSE-WINDOW"), t("UI-SOURCE-EXCEL-PATH-OPTIONS"),
                     t("UI-SOURCE-EXCEL-READ-FAILED"), csrf, t("UI-SOURCE-EXCEL-ONE-TIME"), t("UI-SOURCE-EXCEL-PREVIEW"),
                     t("UI-SOURCE-EXCEL-PATH-HELP"), csrf, t("UI-SOURCE-EXCEL-PATH-LABEL"),
                     t("UI-SOURCE-EXCEL-READ-PATH"))

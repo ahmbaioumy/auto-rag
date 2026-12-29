@@ -51,8 +51,10 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn("UI-SOURCE-EXCEL-ONE-TIME", upload)
         self.assertIn("UI-SOURCE-EXCEL-CHOOSE-WINDOW", upload)
         self.assertIn("UI-SOURCE-EXCEL-PATH-HELP", upload)
+        self.assertEqual(upload.count("UI-SOURCE-EXCEL-MORE-OPTIONS"), 1)
+        self.assertEqual(upload.count("UI-SOURCE-EXCEL-PATH-OPTIONS"), 1)
         self.assertEqual(upload.count('class="source-primary"'), 1)
-        self.assertLess(upload.index("UI-SOURCE-EXCEL-MORE-OPTIONS"), upload.index('name="workbook_path"'))
+        self.assertLess(upload.index("UI-SOURCE-EXCEL-PATH-OPTIONS"), upload.index('name="workbook_path"'))
         self.assertNotIn('name="workbook_path"', upload.split("<details", 1)[0])
         self.assertNotIn("C:\\private\\", html)
 
