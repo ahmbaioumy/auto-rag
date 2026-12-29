@@ -346,7 +346,7 @@ def read_once(image, *, svc, page_mode: int, stop: Callable[[], bool] | None = N
                  "--psm", str(page_mode), "-c", "tessedit_create_tsv=1"]
     poll_interval = float(_setting(svc, "ocr_poll_interval_sec"))
     with tempfile.TemporaryFile() as feed:
-        image.save(feed, format="PNG")
+        image.save(feed, format="PPM")  # PNM: the program is built without picture libraries
         feed.seek(0)
         with _PROCESS_LOCK:
             if stop is not None and stop():

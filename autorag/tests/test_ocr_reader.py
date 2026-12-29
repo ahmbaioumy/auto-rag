@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -482,3 +483,23 @@ def test_real_program_in_a_folder_with_blanks_and_arabic_letters_and_after_damag
         recognize_image_file(page, svc=ConfigService())
     assert removed.value.program_unavailable
     _verified_program_cached.cache_clear()
+
+
+def test_the_reading_program_holds_only_permissively_licensed_files(tmp_path):
+    from scripts.coredata import ocr_closure
+
+    folder = tmp_path / "tesseract"
+    (folder / "tessdata").mkdir(parents=True)
+    (folder / "licences").mkdir()
+    (folder / "tessdata" / "eng.traineddata").write_bytes(b"data")
+    listed = {"tessdata/eng.traineddata": {"licence": "Apache-2.0", "sha256": ocr_closure._sha256(folder / "tessdata" / "eng.traineddata")}}
+    (folder / "licences" / "files.json").write_text(json.dumps(listed), encoding="utf-8")
+    assert ocr_closure.problems(folder) == []
+    (folder / "libjbig-0.dll").write_bytes(b"JBIG-KIT")
+    assert ocr_closure.problems(folder) == ["not in the licence list: libjbig-0.dll"]
+    for licence in ("GPL-2.0", "LGPL-2.1", "AGPL-3.0"):
+        listed["libjbig-0.dll"] = {"licence": licence, "sha256": ocr_closure._sha256(folder / "libjbig-0.dll")}
+        (folder / "licences" / "files.json").write_text(json.dumps(listed), encoding="utf-8")
+        assert f"licence not allowed: libjbig-0.dll {licence}" in ocr_closure.problems(folder)
+    if BUNDLE.is_dir():
+        assert ocr_closure.problems(BUNDLE) == []
