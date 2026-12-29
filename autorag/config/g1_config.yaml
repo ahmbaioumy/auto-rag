@@ -2483,6 +2483,16 @@ numbers:
     range: [1024, 1048576]
     topic: "model"
 
+# Which Build the sources page starts. false: the Build in use until acceptance. true: the new Build (questions; nothing is published).
+build_route:
+  new_build: false
+  journal_file: build_journal.sqlite
+  registry_file: build_ids.sqlite
+  file_max_rows: 200000       # limits for one document read by the new Build
+  file_max_columns: 500
+  file_max_bytes: 100000000
+  file_preview_rows: 20
+
 # The staged Build (plan of 29 Dec): all limits are settings. Instructions for the AI are files; the admin may replace them.
 build:
   read_columns:

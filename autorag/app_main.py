@@ -1339,6 +1339,7 @@ class WebServer:
                                               store=parts.store, pack=parts.pack, on_published=source_ready,
                                               on_unavailable=source_unavailable, auth_store=parts.auth,
                                               data_root=data_root, protected_roots=protected_roots)
+        source_controller.model_service = parts.model_service
         self._source_controller = source_controller
         from autorag.engine.publish_state import PublishState
 

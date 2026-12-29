@@ -6,6 +6,7 @@ from __future__ import annotations
 
 WHY_OFF = "MSG-AI-01"  # the admin switched "AI answers questions" off: no note (that is the admin's choice, not a fault)
 WHY_NO_MODEL = "MSG-AI-02"  # no tested model (missing, starting, failed)
+WHY_BUILD = "MSG-AI-07"  # a Build holds the model
 WHY_BUSY = "MSG-AI-03"  # too many questions waiting, or waited too long
 WHY_FAILED = "MSG-AI-04"  # the model stopped or failed in the middle
 WHY_NO_SAFE = "MSG-AI-05"  # the loop ended without a safe answer
