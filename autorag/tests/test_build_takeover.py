@@ -8,7 +8,7 @@ import pytest
 
 from autorag.engine.build_facts import Profile, SqlFacts
 from autorag.engine.build_prompts import settings
-from autorag.engine.build_takeover import difference, plan
+from autorag.engine.build_takeover import Take, difference, plan, read_again
 from autorag.engine.build_read import not_a_unit, supported_text
 from autorag.tests.test_source_package_contract import _package
 
@@ -73,3 +73,11 @@ def test_a_meaning_of_codes_and_a_type_as_unit_are_not_taken():
     assert supported_text("way of contact (B = business)", "B = business") == "way of contact (B = business)"
     assert not_a_unit("text", settings()) and not_a_unit("Date format: YYYY-MM-DD", settings())
     assert not not_a_unit("seconds", settings()) and not not_a_unit("kg", settings())
+
+
+def test_nothing_is_taken_from_a_reading_that_failed():
+    retried, first, second = {}, Take(taken={"b": "a"}, table_level=False, table_from="t1"), Take(taken={"c": "a"})
+    read_again(first, [], retried)
+    assert first.read == {"b"} and not first.taken and first.table_level and first.table_from is None
+    read_again(second, [], retried)  # the second try failed too: it stays unknown, no third one
+    assert not second.read and second.taken == {"c": "a"}

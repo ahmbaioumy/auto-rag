@@ -248,6 +248,8 @@ class Assertion(StrictModel):
     unknown_reason: Annotated[str, Field(max_length=160)] | None
     @model_validator(mode="after")
     def _support(self):
+        # a model writes null and no reason: that says "not known", not that the whole reply is wrong
+        if self.value is None and self.unknown_reason is None: object.__setattr__(self, "unknown_reason", "not stated")
         if len(self.evidence) > 3: raise ValueError("too_many_evidence_refs")
         if (self.value is None) != (self.unknown_reason is not None): raise ValueError("assertion_reason_mismatch")
         if self.value is not None and not self.evidence: raise ValueError("assertion_evidence_required")
@@ -316,6 +318,7 @@ class TransformAssertion(StrictModel):
         if self.value is not None and Decimal(self.value.scale) == 0:
             object.__setattr__(self, "value", None)
             object.__setattr__(self, "unknown_reason", "no usable conversion")
+        if self.value is None and self.unknown_reason is None: object.__setattr__(self, "unknown_reason", "not stated")
         if len(self.evidence) > 3: raise ValueError("too_many_evidence_refs")
         if (self.value is None) != (self.unknown_reason is not None): raise ValueError("assertion_reason_mismatch")
         if self.value is not None and not self.evidence: raise ValueError("assertion_evidence_required")

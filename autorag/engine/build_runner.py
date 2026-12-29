@@ -260,7 +260,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
     from autorag.engine.build_findings import survey
-    from autorag.engine.build_takeover import SHOWN, plan, taken_claims
+    from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
     from autorag.engine.group_candidates import candidate_tables_from_packages, score_candidates
     from autorag.engine.package_render import tables_of
 
@@ -278,11 +278,13 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     statements: list[Any] = []
     scope = {i: p for i, p in tables.items() if read_scope is None or i in read_scope}
     takes = plan(scope, facts, work.settings) if work.settings["take_over"] and hasattr(facts, "profile") else {}
+    retried: dict[str, str] = {}
     for table_id in sorted(scope, key=lambda i: (tables[i].payload.table.name, i)) if not takes else takes:
         take = takes.get(table_id)
         if take is None:
             claims += registry.handler("READ_TABLE")(work, tables[table_id])
             continue
+        read_again(take, claims, retried)
         if take.read or take.table_level:
             claims += registry.handler("READ_TABLE")(work, tables[table_id], take.read, take.table_level)
         claims += taken_claims(work.run_id, table_id, take, claims, tables)

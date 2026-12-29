@@ -146,6 +146,8 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
             else:
                 value = {"type": "string", "maxLength": 120}
             assertion["properties"]["value"] = {"anyOf": [value, {"type": "null"}]}
+            if subject in call["columns"]:  # one line says what a column is; the same handle again costs time
+                assertion["properties"]["evidence"]["maxItems"] = 1
             props["assertion"] = assertion
         elif kind == "connect_columns":
             source, targets = call["detail"][handle]

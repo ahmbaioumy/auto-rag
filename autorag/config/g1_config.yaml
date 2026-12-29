@@ -2655,8 +2655,8 @@ build:
     topic: "build"
   not_units:
     name: "Words the AI may give as a unit that are none"
-    default: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel"]
-    recommended: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel"]
+    default: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel", "count"]
+    recommended: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel", "count"]
     range: "list of words"
     help: "Words the AI may give as a unit that are none."
     topic: "build"

@@ -94,6 +94,25 @@ def plan(tables: Mapping[str, Envelope], facts: Any, settings: Mapping[str, Any]
     return result
 
 
+def read_again(take: Take, claims: list[Claim], retried: dict[str, str]) -> None:
+    """Nothing can be taken from a reading that failed: the next table that would take it reads it itself (once; what
+    then fails too stays unknown). `retried`: column that failed -> the column that was read instead."""
+    have = {claim.subject_ids[0] for claim in claims}
+    for column_id, source in list(take.taken.items()):
+        other = retried.get(source)
+        if source in have:
+            continue
+        if other is None:
+            retried[source] = column_id
+            del take.taken[column_id]
+            take.read |= {column_id}
+        elif other in have:
+            take.taken[column_id] = other
+    if take.table_from and take.table_from not in have and take.table_from not in retried:
+        retried[take.table_from] = ""
+        take.table_level, take.table_from = True, None
+
+
 def taken_claims(run_id: str, table_id: str, take: Take, claims: list[Claim],
                  tables: Mapping[str, Envelope]) -> list[Claim]:
     """The statements about what was not read again, marked as taken over (`check_ids`)."""
