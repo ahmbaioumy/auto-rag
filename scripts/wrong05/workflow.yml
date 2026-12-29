@@ -1,0 +1,46 @@
+# The plain questions, AI off, on the product before the repair and on this one. push.sh puts this file, as the only workflow,
+# on ci/wrong05.
+name: Named columns
+on:
+  push:
+    branches: ['ci/wrong05*']
+permissions:
+  contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+  BEFORE: 24bfbb3b
+jobs:
+  ask:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [beer_factory, car_retails, chinook, excel, northwind, sakila]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned requirements
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+      - name: After the repair
+        run: python -u scripts/wrong05/measure.py --database ${{ matrix.database }} --out wrong05-out/after --data wrong05-db
+      - name: Before the repair
+        shell: bash
+        run: |
+          git worktree add -q ../before "$BEFORE"
+          cp -r scripts/wrong05 ../before/scripts/wrong05
+          python -u ../before/scripts/wrong05/measure.py --database ${{ matrix.database }} --out wrong05-out/before --data wrong05-db
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wrong05-${{ matrix.database }}
+          path: wrong05-out/
+          retention-days: 7

@@ -1,0 +1,159 @@
+{
+  "proof": "WO-G5-REFRESH",
+  "timestamp_utc": "2026-12-22T11:12:17.376760+00:00",
+  "offline_guard": {
+    "parent_full_lifetime": true,
+    "children_full_lifetime": true,
+    "observed_external_connect_blocked": true,
+    "test_harness_sqlcmd_note": "sqlcmd writer is a TEST HARNESS tool (not product code) and is not wrapped by product socket_guard."
+  },
+  "privacy_mask_customer_data": true,
+  "sql_mutations": {
+    "passed": true,
+    "asserted_steps": 7,
+    "outcomes": [
+      {
+        "step": "positive_before_mutation",
+        "expected": "Queue Cedar; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "Queue Cedar; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "evidence": [
+          "sql-1",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
+        ],
+        "gen": 1
+      },
+      {
+        "step": "insert",
+        "expected": "Queue Cedar; Queue Birch; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "Queue Cedar; Queue Birch; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "evidence": [
+          "sql-1",
+          "sql-2",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
+        ],
+        "gen": 2
+      },
+      {
+        "step": "update",
+        "expected": "Queue Maple; Queue Birch; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "Queue Maple; Queue Birch; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "evidence": [
+          "sql-1",
+          "sql-2",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
+        ],
+        "gen": 3
+      },
+      {
+        "step": "delete",
+        "expected": "Queue Maple; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "Queue Maple; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "evidence": [
+          "sql-1",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
+        ],
+        "gen": 4
+      },
+      {
+        "step": "sql_above_cap_incomplete",
+        "expected": "published=False",
+        "observed": "published=False",
+        "gen": 4
+      },
+      {
+        "step": "grant_and_warm_cache",
+        "expected": "allowed:Queue Maple; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "allowed:Queue Maple; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash,warm=True",
+        "evidence": [
+          "sql-1",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
+        ]
+      },
+      {
+        "step": "revoke_via_acl_refresh",
+        "expected": "MSG-ACL-01 + sql_permission_denied",
+        "observed": "MSG-ACL-01 + OperationalError",
+        "evidence": []
+      }
+    ],
+    "db": "AutoRAG_G5_Test",
+    "table": "dbo.g5_synthetic_facts",
+    "acl_table": "dbo.g5_synthetic_acl"
+  },
+  "freshness_and_acl": {
+    "asserted_freshness": 6,
+    "asserted_acl": 3,
+    "cases": [
+      {
+        "case": "latest_always_refused_od05",
+        "allowed": false,
+        "message_id": "MSG-REF-01"
+      },
+      {
+        "case": "historical_exact_4h",
+        "allowed": true,
+        "label": "src_sql_live@2026-12-21T08:00:00+00:00 (age=4.00h)"
+      },
+      {
+        "case": "historical_over_4h",
+        "allowed": false,
+        "message_id": "MSG-REF-03"
+      },
+      {
+        "case": "unknown_age",
+        "allowed": false,
+        "message_id": "MSG-REF-02"
+      },
+      {
+        "case": "mixed_source_optional_expired",
+        "allowed": true,
+        "evidence": [
+          "f-1"
+        ]
+      },
+      {
+        "case": "empty_source_selection",
+        "allowed": false,
+        "message_id": "MSG-ACL-01"
+      }
+    ],
+    "acl_checks": [
+      "acl_before_retrieval",
+      "post_check_revoke_race",
+      "msg_sem_05_and_unicode_mask"
+    ]
+  },
+  "completeness_and_crash": {
+    "asserted_completeness": 4,
+    "asserted_crash_replays": 3
+  },
+  "scheduler": {
+    "asserted_scheduler_runs": 3,
+    "blocked_then_coalesced": true
+  },
+  "leakscan": {
+    "selftest_ok": true,
+    "scanned_files": 2,
+    "total_hits": 0
+  }
+}
