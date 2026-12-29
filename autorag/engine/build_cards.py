@@ -31,6 +31,8 @@ def make_cards(approved: ApprovedMap, ready: Readiness, statements: Sequence[Any
          open=open_points)
     card("group", str(group.name), f"{len(sources)} tables", sources)
     for column in group.columns:
+        if column.id in approved.private:
+            continue
         mapped = [m for m in group.mappings if m.canonical_column_id == column.id and m.decision.state == "approved"]
         approved_column = column.decision.state == "approved"
         card("column", str(column.name), (column.meaning or UNKNOWN) if approved_column else UNKNOWN,

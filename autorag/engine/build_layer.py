@@ -11,18 +11,17 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from autorag.engine import discovery
+from autorag.engine import build_run, discovery
 from autorag.engine.build_journal import BuildJournal
-from autorag.engine.build_prompts import Instructions, settings
-from autorag.engine.build_read import Work
-from autorag.engine.build_runner import BuildOutcome, ModelFailure, ModelReply, Stats, build_chain
+from autorag.engine.build_runner import BuildOutcome, ModelFailure, ModelReply
+from autorag.engine.copy_writer import CopyBuilder, CopyWriteError, copy_from_connector
 from autorag.engine.file_package_adapter import FilePackageContext, ingest_file
 from autorag.engine.knowledge_build import KnowledgeSource, allowed_tables
 from autorag.engine.model_adapter import CancelToken
 from autorag.engine.sensitive import build_policy
 from autorag.engine.source_package import Envelope, Rights
 from autorag.engine.source_registry import SourceRegistry
-from autorag.engine.sql_package_adapter import package_snapshot
+from autorag.engine.sql_package_adapter import copy_columns, copy_template, package_snapshot
 
 SECTION = "build_route"
 
@@ -54,8 +53,10 @@ def _rights(source_id: str) -> Rights:
 
 
 def source_packages(source: KnowledgeSource, *, svc: Any, config: Any, registry: SourceRegistry, audit: Any = None,
-                    captured_at: dt.datetime | None = None) -> tuple[Envelope, ...]:
-    """The chosen tables of one source as packages; a column the privacy check hides carries no value."""
+                    captured_at: dt.datetime | None = None, copy: CopyBuilder | None = None,
+                    accept_unaligned: bool = False) -> tuple[Envelope, ...]:
+    """The chosen tables of one source as packages; a column the privacy check hides carries no value. With `copy`,
+    every row of the tables goes into the one local copy, without the hidden columns."""
     catalog = source.connect(list(source.catalog_tables))
     try:
         status = catalog.test_connection()
@@ -70,12 +71,31 @@ def source_packages(source: KnowledgeSource, *, svc: Any, config: Any, registry:
     try:
         if not reader.test_connection().ok:  # a new connector reads nothing before its probe
             raise RuntimeError("source_not_reachable")
-        return package_snapshot(snapshot, registry=registry, server_name=source.source_id,
-                                database_name=source.source_id, rights=_rights(source.source_id),
-                                captured_at=captured_at or dt.datetime.now(dt.timezone.utc),
-                                connector=reader)
+        packages = package_snapshot(snapshot, registry=registry, server_name=source.source_id,
+                                    database_name=source.source_id, rights=_rights(source.source_id),
+                                    captured_at=captured_at or dt.datetime.now(dt.timezone.utc),
+                                    connector=reader)
+        if copy is not None:
+            _copy(copy, reader, snapshot, packages, svc=svc, registry=registry, accept_unaligned=accept_unaligned)
+        return packages
     finally:
         getattr(reader, "close", lambda: None)()
+
+
+def _copy(copy: CopyBuilder, reader: Any, snapshot: Any, packages: Sequence[Envelope], *, svc: Any,
+          registry: SourceRegistry, accept_unaligned: bool) -> None:
+    unsupported = frozenset(svc.engine_setting("copy_writer", "unsupported_types"))
+    schema_of = {t.name: t.schema_name for t in snapshot.tables}
+    for package in packages:
+        table = package.payload.table.name
+        columns = copy_columns(package, unsupported_types=unsupported)
+        # the Build, DECIDE and the one table know a table by the id of its resource
+        template = copy_template(package, columns, data_time_id=registry.get_id("time", (package.source_id, table)))
+        template = template.model_copy(update={"table_id": package.resource_id})
+        copy_from_connector(copy, connector=reader, schema=schema_of[table], table=table, table_id=package.resource_id,
+                            columns=columns, timeout_sec=float(svc.engine_setting("copy_writer", "table_timeout_seconds")),
+                            change_retries=int(svc.engine_setting("copy_writer", "change_retries")),
+                            accept_unaligned=accept_unaligned, copy_table_template=template)
 
 
 def document_packages(paths: Sequence[Path], *, svc: Any, config: Any, registry: SourceRegistry) -> tuple[tuple, list[str]]:
@@ -106,15 +126,29 @@ class LayerBuild:
 
 def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, data_root: Path, adapter: Any,
                 token: CancelToken, stopped: Callable[[], bool] = lambda: False, audit: Any = None,
-                files: Sequence[Path] = (), on_call: Callable[[int], None] = lambda calls: None) -> LayerBuild:
-    """Raises ModelFailure("cancelled") after Stop; the next call goes on from the journal."""
-    registry = SourceRegistry(Path(data_root) / str(svc.engine_setting(SECTION, "registry_file")))
+                files: Sequence[Path] = (), on_call: Callable[[int], None] = lambda calls: None,
+                accept_unaligned: bool = False) -> LayerBuild:
+    """Raises ModelFailure("cancelled") after Stop; the next call goes on from the journal. CopyWriteError
+    "source_changed_during_copy": a table kept changing; the admin chooses on the questions page."""
+    data_root = Path(data_root)
+    registry = SourceRegistry(data_root / str(svc.engine_setting(SECTION, "registry_file")))
     packages: list = []
-    for source in sources:
-        if stopped():
-            raise ModelFailure("cancelled")
-        with source.network():
-            packages += source_packages(source, svc=svc, config=config, registry=registry, audit=audit)
+    try:
+        with CopyBuilder(build_run.file_of(data_root, svc, "copy_file"),
+                         batch_size=int(svc.engine_setting("copy_writer", "batch_size")),
+                         largest_copy_bytes=int(svc.engine_setting("copy_writer", "largest_copy_bytes")),
+                         max_sqlite_columns=int(svc.engine_setting("copy_writer", "max_sqlite_columns"))) as copy:
+            for source in sources:
+                if stopped():
+                    raise ModelFailure("cancelled")
+                with source.network():
+                    packages += source_packages(source, svc=svc, config=config, registry=registry, audit=audit,
+                                                copy=copy, accept_unaligned=accept_unaligned)
+            copy.finish()
+    except CopyWriteError as exc:
+        if exc.reason == "source_changed_during_copy":
+            BuildJournal(build_run.file_of(data_root, svc, "journal_file")).note_copy("changed", "build")
+        raise
     documents, unread = document_packages(files, svc=svc, config=config, registry=registry) if files else ((), [])
     packages += documents
 
@@ -126,9 +160,7 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
 
     model = AppBuildModel(adapter, token, on_call)
     run_id = "layer-" + hashlib.sha256("|".join(sorted(s.source_id for s in sources)).encode("utf-8")).hexdigest()[:16]
-    stats = Stats()
-    work = Work(run_id=run_id, journal=BuildJournal(Path(data_root) / str(svc.engine_setting(SECTION, "journal_file"))),
-                model=model, instructions=Instructions(), settings=settings(), tokenizer=tokens, stats=stats,
-                stopped=stopped)
-    outcome = build_chain(work, tuple(packages))
+    outcome, stats = build_run.execute(data_root, svc, packages, model, tokens, run_id=run_id, stopped=stopped)
+    journal = BuildJournal(build_run.file_of(data_root, svc, "journal_file"))
+    journal.note_copy("copied", "build")
     return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread))

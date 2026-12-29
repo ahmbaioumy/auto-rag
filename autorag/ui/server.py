@@ -204,10 +204,11 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
     published = publication if isinstance(publication, dict) else {}
     check_reason = (published.get("checks") or {}).get("step_4a", {}).get("reason", "")
     publish_reason = published.get("reason", "") or ("w2.screen.reason.publish_missing" if publish_state is not None and publish_readiness is not None else "UI-SETUP-NOT-READY")
+    asking = "questions" in build_record  # a Build has asked: steps 2 and 3 are in use, whatever step 1 says now
     return {
         "ai": {"done": model_ready and ai_on, "state": ai_status, "reason": ai_reason},
-        "data": {"done": selected, "reason": "UI-SETUP-DATA-TABLES" if source_id else "UI-SETUP-DATA-HELP"},
-        "build": {"done": build_ok, "state": "problem" if build_record.get("state") == "failed" else
+        "data": {"done": selected, "free": asking and selected, "reason": "UI-SETUP-DATA-TABLES" if source_id else "UI-SETUP-DATA-HELP"},
+        "build": {"done": build_ok, "free": asking, "state": "problem" if build_record.get("state") == "failed" else
                   "working" if build_record.get("state") == "running" else None,
                   "reason": (build_record.get("reason") or "UI-SOURCE-BUILD-FAILED")
                   if build_record.get("state") == "failed" else
@@ -415,7 +416,8 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
                admin: Any = None, sources: Any = None, update_service: Any = None, model_service: Any = None,
-               publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None) -> FastAPI:
+               publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None,
+               build_review: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -438,6 +440,18 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         publish_readiness = guarded_readiness
     app.state.publish_state = publish_state
     app.state.publish_readiness = publish_readiness  # read by the publish page of setup_pages
+    if build_review is None and getattr(sources, "data_root", None) is not None:  # the pages of the new Build read its run directory
+        from autorag.engine.build_review_service import BuildReviewService
+        def examples_shown() -> int:
+            found = _ui_setting(config_service, "build_review", "example_count")  # the proposal file gives the whole entry
+            return int(found["default"] if isinstance(found, dict) else found)
+
+        build_review = BuildReviewService(
+            sources.data_root, svc=config_service, example_count=examples_shown,
+            knowledge=lambda: app.state.admin_context.knowledge,
+            copy_again=lambda accept: sources.start_build(accept_unaligned=accept),
+            running=lambda: sources.state().get("state") == "running")
+    app.state.build_review = build_review
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
@@ -503,7 +517,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             current = "/admin/model"
         elif current.startswith("/admin/sources"):
             current = "/admin/sources"
-        elif current.startswith("/admin/data") or current == "/admin/understood":
+        elif current.startswith(("/admin/data", "/admin/build-review")) or current == "/admin/understood":
             current = "/admin/data"
         elif current.startswith("/admin/update"):
             current = "/admin/update"
@@ -1327,6 +1341,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     model_pages.register(app, admin_context)
     from autorag.ui import understood_pages
     understood_pages.register(app, admin_context)
+    from autorag.ui import build_review_pages
+    build_review_pages.register(app, admin_context)
     return app
 
 

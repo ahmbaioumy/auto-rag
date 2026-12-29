@@ -130,7 +130,8 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
         action = '<p>{}</p><form method="post" action="/admin/sources/storage-consent">{}<button class="source-primary">{}</button></form>'.format(
             t("UI-SOURCE-STORAGE-CONSENT"), csrf, t("UI-SOURCE-STORAGE-CONSENT-YES"))
     elif has_source:
-        button_class = "secondary" if has_generation else "source-primary"
+        asked = "questions" in state or state.get("reason") == "UI-SOURCE-BUILD-CHANGED"
+        button_class = "secondary" if has_generation or asked else "source-primary"
         action = '<form method="post" action="/admin/sources/build">{}<button class="{}">{}</button></form>'.format(
             csrf, button_class, t("UI-SOURCE-BUILD-START"))
     else:
@@ -367,6 +368,7 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
         lines.append(t("UI-SOURCE-BUILD-CALLS", calls=state["calls"]))
     if "questions" in state:
         lines.append(t("UI-SOURCE-BUILD-QUESTIONS-COUNT", questions=state["questions"], failed=state.get("failed_units", 0)))
+    review = "questions" in state or state.get("reason") == "UI-SOURCE-BUILD-CHANGED"
     if state.get("resumable"):
         lines.append(t("UI-SOURCE-BUILD-RESUME"))
     if state.get("state") == "running" and state.get("total"):
@@ -394,4 +396,7 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
         lines.append(t("UI-SOURCE-PROGRESS-ELAPSED", seconds=state["elapsed_seconds"]))
     trigger = (' hx-get="/admin/sources/state" hx-trigger="every {}s" hx-swap="outerHTML"'.format(poll_seconds)
                if state.get("state") == "running" and poll_seconds is not None else "")
-    return '<div id="source-build-progress"{}>{}</div>'.format(trigger, "".join("<p>{}</p>".format(line) for line in lines))
+    body = "".join("<p>{}</p>".format(line) for line in lines)
+    if review:  # the one main action once the new Build has asked
+        body += '<p><a class="button-link" href="/admin/build-review">{}</a></p>'.format(t("UI-SOURCE-BUILD-ANSWER"))
+    return '<div id="source-build-progress"{}>{}</div>'.format(trigger, body)

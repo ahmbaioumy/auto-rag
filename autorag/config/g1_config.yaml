@@ -77,6 +77,8 @@ copy_writer:
   unsupported_types: [sql_variant, hierarchyid, geography, geometry]
   # how often a table that changed while it was read is read again before the admin is asked (0 to 10)
   change_retries: 2
+  # the slot of the app's key store that holds the secret key of the one-way codes of private columns
+  private_code_key_slot: private_code_key
 
 # The one table of an approved topic group (MATERIALIZE).
 topic_table:
@@ -130,6 +132,10 @@ topic_table:
     column_not_in_table: "{column} is not available for questions."
     period_not_recorded: "The data does not cover the whole period {start} to {end}."
     number_too_large: "The number is larger than the app can add up exactly."
+    private_column: "{column} is private: it is used only to recognise repeated entries and to count different ones. It is never shown, filtered, grouped or compared."
+    private_key_changed: "The secret key of the private columns is missing or changed: build again."
+    marker_unreadable: "{count} rows from {start} have a correction mark that cannot be put in order."
+    marker_missing_column: "A column that says which row is the later one is not in the copy."
     other_map: "The table was built with an older approval."
     rows_not_accounted: "The rows of {table} do not add up."
     rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
@@ -2488,6 +2494,10 @@ build_route:
   new_build: false
   journal_file: build_journal.sqlite
   registry_file: build_ids.sqlite
+  copy_file: build_copy.sqlite          # every row of the chosen tables, without the hidden columns
+  packages_file: build_packages.jsonl   # what the Build read about the tables
+  run_file: build_run.json
+  ready_file: build_ready.sqlite        # the copy with the one table of the approved answers
   file_max_rows: 200000       # limits for one document read by the new Build
   file_max_columns: 500
   file_max_bytes: 100000000
