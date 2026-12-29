@@ -474,6 +474,7 @@ def run_database(database: str, out: Path, ai: str) -> int:
             # every core check runs twice: with the AI answering no question (as shipped) and answering
             t_step = time.monotonic()
             page.goto(url + "/admin/model")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # the AI settings are folded
             page.select_option("select[name=answers_questions]", ai)
             submit(page, "form[action='/admin/model/settings'] button")
             page.goto(url + "/admin/model")
