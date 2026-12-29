@@ -84,6 +84,11 @@ class StrictNotation(unittest.TestCase):
             with self.subTest(where=where):
                 self.assertFalse(self.translate(f"SELECT SUM(Amount) FROM Sales WHERE {where}").accepted)
 
+    def test_a_quoted_number_beside_a_number_column_is_that_number(self):
+        quoted = self.translate("SELECT SUM(Amount) FROM Sales WHERE Amount >= '12'")
+        self.assertEqual(quoted.plan, self.translate("SELECT SUM(Amount) FROM Sales WHERE Amount >= 12").plan)
+        self.assertFalse(self.translate("SELECT SUM(Amount) FROM Sales WHERE Amount = 'many'").accepted)
+
     def test_a_node_no_handler_used_refuses(self):
         used = notation._Used()
         tree = notation.parse_ast("SELECT SUM(Amount) FROM Sales")

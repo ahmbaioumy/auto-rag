@@ -472,6 +472,20 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
     return found
 
 
+def _day_reading(layer: Layer, form: Mapping[str, Any], number: str) -> dict[str, Any] | None:
+    """A number left over beside a year or month of the plan may be the day: of the calendar month the question names."""
+    if not form["year"] or not number.isdigit() or len(number) > 2:
+        return None
+    named = [at for at, name in enumerate(language.load().months, 1)
+             if re.search(rf"(?<![\w-]){name}(?![\w-])", layer.question, re.IGNORECASE)]
+    month = named[0] if len(named) == 1 else form["month"]
+    try:
+        day = _dt.date(form["year"], month, int(number)).isoformat()
+    except ValueError:  # no month, or no such day in it
+        return None
+    return {**form, "year": 0, "month": 0, "from": day, "to": day}
+
+
 def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The model's plan and the other plans the layer allows for the same question, the likeliest first."""
     first = dict(form)
@@ -521,7 +535,11 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
                 filters[place]["column"] = column
                 others.append({**form, "filters": filters})
     for _word, kind, what in unused(layer, form):
-        if kind == "value":
+        if kind == "number":
+            day = _day_reading(layer, form, what)
+            if day is not None:
+                lead.append(day)
+        elif kind == "value":
             value = _word
             if what not in {f["column"] for f in form["filters"]}:
                 lead.append({**form, "filters": [*form["filters"], {"column": what, "value": value, "op": "="}]})

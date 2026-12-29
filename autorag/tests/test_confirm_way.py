@@ -150,16 +150,18 @@ def _result(shop, out, conversation):
 
 
 def test_one_day_is_calculated_as_that_day(shop):
-    out, _last, _model = _ask(shop, "How many jobs were opened on 5 January 2018?",
-                              "SELECT COUNT(*) FROM jobs WHERE opened = '2018-01-05'", "f")
-    assert _result(shop, out, "f") == [_plain(shop[0], "SELECT COUNT(*) FROM jobs WHERE opened = '2018-01-05'")]
+    out, _last, _model = _ask(shop, "How many jobs were opened on 13 January 2018?",
+                              "SELECT COUNT(*) FROM jobs WHERE opened = '2018-01-13'", "f")
+    assert _result(shop, out, "f") == [_plain(shop[0], "SELECT COUNT(*) FROM jobs WHERE opened = '2018-01-13'")]
 
 
 def test_a_day_the_statement_leaves_out_is_never_answered_silently(shop):
-    out, last, _model = _ask(shop, "How many jobs were opened on 5 January 2018?",
+    out, last, _model = _ask(shop, "How many jobs were opened on 13 January 2018?",
                              "SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2018 AND MONTH(opened) = 1", "g")
     assert out.choices, last
-    assert get_message("CONFIRM-M-UNUSED", word="5") in _offered(out)[0]
+    labels = _offered(out)  # the day first, the month only with what it leaves out
+    assert get_message("CONFIRM-M-UNUSED", word="13") in labels[1], labels
+    assert _click(shop, "g", labels[0]) == [_plain(shop[0], "SELECT COUNT(*) FROM jobs WHERE opened = '2018-01-13'")]
 
 
 def test_months_from_to_are_one_period(shop):

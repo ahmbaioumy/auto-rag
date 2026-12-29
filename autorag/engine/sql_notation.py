@@ -524,6 +524,9 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             below = [child for child, parent, _ in edges if parent.id == column.id and child.group]
             if len(below) == 1:
                 column = below[0]
+        if right.is_string and _numeric(column) and cg._STORED_NUMBER.fullmatch(value):  # noqa: SLF001
+            filters.append({"column": column.id, "value": value, "op": op})  # '5' beside a number column is 5
+            return
         if right.is_string:
             if column.date and (op in (">=", "<") or op != "!=" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
                 date_columns[column.id] = column
