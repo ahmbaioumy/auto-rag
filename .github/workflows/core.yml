@@ -1,0 +1,323 @@
+name: Core data
+on:
+  push:
+    branches: ['ci/core-*']
+permissions:
+  contents: read
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUTF8: "1"
+  # every test file of the core layer: add new ones here
+  TEST_FILES: >-
+    autorag/tests/test_coredata.py
+    autorag/tests/test_source_package_contract.py
+    autorag/tests/test_file_package_adapter.py
+    autorag/tests/test_package_difficult.py
+    autorag/tests/test_g6_docs.py
+    autorag/tests/test_source_registry.py
+    autorag/tests/test_sql_package_adapter.py
+    autorag/tests/test_copy_writer.py
+    autorag/tests/test_copy_privacy_by_name.py
+    autorag/tests/test_build_contract.py
+    autorag/tests/test_build_checks.py
+    autorag/tests/test_build_runner.py
+    autorag/tests/test_group_candidates.py
+    autorag/tests/test_build_hostile.py
+    autorag/tests/test_plausibility.py
+    autorag/tests/test_distinct_days.py
+    autorag/tests/test_topic_publish.py
+    autorag/tests/test_build_layer.py
+    autorag/tests/test_build_chain.py
+    autorag/tests/test_topic_table.py
+    autorag/tests/test_topic_parcels.py
+    autorag/tests/test_build_decide.py
+    autorag/tests/test_build_publish.py
+    autorag/tests/test_build_takeover.py
+    autorag/tests/test_engine_static_names.py
+    autorag/tests/test_build_review_service.py
+    autorag/tests/test_build_review_pages.py
+    autorag/tests/test_sources_page.py
+    autorag/tests/test_w2flow_first_build.py
+    autorag/tests/test_core_settings_pages.py
+    autorag/tests/test_finished_layer_map.py
+    autorag/tests/test_app8_admin_users.py
+    autorag/tests/test_build_private.py
+    autorag/tests/test_build_texts.py
+    autorag/tests/test_pdf_source.py
+    autorag/tests/test_sheet_source.py
+    autorag/tests/test_text_source.py
+    autorag/tests/test_web_source.py
+  # the tests of the protection of personal columns and of discovery: they stay green
+  PROTECTION_FILES: >-
+    autorag/tests/test_g2_sensitive.py
+    autorag/tests/test_g2_discovery.py
+    autorag/tests/test_g2_join_evidence.py
+    autorag/tests/test_g2_catalog_golden.py
+    autorag/tests/test_columns_confirm.py
+    autorag/tests/test_run_personal.py
+    autorag/tests/test_table_judgment.py
+    autorag/tests/test_ci7_mask.py
+    autorag/tests/test_g9_mask_at_release.py
+    autorag/tests/test_link_counter.py
+    autorag/tests/test_links1_rules.py
+    autorag/tests/test_text_source.py
+    autorag/tests/test_sheet_source.py
+    autorag/tests/test_pdf_source.py
+    autorag/tests/test_web_source.py
+    autorag/tests/test_reader_registry.py
+    autorag/tests/test_excel_sources.py
+    autorag/tests/test_excel_totals.py
+    autorag/tests/test_manifest.py
+    autorag/tests/test_app8_requirements.py
+    autorag/tests/test_app8_settings_file.py
+    autorag/tests/test_web_ui.py
+jobs:
+  unit:
+    if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Named tests
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -rs -p no:cacheprovider $env:TEST_FILES.Split(" ")
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+  protection:
+    if: ${{ !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Protection and discovery tests
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -rs -p no:cacheprovider $env:PROTECTION_FILES.Split(" ")
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+  sqlserver:
+    # package-format and file-reader branches only need the unit job
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') && !startsWith(github.ref_name, 'ci/core-pages-') && !startsWith(github.ref_name, 'ci/core-set-') }}
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: SQL Server Express with certificate
+        shell: pwsh
+        run: ./scripts/sqlserver/setup.ps1 -Port 14330
+      - name: Load, read back and compare (2,000 and 20,000 calls a month)
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -u scripts/coredata/sqlserver_check.py out 2000 20000
+          if ($LASTEXITCODE -ne 0) { throw "differences" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-sqlserver
+          path: out/**
+          retention-days: 7
+  # measurement only: two local text recognitions, nothing is taken into the app
+  ocr:
+    if: ${{ startsWith(github.ref_name, 'ci/core-files-ocr') }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install the two candidates
+        shell: pwsh
+        run: |
+          python -m pip install pillow arabic-reshaper python-bidi rapidocr onnxruntime
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          choco install tesseract -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          New-Item -ItemType Directory -Force out/tessdata | Out-Null
+          foreach ($lang in "eng", "ara") {
+            Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/$lang.traineddata" -OutFile "out/tessdata/$lang.traineddata"
+          }
+      - name: Compare on three made pages
+        shell: pwsh
+        run: python -u scripts/coredata/ocr_compare.py out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-ocr
+          path: |
+            out/*.png
+            out/*.txt
+            out/*.json
+          retention-days: 7
+  copy:
+    # package-format and file-reader branches only need the unit job
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') && !startsWith(github.ref_name, 'ci/core-pages-') && !startsWith(github.ref_name, 'ci/core-set-') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ['2000', '20000', 'large', 'types']
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: SQL Server Express with certificate
+        shell: pwsh
+        run: ./scripts/sqlserver/setup.ps1 -Port 14330
+      - name: Complete copy, checked against the server
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -u scripts/coredata/check_copy.py ${{ matrix.mode }} out
+          if ($LASTEXITCODE -ne 0) { throw "differences" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-copy-${{ matrix.mode }}
+          path: out/**
+          retention-days: 7
+  # the one table of the approved topic: the proof at both sizes, from SQL Server, and the speed at large size
+  map:
+    if: ${{ startsWith(github.ref_name, 'ci/core-map-') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ['2000', '20000']
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: One table, the 40 questions, the mistakes, the second topic
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          CORE_MAP_SIZE: ${{ matrix.size }}
+          CORE_MAP_OUT: out
+        run: |
+          python -m pytest -q -rs -s -p no:cacheprovider autorag/tests/test_topic_table.py autorag/tests/test_topic_parcels.py
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-map-${{ matrix.size }}
+          path: out/*.json
+          retention-days: 7
+  map-speed:
+    if: ${{ startsWith(github.ref_name, 'ci/core-map-') }}
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: 24 months of 200,000 rows
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -u scripts/coredata/check_map.py speed 200000 out
+          if ($LASTEXITCODE -ne 0) { throw "differences" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-map-speed
+          path: out/*.json
+          retention-days: 7
+  map-sqlserver:
+    if: ${{ startsWith(github.ref_name, 'ci/core-map-') }}
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: SQL Server Express with certificate
+        shell: pwsh
+        run: ./scripts/sqlserver/setup.ps1 -Port 14330
+      - name: One table from SQL Server
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -u scripts/coredata/check_map.py sqlserver 2000 out
+          if ($LASTEXITCODE -ne 0) { throw "differences" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-map-sqlserver
+          path: out/*.json
+          retention-days: 7
