@@ -28,6 +28,11 @@ shown:
   build.partial_gap_days: {min: 0, max: 15, protects: numbers, unit: days}
   build.period_tables_min: {min: 1, max: 100, rare: true, unit: tables}
   build.take_over: {protects: numbers, rare: true}
+  build.vague_units: {protects: numbers, rare: true}
+  build.money_units: {protects: numbers, rare: true}
+  build.text_change_share: {min: 0, max: 0.45, decimal: true, protects: numbers, rare: true, unit: share}
+  build.code_share_points: {min: 0.05, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.code_share_times: {min: 1, max: 100, decimal: true, protects: numbers, rare: true}
   build.reread_ratio: {min: 1.5, max: 100, decimal: true, protects: numbers, rare: true}
   build.reread_empty_share: {min: 0.01, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
   build.clear_list_group_from: {min: 2, max: 10000, rare: true, unit: columns}
@@ -166,6 +171,7 @@ left_out:
     settings:
       - build_route.journal_file
       - build_route.registry_file
+      - copy_writer.private_code_key_slot
       - build_route.copy_file
       - build_route.packages_file
       - build_route.run_file
