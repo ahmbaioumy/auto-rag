@@ -72,9 +72,9 @@ jobs:
           git show 29f59493b78d2bc43d7e474a6f983ce9bcf3defe:scripts/bench/sentences.json > "$RUNNER_TEMP/new.json"
           cp scripts/bench/sentences.json "$RUNNER_TEMP/hard.json"
       - name: Ask
-        timeout-minutes: 50
+        timeout-minutes: 54
         shell: bash
-        run: python -u scripts/bench/aiprobe.py --format ${{ matrix.format }} --set ${{ matrix.set }} --limit ${{ matrix.limit }} --minutes 45 --sqlite-dir bench-sqlite --sentences "$RUNNER_TEMP/${{ matrix.set }}.json" --model-cache .bench-models --out aiprobe-out
+        run: python -u scripts/bench/aiprobe.py --format ${{ matrix.format }} --set ${{ matrix.set }} --limit ${{ matrix.limit }} --minutes 50 --sqlite-dir bench-sqlite --sentences "$RUNNER_TEMP/${{ matrix.set }}.json" --model-cache .bench-models --out aiprobe-out
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
