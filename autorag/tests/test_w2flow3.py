@@ -84,7 +84,7 @@ def test_walk2_uses_formatted_comparisons_and_follows_the_joined_build_link() ->
 def test_web_scripts_bind_password_change_submit_to_its_own_form() -> None:
     scripts = ROOT / "scripts" / "web"
     names = ("real_start.py", "walk2.py", "ui_shots.py", "columns_real.py", "links_real.py",
-             "excel_real.py", "layer7_real.py", "pdf_real.py", "askback_real.py")
+             "excel_real.py", "pdf_real.py", "askback_real.py")  # the scripts that change a password
     for name in names:
         path = scripts / name
         if not path.exists():
