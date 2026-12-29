@@ -176,7 +176,14 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
     source_id = str(sources.active_id() or "") if sources is not None else ""
     selected = bool(source_id and set(sources.selected_for(source_id)) - {app_sources.NO_TABLES_SELECTED})
     built = knowledge is not None and knowledge.store.active_generation() is not None
-    build_ok = built and not bool(knowledge.review(principal).get("open"))
+    try:
+        build_record = sources.state() if sources is not None and callable(getattr(sources, "state", None)) else {}
+    except Exception:
+        build_record = {}
+    if not isinstance(build_record, dict):
+        build_record = {}
+    build_succeeded = build_record.get("state") == "ready"
+    build_ok = built and build_succeeded and not bool(knowledge.review(principal).get("open"))
     model_info = model.snapshot() if model is not None else {}
     model_state, ai_on = str(model_info.get("state", "")), bool(admin_choice(config, "answers_questions"))
     model_ready = model_state == "ready"
@@ -198,7 +205,12 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
     return {
         "ai": {"done": model_ready and ai_on, "state": ai_status, "reason": ai_reason},
         "data": {"done": selected, "reason": "UI-SETUP-DATA-TABLES" if source_id else "UI-SETUP-DATA-HELP"},
-        "build": {"done": build_ok, "reason": "UI-SETUP-CONFIRM-HELP" if built else "UI-SETUP-BUILD-HELP"},
+        "build": {"done": build_ok, "state": "problem" if build_record.get("state") == "failed" else
+                  "working" if build_record.get("state") == "running" else None,
+                  "reason": (build_record.get("reason") or "UI-SOURCE-BUILD-FAILED")
+                  if build_record.get("state") == "failed" else
+                  build_record.get("step_text") if build_record.get("state") == "running" else
+                  "UI-SETUP-CONFIRM-HELP" if built else "UI-SETUP-BUILD-HELP"},
         "check": {"done": publish_readiness is not None and ready.get("step_4a") is True, "reason": check_reason or ("w2.screen.reason.check_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY")},
         "updates": {"done": publish_readiness is not None and ready.get("update_succeeded") is True, "reason": "w2.screen.reason.update_missing" if publish_readiness is not None else "UI-SETUP-NOT-READY"},
         "publish": {"done": publish_state is not None and publish_readiness is not None and published.get("published") is True and ready.get("user_with_rights") is True, "reason": "w2.screen.reason.no_user_rights" if ready.get("user_with_rights") is False else publish_reason},
@@ -411,6 +423,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     app.state.config_service = config_service
     app.state.status_provider = status_provider
     app.state.publish_state = publish_state
+    app.state.publish_readiness = publish_readiness  # read by the publish page of setup_pages
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
     history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
     listen = getattr(answers, "on_drop", None)
@@ -459,17 +472,32 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     principal_context: contextvars.ContextVar[str] = contextvars.ContextVar("ui_principal", default="")
     states_context: contextvars.ContextVar[list[dict[str, Any]]] = contextvars.ContextVar("ui_step_states", default=[])
     frame_context: contextvars.ContextVar[bool] = contextvars.ContextVar("ui_frame_required", default=True)
+    current_path_context: contextvars.ContextVar[str] = contextvars.ContextVar("ui_current_path", default="")
 
     def current_steps(principal: str = "") -> list[dict[str, Any]]:
         return step_states(_step_facts(config_service, sources, admin, model_service, update_service,
                                        publish_state, publish_readiness, principal))
 
     def shell(nav: bool = True, current: str = "", role: str = "user") -> dict[str, Any]:
+        current = current or current_path_context.get()
+        if current.startswith("/admin/model"):
+            current = "/admin/model"
+        elif current.startswith("/admin/sources"):
+            current = "/admin/sources"
+        elif current.startswith("/admin/data") or current == "/admin/understood":
+            current = "/admin/data"
+        elif current.startswith("/admin/update"):
+            current = "/admin/update"
+        elif current.startswith("/admin/setup/own-number"):
+            current = "/admin/setup/check"
+        elif current.startswith("/admin/publish"):
+            current = "/admin/setup/publish"
+        elif current.startswith("/admin/users"):
+            current = "/admin/users"
         states = states_context.get() if role == "admin" else []
         if role == "admin" and not states and frame_context.get():
             states = current_steps(principal_context.get())
-        check_available = any(getattr(route, "path", "") == "/admin/check" for route in app.routes)
-        return _shell(config_service, nav, current, role, states, check_available)
+        return _shell(config_service, nav, current, role, states)
 
     def response_html(body: str, status_code: int = 200) -> HTMLResponse:
         return HTMLResponse(body, status_code=status_code, headers={
@@ -488,7 +516,6 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     async def security_headers(request: Request, call_next: Any) -> Response:
         request.state.role = "user"
         request.state.step_states = []
-        request.state.check_available = any(getattr(route, "path", "") == "/admin/check" for route in app.routes)
         principal = ""
         authenticated = False
         matched_route = None
@@ -526,6 +553,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             principal_token = principal_context.set(principal)
             states_token = states_context.set(request.state.step_states)
             frame_token = frame_context.set(request.headers.get("hx-request", "").lower() != "true")
+            path_token = current_path_context.set(request.url.path)
             runner = getattr(answers, "_ai", None)
             polled = request.method == "GET" and request.headers.get("hx-request", "").lower() == "true"
             if runner is not None and not polled and not request.url.path.startswith("/static"):
@@ -539,6 +567,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 principal_context.reset(principal_token)
                 states_context.reset(states_token)
                 frame_context.reset(frame_token)
+                current_path_context.reset(path_token)
         response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
@@ -864,21 +893,25 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return _escape(_text(config_service, key))
 
         csrf = csrf_field(request)
+        documents_available = False
+        pdf_resources = getattr(sources, "pdf_resources", None)
+        if callable(pdf_resources):
+            try:
+                documents_available = bool(pdf_resources())
+            except Exception:
+                documents_available = False
+        document_choice = ('<label class="check"><input type="checkbox" name="search_documents" value="1"><span>{}</span></label>'.format(
+            t("UI-PDF-SEARCH-CHOICE")) if documents_available else "")
         question = ('<form class="ask-form" method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">' + csrf +
                     '<input id="conversation-id" type="hidden" name="conversation_id" value="{}">'.format(_escape(current)) +
                     '<label for="question">{}</label><div class="ask-row">'
                     '<textarea id="question" name="question" rows="2" required aria-describedby="question-hint"></textarea>'
-                    '<button type="submit">{}</button></div><label class="check"><input type="checkbox" name="search_documents" value="1"><span>{}</span></label>'
-                    '<p id="question-hint" class="muted">{}</p></form>'.format(
-                        t("UI-QUESTION"), t("UI-ASK"), t("UI-PDF-SEARCH-CHOICE"), t("UI-QUESTION-HINT")))
-        logout_form = '<form method="post" action="/logout">{}<button type="submit" class="secondary">{}</button></form>'.format(
-            csrf, t("UI-LOGOUT"))
+                    '<button type="submit">{}</button></div>{}<p id="question-hint" class="muted">{}</p></form>'.format(
+                        t("UI-QUESTION"), t("UI-ASK"), document_choice, t("UI-QUESTION-HINT")))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
                   '<script src="/static/chat.js" defer></script>' + _COPY_SCRIPT)
         words_link = ('<p><a href="/words">{}</a></p>'.format(t("UI-MEAN-TITLE"))
                       if callable(getattr(answers, "meanings_call", None)) else "")
-        sidebar = ('<aside><a class="button-link" href="/chat">{}</a><h2>{}</h2><ul id="history-list">{}</ul>{}{}</aside>'.format(
-            t("UI-NEW-CONVERSATION"), t("UI-HISTORY"), "".join(chats), words_link, logout_form))
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
         working = t("UI-WORKING")
         if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
@@ -892,7 +925,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         # no database yet: said before any question, with the way to fix it
         notice = ('<section class="card">{}</section>'.format(_no_data_html(config_service, is_admin))
                   if not transcript and not getattr(answers, "connected", True) else "")
-        return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + sidebar +
+        history_list = ('<section class="chat-history"><h2>{}</h2><ul id="history-list">{}</ul>{}</section>'.format(
+            t("UI-HISTORY"), "".join(chats), words_link) if chats or words_link else "")
+        return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + history_list +
                 '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + notice + '<div id="answer">' + "".join(transcript) +
                 '</div>' + ('' if notice else '<p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>') + composer + '</section></div>' + script)
 
@@ -1110,7 +1145,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         except AuthError:
             return RedirectResponse("/login", status_code=303)
         body = await run_in_threadpool(words_body, request, principal)
-        result = response_html(render_app_shell(shell(current="/chat", role=request.state.role), body))
+        result = response_html(render_app_shell(shell(current="/words", role=request.state.role), body))
         set_session_response(result, token)
         return result
 
@@ -1148,9 +1183,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     from autorag.ui import admin_pages  # late import: admin_pages uses this module's helpers
 
     def admin_page(body: str, code: int) -> HTMLResponse:
-        question = _escape(_text(config_service, "UI-HELP-QUESTION"))
         label = _escape(_text(config_service, "UI-HELP"))
-        link = '<p class="help-link"><a href="/help#{}" aria-label="{}">{}</a></p>'.format(help_path.get(), label, question)
+        link = '<p class="help-link"><a href="/help#{}">{}</a></p>'.format(help_path.get(), label)
         return response_html(render_app_shell(shell(role="admin"), link + body), code)
 
     admin_context = admin_pages.AdminContext(
@@ -1335,25 +1369,34 @@ def step_states(facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
-           states: list[dict[str, Any]] | None = None, check_available: bool = False) -> dict[str, Any]:
+           states: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     title = _text(config, "UI-APP-TITLE")
     links: list[dict[str, Any]] = []
     if nav and role == "admin":
         step_links = (("UI-SETUP-MODEL", "/admin/model"), ("UI-SETUP-DATA", "/admin/sources"), ("UI-SETUP-BUILD", "/admin/data"),
-                      ("w2.screen.step_check", "/admin/check" if check_available else None), ("UI-SETUP-UPDATE", "/admin/update"),
-                      ("w2.screen.step_publish", "/admin/users"))
+                      ("w2.screen.step_check", "/admin/setup/check"), ("UI-SETUP-UPDATE", "/admin/update"),
+                      ("w2.screen.step_publish", "/admin/setup/publish"))
         state_labels = {"open": "w2.screen.state.open", "locked": "w2.screen.state.locked",
                         "working": "w2.screen.state.working", "done": "w2.screen.state.done", "problem": "w2.screen.state.problem"}
         links = [{"href": href, "label": _text(config, "w2.screen.menu_item", number=s["number"], step=_text(config, key), state=_text(config, state_labels[s["state"]])),
                   "number": s["number"], "step": _text(config, key), "state_label": _text(config, state_labels[s["state"]]),
-                  "title": _text(config, "w2.screen.menu_tooltip", step=_text(config, key), reason=_text(config, s["reason"])), "current": bool(href and current == href)}
+                  "state": s["state"], "title": _text(config, "w2.screen.menu_tooltip", step=_text(config, key), reason=_text(config, s["reason"])), "current": bool(href and current == href)}
                  for (key, href), s in zip(step_links, states or step_states({}))]
-        links.extend(({"href": "/chat", "label": _text(config, "UI-CHAT"), "title": _text(config, "UI-CHAT"), "icon": "chat", "current": current == "/chat"},
+        links.append({"href": "/admin/users", "label": _text(config, "UI-ADMIN-USERS"),
+                      "title": _text(config, "UI-ADMIN-USERS"), "current": current == "/admin/users"})
+        links.insert(0, {"href": "/admin", "label": _text(config, "w2.screen.home"),
+                         "title": _text(config, "w2.screen.home"), "icon": "home", "current": current == "/admin"})
+        links.extend(({"href": "/chat", "label": _text(config, "w2.screen.new_chat"), "title": _text(config, "w2.screen.new_chat"), "icon": "new-chat", "current": current == "/chat"},
+                      {"href": "/words", "label": _text(config, "UI-MEAN-TITLE"), "title": _text(config, "UI-MEAN-TITLE"), "current": current == "/words"},
+                      {"href": "/status", "label": _text(config, "UI-STATUS"), "title": _text(config, "UI-STATUS"), "current": current == "/status"},
                       {"href": "/admin/model", "label": _text(config, "w2.screen.settings"), "title": _text(config, "w2.screen.settings"), "icon": "settings", "current": current == "/admin/model"},
-                      {"href": "/help", "label": _text(config, "UI-HELP"), "title": _text(config, "UI-HELP"), "icon": "help", "current": current == "/help"}))
+                      {"href": "/help", "label": _text(config, "UI-HELP"), "title": _text(config, "UI-HELP"), "icon": "help", "current": current == "/help"},
+                      {"href": "/logout", "label": _text(config, "UI-LOGOUT"), "title": _text(config, "UI-LOGOUT"), "icon": "logout", "current": False}))
     elif nav:
         links.extend(({"href": "/chat", "label": _text(config, "w2.screen.new_chat"), "title": _text(config, "w2.screen.new_chat"), "icon": "new-chat", "current": current == "/chat"},
                       {"href": "/chat#history-list", "label": _text(config, "w2.screen.my_chats"), "title": _text(config, "w2.screen.my_chats"), "icon": "chats", "current": False},
+                      {"href": "/words", "label": _text(config, "UI-MEAN-TITLE"), "title": _text(config, "UI-MEAN-TITLE"), "current": current == "/words"},
+                      {"href": "/status", "label": _text(config, "UI-STATUS"), "title": _text(config, "UI-STATUS"), "current": current == "/status"},
                       {"href": "/password-change", "label": _text(config, "UI-PASSWORD-CHANGE"), "title": _text(config, "UI-PASSWORD-CHANGE"), "icon": "password", "current": current == "/password-change"},
                       {"href": "/logout", "label": _text(config, "UI-LOGOUT"), "title": _text(config, "UI-LOGOUT"), "icon": "logout", "current": False}))
     return {"app_title": title, "menu_toggle": _text(config, "w2.screen.hide_menu"), "navigation": links}
@@ -1476,8 +1519,12 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
             _wording_html(config, worded_text) if worded_text else _wording_waiting_html(answer, conversation_id),
             _thoughts_html(answer, config))
         kind = "result"
-    return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
-        _escape(question), kind, body))
+    actions = ('<div class="answer-actions"><button type="button" class="answer-icon" data-copy-answer="{}" '
+               'data-copied="{}" data-copy-failed="{}" title="{}" aria-label="{}">'
+               '<span aria-hidden="true">⧉</span></button><span class="answer-action-status" role="status"></span></div>').format(
+                   _escape(text), t("UI-COPIED"), t("UI-COPY-FAILED"), t("UI-ANSWER-COPY"), t("UI-ANSWER-COPY"))
+    return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}{}</div></article>'.format(
+        _escape(question), kind, body, actions))
 
 
 def _thoughts_html(answer: Any, config: Any) -> str:

@@ -30,8 +30,8 @@ def render_app_shell(metadata: dict[str, Any], content: str) -> str:
         _text(metadata.get("menu_toggle", "")), _text(metadata.get("menu_toggle", ""))) if metadata["navigation"] else ""
     links = []
     for item in metadata["navigation"]:
-        text = ('<span class="menu-number">{}</span><span class="menu-name">{}</span><span class="menu-state">{}</span>'.format(
-            _text(item["number"]), _text(item["step"]), _text(item["state_label"])) if "number" in item else
+        text = ('<span class="menu-number">{}</span><span class="menu-name">{}</span><span class="menu-state" data-state="{}">{}</span>'.format(
+            _text(item["number"]), _text(item["step"]), _text(item["state"]), _text(item["state_label"])) if "number" in item else
             ('<span class="menu-icon" aria-hidden="true"></span>' if item.get("icon") else "") +
             '<span class="menu-name">{}</span>'.format(_text(item["label"])))
         title = ' title="{}"'.format(_text(item["title"])) if item.get("title") else ""

@@ -1200,11 +1200,11 @@ generated_measures:
 ai:
   answers_questions:
     name: "AI answers questions"
-    default: false
-    recommended: false
+    default: true
+    recommended: true
     range: [true, false]
     topic: "AI model"
-    help: "Off until the release tests are passed. On: the AI leads when a tested model is ready; without one the app answers as before and says why."
+    help: "On: the AI leads when a tested model is ready; without one the app answers as before and says why."
   thinking:
     name: "Thinking before answering"
     default: "automatic"

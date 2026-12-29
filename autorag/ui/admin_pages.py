@@ -380,19 +380,38 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         steps = (("UI-SETUP-MODEL", "/admin/model"), ("UI-SETUP-DATA", "/admin/sources"),
                  ("UI-SETUP-BUILD", "/admin/data"), ("w2.screen.step_check", "/admin/setup/check"),
                  ("UI-SETUP-UPDATE", "/admin/update"), ("w2.screen.step_publish", "/admin/setup/publish"))
+        descriptions = ("w2.screen.card.model", "w2.screen.card.data", "w2.screen.card.build",
+                        "w2.screen.card.check", "w2.screen.card.update", "w2.screen.card.publish")
         labels = {"open": "w2.screen.state.open", "locked": "w2.screen.state.locked",
                   "working": "w2.screen.state.working", "done": "w2.screen.state.done",
                   "problem": "w2.screen.state.problem"}
         states = ctx.step_state_provider() if callable(ctx.step_state_provider) else step_states({})
-        cards = "".join('<li class="card setup-step {}"><h2>{} <span class="mark{}">{}</span></h2><p>{}</p><p>{}</p></li>'.format(
-            state["state"], _t(ctx, "w2.screen.setup_item", number=state["number"], step=_t(ctx, key)),
-            " done" if state["state"] == "done" else "", _t(ctx, labels[state["state"]]), _t(ctx, state["reason"]),
-            '<a class="button-link" href="{}">{}</a>'.format(_escape(href), _t(ctx, key)) if href else _t(ctx, "w2.screen.not_available"))
-            for (key, href), state in zip(steps, states))
+        first_open = next((state for state in states if state["state"] != "done"), None)
+        cards = "".join(_setup_card(ctx, key, href, description, state, first_open, labels)
+                        for (key, href), description, state in zip(steps, descriptions, states))
         understood = '<p><a href="/admin/understood">{}</a></p>'.format(_t(ctx, "UI-UNDERSTOOD-TITLE"))
         works = '<p class="works" role="status">{}</p>'.format(_t(ctx, "w2.screen.it_works")) \
             if any(state["state"] == "done" for state in states) else ""
         return "<h1>{}</h1>{}<ol>{}</ol>{}".format(_t(ctx, "w2.screen.setup_title"), works, cards, understood)
+
+    def _setup_card(ctx: AdminContext, key: str, href: str | None, description: str, state: dict[str, Any],
+                    first_open: dict[str, Any] | None, labels: dict[str, str]) -> str:
+        step = _t(ctx, key)
+        number = state["number"]
+        locked = state["state"] == "locked"
+        lock_note = (_t(ctx, "w2.screen.first_finish", number=first_open["number"])
+                     if locked and first_open is not None else "")
+        if locked or href is None:
+            action = '<button type="button" class="secondary" disabled>{}</button>'.format(
+                _t(ctx, "w2.screen.not_available"))
+        elif state["state"] == "open" and first_open is state:
+            action = '<a class="button-link" href="{}">{}</a>'.format(_escape(href), step)
+        else:
+            action = '<a class="button-link secondary" href="{}">{}</a>'.format(_escape(href), step)
+        return ('<li class="card setup-step {}"><h2>{}. {} <span class="mark {}" data-state="{}">{}</span></h2>'
+                '<p>{}</p>{}<p class="setup-action">{}</p></li>').format(
+                    state["state"], number, step, state["state"], state["state"], _t(ctx, labels[state["state"]]),
+                    _t(ctx, description), '<p class="setup-lock">{}</p>'.format(lock_note) if lock_note else "", action)
 
     @app.get("/admin")
     async def admin_home(request: Request) -> Response:

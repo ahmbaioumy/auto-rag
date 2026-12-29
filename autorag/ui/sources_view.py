@@ -288,6 +288,9 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     has_build_source = bool(connections or state.get("pdf_files"))
     build_actions = ('<form method="post" action="/admin/sources/stop">{}<button>{}</button></form>'.format(
         csrf, t("UI-SOURCE-BUILD-STOP")) if running else
+        '<p>{}</p><form method="post" action="/admin/sources/storage-consent">{}<button>{}</button></form>'.format(
+            t("UI-SOURCE-STORAGE-CONSENT"), csrf, t("UI-SOURCE-STORAGE-CONSENT-YES"))
+        if has_build_source and state.get("local_storage_consent") is not True else
         '<form method="post" action="/admin/sources/build">{}<button>{}</button></form>'.format(
             csrf, t("UI-SOURCE-BUILD-START")) if has_build_source else "<p>{}</p>".format(t("UI-SOURCE-BUILD-NEEDS-CONNECTION")))
     progress = progress_html(state, messages, csrf_token, poll_seconds=progress_poll_sec)
@@ -302,12 +305,12 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
             '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     return (
-        '<div class="admin-forms"><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p>'
+        '<div class="admin-forms"><h1>{}</h1><p>{}</p>'
         '<section><h2>{}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div>{}</section>'
         '<section><h2>{}</h2><p>{}</p>{}<div>{}</div>{}</section><section><h2>{}</h2>{}{}</section>'
         '<section><h2>{}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}</div>'
     ).format(
-        t("UI-ADMIN-BACK"), t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
+        t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
         t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
         str(state.get("notice") or "") + step_messages, "".join(cards), connect, _excel_panel(state, csrf, t, messages),
         t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
@@ -330,6 +333,9 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
                        tables_total=state.get("tables_total", 0)))
     if state.get("figures"):  # no figure was checked: no line, never "0"
         lines.append(t("UI-SOURCE-PROGRESS-FIGURES", figures=state["figures"]))
+    if state.get("state") in ("ready", "failed", "stopped"):
+        lines.append(t("UI-SOURCE-BUILD-RESULT", tables=state.get("tables", 0), rows=state.get("rows", 0),
+                       newest=state.get("last_reading") or messages("UI-SOURCE-BUILD-LATEST-UNKNOWN")))
     indexed = [str(name) for name in state.get("pdf_indexed", ())]
     if indexed:
         lines.append(t("UI-SOURCE-PDF-INDEXED", count=len(indexed)))

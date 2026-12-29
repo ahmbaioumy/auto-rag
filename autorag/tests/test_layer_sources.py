@@ -143,6 +143,7 @@ class ReplacedDatabaseTest(unittest.TestCase):
             ident = sources.active_id()
             names = [str(row["name"]) for row in sources.list_tables(ident)]
             sources.save_visible_choice(ident, names, names)  # the "tables" form of the sources page
+            sources.confirm_local_storage("admin")
             sources.start_build("admin")
             deadline = time.monotonic() + 300
             while sources.state().get("state") == "running" and time.monotonic() < deadline:

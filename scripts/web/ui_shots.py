@@ -143,6 +143,7 @@ def main(out_dir: str) -> int:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             context = browser.new_context(viewport={"width": 1100, "height": 800})
+            context.grant_permissions(["clipboard-read", "clipboard-write"])
             context.expose_function("__csp", lambda text: BLOCKED.append(f"{STEP[0]}: {text}"))
             context.add_init_script(SPY)
             page = context.new_page()
@@ -165,6 +166,29 @@ def main(out_dir: str) -> int:
 
             sign_in(page, url, rs.ADMIN_USER, passwords["admin"])
             rs.add_plain_user(page, url, passwords["first"], submit)  # on the administrator's own pages
+            page.goto(url + "/admin")
+            shot(page, out, "admin-home")
+            check("setup cards have distinct descriptions", len(set(page.locator(".setup-step p").all_inner_texts())) >= 6,
+                  str(page.locator(".setup-step p").all_inner_texts()))
+            check("one next step is offered in red", page.locator(".setup-step a.button-link:not(.secondary)").count() == 1)
+            check("locked cards have disabled quiet actions", page.locator(".setup-step button.secondary:disabled").count() > 0)
+            card_links = page.locator(".setup-step a.button-link")
+            for index in range(card_links.count()):
+                page.goto(url + "/admin")
+                target = page.locator(".setup-step a.button-link").nth(index).get_attribute("href")
+                page.locator(".setup-step a.button-link").nth(index).click()
+                check("admin setup card opens {}".format(target), "This page does not exist" not in page.locator("body").inner_text(), page.url)
+            menu_count = page.locator(".app-menu nav a").count()
+            menu_hrefs = [page.locator(".app-menu nav a").nth(index).get_attribute("href") for index in range(menu_count)]
+            for index, target in enumerate(menu_hrefs):
+                if target == "/logout":
+                    continue
+                page.goto(url + "/admin")
+                page.locator(".app-menu nav a").nth(index).click()
+                check("admin menu opens {}".format(target), "This page does not exist" not in page.locator("body").inner_text(), page.url)
+            page.goto(url + "/admin")
+            page.locator('.app-menu nav a[href="/logout"]').click()
+            check("administrator menu sign out works", page.url.endswith("/login"), page.url)
             context.clear_cookies()
             done = subprocess.run([sys.executable, "-m", "autorag.app_main", "--confirm-review"], cwd=rs.REPO, capture_output=True,
                                   text=True, timeout=180, env=dict(os.environ, PYTHONPATH=str(rs.REPO)))
@@ -186,6 +210,23 @@ def main(out_dir: str) -> int:
             check("after the password change the sign-in page says why", page.locator(".notice").count() == 1, page.url)
             sign_in(page, url, rs.PLAIN_USER, passwords["chosen"])
             check("plain sign-in in a real browser works", page.url.endswith("/chat"), page.url)
+            probe_context = browser.new_context(viewport={"width": 1100, "height": 800})
+            probe = probe_context.new_page()
+            sign_in(probe, url, rs.PLAIN_USER, passwords["chosen"])
+            user_hrefs = [probe.locator(".app-menu nav a").nth(index).get_attribute("href")
+                          for index in range(probe.locator(".app-menu nav a").count())]
+            check("user menu contains no administrator destinations", not any(str(href).startswith("/admin") for href in user_hrefs),
+                  str(user_hrefs))
+            for index, target in enumerate(user_hrefs):
+                if target == "/logout":
+                    continue
+                probe.goto(url + "/chat")
+                probe.locator(".app-menu nav a").nth(index).click()
+                check("user menu opens {}".format(target), "This page does not exist" not in probe.locator("body").inner_text(), probe.url)
+            probe.goto(url + "/chat")
+            probe.locator('.app-menu nav a[href="/logout"]').click()
+            check("user menu sign out works", probe.url.endswith("/login"), probe.url)
+            probe_context.close()
 
             loads = []
             for _ in range(5):
@@ -217,6 +258,11 @@ def main(out_dir: str) -> int:
             check("period in words, ends on the last included day", "1 Mar 2025 - 31 Mar 2025" in card and "Apr" not in card, card)
             check("no raw time stamp", not re.search(r"\d\d-\d\dT\d\d:", card), card)
             check("reading time in the readable form", bool(re.search(r"\b\d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d\b", card)), card)
+            copy_action = page.locator("#answer article").last.locator("[data-copy-answer]")
+            copy_action.click()
+            copied = copy_action.get_attribute("data-copy-answer")
+            check("answer icon copies the answer", page.evaluate("navigator.clipboard.readText()") == copied
+                  and page.locator(".answer-action-status").last.inner_text() == "Copied")
             ident = page.input_value("#conversation-id")
             boxes = page.locator("input[name=conversation_id]:visible").count()
             check("the conversation id is not visible after the swap", bool(ident) and boxes == 0

@@ -874,7 +874,24 @@ class SourcesController:
         root = self.store.root if self.store is not None else Path.cwd()
         return Path(root) / kb.BUILD_STATE_FILE
 
+    def confirm_local_storage(self, admin_id: str) -> None:
+        with self._lock:
+            if self._state.get("local_storage_consent") is True:
+                return
+            previous = dict(self._state)
+            self._state.update({"local_storage_consent": True,
+                                "local_storage_consent_at": datetime.now(timezone.utc).isoformat(),
+                                "local_storage_consent_by": admin_id})
+            try:
+                self._write_state()
+            except Exception as exc:
+                self._state = previous
+                raise SourceOperationError("UI-SOURCE-STORAGE-CONSENT-SAVE-FAILED", exc) from exc
+
     def start_build(self, admin_id: str = "") -> None:
+        with self._lock:
+            if self._state.get("local_storage_consent") is not True:
+                raise SourceOperationError("UI-SOURCE-STORAGE-CONSENT-REQUIRED")
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("build_already_running")
         try:
@@ -882,10 +899,12 @@ class SourcesController:
             with self._lock:
                 self._merge_saved_pdf_state()
                 kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files",
-                                                          "pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed")
+                                                          "pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed",
+                                                          "local_storage_consent", "local_storage_consent_at", "local_storage_consent_by")
                         if key in self._state}
                 self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
-                               "done": 0, "total": len(kb.STEPS), "tables_done": 0, "tables_total": 0, "figures": 0,
+                                "done": 0, "total": len(kb.STEPS), "tables_done": 0, "tables_total": 0,
+                                "rows": 0, "figures": 0,
                                "started_at": datetime.now(timezone.utc).isoformat(),
                                "previous_generation": self.store.active_generation() if self.store is not None else None,
                                "started_by": admin_id}
@@ -928,7 +947,7 @@ class SourcesController:
             previous_generation = self.store.active_generation() if self.store is not None else None
             cfg = self.svc.load()
             entries = self._configured_connections()
-            table_count = figure_count = 0
+            table_count = row_count = figure_count = 0
             completed_connections = 0
             last_source = None
             chosen = list(cfg.get("sources.selected_tables") or [])
@@ -964,16 +983,19 @@ class SourcesController:
                 last_source = source
                 completed_connections += 1
                 table_count += len(result.snapshot.tables)
+                row_count += sum(int(getattr(table, "row_count", 0) or 0) for table in result.snapshot.tables)
                 figure_count += len({record.subject for record in result.proof.bound}) if result.proof is not None else 0
                 with self._lock:
                     self._state.update({"tables_done": table_count, "tables_total": table_total or table_count,
-                                        "figures": figure_count})
+                                        "tables": table_count, "rows": row_count, "figures": figure_count})
                     checks = dict(self._state.get("connection_checks") or {})
                     ident = str(entry.get("id") or "")
                     check = dict(checks.get(ident, {}))
-                    check["last_reading_at"] = datetime.now(timezone.utc).isoformat()
+                    read_at = datetime.now(timezone.utc).isoformat()
+                    check["last_reading_at"] = read_at
                     checks[ident] = check
                     self._state["connection_checks"] = checks
+                    self._state["last_reading_at"] = read_at
                     self._write_state()
             pdf_result: dict[str, list[str]] = {"indexed": [], "warnings": []}
             pdf_folder = str(self._state.get("pdf_folder") or "")
@@ -1018,6 +1040,7 @@ class SourcesController:
                                     "step_text": ("UI-SOURCE-BUILD-FAILED" if terminal == "failed" else
                                                   "UI-SOURCE-BUILD-READY" if terminal == "ready" else "UI-SOURCE-BUILD-STOPPED"),
                                     "connections": completed_connections, "tables": table_count, "figures": figure_count,
+                                     "rows": row_count,
                                     "pdf_indexed": pdf_result["indexed"], "pdf_warnings": pdf_result["warnings"],
                                     "elapsed_seconds": self._elapsed(self._state),
                                     "reason": "UI-SOURCE-BUILD-NO-CONNECTIONS" if terminal == "failed" else ""})
@@ -1096,6 +1119,8 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
     def render(request: Request, token: str, *, form_values: Mapping[str, Any] | None = None,
                form_error: str = "", test_result: str | None = None, admin_id: str = "") -> Response:
         state = controller.state()
+        if state.get("last_reading_at"):
+            state["last_reading"] = _local_time(ctx.config, state["last_reading_at"])
         cfg = ctx.config.load()
         state["sql_policy_text"] = ("UI-SOURCE-SQL-LOCAL-ONLY" if
                                     cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled") else
@@ -1168,6 +1193,8 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             return checked
         _admin, token, _data = checked
         state = controller.state()
+        if state.get("last_reading_at"):
+            state["last_reading"] = _local_time(ctx.config, state["last_reading_at"])
         poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll"))
         html = sources_view.progress_html(state, lambda key, **values: _text(ctx.config, key, **values),
                                           poll_seconds=poll_seconds)
@@ -1333,9 +1360,29 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         admin, token, _data = checked
         try:
             controller.start_build(admin)
+        except SourceOperationError as exc:
+            return failure(request, token, admin, "source_build_failed", exc)
         except RuntimeError:
             exc = SourceOperationError("UI-SOURCE-BUILD-RUNNING")
             return failure(request, token, admin, "source_build_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_build", "knowledge")
+        return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/storage-consent")
+    async def storage_consent(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, _data = checked
+        try:
+            controller.confirm_local_storage(admin)
+            controller.start_build(admin)
+        except SourceOperationError as exc:
+            return failure(request, token, admin, "source_build_failed", exc)
+        except RuntimeError:
+            exc = SourceOperationError("UI-SOURCE-BUILD-RUNNING")
+            return failure(request, token, admin, "source_build_failed", exc)
+        ctx.auth.audit_admin_action(admin, "source_storage_consent", "company_data_on_this_pc")
         ctx.auth.audit_admin_action(admin, "source_build", "knowledge")
         return done(ctx, token, "/admin/sources")
 
