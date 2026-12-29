@@ -375,7 +375,7 @@ def _unread(build, claims, topic, periods_of, base) -> None:
     if not unread:
         return
     ids = tuple(x.resource.id for c in unread for x in c.members.values())
-    build.add("conflict", ("unread", *ids), _t("BUILD-Q-UNREAD", names=", ".join(f'"{c.name}"' for c in unread)),
+    build.add("mapping", ("unread", *ids), _t("BUILD-Q-UNREAD", names=", ".join(f'"{c.name}"' for c in unread)),
               build.span(ids, []), (("leave", "BUILD-A-KEEP-NAMES", _t("BUILD-C-KEEP-NAMES"), "other", ids, ()),),
               after=base, other=(ids, ()))
 

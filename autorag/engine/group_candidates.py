@@ -238,7 +238,7 @@ def left_out(tables: tuple[CandidateTable, ...], groups: tuple["CandidateGroup",
 
 def cryptic(name: str) -> bool:
     """A column name that says nothing by itself (f1, d, hrs): its reading is a guess."""
-    return any(c.isdigit() for c in name) or len(name) <= 3 or not set("aeiouyAEIOUY") & set(name) and name.isascii()
+    return any(c.isdigit() for c in name) or len(name) <= 2 or name.isascii() and not set("aeiouyAEIOUY") & set(name)
 
 def not_english(name: str) -> bool:
     return any(c.isalpha() and not c.isascii() for c in name)

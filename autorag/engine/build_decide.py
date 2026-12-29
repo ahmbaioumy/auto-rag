@@ -359,7 +359,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     canonical_columns, encodings, types = [], [], {}
     typed_meanings: dict[str, str] = {}
     for question in given.questions:
-        found = given.own(question).get("meanings") if question.kind == "conflict" else None
+        found = given.own(question).get("meanings") if question.kind == "mapping" else None
         if isinstance(found, dict):
             typed_meanings.update({str(k): str(v).strip() for k, v in found.items() if str(v).strip()})
     columns = [c for c in columns if not c.private and not (c.ids() <= keys and c is not identity)]
