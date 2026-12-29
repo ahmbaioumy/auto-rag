@@ -88,9 +88,6 @@ class StrictNotation(unittest.TestCase):
     def test_a_join_that_would_drop_rows_refuses(self):
         sql = "SELECT SUM(s.Amount) FROM Sales s JOIN Customers c ON s.CustomerId = c.CustomerId"
         self.assertTrue(self.translate(sql).accepted)
-        empty = replace(relation(), columns=tuple(replace(c, nullable=True) if c.id == "Sales.CustomerId" else c
-                                                  for c in relation().columns))
-        self.assertEqual(self.translate(sql, empty).refusal.code, "empty_link")
         orphans = replace(relation(), links=(notation.ApprovedLink("CustomerId", "Customers", "CustomerId", True, True,
                                                                    False),))
         self.assertEqual(self.translate(sql, orphans).refusal.code, "empty_link")
@@ -123,7 +120,7 @@ class StrictNotation(unittest.TestCase):
         self.assertEqual(self.translate("SELECT COUNT(*) FROM Sales").plan.operation, "rows")
         self.assertEqual(self.translate("SELECT COUNT(DISTINCT Code) FROM Sales").plan.operation, "different")
         self.assertEqual(self.translate("SELECT COUNT(Optional) FROM Sales").refusal.code, "nullable_count")
-        self.assertEqual(self.translate("SELECT COUNT(DISTINCT Region) FROM Sales").refusal.code, "distinct_semantics")
+        self.assertEqual(self.translate("SELECT COUNT(DISTINCT Region) FROM Sales").plan.column, "Sales.Region")
         without_operation = replace(relation(), columns=tuple(
             replace(column, operations=frozenset()) if column.id == "Sales.Code" else column
             for column in relation().columns))
@@ -197,6 +194,72 @@ class StrictNotation(unittest.TestCase):
         tree.set("hint", "force index")
         with self.assertRaises(notation._Reject):
             notation._audit(tree)
+
+
+def chain() -> notation.Relation:
+    """lines -> orders -> buyers, asked from any of the three."""
+    def column(table: str, name: str, kind: str = "int", **more: object) -> notation.Column:
+        return notation.Column(f"{table}.{name}", name, kind, False, frozenset({"different", "sum"}), **more)
+
+    columns = (column("lines", "line_id"), column("lines", "order_id"), column("lines", "price"),
+               column("orders", "order_id"), column("orders", "buyer_id"), column("orders", "placed", "date", date=True),
+               column("buyers", "buyer_id"), column("buyers", "town", "text", group=True))
+    links = (notation.ApprovedLink("order_id", "orders", "order_id", True, True, True, "lines"),
+             notation.ApprovedLink("buyer_id", "buyers", "buyer_id", True, True, True, "orders"))
+    return notation.Relation("orders", columns, "order", links, "orders",
+                             (("lines", "lines", "line"), ("buyers", "buyers", "buyer")))
+
+
+class SeveralLinksAndDateWritings(unittest.TestCase):
+    JOINED = ("FROM buyers b JOIN orders o ON o.buyer_id = b.buyer_id JOIN lines l ON l.order_id = o.order_id "
+              "WHERE b.town = 'Lima'")
+
+    def translate(self, sql: str, card: notation.Relation | None = None):
+        return notation.translate(sql, card or chain(), max_chars=10000)
+
+    def test_the_finest_table_is_the_root_whatever_the_from_says(self):
+        result = self.translate("SELECT COUNT(*) " + self.JOINED)
+        self.assertEqual((result.plan.operation, result.plan.column), ("rows", "lines"), result.refusal)
+        self.assertEqual(set(result.joins), {("orders", "buyer_id", "buyers", "buyer_id"),
+                                             ("lines", "order_id", "orders", "order_id")})
+        self.assertEqual(self.translate("SELECT SUM(l.price) " + self.JOINED).plan.column, "lines.price")
+
+    def test_a_figure_of_a_table_above_the_root_refuses(self):
+        self.assertEqual(self.translate("SELECT SUM(o.buyer_id) " + self.JOINED).refusal.code, "unsupported_shape")
+        self.assertEqual(self.translate("SELECT COUNT(DISTINCT b.buyer_id) " + self.JOINED).refusal.code,
+                         "unsupported_shape")  # two links away: no column of the root holds it
+
+    def test_the_key_of_a_joined_table_is_counted_on_the_root(self):
+        result = self.translate("SELECT COUNT(DISTINCT o.order_id) " + self.JOINED)
+        self.assertEqual((result.plan.operation, result.plan.column), ("different", "lines.order_id"), result.refusal)
+
+    def test_a_second_way_or_a_gap_refuses(self):
+        card = chain()
+        second = replace(card, links=card.links + (
+            notation.ApprovedLink("line_id", "buyers", "buyer_id", True, True, True, "lines"),))
+        self.assertEqual(self.translate("SELECT COUNT(*) " + self.JOINED, second).refusal.code, "several_links")
+        gap = replace(card, links=(card.links[0], replace(card.links[1], complete=False)))
+        self.assertEqual(self.translate("SELECT COUNT(*) " + self.JOINED, gap).refusal.code, "empty_link")
+        sibling = "SELECT COUNT(*) FROM lines l JOIN orders o ON l.order_id = o.order_id JOIN buyers b ON b.buyer_id = l.line_id"
+        self.assertFalse(self.translate(sibling).accepted)
+
+    def test_strftime_says_the_year_and_the_month(self):
+        for where, expected in (("strftime('%Y', o.placed) = '2024'", (2024, 0)),
+                                ("strftime('%Y', o.placed) = '2024' AND strftime('%m', o.placed) = '03'", (2024, 3)),
+                                ("strftime('%Y-%m', o.placed) = '2024-03'", (2024, 3))):
+            with self.subTest(where=where):
+                result = self.translate("SELECT COUNT(*) FROM orders o WHERE " + where)
+                self.assertTrue(result.accepted, result.refusal)
+                self.assertEqual((result.plan.year, result.plan.month), expected)
+        grouped = self.translate("SELECT strftime('%Y-%m', o.placed), COUNT(*) FROM orders o "
+                                 "GROUP BY strftime('%Y-%m', o.placed)")
+        self.assertEqual(grouped.plan.split, ("year", "month"), grouped.refusal)
+        for where in ("strftime('%Y', o.placed) = 2024", "strftime('%m', o.placed) = '3'",
+                      "strftime('%d', o.placed) = '03'", "strftime('%Y', o.placed) > '2020'",
+                      "strftime('%Y', o.placed, '-1 year') = '2024'", "lower(o.placed) = '2024'",
+                      "strftime('%m', o.placed) = '03'", "strftime('%Y', o.buyer_id) = '2024'"):
+            with self.subTest(where=where):
+                self.assertFalse(self.translate("SELECT COUNT(*) FROM orders o WHERE " + where).accepted)
 
 
 class ConfirmationIdentity(unittest.TestCase):

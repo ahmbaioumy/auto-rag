@@ -111,6 +111,7 @@ MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every 
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
 MSG_KEY_REPEATS = "MSG-SEM-130"  # a measured key repeats now: the link stops
+MSG_JOIN_NOT_WHOLE = "MSG-SEM-131"  # {link}: a joined query relies on a link that not every row follows any more
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_GROUPS_OVERLAP = "CAT-NOTE-OVERLAP"  # a thing in several groups is counted in each
 MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and without capitals and blanks
@@ -1267,15 +1268,17 @@ class AnswerEngine:
         """Nothing said before in this conversation is continued (it used information closed since)."""
         self._plan_way.forget_conversation(principal_id, conversation_id)
 
-    def calculate(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
+    def calculate(self, plan: Mapping[str, Any], principal_id: str,
+                  whole: Sequence[tuple[str, str, str, str]] = ()) -> Calculation:
         """One plan {operation, column, filters, split, year, month, top} through the SAME guarded path as a question. What the
         catalogue does not allow is refused with the true reason; a person without the right learns nothing about a column.
         A result of several calculations comes from one state of the data: when an update arrives between two of them the
-        whole is calculated once again, and when that one is met too, no number is given."""
+        whole is calculated once again, and when that one is met too, no number is given. `whole`: the links a joined
+        query notation relied on (`sql_notation.Translation.joins`): no number when a row of one lacks its parent now."""
         for _again in (False, True):
             self._tls.states = states = []
             try:
-                result = self._calculate_plan(plan, principal_id)
+                result = self._calculate_plan(plan, principal_id, whole)
             finally:
                 self._tls.states = None
             if self._one_state(states):
@@ -1292,12 +1295,29 @@ class AnswerEngine:
         generations = [generation for generation, _ in states]
         return not generations or self._store.only_words_since(min(generations), max(generations))
 
-    def _calculate_plan(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
+    def _whole_links(self, catalogue: Catalogue, whole: Sequence[tuple[str, str, str, str]], principal_id: str) -> None:
+        for child, child_column, parent, parent_column in whole:
+            link = (child, child_column, parent, parent_column)
+            paths = [f"{path}/{column}" for table, column in ((child, child_column), (parent, parent_column))
+                     for path in mb.table_paths((table,), catalogue.source_id)]
+            accepted = any(k.accepted and not k.private
+                           and (k.child_table, k.child_column, k.parent_table, k.parent_column) == link
+                           for k in catalogue.model.links)
+            if not accepted or not self._gate.check(principal_id, tuple(paths)).allowed:
+                raise cg.Refused(cg.UNKNOWN, name=child_column)
+            decision = mb.rows_without_parent(*link)
+            rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
+            if not rows or next(iter(rows[0].values())) != 0:
+                raise cg.Refused(MSG_JOIN_NOT_WHOLE, link=f"{child}.{child_column} -> {parent}.{parent_column}")
+
+    def _calculate_plan(self, plan: Mapping[str, Any], principal_id: str,
+                        whole: Sequence[tuple[str, str, str, str]] = ()) -> Calculation:
         try:
             asked = cg.read_plan(plan)
             catalogue = self.catalogue_now()
             self._plan_rights(catalogue, asked, principal_id)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
+            self._whole_links(catalogue, whole, principal_id)
             self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False
             if asked.operation == gm.SHARE or asked.time_split:  # several calculations, one result
                 access = self._ask_back._access(principal_id)  # noqa: SLF001

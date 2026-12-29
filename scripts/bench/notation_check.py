@@ -151,15 +151,12 @@ def _relation(engine: Any, catalogue: Any, principal: str, database: Path, relat
     if len(tables) != 1:
         return notation.Relation(relation_name, ())
     table_id = tables[0]["id"]
-    relation_links = [link for link in catalogue.model.links if link.child_table == table_id
-                      and link.accepted and not link.private and not link.orphans]
-    linked_tables = {table_id, *(link.parent_table for link in relation_links)}
     raw_entries = {entry.id: entry for entry in catalogue.entries}
     columns: list[notation.Column] = []
     metadata_by_table: dict[str, dict[str, tuple[str, bool, bool]]] = {}
     for shown in listed:
         item = raw_entries.get(shown["id"])
-        if item is None or item.table not in linked_tables:
+        if item is None or item.kind not in (gm.COLUMN, gm.PRODUCT):
             continue
         metadata = metadata_by_table.setdefault(item.table, _schema_columns(database, item.table))
         operations = frozenset(shown["operations"])
@@ -196,12 +193,17 @@ def _relation(engine: Any, catalogue: Any, principal: str, database: Path, relat
     whole = {(state.child, state.child_column, state.parent, state.parent_column)
              for state in link_states if state.share == 1.0}
     links = tuple(notation.ApprovedLink(
-        link.child_column, link.parent_table, link.parent_column, link.accepted and not link.private, True,
+        link.child_column, link.parent_table, link.parent_column, not link.private, True,
         not link.orphans and not link.noted
-        and (link.child_table, link.child_column, link.parent_table, link.parent_column) in whole)
-        for link in catalogue.model.links if link.child_table == table_id)
-    row_grain = tables[0].get("row", "") if "rows" in tables[0]["operations"] else ""
-    return notation.Relation(relation_name, tuple(columns), row_grain, links, table_id)
+        and (link.child_table, link.child_column, link.parent_table, link.parent_column) in whole, link.child_table)
+        for link in catalogue.model.links if link.accepted)
+
+    def grain(entry: Mapping[str, Any]) -> str:
+        return entry.get("row", "") if "rows" in entry["operations"] else ""
+
+    others = tuple((entry["id"], entry["id"], grain(entry)) for entry in listed
+                   if entry["kind"] == gm.TABLE and entry["id"] != table_id)
+    return notation.Relation(table_id, tuple(columns), grain(tables[0]), links, table_id, others)
 
 
 def _plan_form(plan: Any) -> dict[str, Any]:
@@ -218,9 +220,10 @@ def _plan_form(plan: Any) -> dict[str, Any]:
     return form
 
 
-def _calculate(engine: Any, principal: str, plan: Any) -> tuple[list[tuple[Any, ...]], list[str], str]:
+def _calculate(engine: Any, principal: str, plan: Any,
+               joins: Sequence[tuple[str, str, str, str]] = ()) -> tuple[list[tuple[Any, ...]], list[str], str]:
     engine._tls.catalogue = None
-    calculation = engine.calculate(_plan_form(plan), principal)
+    calculation = engine.calculate(_plan_form(plan), principal, joins)
     if calculation.answer.message_id:
         return [], [], str(calculation.answer.message_id)
     rows = [(*labels, value) for labels, value in calculation.rows]
@@ -271,7 +274,7 @@ def check_replies(reply_path: Path, sqlite_dir: Path, sentences_path: Path,
         matches, rows, key = False, [], []
         if translated.accepted and not refusal:
             try:
-                rows, columns, refusal = _calculate(engine, bench.user, translated.plan)
+                rows, columns, refusal = _calculate(engine, bench.user, translated.plan, translated.joins)
             except Exception as error:  # noqa: BLE001 - counted and named, never a number
                 refusal = f"engine_error_{type(error).__name__}"
             if not refusal and not must_refuse:

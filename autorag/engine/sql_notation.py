@@ -40,6 +40,7 @@ class Relation:
     row_grain: str = ""
     links: tuple["ApprovedLink", ...] = ()
     table_id: str = ""  # the catalogue's id of the table itself (what a row count names)
+    tables: tuple[tuple[str, str, str], ...] = ()  # (relation, table id, row grain) of the other tables the card shows
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,7 @@ class ApprovedLink:
     approved: bool
     many_to_one: bool
     complete: bool = True
+    child_relation: str = ""  # "": the card's own table
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,8 @@ class Refusal:
 class Translation:
     plan: cg.Plan | None = None
     refusal: Refusal | None = None
+    # (child table, column, parent table, column) of every JOIN: each must hold for EVERY child row when the figure is made
+    joins: tuple[tuple[str, str, str, str], ...] = ()
 
     @property
     def accepted(self) -> bool:
@@ -83,7 +87,6 @@ _REASONS: Mapping[str, str] = {
     "operation_not_approved": "The approved card does not allow this calculation.",
     "bad_type": "The column type does not support this calculation or comparison.",
     "nullable_count": "The app cannot count the non-empty values of a column that can be empty yet.",
-    "distinct_semantics": "Distinct counting needs approved identity and collation semantics.",
     "unsupported_value": "The app cannot apply this filter value exactly yet.",
     "several_dates": "The app can use only one date column in one calculation.",
     "period_conflict": "The app cannot combine these period conditions yet.",
@@ -141,7 +144,11 @@ _CONSUMED_FIELDS: Mapping[type, frozenset[str]] = {
     exp.Literal: frozenset({"this", "is_string"}), exp.Paren: frozenset({"this"}),
     exp.Year: frozenset({"this"}), exp.Month: frozenset({"this"}), exp.TsOrDsToDate: frozenset({"this", "default_date"}),
     exp.Distinct: frozenset({"expressions"}), exp.Mul: frozenset({"this", "expression"}),
+    exp.Anonymous: frozenset({"this", "expressions"}),  # strftime only; any other name is refused where it is read
 }
+# strftime formats that say exactly the year and/or the month: {format: (parts, what the compared text must look like)}
+_STRFTIME = {"%Y": ((exp.Year,), r"(\d{4})"), "%m": ((exp.Month,), r"(\d{2})"),
+             "%Y-%m": ((exp.Year, exp.Month), r"(\d{4})-(\d{2})")}
 HANDLED_NODE_TYPES = frozenset(_CONSUMED_FIELDS)
 
 
@@ -188,7 +195,7 @@ class _Used:
             raise _Reject("unsupported_node")
 
 
-def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
+def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tuple[tuple[str, str, str, str], ...]]:
     if len(text) > max_chars:
         raise _Reject("input_too_long")
     try:
@@ -214,61 +221,6 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
         alias = node.args.get("alias")
         return name, used.name(used(alias).this) if alias is not None else name
 
-    source = tree.args.get("from_")
-    table_node = source.this if source else None
-    if not isinstance(table_node, exp.Table):
-        raise _Reject("unknown_relation")
-    used(source)
-    table, qualifier = table_names(table_node)
-    if table.casefold() != _last(card.name).casefold():
-        raise _Reject("unknown_relation")
-    qualifiers = {qualifier.casefold(): table}
-    joins = tree.args.get("joins") or ()
-    joined = False
-    if joins:
-        if len(joins) != 1:
-            raise _Reject("unsupported_node")
-        join = used(joins[0])
-        parent = join.this
-        if not isinstance(parent, exp.Table) or str(join.args.get("kind") or "").casefold() not in ("", "inner"):
-            raise _Reject("unsupported_node")
-        parent_table, parent_qualifier = table_names(parent)
-        if parent_qualifier.casefold() in qualifiers or parent_table.casefold() == table.casefold():
-            raise _Reject("unsupported_shape")  # a table joined to itself: its columns could not be told apart
-        qualifiers[parent_qualifier.casefold()] = parent_table
-        links = [link for link in card.links if link.approved and link.many_to_one
-                 and _last(link.parent_relation).casefold() == parent_table.casefold()]
-        if not links:
-            raise _Reject("unsupported_node")
-        if len(links) > 1:
-            raise _Reject("several_links")
-        link = links[0]
-
-        def endpoint(wanted: str, owner: str) -> Column:
-            found = [column for column in card.columns
-                     if column.name.casefold() == _last(wanted).casefold() and _table_of(column) == owner.casefold()]
-            if len(found) != 1:
-                raise _Reject("unsupported_node")
-            return found[0]
-
-        child_key, parent_key = endpoint(link.child_column, table), endpoint(link.parent_column, parent_table)
-        on = join.args.get("on")
-        if not isinstance(on, exp.EQ) or not isinstance(on.this, exp.Column) or not isinstance(on.expression, exp.Column):
-            raise _Reject("unsupported_node")
-        used(on)
-        sides = set()
-        for side in (on.this, on.expression):
-            used(side)
-            owner = side.args.get("table")
-            sides.add((used.name(owner).casefold() if owner is not None else "", used.name(side.this).casefold()))
-        if sides != {(qualifier.casefold(), _last(child_key.id).casefold()),
-                     (parent_qualifier.casefold(), _last(parent_key.id).casefold())}:
-            raise _Reject("unsupported_node")
-        # INNER JOIN drops the rows without a parent; the PLAN would not: only a link without such rows is the same
-        if child_key.nullable or not link.complete:
-            raise _Reject("empty_link")
-        joined = True
-
     def bind(node: Any) -> Column:
         node = plain(node)
         if not isinstance(node, exp.Column):
@@ -291,8 +243,83 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
             raise _Reject("ambiguous_name")
         return matches[0]
 
+    def relation_of(name: str) -> str:
+        return _last(name or card.name).casefold()
+
+    known_tables = {relation_of(""), *(relation_of(name) for name, _, _ in card.tables),
+                    *(relation_of(link.parent_relation) for link in card.links)}
+    source = tree.args.get("from_")
+    table_node = source.this if source else None
+    if not isinstance(table_node, exp.Table):
+        raise _Reject("unknown_relation")
+    used(source)
+    first_table, qualifier = table_names(table_node)
+    if first_table.casefold() not in known_tables:
+        raise _Reject("unknown_relation")
+    qualifiers = {qualifier.casefold(): first_table}
+    present = [first_table.casefold()]
+    edges: list[tuple[Column, Column, ApprovedLink]] = []  # (child column, parent column, link)
+    for join in tree.args.get("joins") or ():
+        used(join)
+        other = join.this
+        if not isinstance(other, exp.Table) or str(join.args.get("kind") or "").casefold() not in ("", "inner"):
+            raise _Reject("unsupported_node")
+        new_table, new_qualifier = table_names(other)
+        if new_qualifier.casefold() in qualifiers or new_table.casefold() in present:
+            raise _Reject("unsupported_shape")  # a table joined to itself: its columns could not be told apart
+        if new_table.casefold() not in known_tables:
+            raise _Reject("unknown_relation")
+        qualifiers[new_qualifier.casefold()] = new_table
+        present.append(new_table.casefold())
+        on = join.args.get("on")
+        if not isinstance(on, exp.EQ) or not isinstance(on.this, exp.Column) or not isinstance(on.expression, exp.Column):
+            raise _Reject("unsupported_node")
+        used(on)
+        one, two = bind(on.this), bind(on.expression)
+        if (_table_of(one) == new_table.casefold()) == (_table_of(two) == new_table.casefold()):
+            raise _Reject("unsupported_node")  # one side must be the joined table, the other one already there
+
+        def is_end(column: Column, relation: str, name: str) -> bool:
+            return _table_of(column) == relation_of(relation) and _last(column.id).casefold() == _last(name).casefold()
+
+        found = [(child, parent, link) for child, parent in ((one, two), (two, one)) for link in card.links
+                 if link.approved and link.many_to_one and is_end(child, link.child_relation, link.child_column)
+                 and is_end(parent, link.parent_relation, link.parent_column)]
+        if len(found) != 1:
+            raise _Reject("several_links" if found else "unsupported_node")
+        edges.append(found[0])
+    # every joined row is one row of ONE table (the root): the others hang above it, each reached one way
+    parents = [_table_of(parent) for _, parent, _ in edges]
+    roots = [name for name in present if name not in parents]
+    if len(parents) != len(set(parents)) or len(roots) != 1:
+        raise _Reject("unsupported_shape")
+    table = roots[0]
+
+    def ways(start: str, goal: str, seen: frozenset[str]) -> int:
+        """Upward ways over ALL links of the card: the calculation must have no second one to take."""
+        total = 0
+        for link in card.links:
+            if relation_of(link.child_relation) != start:
+                continue
+            above = relation_of(link.parent_relation)
+            if above == goal:
+                total += 1
+            elif above not in seen:
+                total += ways(above, goal, seen | {above})
+        return total
+
+    if any(ways(table, name, frozenset({table})) != 1 for name in parents):
+        raise _Reject("several_links")
+    if not all(link.complete for _, _, link in edges):
+        raise _Reject("empty_link")
+
+    def place(column: Column) -> tuple[str, str]:
+        return column.id.rsplit(".", 1)[0], column.id.rsplit(".", 1)[-1]
+
+    whole = tuple((*place(child), *place(parent)) for child, parent, _ in edges)
+
     def base_column(column: Column) -> bool:
-        return _table_of(column) == table.casefold()
+        return _table_of(column) == table
 
     date_columns: dict[str, Column] = {}
 
@@ -312,6 +339,20 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
         date_columns[column.id] = column
         return column
 
+    def strftime_of(node: Any) -> tuple[tuple[type, ...], str, Column]:
+        """(the parts it says, what its text looks like, the date column) of strftime('%Y' | '%m' | '%Y-%m', date)."""
+        arguments = node.expressions
+        if str(node.this).casefold() != "strftime" or len(arguments) != 2 or not isinstance(arguments[0], exp.Literal) \
+                or not arguments[0].is_string or arguments[0].this not in _STRFTIME:
+            raise _Reject("unsupported_node")
+        used(node)
+        parts, form = _STRFTIME[used(arguments[0]).this]
+        column = bind(arguments[1])
+        if not column.date:
+            raise _Reject("bad_type")
+        date_columns[column.id] = column
+        return parts, form, column
+
     # ---- the figure ----------------------------------------------------------------------------------------------------
     aliases: list[str] = []
     fields: list[Any] = []
@@ -327,21 +368,27 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
     if len(figures) != 1:
         raise _Reject("unsupported_shape")
     figure = used(figures[0])
-    rows_of = card.table_id or card.name
+    if table == relation_of(""):
+        rows_of, row_grain = card.table_id or card.name, card.row_grain
+    else:
+        found_tables = [(table_id, grain) for name, table_id, grain in card.tables if relation_of(name) == table]
+        rows_of, row_grain = found_tables[0] if len(found_tables) == 1 else ("", "")
     if isinstance(figure, exp.Count):
         argument = plain(figure.this)
         if isinstance(argument, exp.Star):
             used(argument)
-            if not card.row_grain:
+            if not row_grain:
                 raise _Reject("bad_type")
             operation, column_id = "rows", rows_of
         elif isinstance(argument, exp.Distinct) and len(argument.expressions) == 1:
             used(argument)
             selected = bind(argument.expressions[0])
-            if joined and not base_column(selected):
-                raise _Reject("unsupported_shape")
-            if selected.nullable or not selected.identity or not selected.collation:
-                raise _Reject("distinct_semantics")
+            if not base_column(selected):
+                # the key of a joined table holds, row for row, the value of the root's column that points at it
+                pointing = [child for child, parent, _ in edges if parent.id == selected.id and base_column(child)]
+                if len(pointing) != 1:
+                    raise _Reject("unsupported_shape")
+                selected = pointing[0]
             if "different" not in selected.operations:
                 raise _Reject("operation_not_approved")
             operation, column_id = "different", selected.id
@@ -349,7 +396,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
             selected = bind(argument)
             if selected.nullable:
                 raise _Reject("nullable_count")
-            if not card.row_grain:
+            if not row_grain:
                 raise _Reject("bad_type")
             operation, column_id = "rows", rows_of
         else:
@@ -366,8 +413,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
                 raise _Reject("bad_type")
         else:
             selected = bind(argument)
-        if joined and not base_column(selected):
-            raise _Reject("unsupported_shape")
+        if not base_column(selected):
+            raise _Reject("unsupported_shape")  # a figure of a table above the root would be added once per root row
         if not _numeric(selected):
             raise _Reject("bad_type")
         if operation not in selected.operations:
@@ -397,6 +444,20 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
             raise _Reject("unsupported_value")
         used(right)
         value = str(right.this)
+        if isinstance(left, exp.Anonymous):
+            parts, form, _ = strftime_of(left)
+            written = re.fullmatch(form, value)
+            if op != "=" or not right.is_string:
+                raise _Reject("bad_type")  # a text is never equal to a number
+            if not written:
+                raise _Reject("unsupported_value")
+            for part, said in zip(parts, written.groups()):
+                if part in periods:
+                    raise _Reject("period_conflict")
+                if not 1 <= int(said) <= (12 if part is exp.Month else _dt.MAXYEAR - 1):
+                    raise _Reject("unsupported_value")
+                periods[part] = int(said)
+            return
         if isinstance(left, (exp.Year, exp.Month)):
             date_part(left)
             part = type(left)
@@ -470,6 +531,11 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
                 if column.nullable:
                     raise _Reject("empty_dates")  # SQL keeps a group of empty dates, the calculation does not
                 split.append("year" if isinstance(node, exp.Year) else "month")
+            elif isinstance(node, exp.Anonymous):
+                parts, _, column = strftime_of(node)
+                if column.nullable:
+                    raise _Reject("empty_dates")
+                split.extend("year" if part is exp.Year else "month" for part in parts)
             else:
                 column = bind(node)
                 if not column.group:
@@ -492,6 +558,10 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
             date_part(node)
             if ("year" if isinstance(node, exp.Year) else "month") not in split:
                 raise _Reject("unsupported_shape")
+        elif isinstance(node, exp.Anonymous):
+            parts, _, _ = strftime_of(node)
+            if any(("year" if part is exp.Year else "month") not in split for part in parts):
+                raise _Reject("unsupported_shape")
         elif bind(node).id not in split:
             raise _Reject("unsupported_shape")
 
@@ -503,7 +573,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
     if date_columns:
         payload["date"] = next(iter(date_columns))
     try:
-        return cg.read_plan(payload)
+        return cg.read_plan(payload), whole
     except cg.Refused as error:
         raise _Reject("unsupported_shape") from error
 
@@ -511,7 +581,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> cg.Plan:
 def translate(text: str, card: Relation, *, max_chars: int) -> Translation:
     """Return an exact catalogue PLAN or a user-displayable refusal; never execute or repair SQL."""
     try:
-        return Translation(plan=_translate(text, card, max_chars))
+        plan, whole = _translate(text, card, max_chars)
+        return Translation(plan=plan, joins=whole)
     except _Reject as error:
         code = error.code if error.code in _REASONS else "unsupported_shape"
     except Exception:  # noqa: BLE001 - whatever this reader did not foresee is refused, never guessed
