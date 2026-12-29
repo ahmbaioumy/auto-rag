@@ -1,4 +1,4 @@
-﻿"""Deterministic, non-approving table family candidates and factual change flags."""
+"""Deterministic, non-approving table family candidates and factual change flags."""
 from __future__ import annotations
 import math
 import re

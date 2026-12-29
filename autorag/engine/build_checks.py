@@ -1,4 +1,4 @@
-﻿"""Evidence integrity and scope checks for Build claims."""
+"""Evidence integrity and scope checks for Build claims."""
 from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Context, Decimal, Inexact, InvalidOperation

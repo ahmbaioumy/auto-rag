@@ -1,4 +1,4 @@
-﻿"""Strict immutable contracts for staged Build proposals and execution policy."""
+"""Strict immutable contracts for staged Build proposals and execution policy."""
 from __future__ import annotations
 
 import datetime as dt
