@@ -97,3 +97,11 @@ def test_journal_keeps_the_choice_refuses_a_second_answer_and_reopens_dependants
     assert journal.add_unit("read", "r", "READ_TABLE", "b" * 64) == "pending"  # changed evidence
     assert journal.answer_suspended(first) and journal.answers() == {}
     assert journal.submit_answer("q", H, "actor", "No", "no") != first
+
+
+def test_a_conversion_without_a_number_is_dropped_and_the_reply_kept():
+    from autorag.engine.build_contract import TransformAssertion
+    found = TransformAssertion.model_validate_json(
+        '{"value":{"cast":"exact","scale":":","offset":":","codes":[],"unknown_code":"block"},'
+        '"evidence":[{"ref":"E1","quote":null}],"unknown_reason":null}')
+    assert found.value is None and found.unknown_reason == "no usable conversion"

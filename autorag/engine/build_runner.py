@@ -260,6 +260,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
     from autorag.engine.build_findings import survey
+    from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
     from autorag.engine.group_candidates import candidate_tables_from_packages, score_candidates
     from autorag.engine.package_render import tables_of
 
@@ -275,9 +276,19 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
 
     claims: list[Any] = []
     statements: list[Any] = []
-    for table_id in sorted(tables, key=lambda i: (tables[i].payload.table.name, i)):
-        if read_scope is None or table_id in read_scope:
+    scope = {i: p for i, p in tables.items() if read_scope is None or i in read_scope}
+    takes = plan(scope, facts, work.settings) if work.settings["take_over"] and hasattr(facts, "profile") else {}
+    retried: dict[str, str] = {}
+    for table_id in sorted(scope, key=lambda i: (tables[i].payload.table.name, i)) if not takes else takes:
+        take = takes.get(table_id)
+        if take is None:
             claims += registry.handler("READ_TABLE")(work, tables[table_id])
+            continue
+        read_again(take, claims, retried)
+        if take.read or take.table_level:
+            claims += registry.handler("READ_TABLE")(work, tables[table_id], take.read, take.table_level)
+        claims += taken_claims(work.run_id, table_id, take, claims, tables)
+    differs = {column_id: why for take in takes.values() for column_id, why in take.differs.items() if why in SHOWN}
     for package in texts:
         found_claims, found = registry.handler("READ_TEXT")(work, package)
         claims += found_claims
@@ -286,13 +297,15 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
 
     groups = []
     for candidate in candidates.groups:
-        group = registry.handler("CONNECT_COLUMNS")(work, tables, candidate.member_ids, facts, meanings, identity)
+        group = registry.handler("CONNECT_COLUMNS")(work, tables, candidate.member_ids, facts, meanings, identity,
+                                                    differs)
         if statements:
             links = registry.handler("CONNECT_TEXT")(work, statements, group)
             group = replace(group, text_links=links)
         groups.append(group)
 
     findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements)
+    findings.taken = sum(len(take.taken) for take in takes.values())
     questions = registry.handler("ASK")(groups, meanings, work.settings, findings)
     for question in questions:
         work.journal.store_question(question.id, question.proposal_hash, question.model_dump_json())
