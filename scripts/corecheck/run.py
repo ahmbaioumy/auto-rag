@@ -474,8 +474,9 @@ def run_database(database: str, out: Path, ai: str) -> int:
             # every core check runs twice: with the AI answering no question (as shipped) and answering
             t_step = time.monotonic()
             page.goto(url + "/admin/model")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # the AI settings are folded
             page.select_option("select[name=answers_questions]", ai)
-            submit(page, "form[action='/admin/model/settings'] button")
+            submit(page, "form.answer-switch button")  # the page's own switch and its button
             page.goto(url + "/admin/model")
             set_to = page.input_value("select[name=answers_questions]")
             add_step("ai_answers", int(set_to == ai), int(set_to != ai), 0, time.monotonic() - t_step, f"AI answers {set_to}",
@@ -584,6 +585,45 @@ def run_database(database: str, out: Path, ai: str) -> int:
                 add_step("understood_accept", 0, 1, 0, time.monotonic() - t_step,
                          f"yes={accepted} {type(exc).__name__}: {exc}", fatal=True)
 
+            def run_update() -> bool:
+                page.goto(url + "/admin/update")
+                rows = page.locator("#update-panel tbody tr")
+                before = (rows.count(), rows.first.text_content() if rows.count() else "")
+                with page.expect_navigation():
+                    page.click("form[action='/admin/update/run'] button")
+                deadline = time.monotonic() + 600
+                while time.monotonic() < deadline:
+                    time.sleep(3)
+                    page.goto(url + "/admin/update")
+                    now = (rows.count(), rows.first.text_content() if rows.count() else "")
+                    if now[0] and now != before:
+                        return rows.first.locator("td").first.text_content().strip() == real.text("UI-ADMIN-UPDATE-OK")
+                return False
+
+            def publish() -> str:
+                """Users get in only after Publish, so the admin goes the last steps as a person does: own rights, one
+                update, the check, Publish. "" = published, else what the page says."""
+                page.goto(url + "/admin/users")
+                page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+                own = page.locator("tr#my-account td").nth(1).inner_text().split(",")[0].strip()
+                mine = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{own}']"))
+                with page.expect_navigation():
+                    mine.locator("button[name=all_source]").click()
+                if not run_update():
+                    return "the update did not end as completed"
+                page.goto(url + "/admin/setup/check")
+                submit(page, "form[action='/admin/setup/check'] button")
+                checked = " ".join(page.inner_text("main").split())
+                page.goto(url + "/admin/setup/publish")
+                button = page.locator("form[action='/admin/publish'] button")
+                if button.count() != 1 or not button.is_enabled():
+                    snap(page, "06b-publish-blocked")
+                    return f"blocked: {' '.join(page.inner_text('main').split())[:300]} CHECK: {checked[:600]}"
+                submit(page, "form[action='/admin/publish'] button")
+                page.goto(url + "/admin/setup/publish")
+                snap(page, "06b-published")
+                return "" if page.locator("form[action='/admin/publish']").count() == 0 else "Publish did not take"
+
             # 6. Two users made on the users page: one with every table ticked (asks all sentences), one with none
             def make_user(role: str, name: str, temporary: str, chosen: str, every_table: bool, without: str = ""):
                 page.goto(url + "/admin/users")
@@ -620,15 +660,22 @@ def run_database(database: str, out: Path, ai: str) -> int:
                     new_page.fill("#current_password", temporary)
                     new_page.fill("#password", chosen)
                     new_page.fill("#confirm", chosen)
-                    submit(new_page, "button[type=submit]")
+                    # the page's own button: the menu has a submit button too (Sign out)
+                    submit(new_page, "form[action='/password-change'] button[type=submit]")
                     if new_page.locator("#username").count() > 0:
                         real.sign_in_on(new_page, url, name, chosen)
                 return new_page, ticked
 
             t_step = time.monotonic()
             reader, ticked = make_user(READER_ROLE, READER_USER, reader_pass, reader_chosen, True)
-            add_step("user_with_rights", int(ticked > 0), int(not ticked), 0, time.monotonic() - t_step,
-                     f"{ticked} table boxes ticked", fatal=not ticked)
+            blocked = publish() if ticked else "no table boxes"
+            if not blocked:
+                reader.goto(url + "/chat")
+                if reader.locator("#username").count() > 0:  # signed out meanwhile: the person signs in again
+                    real.sign_in_on(reader, url, READER_USER, reader_chosen)
+            ok = bool(ticked) and not blocked
+            add_step("user_with_rights", int(ok), int(not ok), 0, time.monotonic() - t_step,
+                     f"{ticked} table boxes ticked; " + (blocked or "published"), fatal=not ok)
 
             t_step = time.monotonic()
             verdict, nr_note = "refused", ""
@@ -676,21 +723,6 @@ def run_database(database: str, out: Path, ai: str) -> int:
                 add_step(step, counts["right"], counts["wrong"], counts["refused"], time.monotonic() - t_step,
                          "; ".join(notes) or "all as expected", fatal=bool(counts["wrong"]),
                          one_click=counts["one_click"], several=counts["several"])
-
-            def run_update() -> bool:
-                page.goto(url + "/admin/update")
-                rows = page.locator("#update-panel tbody tr")
-                before = (rows.count(), rows.first.text_content() if rows.count() else "")
-                with page.expect_navigation():
-                    page.click("form[action='/admin/update/run'] button")
-                deadline = time.monotonic() + 600
-                while time.monotonic() < deadline:
-                    time.sleep(3)
-                    page.goto(url + "/admin/update")
-                    now = (rows.count(), rows.first.text_content() if rows.count() else "")
-                    if now[0] and now != before:
-                        return rows.first.locator("td").first.text_content().strip() == real.text("UI-ADMIN-UPDATE-OK")
-                return False
 
             def the_names_path() -> None:
                 try:

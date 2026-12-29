@@ -269,6 +269,8 @@ def _verbs(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
             good.extend(pure)
         elif len(named_tables) > 1:
             bad.extend(pure)
+        elif len(used_tables) == 1 and form.get("filters"):
+            good.extend(pure)
     return good, bad
 
 

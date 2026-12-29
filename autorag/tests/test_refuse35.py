@@ -43,8 +43,12 @@ class OwnButtonTest(unittest.TestCase):
 
     def setUp(self) -> None:
         catalogue = SimpleNamespace(
-            protected=(("customers", "customer_id", ()), ("customers", "billing_city", ())), source_id="s",
-            entries=[_entry("customers", "", gm.TABLE), _entry("customers", "billing_country")],
+            protected=(("customers", "customer_id", ()), ("customers", "billing_city", ()),
+                       ("customers", "street_address", ()), ("customers", "email", ()),
+                       ("customers", "phone", ()), ("customers", "address_state", ()),
+                       ("customers", "address_country", ()), ("customers", "user_segment", ())), source_id="s",
+            entries=[_entry("customers", "", gm.TABLE), *(_entry("customers", name)
+                     for name in ("billing_country", "city", "state", "country", "region", "segment"))],
             model=SimpleNamespace(tables=()), metrics=(), dimension_values=(), member_reader=None)
         engine = SimpleNamespace(
             _catalogue_for=None, _catalogue=catalogue, _tls=SimpleNamespace(),
@@ -60,9 +64,15 @@ class OwnButtonTest(unittest.TestCase):
                 self.assertFalse(self.asks(button, True))
 
     def test_typed_or_changed_text_stays_refused(self) -> None:
-        self.assertTrue(self.asks("the number of customers, for each billing country of customers", False))
+        for allowed in ("the number of customers, for each billing country of customers",
+                        "how many customers are in state", "count customers by region", "customers in city",
+                        "how many customers by segment"):
+            with self.subTest(open_text=allowed):
+                self.assertFalse(self.asks(allowed, False))
         for changed in ("the number of customers, for each billing city of customers", "customer id of customers",
-                        "the number of customerid", "for each billing citty of customers"):
+                        "the number of customerid", "for each billing citty of customers",
+                        "show street address of customers", "group customers by email",
+                        "filter customers with phone"):
             with self.subTest(text=changed):
                 self.assertTrue(self.asks(changed, True))
                 self.assertTrue(self.asks(changed, False))

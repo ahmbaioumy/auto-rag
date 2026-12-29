@@ -234,6 +234,27 @@ def confirm_link(page, walk: Walk) -> None:
     page.wait_for_load_state("load"); walk.clicks += 1
     print("LINK confirmed shipment.depot_id -> depot.depot_id", flush=True)
 
+class ReadyWatch:
+    """Says while the walk runs when the app's model has read a list in advance; a question uses the AI only after that."""
+    def __init__(self, log: Path) -> None:
+        self.log, self.began, self.stop = log, time.monotonic(), threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+    def run(self) -> None:
+        done = 0
+        while not self.stop.wait(1):
+            try: lines = self.log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            except OSError: continue
+            for line in lines[done:]:
+                if not line.endswith("\n"): break
+                done += 1
+                if "call=warm" in line or "advance_reading" in line:
+                    print(f"AI LIST {time.monotonic() - self.began:.0f} s after the start: {rs.redact(line.strip())[:300]}", flush=True)
+def capability_examples(answer: str) -> list:
+    """The example questions a friendly reply names (the text of w2.chat.capabilities)."""
+    lead = rs.text("w2.chat.capabilities").split("{examples}")[0].rsplit("}", 1)[-1].strip()
+    if lead not in answer: return []
+    return [part.strip() for part in answer.split(lead, 1)[1].split(";") if part.strip().endswith("?")]
 def app_faults(log: Path, out: Path) -> None:
     """What the app itself wrote about a fault, and the last Build's record: for the person who repairs it."""
     try: lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -314,6 +335,7 @@ def main(mode: str, out_arg: str) -> int:
         token_file = root / str(svc.engine_setting("app_main", "first_admin_token_file"))
         app = rs.App(work / "server.log", url)
         app.start()
+        watch = ReadyWatch(work / "server.log")
         with contextlib.nullcontext(sync_playwright().start()) as pw:
             browser = pw.chromium.launch()
             context = browser.new_context(viewport={"width": 1100, "height": 800})
@@ -423,6 +445,7 @@ def main(mode: str, out_arg: str) -> int:
             if not page.locator("form[action='/admin/publish'] button").is_enabled():
                 walk.done(False, "publish-blocked")  # nobody else can get in: the walk cannot go on
             click(page, "form[action='/admin/publish'] button")
+            published_at = time.monotonic()
             menu(page, "w2.screen.step_publish", walk)
             status = page.get_by_role("status")
             published_template = rs.text("UI-PUBLISH-OPENED-DETAIL")
@@ -473,35 +496,49 @@ def main(mode: str, out_arg: str) -> int:
                 groups = db.execute("SELECT d.depot_id, d.depot_label, SUM(s.units) FROM shipment s JOIN depot d ON d.depot_id=s.depot_id WHERE s.ship_date >= '2025-03-01' AND s.ship_date < '2025-04-01' GROUP BY d.depot_label").fetchall()
                 forbidden = db.execute("SELECT SUM(cost_amount) FROM staff_cost WHERE cost_date >= '2025-03-01' AND cost_date < '2025-04-01'").fetchone()[0]
             print(f"EXPECTED month={expected} by_depot={sorted(groups)} staff_cost(forbidden)={forbidden}", flush=True)
-            first_answer = question("User 1 greeting", "Hello, what can you do?", "user-1-greeting",
-                                    lambda asked, answer: (bool(answer), ""))
+            examples: list = []
+            def greeted(asked: str, answer: str):
+                examples.extend(capability_examples(asked))
+                return bool(examples) and rs.text("UI-NOT-ANSWERED") not in answer, ""
+            first_answer = question("User 1 greeting", "Hello, what can you do?", "user-1-greeting", greeted)
             if first_answer:
                 copies = user.locator("#answer article").last.locator("button[data-copy-answer]").count()
                 walk.name = "First answer copy control"
                 walk.done(copies > 0, "first-answer", soft=True)
+            if examples:  # what the reply names must be answerable for this user
+                question("User 1b named example", examples[0], "user-1b-example",
+                         lambda asked, answer: (any(c.isdigit() for c in asked) and rs.text("UI-NOT-ANSWERED") not in answer, ""))
             question("User 2 monthly total", "What is total units in March 2025?", "user-2-month",
                      lambda asked, answer: figures(rs.shows(asked, expected), asked))
             question("User 3 breakdown by depot", "What is total units by depot in March 2025?", "user-3-depot",
                      lambda asked, answer: figures(all(shows_group(asked, key, label, value) for key, label, value in groups), asked))
-            walk.begin("User 4 asked back", "form[action='/ask']")
-            asked_back, reply = False, None
-            try:
-                ask(user, url, "What is total units in March 2025 by blurfle?")
-                choices = user.locator("#answer article").last.locator(".choices button")
-                walk.shot("user-4-question-back")
-                if choices.count():
-                    walk.primary("#answer article:last-child .choices")
-                    before = user.locator("#answer article").count(); choices.first.click(); walk.clicks += 1
-                    user.wait_for_function("count => document.querySelectorAll('#answer article').length > count", arg=before, timeout=120000)
-                    asked_back = True
-                else:
-                    reply = "the unknown word did not produce a question back: " + user.locator("#answer article").last.inner_text()
-            except Exception as exc:
-                reply = f"no answer ({type(exc).__name__}). {walk.excerpt()}"
-            walk.done(asked_back, "user-4-choice", soft=True, text=reply)
+            def made_up_word(asked: str, answer: str):
+                named = svc.get_message("PLAN-SAY-NO-SPLIT") in answer
+                return named and not other_number(asked), "WRONG NUMBER" if other_number(asked) else ""
+            question("User 4 made-up split word", "What is total units in March 2025 by blurfle?", "user-4-choice", made_up_word)
             question("User 5 forbidden table", "What is total staff cost in March 2025?", "user-5-no-right",
                      lambda asked, answer: (refused_without_naming(answer, (svc.get_message("MSG-ACL-01"), rs.text("PLAN-SAY-NOT-FOUND"))),
                                      "WRONG NUMBER (the user may not see it)" if rs.shows(answer, forbidden) else ""))
+            waiting = rs.text("MSG-AI-09")
+            until, ready = time.monotonic() + float(os.environ.get("WALK2_AI_WAIT", "600")), False
+            while time.monotonic() < until and not ready:  # the same question until the answer no longer says "getting ready"
+                ask(user, url, "What is total units in March 2025?")
+                article = user.locator("#answer article").last
+                said = article.inner_text()
+                ready = waiting not in said
+                if not ready: time.sleep(15)
+            now = time.monotonic()
+            print(f"AI {'READY' if ready else 'NOT READY'} {now - watch.began:.0f} s after the start, {now - published_at:.0f} s after "
+                  "Publish; a question waits until the model has read this user's list of tables and columns in advance", flush=True)
+            if ready:
+                figure = "\n".join(article.locator(".answer-text, .answer-table").all_inner_texts())
+                print(f"ANSWER with the AI ready: {walk.excerpt(said)}", flush=True)
+                walk.begin("User 6 monthly total, AI ready", "form[action='/ask']")
+                walk.done(rs.shows(figure, expected), "user-6-ai-ready", soft=True, text=said,
+                          wrong="" if rs.shows(figure, expected) or not other_number(figure) else "WRONG NUMBER")
+            else:
+                walk.findings.append("FINDING the AI was not ready within the wait"); print(walk.findings[-1], flush=True)
+            watch.stop.set()
             print(f"FIRST ANSWER SECONDS {first_answer}", flush=True)
             browser.close()
         walk.report(first_answer)
