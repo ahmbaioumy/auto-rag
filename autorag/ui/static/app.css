@@ -25,9 +25,10 @@ body:has(.menu-toggle[open]) .app-menu nav a, body:has(.menu-toggle[open]) .app-
   flex-direction: column; justify-content: center; gap: .15rem; min-height: 4rem; padding: .25rem; text-align: center; }
 body:has(.menu-toggle[open]) .menu-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 body:has(.menu-toggle[open]) .menu-number { font-weight: 800; }
-body:has(.menu-toggle[open]) .menu-state { font-size: .7rem; }
+body:has(.menu-toggle[open]) .menu-state { font-size: 1rem; }
 body:has(.menu-toggle[open]) .menu-icon { display: inline; font-size: 1.35rem; }
 .menu-icon::before { content: ""; }
+a[data-icon="home"] .menu-icon::before { content: "⌂"; }
 a[data-icon="chat"] .menu-icon::before { content: "●"; }
 a[data-icon="settings"] .menu-icon::before { content: "⚙"; }
 a[data-icon="help"] .menu-icon::before { content: "?"; }
@@ -41,7 +42,12 @@ a[data-icon="logout"] .menu-icon::before { content: "↪"; }
 .app-menu nav:empty { display: none; }
 .app-menu nav a, .app-menu nav .menu-unavailable { display: flex; align-items: center; gap: .45rem; min-height: 2.75rem;
   padding: .5rem .75rem; border-radius: .5rem; color: var(--muted); text-decoration: none; font-weight: 600; }
-.menu-state { margin-left: auto; font-size: .85rem; }
+.menu-state { margin-left: auto; font-size: 1rem; }
+.menu-state::before { content: "● "; }
+.menu-state[data-state="done"] { color: var(--ok); }
+.menu-state[data-state="open"] { color: var(--text); }
+.menu-state[data-state="problem"], .menu-state[data-state="working"] { color: var(--warn); }
+.menu-state[data-state="locked"] { color: var(--muted); }
 .app-menu nav a:hover { background: var(--soft); }
 .app-menu nav a[aria-current="page"] { background: var(--soft); color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .app-menu nav .menu-unavailable { display: flex; align-items: center; min-height: 2.75rem; padding: .5rem .75rem; color: var(--muted); }
@@ -79,7 +85,9 @@ button, .button-link { display: inline-flex; align-items: center; justify-conten
   color: var(--on-accent); cursor: pointer; text-decoration: none; }
 button:hover, .button-link:hover { background: var(--accent-hover); }
 button.secondary { background: var(--surface); color: var(--accent); }
+.button-link.secondary { background: var(--surface); color: var(--accent); border-color: var(--edge); }
 button:disabled { cursor: progress; background: var(--line); border-color: var(--line); color: var(--text); }
+button.secondary:disabled { cursor: not-allowed; background: var(--surface); border-color: var(--line); color: var(--muted); }
 .page form > button { width: 100%; margin-top: 1.25rem; }
 summary { min-height: 2.75rem; padding: .6rem 0; cursor: pointer; color: var(--accent); }
 
@@ -114,6 +122,27 @@ td { font-variant-numeric: tabular-nums; }
 .stop-action::before { content: "■ "; }
 .delete-action::before { content: "× "; }
 .setup-step.done { border-color: var(--ok); }
+.setup-step h2 { display: flex; align-items: center; gap: .35rem; }
+.setup-step .mark { margin-left: auto; flex: none; }
+.setup-lock { color: var(--muted); }
+.setup-action { margin-top: .75rem; }
+.help-link { float: right; margin: 0 0 .5rem 1rem; font-size: 1rem; }
+.help-link a { color: var(--muted); }
+.model-test-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .8fr); align-items: start; gap: 1rem; }
+.model-test-result { border: 1px solid var(--line); border-radius: .75rem; padding: .75rem 1rem; }
+.model-test-result p { margin: .25rem 0; }
+.model-test-result.ready { color: var(--ok); background: var(--ok-soft); border-color: var(--ok); }
+.model-test-result.failed { color: var(--warn); background: var(--warn-soft); border-color: var(--warn); }
+.model-test-result.working { color: var(--muted); background: var(--surface); }
+.answer-switch { border: 1px solid var(--line); border-radius: .75rem; padding: .75rem 1rem; }
+.answer-switch select { margin-bottom: .5rem; }
+.answer-switch p { margin: .25rem 0 .5rem; color: var(--muted); }
+.folder-path { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .5rem; }
+.folder-path label { grid-column: 1 / -1; }
+.folder-path input { max-width: none; }
+.model-browser-list { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .75rem 0; }
+.model-browser-list form { margin: 0; }
+.model-browser-list .folder-file { margin: .25rem .5rem; }
 
 .setting { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; margin: 1rem 0; padding: 1rem 1.25rem; }
 .setting h3 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* the label says it */
@@ -123,15 +152,21 @@ td { font-variant-numeric: tabular-nums; }
 .setting dd { margin: 0 1.25rem 0 0; }
 .setting-value { display: none; } /* the field below shows the same value */
 code, kbd, pre { font-size: 1rem; } /* browsers default these to 13px */
-.mark { display: inline-block; margin-left: .5rem; padding: .1rem .6rem; border: 1px solid var(--line); border-radius: 1rem; font-size: .8rem; font-weight: 600; color: var(--muted); vertical-align: middle; }
-.mark.done { border-color: var(--accent); color: var(--accent); }
+.mark { display: inline-block; margin-left: .5rem; padding: .1rem .6rem; border: 1px solid var(--line); border-radius: 1rem; font-size: 1rem; font-weight: 600; color: var(--muted); vertical-align: middle; }
+.mark.done { border-color: var(--ok); color: var(--ok); }
+.mark.open { border-color: var(--edge); color: var(--text); }
+.mark.problem, .mark.working { border-color: var(--warn); color: var(--warn); }
+.mark.locked { border-color: var(--line); color: var(--muted); }
 
 .excel-preview { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (max-width: 42rem) {
   .app-frame { display: block; }
-  .app-menu { padding: .25rem .75rem; border-right: 0; border-bottom: 1px solid var(--line); }
+  .app-menu { display: none; padding: .25rem .75rem; border-right: 0; border-bottom: 1px solid var(--line); }
+  body:has(.menu-toggle[open]) .app-menu { display: block; }
   .app-menu nav { flex-direction: row; flex-wrap: wrap; }
   .app-menu nav a { max-width: 100%; }
+  body:has(.menu-toggle[open]) .app-menu nav a, body:has(.menu-toggle[open]) .app-menu nav .menu-unavailable { flex-direction: row; text-align: left; }
   main { padding: 1rem; }
+  .model-test-row { grid-template-columns: minmax(0, 1fr); }
 }

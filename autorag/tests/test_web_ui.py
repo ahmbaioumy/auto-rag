@@ -70,6 +70,13 @@ class AnswerWordingRenderingTests(unittest.TestCase):
         shown = _answer_html("question", {"text": "plain result"}, Config())
         self.assertNotIn(_STRINGS["UI-WORDED-RESULT-LABEL"], shown)
 
+    def test_answer_action_is_one_accessible_copy_button(self) -> None:
+        shown = _answer_html("question", {"text": "plain result"}, Config())
+        self.assertEqual(shown.count('class="answer-actions"'), 1)
+        self.assertIn('aria-label="Copy answer"', shown)
+        self.assertIn('title="Copy answer"', shown)
+        self.assertIn('data-copy-answer="plain result"', shown)
+
 
 class Sessions:
     def derive(self, label: str) -> bytes:
@@ -230,6 +237,7 @@ class WebUiTests(unittest.TestCase):
         class Sources:
             def active_id(self): return "source-a"
             def selected_for(self, source_id): return ["sales"]
+            def state(self): return {"state": "ready"}
 
         class Store:
             def active_generation(self): return "build-a"
@@ -275,6 +283,22 @@ class WebUiTests(unittest.TestCase):
                                               Published(), lambda: ready, "alice"))
         self.assertEqual(starting[0]["state"], "working")
         self.assertEqual(failed[0]["state"], "problem")
+        building_sources = type("BuildingSources", (), {"active_id": lambda self: "source-a",
+            "selected_for": lambda self, source_id: ["sales"],
+            "state": lambda self: {"state": "running", "step_text": "UI-SOURCE-BUILD-READING"}})()
+        with mock.patch("autorag.ui.server.admin_choice", return_value=True):
+            building = step_states(_step_facts(Config(), building_sources, Knowledge(), Model(), Update(),
+                                               Published(), lambda: ready, "alice"))
+        self.assertEqual([item["state"] for item in building[2:]], ["working", "locked", "locked", "locked"])
+        failed_sources = type("FailedSources", (), {"active_id": lambda self: "source-a",
+            "selected_for": lambda self, source_id: ["sales"],
+            "state": lambda self: {"state": "failed", "reason": "UI-SOURCE-BUILD-NO-BASE"}})()
+        with mock.patch("autorag.ui.server.admin_choice", return_value=True):
+            failed_build = step_states(_step_facts(Config(), failed_sources, Knowledge(), Model(), Update(),
+                                                   Published(), lambda: ready, "alice"))
+        self.assertEqual(failed_build[2]["state"], "problem")
+        self.assertEqual(failed_build[2]["reason"], "UI-SOURCE-BUILD-NO-BASE")
+        self.assertEqual([item["state"] for item in failed_build[3:]], ["locked", "locked", "locked"])
         self.auth.admin = True
         with mock.patch("autorag.ui.server.admin_choice", return_value=True):
             app = create_app(Config(), self.auth, self.sessions, self.answers, admin=Knowledge(), sources=Sources(),
@@ -285,7 +309,7 @@ class WebUiTests(unittest.TestCase):
             self.login(client)
             page = client.get("/chat").text
             setup = client.get("/admin").text
-        self.assertIn("1. Connect the AI model — Done", page)
+        self.assertIn("1. Choose the AI — Done", page)
         self.assertIn("6. Users and publish — Done", page)
         self.assertIn(_STRINGS["w2.screen.it_works"], setup)
 
@@ -312,26 +336,79 @@ class WebUiTests(unittest.TestCase):
         user = _shell(Config(), role="user")
         admin = _shell(Config(), role="admin", states=step_states({}))
         self.assertEqual([item["href"] for item in user["navigation"]],
-                         ["/chat", "/chat#history-list", "/password-change", "/logout"])
-        self.assertEqual([item["href"] for item in admin["navigation"][:6]],
-                         ["/admin/model", "/admin/sources", "/admin/data", None,
+                         ["/chat", "/chat#history-list", "/words", "/status", "/password-change", "/logout"])
+        self.assertEqual([item["href"] for item in admin["navigation"][:7]],
+                         ["/admin", "/admin/model", "/admin/sources", "/admin/data", None,
                           "/admin/update", "/admin/users"])
-        self.assertEqual([item["label"] for item in admin["navigation"][-3:]],
-                         [_STRINGS["UI-CHAT"], _STRINGS["w2.screen.settings"], _STRINGS["UI-HELP"]])
-        self.assertIn(_STRINGS["w2.screen.state.open"], admin["navigation"][0]["label"])
-        self.assertIn(_STRINGS["w2.screen.state.locked"], admin["navigation"][1]["label"])
-        self.assertIn(_STRINGS["UI-SETUP-NOT-READY"], admin["navigation"][1]["title"])
-        self.assertIsNone(admin["navigation"][3]["href"])
+        self.assertEqual([item["label"] for item in admin["navigation"][-6:]],
+                         [_STRINGS["w2.screen.new_chat"], _STRINGS["UI-MEAN-TITLE"], _STRINGS["UI-STATUS"],
+                          _STRINGS["w2.screen.settings"], _STRINGS["UI-HELP"], _STRINGS["UI-LOGOUT"]])
+        self.assertIn(_STRINGS["w2.screen.state.open"], admin["navigation"][1]["label"])
+        self.assertIn(_STRINGS["w2.screen.state.locked"], admin["navigation"][2]["label"])
+        self.assertIn(_STRINGS["UI-SETUP-NOT-READY"], admin["navigation"][2]["title"])
+        self.assertIsNone(admin["navigation"][4]["href"])
+        self.assertTrue(_shell(Config(), current="/admin/sources", role="admin", states=step_states({}))
+                        ["navigation"][2]["current"])
         html = render_app_shell(admin, "<h1>Setup</h1>")
         self.assertIn(_STRINGS["UI-SETUP-NOT-READY"], html)
         self.assertNotIn('href="/admin/check"', html)
         self.assertIn('class="menu-toggle"', html)
         self.assertIn(_STRINGS["w2.screen.hide_menu"], html)
         self.assertIn('class="menu-number">1</span>', html)
-        self.assertIn('class="menu-state">Open</span>', html)
+        self.assertIn('class="menu-state" data-state="open">Open</span>', html)
+        self.assertIn('data-state="locked"', html)
         user_html = render_app_shell(user, "<h1>Chat</h1>")
         self.assertIn('class="menu-toggle"', user_html)
         self.assertIn('data-icon="new-chat"', user_html)
+
+    def test_setup_cards_have_step_specific_copy_and_only_the_first_open_action_is_active(self) -> None:
+        self.auth.admin = True
+        self.login()
+        setup = self.client.get("/admin").text
+        for key in ("model", "data", "build", "check", "update", "publish"):
+            self.assertIn(_STRINGS["w2.screen.card." + key], setup)
+        self.assertEqual(setup.count('class="button-link"'), 1)
+        self.assertIn('class="secondary" disabled', setup)
+        self.assertIn(_STRINGS["w2.screen.first_finish"].format(number=1), setup)
+        self.assertIn("1. " + _STRINGS["UI-SETUP-MODEL"], setup)
+        self.assertNotIn("1. 1.", setup)
+
+    def test_chat_has_single_menu_actions_full_width_composer_and_no_empty_document_search(self) -> None:
+        self.auth.admin = True
+        self.login()
+        page = self.client.get("/chat").text
+        self.assertEqual(page.count('class="menu-name">{}</span>'.format(_STRINGS["w2.screen.new_chat"])), 1)
+        self.assertEqual(page.count('class="menu-name">{}</span>'.format(_STRINGS["UI-LOGOUT"])), 1)
+        self.assertIn('class="composer"', page)
+        self.assertIn('<label for="question">{}</label>'.format(_STRINGS["UI-QUESTION"]), page)
+        self.assertNotIn('name="search_documents"', page)
+
+    def test_chat_offers_document_search_only_when_the_source_reports_documents(self) -> None:
+        from types import SimpleNamespace
+
+        app = create_app(Config(), self.auth, self.sessions, self.answers,
+                         sources=SimpleNamespace(pdf_resources=lambda: [("doc", "guide.pdf")]))
+        app.state.bound_port = 8000
+        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                            client=("127.0.0.1", 50124))
+        client.get("/login")
+        client.post("/login", data={"username": "alice", "password": "correct password",
+                                     "csrf_token": client.cookies["csrf"]}, headers=self.headers())
+        self.assertIn('name="search_documents"', client.get("/chat").text)
+
+    def test_app_title_comes_from_the_existing_catalogue_setting(self) -> None:
+        self.assertEqual(_shell(Config())["app_title"], _STRINGS["UI-APP-TITLE"])
+        self.assertEqual(_STRINGS["UI-APP-TITLE"], "Heronix")
+
+    def test_setup_copy_leads_with_ai_and_uses_demo_step_names(self) -> None:
+        self.assertTrue(_SETTINGS["ai"]["answers_questions"]["default"])
+        self.assertTrue(_SETTINGS["ai"]["answers_questions"]["recommended"])
+        self.assertEqual(_STRINGS["UI-SETUP-MODEL"], "Choose the AI")
+        self.assertEqual(_STRINGS["UI-SETUP-DATA"], "Connect your data")
+        self.assertEqual(_STRINGS["UI-SETUP-BUILD"], "Build the knowledge")
+        self.assertEqual(_STRINGS["UI-SETUP-UPDATE"], "Plan the updates")
+        self.assertNotIn("chat also works without it", _STRINGS["UI-SETUP-MODEL-HELP"].lower())
+        self.assertNotIn("answers without the AI", _STRINGS["UI-ADMIN-PROFILE-USED-SLOW"])
 
     def test_user_is_refused_by_server_on_admin_and_non_user_addresses(self) -> None:
         self.login()
@@ -355,7 +432,7 @@ class WebUiTests(unittest.TestCase):
         self.login()
         missing = self.client.get("/not-an-app-address")
         self.assertEqual(missing.status_code, 404)
-        self.assertIn("1. Connect the AI model", missing.text)
+        self.assertIn("1. Choose the AI", missing.text)
         self.assertIn("6. Users and publish", missing.text)
 
     def test_admin_host_refusal_keeps_live_setup_menu(self) -> None:
@@ -363,7 +440,7 @@ class WebUiTests(unittest.TestCase):
         self.login()
         refused = self.client.get("/chat", headers={"Host": "evil.test"})
         self.assertEqual(refused.status_code, 400)
-        self.assertIn("1. Connect the AI model", refused.text)
+        self.assertIn("1. Choose the AI", refused.text)
 
     def test_admin_state_facts_are_lazy_and_static_has_no_frame_cost(self) -> None:
         self.auth.admin = True
@@ -930,7 +1007,7 @@ class WebUiTests(unittest.TestCase):
             self.assertIn('class="error-card" role="alert"', result.text)
             self.assertIn(_STRINGS["UI-ERROR-WHY-SERVER"], result.text)
             self.assertNotIn(_STRINGS["UI-ERROR-WHY-GENERIC"], result.text)
-            self.assertEqual(not htmx, 'aria-label="Main navigation"><a href="/chat" aria-label="New chat" title="New chat" aria-current="page"' in result.text)
+            self.assertEqual(not htmx, 'aria-label="Main navigation"><a href="/chat" aria-label="New conversation" title="New conversation" aria-current="page"' in result.text)
 
     def test_a_failed_question_leaves_no_empty_conversation_in_the_list(self) -> None:
         self.login()

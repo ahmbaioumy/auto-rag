@@ -12,7 +12,7 @@ The very first time, the app shows “Create the first administrator”. The pag
 
 Open “Administration” from the “Chat” page. Then work in this order:
 
-- Step 1: [choose the AI model](#choose-the-ai-model). You may skip this step. The app then calculates answers without AI.
+- Step 1: [choose and test the AI model](#choose-the-ai-model). The AI leads the conversation when ready; answers with numbers stay tied to the connected data.
 - Step 2: [connect your data](#connect-data), choose tables and build.
 - Step 3: [confirm the data](#confirm-data).
 - Step 4: [add users and rights](#users-and-rights).
@@ -25,9 +25,9 @@ Open “AI model”.
 
 - Ask your IT person to put a model file into the folder the page names.
 - Under “Local model file”, pick the file.
-- Select “Test and use this AI”. Wait until the page says “Status: Ready”. The page shows how long the test took and how many words a second the model wrote. If it says this PC is slow for this model, leave AI answering switched off.
+- Select “Test and use this AI”. Wait until the page says “Status: Ready”. The page shows how long the test took and how many words a second the model wrote. If this PC is slow, the page suggests choosing a smaller model.
 
-AI answering is switched off at first. Answers are then calculated without AI, even with a model chosen. The page tells your IT person how to switch it on. A company AI server is switched off for security.
+AI answering is recommended On. A successful “Test and use this AI” turns it on. A company AI server is available only when the owner enables its approved route.
 
 ### AI profile
 

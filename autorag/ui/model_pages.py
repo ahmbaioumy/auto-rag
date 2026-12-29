@@ -197,10 +197,7 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str, snapshot: dict[str
 
     on_off = [("on", "UI-ADMIN-AI-ON"), ("off", "UI-ADMIN-AI-OFF")]
     thinking = [(v, "UI-ADMIN-AI-THINKING-" + v.upper()) for v in _THINKING]
-    fields = [field("UI-ADMIN-AI-ANSWERS", choose("answers_questions", on_off,
-                    "on" if _now(ctx, "answers_questions") else "off"), "answers_questions", "UI-ADMIN-AI-ANSWERS-HELP",
-                    lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")),
-              field("UI-ADMIN-AI-THINKING", choose("plan_thinking", thinking, str(_now(ctx, "plan_thinking"))),
+    fields = [field("UI-ADMIN-AI-THINKING", choose("plan_thinking", thinking, str(_now(ctx, "plan_thinking"))),
                     "plan_thinking", "UI-ADMIN-AI-THINKING-HELP",
                     lambda v: _text(ctx.config, "UI-ADMIN-AI-THINKING-" + str(v).upper()))]
     for key, label in zip(_WAITS, ("UI-ADMIN-AI-WAIT", "UI-ADMIN-AI-THINK-WAIT")):
@@ -224,9 +221,10 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str, snapshot: dict[str
                   lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v else "UI-ADMIN-AI-OFF")))
     fields.append(_profile_group(ctx, snapshot))
     form = ('<h2 id="ai">{}</h2><form method="post" action="/admin/model/settings">'
-            '<input type="hidden" name="csrf_token" value="{}">{}<button>{}</button></form>'
+            '<input type="hidden" name="csrf_token" value="{}"><input type="hidden" name="answers_questions" value="{}">{}<button>{}</button></form>'
             '<script src="/static/ai_profile.js" defer></script>').format(
-        _t(ctx, "UI-ADMIN-AI-HEADING"), csrf, "".join(fields), _t(ctx, "UI-ADMIN-AI-SAVE"))
+        _t(ctx, "UI-ADMIN-AI-HEADING"), csrf, "on" if _now(ctx, "answers_questions") else "off",
+        "".join(fields), _t(ctx, "UI-ADMIN-AI-SAVE"))
     return '{}<details><summary>{}</summary>{}</details>'.format(
         notice, _t(ctx, "w2.screen.more_settings"), form)
 
@@ -239,6 +237,18 @@ def _list_drives() -> tuple[str, ...]:
     if os.name == "nt":
         return tuple(f"{letter}:\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{letter}:\\"))
     return ("/",)
+
+
+def _answer_switch(ctx: AdminContext, csrf: str) -> str:
+    pairs = (("on", "UI-ADMIN-AI-ON"), ("off", "UI-ADMIN-AI-OFF"))
+    current = "on" if _now(ctx, "answers_questions") else "off"
+    options = "".join('<option value="{}"{}>{}</option>'.format(
+        value, " selected" if value == current else "", _t(ctx, label)) for value, label in pairs)
+    return ('<form class="answer-switch" method="post" action="/admin/model/answers">'
+            '<input type="hidden" name="csrf_token" value="{}"><label for="answers-questions">{}</label>'
+            '<select id="answers-questions" name="answers_questions">{}</select><p>{}</p><button>{}</button></form>').format(
+                csrf, _t(ctx, "UI-ADMIN-AI-ANSWERS"), options, _t(ctx, "UI-ADMIN-AI-ANSWERS-HELP"),
+                _t(ctx, "UI-ADMIN-AI-ANSWERS-SAVE"))
 
 
 async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> str:
@@ -262,26 +272,21 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
     folder_nav = '<div class="folder-nav" aria-label="{}">{}{}</div>'.format(
         _t(ctx, "w2.screen.model.drives"), drive_buttons, up_button)
     fits_keys = {"yes": "UI-ADMIN-MODEL-FITS-YES", "tight": "UI-ADMIN-MODEL-FITS-TIGHT", "no": "UI-ADMIN-MODEL-FITS-NO"}
-    folder_links = "".join('<li><form method="get" action="/admin/model"><input type="hidden" name="folder" value="{}">'
-                           '<button class="secondary" type="submit">{} {}</button></form></li>'.format(
-                               _escape(str(Path(folder_path) / name)), _t(ctx, "w2.screen.model.open_folder"), _escape(name))
+    folder_links = "".join('<form method="get" action="/admin/model"><input type="hidden" name="folder" value="{}">'
+                           '<button class="secondary" type="submit" title="{} {}">{}</button></form>'.format(
+                               _escape(str(Path(folder_path) / name)), _t(ctx, "w2.screen.model.open_folder"),
+                               _escape(name), _escape(name))
                            for name in listing.get("folders", ()))
-    browse_files = "".join('<li>{} — {} — {}</li>'.format(_escape(item["name"]),
-        _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN") if item.get("broken") else _t(ctx, "UI-ADMIN-MODEL-FILE-SIZE", size=_mb(item["size"])),
-        _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN") if item.get("broken") else _t(ctx, fits_keys[item["fits"]]))
-        for item in listing.get("files", ()))
-    if not browse_files and not listing.get("error"):
-        browse_files = "<li>{}</li>".format(_t(ctx, "w2.screen.model.empty"))
     choose_folder = ('<form method="post" action="/admin/model/folder"><input type="hidden" name="csrf_token" value="{}">'
                      '<input type="hidden" name="folder" value="{}"><button>{}</button></form>'.format(
                          csrf, _escape(folder_path), _t(ctx, "w2.screen.model.use_folder"))) if not listing.get("error") else ""
     browse_error = '<p class="error-card">{}</p>'.format(_escape(str(listing["error"]))) if listing.get("error") else ""
-    browse = ('<section class="card"><h2>{}</h2>{}<form method="get" action="/admin/model"><label for="model-folder">{}</label>'
-              '<input id="model-folder" name="folder" value="{}"><button>{}</button></form>{}<ul>{}{}</ul>{}</section>').format(
-        _t(ctx, "w2.screen.model.browse"), folder_nav, _t(ctx, "w2.screen.model.folder"), _escape(folder_path),
-        _t(ctx, "w2.screen.model.browse"), browse_error, folder_links, browse_files, choose_folder)
-    state = _escape(_text(ctx.config, "UI-ADMIN-MODEL-STATUS", state=_text(
-        ctx.config, "UI-ADMIN-MODEL-STATE-" + str(snapshot["state"]).upper())))
+    empty_models = '<p>{}</p>'.format(_t(ctx, "w2.screen.model.empty")) if not listing.get("files") else ""
+    browse = ('<section class="card"><h2>{}</h2>{}<form class="folder-path" method="get" action="/admin/model">'
+              '<label for="model-folder">{}</label><input id="model-folder" name="folder" value="{}">'
+              '<button>{}</button></form>{}<div class="model-browser-list">{}{}</div>{}</section>').format(
+        _t(ctx, "w2.screen.model.browse"), folder_nav, _t(ctx, "w2.screen.model.current_folder"),
+        _escape(folder_path), _t(ctx, "w2.screen.model.open_folder"), browse_error, folder_links, empty_models, choose_folder)
     company = await run_in_threadpool(ctx.model.company_allowed)
     reason = ""
     if snapshot.get("reason_id"):
@@ -290,21 +295,24 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
         if snapshot["state"] == "ready":
             reason = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-OLD-KEPT")) + reason
     measured = ""
+    slow_notice = ""
     test_seconds = snapshot.get("test_seconds")
     words_per_second = snapshot.get("test_words_per_second")
     if test_seconds is not None and words_per_second is not None:
         measured = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-TEST-MEASURED",
                                           seconds="{:.1f}".format(test_seconds),
                                           words_per_second="{:.1f}".format(words_per_second)))
-        if words_per_second < _now(ctx, _SLOW):  # the switch for AI answers stands below; nothing is switched here
-            measured += "<p class=\"error-card\">{} <a href=\"#ai\">{}</a></p>".format(
-                _t(ctx, "UI-ADMIN-MODEL-SLOW"), _t(ctx, "UI-ADMIN-AI-ANSWERS"))
+        if words_per_second < _now(ctx, _SLOW):
+            slow_notice = "<p class=\"notice\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-SLOW"))
     result = snapshot.get("test_result") or {}
-    if result.get("text"):
-        test_result = '<p class="model-test-result {}" role="status">{}</p>'.format(
-            _escape(str(result.get("status", "untested"))), _escape(str(result["text"])))
+    status_text = _escape(_text(ctx.config, "UI-ADMIN-MODEL-STATUS", state=_text(
+        ctx.config, "UI-ADMIN-MODEL-STATE-" + str(snapshot["state"]).upper())))
+    if snapshot["state"] == "ready":
+        test_result = '<div class="model-test-result ready" role="status"><p>{}</p>{}</div>'.format(status_text, measured)
     else:
-        test_result = ""
+        test_result = '<div class="model-test-result {}" role="status"><p>{}</p><p>{}</p></div>'.format(
+            "failed" if snapshot["state"] == "failed" else "working" if snapshot["state"] == "starting" else "untested",
+            status_text, _escape(str(result.get("text") or _text(ctx.config, "w2.ai.test.untested"))))
     selected = snapshot.get("selected", {})
     if selected.get("source") == "local":
         selected_text = _t(ctx, "UI-ADMIN-MODEL-SELECTED-LOCAL",
@@ -313,20 +321,13 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
         selected_text = _t(ctx, "UI-ADMIN-MODEL-SELECTED-COMPANY", address=selected.get("endpoint", ""))
     else:
         selected_text = _t(ctx, "UI-ADMIN-MODEL-NOT-CHOSEN")
-    entries = []
-    for item in snapshot["files"]:
-        if item.get("broken"):
-            entries.append("<li>{} — {}</li>".format(_escape(item["name"]), _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN")))
-            continue
-        entries.append("<li>{} — {} — {}</li>".format(
-            _escape(item["name"]), _t(ctx, "UI-ADMIN-MODEL-FILE-SIZE", size=_mb(item["size"])),
-            _t(ctx, fits_keys[item["fits"]])))
-    if not entries:
-        entries.append("<li>{}</li>".format(_t(ctx, "w2.screen.model.empty")))
     in_use = Path(str(selected.get("model_file") or "")).name  # the list starts at the model in use, not at the first file
     options = "".join('<option value="{}"{}>{}</option>'.format(
-        _escape(item["name"]), " selected" if item["name"] == in_use else "", _escape(item["name"]))
-        for item in snapshot["files"])
+        _escape(item["name"]), " selected" if item["name"] == in_use else "",
+        _escape("{} — {} — {}".format(item["name"],
+            _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN") if item.get("broken") else _t(ctx, "UI-ADMIN-MODEL-FILE-SIZE", size=_mb(item["size"])),
+            _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN") if item.get("broken") else _t(ctx, fits_keys[item["fits"]]))))
+        for item in listing.get("files", ()))
     if company:
         source = ('<label>{}</label><select name="source"><option value="local">{}</option>'
                   '<option value="company">{}</option></select>').format(
@@ -352,10 +353,10 @@ async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> s
     if shown and not notice:
         notice = '<p class="card" role="status">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-SAVED"))
     server_notice = '<p class="notice model-server-notice" role="status">{}</p>'.format(_escape(str(snapshot["server_notice"]))) if snapshot.get("server_notice") else ""
-    return ('<h1>{}</h1><p>{}</p>{}<section id="model-panel" ' + refresh + '><p>{}</p>{}<p>{}</p>{}{}<h2>{}</h2>{}<h3>{}</h3>'
-            '<ul>{}</ul>{}</section>{}').format(
-        _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), browse, state, test_result, selected_text, reason, measured,
-        _t(ctx, "UI-ADMIN-MODEL-CHOOSE"), form, _t(ctx, "UI-ADMIN-MODEL-FILES"), "".join(entries), server_notice,
+    return ('<h1>{}</h1><p>{}</p>{}<section id="model-panel" ' + refresh + '><div class="model-test-row">{}{}{}</div>'
+            '<p>{}</p>{}<h2>{}</h2>{}</section>{}').format(
+        _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), browse, test_result,
+        _answer_switch(ctx, csrf), slow_notice, selected_text, reason, _t(ctx, "UI-ADMIN-MODEL-CHOOSE"), form,
         _settings_form(ctx, csrf, notice, snapshot))
 
 
@@ -434,6 +435,32 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         ctx.keep_session(result, token)
         return result
 
+    @app.post("/admin/model/answers")
+    async def save_answer_choice(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        choice = data.get("answers_questions")
+        if choice not in ("on", "off"):
+            return done(ctx, token, "/admin/model")
+        if choice == "on" and (ctx.model is None or (await run_in_threadpool(ctx.model.snapshot)).get("state") != "ready"):
+            notice = '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-MODEL-TEST-REQUIRED"))
+            result = ctx.page(await model_body(ctx, request, notice), 409)
+            ctx.keep_session(result, token)
+            return result
+        before = bool(_now(ctx, "answers_questions"))
+        saved = await run_in_threadpool(save_choices, ctx.config, {"answers_questions": choice == "on"})
+        if not saved:
+            notice = '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-NOT-SAVED"))
+            result = ctx.page(await model_body(ctx, request, notice), 500)
+            ctx.keep_session(result, token)
+            return result
+        if before != (choice == "on") and ctx.publish_state is not None:
+            ctx.publish_state.reopen("UI-PUBLISH-STEP-1")
+        ctx.auth.audit_admin_action(admin, "ai_settings", "answers_questions")
+        return done(ctx, token, "/admin/model?saved=answers")
+
     @app.post("/admin/model/test")
     async def test_model(request: Request) -> Response:
         checked = await guard(ctx, request, post=True)
@@ -455,9 +482,17 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                                                endpoint=data.get("endpoint", ""),
                                                api_key=data.get("api_key") or None)
         if accepted:
+            answers_were_on = bool(_now(ctx, "answers_questions"))
+            enabled = await run_in_threadpool(save_choices, ctx.config, {"answers_questions": True})
+            if not enabled:
+                notice = '<p class="error-card">{}</p>'.format(_t(ctx, "UI-ADMIN-AI-NOT-SAVED"))
+                result = ctx.page(await model_body(ctx, request, notice), 500)
+                ctx.keep_session(result, token)
+                return result
             ctx.auth.audit_admin_action(admin, "model_test", "configured_model")
-            if ctx.publish_state is not None and not unchanged:
+            if ctx.publish_state is not None and (not unchanged or not answers_were_on):
                 ctx.publish_state.reopen("UI-PUBLISH-STEP-1")
+            ctx.auth.audit_admin_action(admin, "ai_settings", "answers_questions")
             return done(ctx, token, "/admin/model")
         ctx.auth.audit_admin_action(admin, "model_test_failed", "configured_model")
         result = ctx.page(await model_body(ctx, request), 400)

@@ -224,6 +224,7 @@ class BuildKnowledge(unittest.TestCase):
         controller.list_tables = lambda _ident: []
         with patch("autorag.ui.sources_pages.app_sources.knowledge_source", return_value=self.source), \
                 patch.object(kb.bp, "prove_bindings", side_effect=RuntimeError("proof failed")):
+            controller.confirm_local_storage("admin")
             controller.start_build("admin")
             acquired = controller._run_lock.acquire(timeout=10)
             self.assertTrue(acquired)
@@ -235,6 +236,21 @@ class BuildKnowledge(unittest.TestCase):
         answers = app_main.Answers(None, "UI-SOURCE-NOT-CONNECTED")
         self.assertEqual(answers.ask("admin", "conversation", "What is AHT?").message_id,
                          "UI-SOURCE-NOT-CONNECTED")
+
+    def test_admin_controller_records_a_real_build_and_snapshot_counts(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        controller = SourcesController(self.svc, store=self.store, pack=_PACK)
+        controller.confirm_local_storage("admin")
+        controller.start_build("admin")
+        acquired = controller._run_lock.acquire(timeout=300)
+        self.assertTrue(acquired)
+        controller._run_lock.release()
+        state = controller.state()
+        self.assertEqual(state["state"], "ready")
+        self.assertGreater(state["tables"], 0)
+        self.assertGreater(state["rows"], 0)
+        self.assertTrue(state["last_reading_at"])
 
     def test_between_publish_and_republish_the_new_hidden_column_is_already_listed(self) -> None:
         """V6: generation N is active before the build is complete; it must already carry the hidden names of THIS build, and the

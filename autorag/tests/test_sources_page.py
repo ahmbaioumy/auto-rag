@@ -72,6 +72,27 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn("UI-SOURCE-BUILD-STOP", html)
         self.assertNotIn("UI-SOURCE-BUILD-START", html)
 
+    def test_build_result_names_tables_rows_latest_read_and_failure_reason(self) -> None:
+        html = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}], [], (),
+                          {"state": "failed", "step_text": "UI-SOURCE-BUILD-FAILED",
+                           "reason": "UI-SOURCE-BUILD-NO-BASE", "tables": 2, "rows": 12,
+                           "last_reading": "today", "local_storage_consent": True},
+                          lambda key, **values: key if not values else key + str(values), active_id="sales")
+        self.assertIn("UI-SOURCE-BUILD-RESULT", html)
+        self.assertIn("tables", html)
+        self.assertIn("rows", html)
+        self.assertIn("today", html)
+        self.assertIn("UI-SOURCE-BUILD-NO-BASE", html)
+        self.assertIn('action="/admin/sources/build"', html)
+
+    def test_first_build_has_one_clear_storage_consent_choice(self) -> None:
+        html = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}], [], (), {},
+                          lambda key, **values: key, active_id="sales")
+        self.assertEqual(html.count('action="/admin/sources/storage-consent"'), 1)
+        self.assertIn("UI-SOURCE-STORAGE-CONSENT", html)
+        self.assertIn("UI-SOURCE-STORAGE-CONSENT-YES", html)
+        self.assertNotIn('action="/admin/sources/build"', html)
+
     def test_table_preview_is_read_only_and_page_choice_count_is_visible(self) -> None:
         html = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}],
                           [{"name": "orders", "columns": 4}], ("orders",), {},
@@ -522,14 +543,34 @@ class SourcesControllerTests(unittest.TestCase):
         vault.delete_password.assert_not_called()
 
     def test_starting_a_build_keeps_the_connection_checks_and_table_choices(self) -> None:
-        from autorag.ui.sources_pages import SourcesController
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
 
         controller = SourcesController(Mock())
         controller._state = {"connection_checks": {"sales": {"ok": True}}, "table_choices": {"sales": ["a"]}}
+        with self.assertRaises(SourceOperationError) as caught:
+            controller.start_build("admin")
+        self.assertEqual(caught.exception.message_id, "UI-SOURCE-STORAGE-CONSENT-REQUIRED")
+        controller.confirm_local_storage("admin")
         controller._run_build = controller._run_lock.release
         controller.start_build("admin")
         self.assertEqual(controller.state()["connection_checks"], {"sales": {"ok": True}})
         self.assertEqual(controller.state()["table_choices"], {"sales": ["a"]})
+
+    def test_local_storage_consent_is_saved_once_and_survives_controller_restart(self) -> None:
+        from pathlib import Path
+        from autorag.ui.sources_pages import SourcesController
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Mock(root=Path(folder))
+            controller = SourcesController(Mock(), store=store)
+            controller.confirm_local_storage("ada")
+            first = controller.state()
+            controller.confirm_local_storage("bob")
+            restarted = SourcesController(Mock(), store=store).state()
+        self.assertIs(first["local_storage_consent"], True)
+        self.assertEqual(first["local_storage_consent_by"], "ada")
+        self.assertEqual(restarted["local_storage_consent_at"], first["local_storage_consent_at"])
+        self.assertEqual(restarted["local_storage_consent_by"], "ada")
 
     def test_save_requires_a_successful_test_of_the_same_values(self) -> None:
         from autorag.ui.sources_pages import SourcesController
@@ -608,12 +649,15 @@ class SourcesControllerTests(unittest.TestCase):
             controller._configured_connections = lambda: [{"id": "sales", "dialect": "sqlite"}]
             controller._state = {"state": "running", "step": "publish", "previous_generation": 5, "started_by": "admin"}
             controller.list_tables = lambda _ident: []
-            result = SimpleNamespace(snapshot=SimpleNamespace(tables=[]), proof=SimpleNamespace(readable=[], bound=[]))
+            result = SimpleNamespace(snapshot=SimpleNamespace(tables=[SimpleNamespace(row_count=12)]),
+                                     proof=SimpleNamespace(readable=[], bound=[]))
             with patch("autorag.ui.sources_pages.app_sources.knowledge_source", return_value=Mock()), \
                     patch("autorag.ui.sources_pages.kb.build_knowledge", return_value=result):
                 controller._run_build_locked()
             self.assertEqual(controller.state()["state"], "ready")
             self.assertEqual(controller.state()["step_text"], "UI-SOURCE-BUILD-READY")
+            self.assertEqual(controller.state()["rows"], 12)
+            self.assertTrue(controller.state()["last_reading_at"])
 
     def test_connection_change_only_reconnects_when_database_identity_is_unchanged(self) -> None:
         from autorag.ui.sources_pages import SourcesController
@@ -713,6 +757,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         self.assertEqual(anonymous.get("/admin/sources", headers=_HOST).headers.get("location"), "/login")
         user = self.world.signed_in("ann")
         self.assertEqual(user.get("/admin/sources", headers=_HOST).status_code, 403)
+        self.assertEqual(self.world.post(user, "/admin/sources/storage-consent", {}, _POST).status_code, 403)
         other = self.world.signed_in("ada", computer="10.0.0.9")
         self.assertEqual(other.get("/admin/sources", headers=_HOST).status_code, 403)
         admin = self.world.signed_in("ada")
@@ -723,6 +768,43 @@ class SourcesAdminRouteTests(unittest.TestCase):
                                                                        "username": "reader", "password": UNSHOWN_WORD},
                                          _EVIL).status_code, 403)
         self.assertNotIn("never-render-me", page.text)
+
+    def test_step_two_and_three_pages_open_directly_only_for_an_administrator(self) -> None:
+        from autorag.tests.test_app8_admin_users import _HOST
+
+        admin = self.world.signed_in("ada")
+        user = self.world.signed_in("ann")
+        for path in ("/admin/sources", "/admin/data", "/admin/understood"):
+            with self.subTest(path=path):
+                page = admin.get(path, headers=_HOST)
+                self.assertEqual(page.status_code, 200, page.text)
+                self.assertNotIn("This page does not exist", page.text)
+                self.assertEqual(user.get(path, headers=_HOST).status_code, 403)
+
+    def test_first_build_requires_and_records_one_explicit_storage_yes(self) -> None:
+        from unittest.mock import patch
+        from autorag.tests.test_app8_admin_users import _POST
+
+        self.controller.test_and_save({"name": "Sales", "dialect": "sqlite", "database": str(self.world.app.db)})
+        admin = self.world.signed_in("ada")
+        page = admin.get("/admin/sources", headers=_POST)
+        consent = self._shown("UI-SOURCE-STORAGE-CONSENT")
+        self.assertIn(consent, page.text)
+        self.assertIn('action="/admin/sources/storage-consent"', page.text)
+        self.assertNotIn('action="/admin/sources/build"', page.text)
+        refused = self.world.post(admin, "/admin/sources/build", {}, _POST)
+        self.assertIn(self._shown("UI-SOURCE-STORAGE-CONSENT-REQUIRED"), refused.text)
+        self.assertNotEqual(self.controller.state().get("state"), "running")
+        with patch.object(self.controller, "start_build") as start:
+            accepted = self.world.post(admin, "/admin/sources/storage-consent", {}, _POST)
+        self.assertEqual(accepted.status_code, 303)
+        start.assert_called_once_with("ada")
+        saved = self.controller.state()
+        self.assertIs(saved["local_storage_consent"], True)
+        self.assertEqual(saved["local_storage_consent_by"], "ada")
+        reopened = admin.get("/admin/sources", headers=_POST)
+        self.assertNotIn(consent, reopened.text)
+        self.assertIn('action="/admin/sources/build"', reopened.text)
 
     def test_publish_route_checks_prerequisites_and_persists_only_success(self) -> None:
         from autorag.engine.publish_state import PublishState

@@ -11,7 +11,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from autorag.engine.ai_path import stored_choice
+from autorag.engine.ai_path import save_choices, stored_choice
 from autorag.engine.config import ConfigService
 from autorag.tests.test_app8_admin_users import AdminWorld, _EVIL, _HOST, _PASSWORD, _POST
 from autorag.ui.server import create_app
@@ -39,6 +39,8 @@ class ModelPageTests(unittest.TestCase):
         self.assertEqual(self.client.get("/admin/model", headers=_HOST).status_code, 403)
         self.assertEqual(self.client.post("/admin/model/folder", data={"folder": "C:\\AI models",
                          "csrf_token": self.client.cookies["csrf"]}, headers=_POST).status_code, 403)
+        self.assertEqual(self.client.post("/admin/model/answers", data={"answers_questions": "on",
+                         "csrf_token": self.client.cookies["csrf"]}, headers=_POST).status_code, 403)
         self.sign_in("ada")
         response = self.client.post("/admin/model/test", data={"source": "local", "model_file": "safe.gguf",
                                                                "csrf_token": self.client.cookies["csrf"]},
@@ -62,9 +64,15 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn("switched off for security", page.text)
         self.assertIn("More settings", page.text)
         self.assertIn("Test and use this AI", page.text)
-        self.assertIn("Choose a model and test it.", page.text)
+        self.assertIn("Test and use turns AI answering on", page.text)
+        self.assertIn('action="/admin/model/answers"', page.text)
+        self.assertIn("Status: Ready", page.text)
+        self.assertIn("Test: 2.0 seconds; 3.0 words per second.", page.text)
+        self.assertRegex(page.text, r'<p class="help-link"><a href="/help#[^"]*">Help</a></p>')
+        self.assertNotIn('>?</a>', page.text)
         self.assertIn("Default:", page.text)
         self.assertIn('href="/admin/model"', self.client.get("/admin", headers=_HOST).text)
+        self.assertRegex(page.text, r'<a href="/admin/model"[^>]*aria-current="page"')
         self.assertNotIn("C:\\Users", page.text)
 
     def test_model_folder_browser_lists_folders_and_model_files_and_can_choose_folder(self):
@@ -73,8 +81,11 @@ class ModelPageTests(unittest.TestCase):
             {"name": "new.gguf", "size": 2048, "fits": "yes", "broken": False},), "error": None}
         page = self.client.get("/admin/model?folder=C%3A%5CAI%20models", headers=_HOST)
         self.assertEqual(page.status_code, 200)
-        self.assertIn("small", page.text)
-        self.assertIn("new.gguf", page.text)
+        self.assertIn('title="Open folder small">small</button>', page.text)
+        self.assertEqual(page.text.count('<option value="new.gguf"'), 1)
+        self.assertIn("Fits into this PC's available memory: yes", page.text)
+        browser = page.text.split('class="model-browser-list">', 1)[1].split("</div>", 1)[0]
+        self.assertNotIn("<li", browser)
         self.assertIn('action="/admin/model/folder"', page.text)
         chosen = self.client.post("/admin/model/folder", data={"folder": "C:\\AI models\\small",
                     "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
@@ -93,15 +104,18 @@ class ModelPageTests(unittest.TestCase):
         self.model.test_result = {"status": "failed", "text": "That model file could not be opened. Choose another file.",
                                   "reason": "That model file could not be opened.", "action": "Choose another file."}
         self.model.accept = False
+        save_choices(self.world.app.svc, {"answers_questions": False})
         failed = self.client.post("/admin/model/test", data={"source": "local", "model_file": "missing.gguf",
                                       "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
         self.assertEqual(failed.status_code, 400)
         self.assertIn("That model file could not be opened. Choose another file.", failed.text)
+        self.assertIs(stored_choice(self.world.app.svc, "answers_questions"), False)
 
     def test_model_test_result_variants_and_server_capacity_notice_are_visible(self):
         self.sign_in("ada")
-        for status, message in (("working", "Testing Model now."), ("works", "Model Model works in 12 seconds."),
-                                ("failed", "The model failed. Choose another file.")):
+        for state, status, message in (("starting", "working", "Testing Model now."),
+                                       ("failed", "failed", "The model failed. Choose another file.")):
+            self.model.state = state
             self.model.test_result = {"status": status, "text": message}
             self.assertIn(message, self.client.get("/admin/model", headers=_HOST).text)
         self.model.extra = {"parallel_slots": 3, "context_per_request": 4096, "total_context": 12288,
@@ -231,17 +245,32 @@ class ModelPageTests(unittest.TestCase):
         actions = [details for kind, details in self.world.audit() if kind == "admin_action"]
         self.assertTrue(any(item.get("action") == "model_test" for item in actions))
 
-    def test_slow_test_shows_measurements_and_recommendation_without_changing_ai_switch(self):
+    def test_successful_slow_test_turns_ai_answers_on_and_shows_one_green_result(self):
         self.sign_in("ada")
         self.model.slow = True
+        self.model.state = "starting"
+        save_choices(self.world.app.svc, {"answers_questions": False})
         response = self.client.post("/admin/model/test", data={"source": "local", "model_file": "model.gguf",
                                       "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
         self.assertEqual(response.status_code, 303)
         page = self.client.get("/admin/model", headers=_HOST).text
+        self.assertEqual(self.model.state, "ready")
         self.assertIn("Test: 12.0 seconds; 0.5 words per second.", page)
-        self.assertIn("This PC is slow for this model. Answers without the AI are recommended here.", page)
-        self.assertIn('<option value="off" selected>', page)
-        self.assertFalse(self.model.ai_answers_changed)
+        self.assertIn("This PC is slow for this model. A smaller model may answer more quickly.", page)
+        self.assertIn('<option value="on" selected>', page)
+        self.assertIn('class="model-test-result ready"', page)
+        self.assertIs(stored_choice(self.world.app.svc, "answers_questions"), True)
+
+    def test_answer_switch_cannot_turn_on_until_a_model_test_is_ready(self):
+        self.sign_in("ada")
+        self.model.state = "starting"
+        denied = self.client.post("/admin/model/answers", data={"answers_questions": "on",
+                                   "csrf_token": self.client.cookies["csrf"]}, headers=_POST)
+        self.assertEqual(denied.status_code, 409)
+        self.assertIsNone(stored_choice(self.world.app.svc, "answers_questions"))
+        self.assertEqual(self.client.post("/admin/model/answers", data={"answers_questions": "off",
+                         "csrf_token": self.client.cookies["csrf"]}, headers=_POST).status_code, 303)
+        self.assertIs(stored_choice(self.world.app.svc, "answers_questions"), False)
 
     def test_folder_browser_shows_drives_and_up_button(self):
         self.sign_in("ada")
@@ -260,14 +289,16 @@ class _ModelService:
         self.slow = False
         self.ai_answers_changed = False
         self.extra = {}
-        self.listing = {"path": "models", "folders": (), "files": (), "error": None}
+        self.listing = {"path": "models", "folders": (), "files": (
+            {"name": "model.gguf", "size": 1024, "fits": "yes", "broken": False},), "error": None}
         self.chosen_folder = ""
         self.accept = True
         self.test_result = {"status": "untested", "text": "Choose a model and test it."}
+        self.state = "ready"
         self.server_notice = None
 
     def snapshot(self):
-        return {"state": "ready", "reason_id": None, "reason_values": {}, "selected": {"source": "local", "model_file": "model.gguf"},
+        return {"state": self.state, "reason_id": None, "reason_values": {}, "selected": {"source": "local", "model_file": "model.gguf"},
                 "files": ({"name": "model.gguf", "size": 1024, "fits": "yes"},),
                 "free_memory": 4096, "model_folder_name": "models", "test_seconds": 12 if self.slow else 2,
                 "test_words_per_second": 0.5 if self.slow else 3.0, "test_result": self.test_result,
@@ -288,6 +319,7 @@ class _ModelService:
 
     def test_choice(self, **_values):
         self.calls += 1
+        self.state = "ready" if self.accept else "failed"
         return self.accept
 
 
