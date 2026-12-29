@@ -1692,15 +1692,16 @@ def cut_passages_and_pieces(
                 for r in section_piece_rights.get(sec.repeats_head_of, ())
                 if r.start < src_end and r.end > 0
             )
+        # once per section: inside the parent loop a long section was scanned again for every parent
+        if sec.table_regions_lines:
+            sec_regions = _line_regions_to_offsets(sec.text, sec.table_regions_lines, svc)
+        elif sec.table_head_lines > 0:
+            head_end = _end_of_lines(sec.text, sec.table_head_lines)
+            sec_regions = ((0, head_end, len(sec.text)),)
+        else:
+            sec_regions = _table_line_regions(sec.text, svc)
         for p_start, p_end, p_text in _split_words_into_parents(sec.text, max_words=parent_max_words):
             parent_id = f"{doc_id}{parent_sep}{parent_ord}"
-            if sec.table_regions_lines:
-                sec_regions = _line_regions_to_offsets(sec.text, sec.table_regions_lines, svc)
-            elif sec.table_head_lines > 0:
-                head_end = _end_of_lines(sec.text, sec.table_head_lines)
-                sec_regions = ((0, head_end, len(sec.text)),)
-            else:
-                sec_regions = _table_line_regions(sec.text, svc)
             parent_region_items: list[tuple[int, int, int]] = []
             parent_heads_before: list[int] = []
             for start, head_end, end in sec_regions:

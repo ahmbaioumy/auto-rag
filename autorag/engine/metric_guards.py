@@ -93,7 +93,7 @@ _DOUBLE = "DOUBLE"
 _BIGINT = "BIGINT"
 # declared source column types (lower case, size suffix removed); any other declared type fails closed
 _INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "bit"})
-_NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
+_NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "decimal_scaled", "numeric", "money", "smallmoney"}
 _OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "timestamp", "datetimeoffset", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier", "bool", "boolean"})
 _SUMMING = frozenset({"SUM", "AVG"})
 _COMPLETE, _SAMPLE, _UNKNOWN = "complete", "sample", "unknown"
@@ -307,7 +307,36 @@ class Decision:
             raise ValueError(self.reason or "refused")
         if str(dialect).lower() in _TSQL_NAMES:
             return _for_tsql(self.plan).sql(dialect=dialect)
+        if str(dialect).lower() == "sqlite":
+            return _count_by_value_index(self.plan).sql(dialect=dialect)
         return self.plan.sql(dialect=dialect)
+
+
+def _count_by_value_index(plan: exp.Expression) -> exp.Expression:
+    """"How many different" over a long range of days. SQLite would search by the day and then sort every value, many times
+    slower than walking the index that holds the values in order. There the day columns are written so that no index of
+    theirs is taken (COALESCE(day, NULL)) in the SQL sent; a short range keeps its day index. The plan is not changed."""
+    if not any(isinstance(node.this, exp.Distinct) for node in plan.find_all(exp.Count)):
+        return plan
+
+    def day_tests(tree: exp.Expression):
+        for test in list(tree.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE)):
+            column, value = test.this, test.expression
+            if isinstance(column, exp.Column) and isinstance(value, exp.Literal) and value.meta.get(_DAY_LITERAL):
+                yield test, column, _dt.date.fromisoformat(value.this)
+
+    bounds: dict[str, list[_dt.date]] = {}
+    for _test, column, day in day_tests(plan):
+        bounds.setdefault(column.sql(), []).append(day)
+    most = int(get_engine_setting("topic_table", "distinct_by_value_days"))
+    long = {name for name, days in bounds.items() if len(days) < 2 or (max(days) - min(days)).days > most}
+    if not long:
+        return plan
+    out = plan.copy()
+    for test, column, _day_value in day_tests(out):
+        if column.sql() in long:
+            test.set("this", exp.Coalesce(this=column.copy(), expressions=[exp.Null()]))
+    return out
 
 
 def _link_text(link: Link) -> str:

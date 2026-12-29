@@ -14,6 +14,7 @@ import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Collection
 
@@ -22,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig
 from autorag.engine.egress_guard import EgressBlockedError
-from autorag.engine.sensitive import SensitivePolicy, build_policy
+from autorag.engine.sensitive import UNJUDGED_REASONS, SensitivePolicy, build_policy, column_key
 from autorag.engine.sql_connector import (
     Unreadable,
     CatalogColumn,
@@ -48,6 +49,19 @@ def _finite(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return None
     return str(value) if isinstance(value, float) and not math.isfinite(value) else value
+
+
+# The app's own topic file keeps a decimal as a whole number (value times 10^scale) and says so in the declared type.
+_SCALED_TYPE = re.compile(r"DECIMAL_SCALED\(\d+,\s*(\d+)\)", re.IGNORECASE)
+
+
+def _as_written(type_name: str, values: Sequence[Any]) -> Sequence[Any]:
+    """The values as a person would write them: the privacy check must not read 12.5 kept as 12500000000 as a phone number."""
+    found = _SCALED_TYPE.fullmatch(str(type_name).strip())
+    if found is None:
+        return values
+    scale = int(found.group(1))
+    return [Decimal(v).scaleb(-scale).normalize() if isinstance(v, int) else v for v in values]
 
 
 class _SnapModel(BaseModel):
@@ -79,6 +93,8 @@ class ColumnInfo(_SnapModel):
     ordinal: int
     sensitive: bool = False
     sensitive_reason: str | None = None
+    # the column whose state this one took over, because both have the same name ("schema.table.column")
+    sensitive_from: str = Field(default="", exclude_if=lambda value: not value)
     unreadable: bool = False
     checked: bool = False  # True once the column went through the value check (S2-m1)
     # R13: hidden only because it has too few values, no name pattern matches, and it sits in a declared PK/unique/FK constraint.
@@ -302,13 +318,15 @@ def _leaf(name: str) -> str:
 # SQL Server catalog statements (joins only, plain literals, exact sys.* names)
 # --------------------------------------------------------------------------------------------------
 def sqlserver_catalog_statements(
-    page_rows: int, cursor: int = 0, config_service: ConfigService | None = None
+    page_rows: int, cursor: int = 0, config_service: ConfigService | None = None, after_column: int | None = None
 ) -> dict[str, str]:
     """The fixed catalog SELECTs, one per topic, paged by object_id (`cursor` = last object_id already read)."""
     svc = config_service or ConfigService()
     tab, view, proc = (str(svc.engine_setting("discovery_catalog", k)) for k in ("object_type_table", "object_type_view", "object_type_procedure"))
     prop = str(svc.engine_setting("discovery_catalog", "comment_property_name"))
     n, c = int(page_rows), int(cursor)
+    # `after_column`: the rest of ONE object (`cursor`) that has more columns than a page holds
+    place = f"c.object_id > {c}" if after_column is None else f"c.object_id = {c} AND c.column_id > {int(after_column)}"
     return {
         "objects": (
             f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ, COUNT(c.column_id) AS columns "
@@ -326,7 +344,7 @@ def sqlserver_catalog_statements(
             f"SELECT TOP {n} c.object_id AS oid, c.column_id AS cid, c.name AS nm, t.name AS tp, c.is_nullable AS nul "
             "FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id "
             "JOIN sys.objects o ON o.object_id = c.object_id "
-            f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}') AND c.object_id > {c} "
+            f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}') AND {place} "
             "ORDER BY c.object_id, c.column_id"
         ),
         "indexes": (
@@ -485,9 +503,16 @@ class _Scanner:
             last = rows[-1]["oid"]
             kept = [r for r in rows if r["oid"] != last]
             if not kept:
-                raw.truncated = True
                 rows_all.extend(rows)
                 cursor = last
+                if name != "columns":
+                    raw.truncated = True
+                    continue
+                while len(rows) == n:  # one table is wider than a page: its other columns, page by page
+                    self.budget.take()
+                    rows = conn.execute_query(sqlserver_catalog_statements(
+                        n, last, self.svc, after_column=int(rows[-1]["cid"]))[name])
+                    rows_all.extend(rows)
             else:
                 rows_all.extend(kept)
                 cursor = kept[-1]["oid"]
@@ -924,7 +949,7 @@ class _Scanner:
                 continue
             c.bad_values = lost
             values[(t.schema_name, t.name, c.name)] = sample
-            verdict = self.policy.classify_column(c.name, sample)
+            verdict = self.policy.classify_column(c.name, _as_written(c.type_name, sample))
             c.checked = True
             if verdict.sensitive:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)
@@ -1016,11 +1041,42 @@ class _Scanner:
                     exempt_cols.add(key)
                 else:
                     c.sensitive, c.sensitive_reason = True, "opaque_id"
+        exempt_cols -= self._strictest_by_name(tables, key_cols)
         for t in tables:
             for c in t.columns:
                 if c.sensitive:
                     c.distinct_count = None
         return exempt_cols
+
+    def _strictest_by_name(
+        self, tables: list[TableInfo], key_cols: set[tuple[str, str, str]]
+    ) -> set[tuple[str, str, str]]:
+        """A column name that is private in one table is private in every table: the copies of one value (a month, a
+        running total, a wide table) look like a link to each other and would else be left open. A column nobody could
+        judge (too few rows, for example) closes nothing elsewhere. A declared key may look like an identifier (that
+        is what a key is), so "opaque_id" elsewhere does not close it; every other private reason does."""
+        private: dict[str, dict[str, str]] = {}
+        for t in tables:
+            for c in t.columns:
+                where = f"{t.schema_name}.{t.name}.{c.name}"
+                if self.policy.name_match(c.name):  # private by its name, however few rows the table has
+                    private.setdefault(column_key(c.name), {})["name"] = where
+                if c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS | {"binary_value"}:
+                    private.setdefault(column_key(c.name), {}).setdefault(str(c.sensitive_reason), where)
+        closed: set[tuple[str, str, str]] = set()
+        for t in tables:
+            for c in t.columns:
+                key = (t.schema_name, t.name, c.name)
+                found = private.get(column_key(c.name), {})
+                if key in key_cols:
+                    found = {reason: where for reason, where in found.items() if reason != "opaque_id"}
+                if not found or c.unreadable or (c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS):
+                    continue
+                reason, c.sensitive_from = next(iter(found.items()))
+                if not c.sensitive:  # an unjudged column keeps its own reason: it is still reported as not judged
+                    c.sensitive, c.sensitive_reason, c.checked = True, reason, True
+                closed.add(key)
+        return closed
 
     def remask_known_values(self, tables: list[TableInfo], values: dict[tuple[str, str, str], list[Any]]) -> None:
         """Mask sampled values of hidden columns inside comments and view/procedure text before storage (B1a, A7)."""

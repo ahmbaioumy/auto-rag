@@ -67,6 +67,74 @@ sql_connector:
   sqlite_probe_token_bytes: 12
   sqlite_readonly_error_text: "attempt to write a readonly database"
 
+# The complete local copy. Names, ranges and help: autorag/ui/settings.proposal.yaml (section copy_writer).
+copy_writer:
+  batch_size: 512
+  table_timeout_seconds: 3600
+  largest_copy_bytes: 10737418240
+  max_sqlite_columns: 2000
+  # SQL Server types the reader cannot bring over exactly: the column is named as not copied.
+  unsupported_types: [sql_variant, hierarchyid, geography, geometry]
+  # how often a table that changed while it was read is read again before the admin is asked (0 to 10)
+  change_retries: 2
+
+# The one table of an approved topic group (MATERIALIZE).
+topic_table:
+  batch_size: 2000            # rows written at once (100 to 100000)
+  build_cache_kib: 262144     # memory of the database while building, in KiB (2048 to 4194304)
+  max_indexes: 6              # indexes "dimension + period" (0 to 20)
+  distinct_by_value_days: 92  # "how many different" over more days walks the values, not the days (1 to 100000)
+  index_columns: []           # further canonical column ids that get an index
+  # a change of the typical value by one of these factors from one table to the next is taken as a unit that was not converted
+  unit_jump_factors: [60, 100, 1000, 3600]
+  unit_jump_tolerance: 1.25   # how near the factor counts (1.01 to 2)
+  unit_jump_min_values: 30    # values needed per table before it is judged
+  unit_jump_sample_step: 1    # every n-th row is looked at
+  # after conversion the tables of a column are compared with each other; "far" asks the admin a second time
+  conversion_min_values: 30     # values (without zeros) a table needs to be compared (5 to 100000)
+  conversion_min_distinct: 20   # fewer different values (marks, small counts): not comparable (2 to 1000)
+  conversion_far_ratio: 1.5     # typical values further apart than this factor are far (1.1 to 10)
+  conversion_better_margin: 1.25  # how much better another usual factor must fit to be named (1.01 to 3)
+  conversion_spread_limit: 3    # a spread this many times different is "not comparable" (1.2 to 100)
+  conversion_usual_factors: [60, 100, 1000, 3600]
+  texts:
+    group_open: "The group {group} is not approved yet."
+    grain_open: "It is not decided what one row of {group} stands for."
+    identity_open: "It is not decided how the same event is recognised in {group}."
+    correction_open: "It is not decided how later corrections are treated in {group}."
+    date_open: "It is not decided which date of {group} counts."
+    column_open: "The meaning of {column} is not approved yet."
+    encoding_open: "It is not decided how the decimal places of {column} are kept."
+    member_period_open: "The period of the table {table} is not decided."
+    member_open: "The table {table} ({start}) is not approved yet."
+    table_missing: "The table {table} ({start}) is not in the copy."
+    column_absent: "{column} is not recorded in the table from {start}."
+    presence_open: "It is not decided whether {column} is in the table from {start}."
+    mapping_open: "The column for {column} in the table from {start} is not approved."
+    source_column_missing: "The column for {column} in the table from {start} is not in the copy."
+    coverage_open: "It is not known whether {column} is complete from {start}."
+    link_open: "The link that brings in {column} is not approved."
+    link_list_missing: "The list that names {column} is missing for the data from {start}."
+    link_not_one: "The list that names {column} has one key twice; it is not used."
+    link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
+    values_not_converted: "{count} values of {column} from {start} could not be converted."
+    rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
+    conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
+    marker_missing: "{count} events from {start} have a delivery without the correction mark."
+    identity_repeats: "{count} events stand twice {start}."
+    conversion_far: "{column}: the typical value of the data from {start} is {ratio} times that of the other tables. Check the conversion and confirm it a second time."
+    conversion_better: "{column}: the data from {start} would fit the others with the factor {better} instead of {applied}. Check the conversion and confirm it a second time."
+    unit_jump: "{column} changes by the factor of a unit around {start}; check the unit of every table."
+    code_set_differs: "{column} shows other codes around {start} under the same meaning list; check the codes by period."
+    code_not_defined: "The meaning {value} of {column} does not exist in the whole period."
+    column_not_in_table: "{column} is not available for questions."
+    period_not_recorded: "The data does not cover the whole period {start} to {end}."
+    number_too_large: "The number is larger than the app can add up exactly."
+    other_map: "The table was built with an older approval."
+    rows_not_accounted: "The rows of {table} do not add up."
+    rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
+    sum_differs: "The sum of {column} differs for {table}."
+
 tds_tls:
   conn_timeout_sec: 5.0
   accept_poll_sec: 0.2
@@ -393,6 +461,62 @@ sources_admin:
     recommended: 3
     range: [1, 3]
     topic: source_admin
+  file_max_unpacked_bytes:
+    type: int
+    default: 524288000
+    recommended: 524288000
+    range: [1048576, 2147483647]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-UNPACKED
+  pdf_margin_percent:
+    type: int
+    default: 10
+    recommended: 10
+    range: [0, 25]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-PDF-MARGIN
+  web_enabled:
+    type: bool
+    default: false
+    recommended: false
+    range: [false, true]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-ENABLED
+  web_max_bytes:
+    type: int
+    default: 5000000
+    recommended: 5000000
+    range: [10000, 100000000]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-BYTES
+  web_timeout_sec:
+    type: int
+    default: 30
+    recommended: 30
+    range: [1, 600]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-TIME
+  web_max_pages:
+    type: int
+    default: 20
+    recommended: 20
+    range: [1, 1000]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-PAGES
+  web_max_redirects:
+    type: int
+    default: 5
+    recommended: 5
+    range: [0, 20]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-REDIRECTS
   excel_max_rows:
     default: 200000
     recommended: 200000
@@ -1041,6 +1165,17 @@ answer:
   # Topic: answers. Plain name: "The AI leads the chat and asks back". The model fills one checked form, a card comes before
   # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
   dialog_way: "off"
+  # Topic: answers. Plain name: "Friendly replies in chat". Default and recommended: on. Range: on | off.
+  dialog_friendly_replies: "on"
+  # Topic: answers. Plain names: "Sentences the app answers itself": greeting, "what can you do", date and time, name of the
+  # AI. Editable phrases. A sentence counts only when it is made of these phrases alone. Used while the AI chat is off.
+  friendly_greeting_phrases: ["hello", "hi", "hey", "hi there", "hello there", "good morning", "good afternoon", "good evening"]
+  friendly_capability_phrases: ["what can you do", "what can you do for me", "what can i ask", "what can i ask you",
+    "what do you do", "how can you help", "how can you help me", "what can you help me with", "help"]
+  friendly_date_phrases: ["what is the date", "what is today's date", "what's today's date", "what day is it",
+    "what day is today", "what time is it", "what is the time"]
+  friendly_model_phrases: ["what is your name", "what's your name", "who are you", "what ai are you", "which ai are you",
+    "what model are you", "which model do you use"]
   # Plain name: "Longest list the leading AI reads (tokens)". Default 5000, recommended 5000, range 600-20000. Over it: the
   # entries the question names with what they depend on; never a cut text.
   dialog_list_tokens: 5000
@@ -1055,6 +1190,8 @@ answer:
     "see", "go", "goes", "ever", "anyone", "offer", "offers"]
   # Plain name: "Replies that say yes". Editable phrases.
   dialog_yes_words: ["yes", "yes please", "yes i do", "that is right", "correct", "yes that one", "that one", "yes exactly"]
+  # Topic: answers. Plain name: "Words that choose the first date in a date question". Default and recommended: ["first", "first one"]. Range: editable phrase list.
+  dialog_first_choice_words: ["first", "first one"]
   # Plain name: "The presets of the AI profiles". The admin picks one on the AI page and may change its times and length
   # there. reads_first: code = the model only without a complete code reading; model = it reads every question. calls: 2 =
   # one repair round after a failed check. Range: seconds 5-600, out_tokens 64-512, calls 1-2.
@@ -1065,6 +1202,10 @@ answer:
   # Plain name: "Replies of today's own way that the leading AI never takes over". Range: message ids.
   dialog_code_final: ["CAT-REFUSE-PROTECTED", "PLAN-SAY-PROTECTED", "PLAN-SAY-PERSONAL", "PLAN-SAY-NO-BOTTOM",
     "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE", "PLAN-SAY-NO-PERIOD", "PLAN-SAY-CHANGED", "MSG-SEM-05", "MSG-SEM-115"]
+  # Topic: answers. Plain name: "Proven examples shown when the AI cannot answer talk". Default and recommended: 3. Range: 1-6.
+  w2_chat_examples: 3
+  # Topic: answers. Plain name: "Longest friendly reply". Default and recommended: 2 sentences. Range: 1-4.
+  w2_chat_sentences: 2
   # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
   read_whole_sentence: "off"
   # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
@@ -2341,3 +2482,265 @@ numbers:
     recommended: 131072
     range: [1024, 1048576]
     topic: "model"
+
+# The staged Build (plan of 29 Dec): all limits are settings. Instructions for the AI are files; the admin may replace them.
+build:
+  read_columns:
+    name: "Columns of one table in one call to the AI"
+    default: 4
+    recommended: 4
+    range: "1..16"
+    help: "Columns of one table in one call to the AI."
+    topic: "build"
+  read_fields:
+    name: "What the AI proposes for each column"
+    default: ["meaning", "unit"]
+    recommended: ["meaning", "unit"]
+    range: "from meaning, unit, alias"
+    help: "What the AI proposes for each column."
+    topic: "build"
+  read_max_items:
+    name: "Items in one reply"
+    default: 8
+    recommended: 8
+    range: "1..8"
+    help: "Items in one reply."
+    topic: "build"
+  read_text_tokens:
+    name: "Tokens of document text in one call"
+    default: 512
+    recommended: 512
+    range: "64..4096"
+    help: "Tokens of document text in one call."
+    topic: "build"
+  unit_sizes:
+    name: "Units the app can convert between, with their size"
+    default: {millisecond: 0.001, milliseconds: 0.001, ms: 0.001, second: 1, seconds: 1, sec: 1, s: 1, minute: 60, minutes: 60, min: 60, hour: 3600, hours: 3600, h: 3600}
+    recommended: {millisecond: 0.001, milliseconds: 0.001, ms: 0.001, second: 1, seconds: 1, sec: 1, s: 1, minute: 60, minutes: 60, min: 60, hour: 3600, hours: 3600, h: 3600}
+    range: "unit name to size, all sizes of one kind measured in the same base"
+    help: "When a renamed column is read in another unit, the app asks to convert by these sizes."
+    topic: "build"
+  connect_items:
+    name: "Columns compared in one call"
+    default: 4
+    recommended: 4
+    range: "1..4"
+    help: "Columns compared in one call."
+    topic: "build"
+  connect_variants:
+    name: "Candidate columns offered for one comparison"
+    default: 6
+    recommended: 6
+    range: "1..6"
+    help: "Candidate columns offered for one comparison."
+    topic: "build"
+  text_link_pairs:
+    name: "Statement and column pairs in one call"
+    default: 4
+    recommended: 4
+    range: "1..4"
+    help: "Statement and column pairs in one call."
+    topic: "build"
+  examples:
+    name: "Example values shown for one column"
+    default: 3
+    recommended: 3
+    range: "0..3"
+    help: "Example values shown for one column."
+    topic: "build"
+  instruction_tokens:
+    name: "Room for instructions"
+    default: 1280
+    recommended: 1280
+    range: "256..4096"
+    help: "Room for instructions."
+    topic: "build"
+  evidence_tokens:
+    name: "Room for evidence"
+    default: 4096
+    recommended: 4096
+    range: "256..16384"
+    help: "Room for evidence."
+    topic: "build"
+  output_tokens:
+    name: "Room for the reply to tables and columns"
+    default: 2048
+    recommended: 2048
+    range: "256..8192"
+    help: "Room for the reply to tables and columns."
+    topic: "build"
+  text_output_tokens:
+    name: "Room for the reply to document text"
+    default: 1536
+    recommended: 1536
+    range: "256..8192"
+    help: "Room for the reply to document text."
+    topic: "build"
+  reserve_tokens:
+    name: "Room kept free"
+    default: 768
+    recommended: 768
+    range: "0..4096"
+    help: "Room kept free."
+    topic: "build"
+  context_tokens:
+    name: "Context of the Build AI"
+    default: 8192
+    recommended: 8192
+    range: "2048..131072"
+    help: "Context of the Build AI."
+    topic: "build"
+  timeout_seconds:
+    name: "Waiting time for one answer of the Build AI"
+    default: 900
+    recommended: 900
+    range: "30..3600"
+    help: "Waiting time for one answer of the Build AI."
+    topic: "build"
+  max_no_progress:
+    name: "Replies without progress before a unit is given up"
+    default: 2
+    recommended: 2
+    range: "1..5"
+    help: "Replies without progress before a unit is given up."
+    topic: "build"
+  max_codes:
+    name: "A text column with at most this many different values is treated as a code list"
+    default: 12
+    recommended: 12
+    range: "2..100"
+    help: "A text column with at most this many different values is treated as a code list."
+    topic: "build"
+  identity_unique_share:
+    name: "Share of different values from which a column can identify a row"
+    default: 0.9
+    recommended: 0.9
+    range: "0.5..1"
+    help: "Share of different values from which a column can identify a row."
+    topic: "build"
+  rename_gap:
+    name: "Months a column may be gone and still come back under another name"
+    default: 3
+    recommended: 3
+    range: "1..12"
+    help: "Months a column may be gone and still come back under another name."
+    topic: "build"
+  code_length:
+    name: "A column whose values are all at most this long is asked for their meaning"
+    default: 3
+    recommended: 3
+    range: "1..10"
+    help: "A column whose values are all at most this long is asked for their meaning."
+    topic: "build"
+  list_rows:
+    name: "Largest list the app reads to find what a value stands for"
+    default: 5000
+    recommended: 5000
+    range: "10..100000"
+    help: "Largest list the app reads to find what a value stands for."
+    topic: "build"
+  list_columns:
+    name: "Most columns such a list may have"
+    default: 8
+    recommended: 8
+    range: "2..40"
+    help: "Most columns such a list may have."
+    topic: "build"
+  partial_gap_days:
+    name: "Days missing at the end of a month before the app asks whether it is recorded in full"
+    default: 3
+    recommended: 3
+    range: "0..15"
+    help: "Days missing at the end of a month before the app asks whether it is recorded in full."
+    topic: "build"
+  not_units:
+    name: "Words the AI may give as a unit that are none"
+    default: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel", "count"]
+    recommended: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel", "count"]
+    range: "list of words"
+    help: "Words the AI may give as a unit that are none."
+    topic: "build"
+  vague_units:
+    name: "Words for a unit that say none"
+    default: ["currency", "currency unit", "monetary unit", "unit of currency", "money", "unit", "amount"]
+    recommended: ["currency", "currency unit", "monetary unit", "unit of currency", "money", "unit", "amount"]
+    range: "list of words"
+    help: "When the AI can only give one of these as a unit, the app asks the administrator."
+    topic: "build"
+  money_units:
+    name: "Currencies the AI may give only when the source says them"
+    default: ["usd", "eur", "euro", "euros", "gbp", "dollar", "dollars", "pound", "pounds", "sar", "aed", "egp"]
+    recommended: ["usd", "eur", "euro", "euros", "gbp", "dollar", "dollars", "pound", "pounds", "sar", "aed", "egp"]
+    range: "list of words"
+    help: "A currency that stands neither in a column's name nor in its comment is asked, not taken."
+    topic: "build"
+  text_change_share:
+    name: "Share of rows that may stand on the other side of a date a document names"
+    default: 0.2
+    recommended: 0.2
+    range: "0..0.45"
+    help: "A list counts as before or after a date of a document when at most this share of its rows is on the other side."
+    topic: "build"
+  code_share_points:
+    name: "A code is shown when its share of the rows moves by this much"
+    default: 0.15
+    recommended: 0.15
+    range: "0.05..1"
+    help: "A code that keeps its letter but becomes much more or less frequent is shown to the administrator."
+    topic: "build"
+  code_share_times:
+    name: "and by this factor"
+    default: 1.4
+    recommended: 1.4
+    range: "1..100"
+    help: "The share of a code must also grow or shrink by this factor before it is shown."
+    topic: "build"
+  take_over:
+    name: "A column that looks the same in another table is read once"
+    default: true
+    recommended: true
+    range: "true or false"
+    help: "A column that looks the same in another table is read once."
+    topic: "build"
+  reread_ratio:
+    name: "A column is read again when its typical value is this many times higher or lower"
+    default: 3
+    recommended: 3
+    range: "1.5..100"
+    help: "A column is read again when its typical value is this many times higher or lower."
+    topic: "build"
+  reread_empty_share:
+    name: "A column is read again when its share of empty values moves by more than this"
+    default: 0.2
+    recommended: 0.2
+    range: "0.01..1"
+    help: "A column is read again when its share of empty values moves by more than this."
+    topic: "build"
+  clear_list_group_from:
+    name: "Fields from which the list of clear matches is grouped by kind"
+    default: 12
+    recommended: 12
+    range: "2..10000"
+    help: "Fields from which the list of clear matches is grouped by kind."
+    topic: "build"
+  profile_rows:
+    name: "Rows looked at to compare a column between two tables"
+    default: 20000
+    recommended: 20000
+    range: "100..1000000"
+    help: "Rows looked at to compare a column between two tables."
+    topic: "build"
+  profile_values:
+    name: "Different values or ways of writing up to which they are compared"
+    default: 30
+    recommended: 30
+    range: "2..1000"
+    help: "Different values or ways of writing up to which they are compared."
+    topic: "build"
+  period_tables_min:
+    name: "Members from which a group is a series over time"
+    default: 2
+    recommended: 2
+    range: "1..100"
+    help: "Members from which a group is a series over time."
+    topic: "build"

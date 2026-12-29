@@ -16,6 +16,7 @@ import datetime as _dt
 import json
 import re
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from sqlglot import exp
@@ -33,7 +34,8 @@ _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _YES_NO, _NUMBER = "yesno", "number"  # the kinds of a condition named by its column
 COMPARISONS = {"=": "=", "!=": "\u2260", "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265"}  # comparison -> how it is shown
 _FORM_KEYS = frozenset({"operation", "column", "filters", "split", "year", "month", "top", "per", "date", "bindings", "counts",
-                        "of", "words_not_understood", "sure"})
+                        "of", "words_not_understood", "sure", "from", "to"})
+_DAY_OR_MONTH = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?")
 _FILTER_KEYS = frozenset({"column", "value", "op", "kind", "raw", "said"})
 _STORED_NUMBER = re.compile(r"-?\d+(\.\d+)?")
 _TRUTHS = {"true": "1", "yes": "1", "1": "1", "false": "0", "no": "0", "0": "0"}
@@ -58,6 +60,7 @@ BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REF
 PROTECTED = "CAT-REFUSE-PROTECTED"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
+TOPIC = "CAT-REFUSE-TOPIC"  # {why}: the approved data does not cover what was asked
 CHANGED = "CAT-REFUSE-CHANGED"  # {date}: the column behind it changed; the admin confirms again
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
 TWO_WAYS = "CAT-REFUSE-TWO-WAYS"  # {table_a} {table_b}: several ways in use; the admin chooses the usual one
@@ -88,6 +91,10 @@ class Plan:
     per: str = ""  # two steps: first the sum for each row of this table, then the operation over those sums
     typed: tuple[tuple[str, str, str], ...] = ()  # (column, stored value, "yesno" | "number") of a condition named by its column
     compare: tuple[tuple[str, str], ...] = ()  # (column, comparison) of the filters that are not "="
+    days: tuple[_dt.date, _dt.date] | None = None  # a range of days or months, half-open; then year and month are 0
+
+    def period(self) -> tuple[_dt.date, _dt.date] | None:
+        return self.days or span(self.year, self.month)
 
     @property
     def time_split(self) -> str:
@@ -135,7 +142,9 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
         raise Refused(BAD_FORM)
     plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
                 number("top"),
-                "" if per == NONE else per, tuple(typed), tuple(compare))
+                "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw))
+    if plan.days and (plan.year or plan.month):
+        raise Refused(PERIOD)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
             or (plan.month and plan.time_split) or plan.year > _dt.date.max.year - 1
             or len({c for c, _ in plan.filters}) != len(plan.filters)):
@@ -145,6 +154,23 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if plan.top and not plan.split:
         raise Refused(TOP)
     return plan
+
+
+def _range(raw: Mapping[str, Any]) -> tuple[_dt.date, _dt.date] | None:
+    """"from" and "to", each a day or a month and both inside the range -> the half-open days."""
+    first, last = raw.get("from", ""), raw.get("to", "")
+    if not first and not last:
+        return None
+    found = [_DAY_OR_MONTH.fullmatch(v) if isinstance(v, str) else None for v in (first, last)]
+    try:
+        start = _dt.date(int(found[0][1]), int(found[0][2]), int(found[0][3] or 1))
+        year, month = int(found[1][1]), int(found[1][2])
+        end = _dt.date(year, month, int(found[1][3])) + _dt.timedelta(1) if found[1][3] else span(year, month)[1]
+    except (TypeError, ValueError, OverflowError):
+        raise Refused(PERIOD) from None
+    if start >= end:
+        raise Refused(PERIOD)
+    return start, end
 
 
 def span(year: int, month: int) -> tuple[_dt.date, _dt.date] | None:
@@ -209,6 +235,7 @@ class Prepared:
     compare: Mapping[str, str] = field(default_factory=dict)  # dimension -> comparison, where it is not "="
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
+    scale: int = 0  # decimals of a figure that is stored as a whole number
 
     @property
     def shown_filters(self) -> tuple[tuple[str, str], ...]:
@@ -409,7 +436,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     if entry.role == gm.R_STOCK and operation == gm.OP_SUM and not plan.per:
         if entry.holds == "daily" and ready.get(gm.OP_LAST):
             operation = gm.OP_LAST  # a state is never added over days: the newest one, named on the card
-        elif entry.holds == "single" and (plan.year or plan.time_split):
+        elif entry.holds == "single" and (plan.period() or plan.time_split):
             raise no(NOT_ALLOWED)  # one row per thing holds no history
     if operation == gm.SHARE:
         operation = gm.ROWS if entry.kind == gm.TABLE else gm.OP_SUM
@@ -505,6 +532,12 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             literal[found] = (value, True)
         elif name in typed:
             literal[found] = (value, False)
+        places = catalogue.topic.scales.get((other.table, other.column), 0) if catalogue.topic else 0
+        if places and is_number:  # asked in the unit of the figure, stored as a whole number
+            stored = Decimal(value).scaleb(places)
+            if stored != stored.to_integral_value():
+                raise Refused(VALUE, value=value, name=other.name)
+            literal[found] = (str(int(stored)), True)
         if op != "=":
             compared[found] = op
         return found
@@ -535,7 +568,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         dated = replace(own, time_column=mg.ROW_DATE, time_unit=own.time_unit or catalogue.model.time_units[0],
                         date_via=(links[0].child_column, selected.table, links[0].parent_column, selected.column))
         time_column = mg.ROW_DATE
-    if not time_column and (plan.year or plan.time_split) and own is not None:
+    if not time_column and (plan.period() or plan.time_split) and own is not None:
         dated = _parent_date(catalogue, own)
         if dated is not None:
             time_column = mg.ROW_DATE
@@ -545,10 +578,11 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=known[plan.groups[0]].name)
         unit = catalogue.model.time_units[0]
         dated, time_column = replace(own, time_column=entry.column, time_unit=unit), entry.column
-    if plan.time_split and not time_column:
+    if (plan.time_split or plan.days) and not time_column:
         raise Refused(NO_DATE, name=entry.name)
 
     types = {m.column: m.column_type for m in catalogue.model.measures if m.table == entry.table}
+    scales = catalogue.topic.scales if catalogue.topic else {}
     if over is not None:
         columns = tuple(dict.fromkeys((*columns, (fact, over[1]), (fact, over[2]))))
     additivity = "additive" if operation in _ADDING or operation == gm.ROWS else "non_additive"
@@ -569,6 +603,11 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         measures = (mg.Measure(_PLAN_MEASURE, entry.table, column, additivity=additivity, column_type=column_type, generated=True,
                                aggregate=mg.ROW_COUNT if operation == gm.ROWS else None),)
         inner = _PLAN_MEASURE
+    scale = 0
+    if scales and operation not in (gm.ROWS, gm.DIFFERENT):  # decimals kept as whole numbers: the figure is scaled back
+        each = [scales.get((m.table, m.column), 0) for m in measures]
+        scale = sum(each)
+        measures = tuple(replace(m, column_type=f"DECIMAL(18,{places})") if places else m for m, places in zip(measures, each))
     name, meaning, per = entry.name, entry.meaning, ()
     if any(e.kind == gm.PRODUCT and e.id.startswith(f"{entry.id}*") for e in catalogue.entries):
         name = get_message("PLAN-SAY-PIECE", column=entry.name)  # multiplied by a quantity: it is one piece's price
@@ -610,4 +649,4 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                     numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
                     text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
-                    automatic=operation in entry.automatic, dated=dated)
+                    automatic=operation in entry.automatic, dated=dated, scale=scale)
