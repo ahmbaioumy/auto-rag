@@ -858,7 +858,7 @@ class WebUiTests(unittest.TestCase):
                        "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",
                        "/admin/understood/unpublish", "/admin/setup/check", "/admin/setup/own-number",
                        "/admin/model/answers",
-                       *("/admin/build-review/" + name for name in ("answer", "batch", "private", "finish", "retry", "use-anyway")))
+                       *("/admin/build-review/" + name for name in ("answer", "batch", "private", "finish", "publish", "retry", "use-anyway")))
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
                       "/admin/understood", "/admin/setup/check", "/admin/setup/publish",
                       "/admin/build-review", "/admin/build-review/private")

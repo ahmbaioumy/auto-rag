@@ -125,6 +125,9 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
         kb.build_knowledge(reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=prepared,
                            config=prepared.load(), audit_store=audit, pack={})
         # What the admin has confirmed about figures stays; publishing itself confirms nothing
+        kept = _confirmed(store, ident)
+        if kept:
+            kb.republish(staging, staging.active_generation(), add_items=kept)
         cards = json.dumps(make_cards(approved, readiness, statements), ensure_ascii=False)
         package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
                                 extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": approved.map.hash}).encode("utf-8")})
@@ -132,6 +135,15 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
         shutil.rmtree(folder, ignore_errors=True)
 
     return _served(ident, store, svc, audit, egress)
+
+
+def _confirmed(store: KnowledgeStore, ident: str) -> list[Any]:
+    """The admin's decisions about the figures of the layer in use, when it is the same layer that is published again."""
+    record = served_record(store)
+    if record is None or record["source_id"] != ident:
+        return []
+    with store.reader_for(store.active_generation()) as reader:
+        return [kb.confirmation_item(c) for c in kb.confirmations_from_items(reader.read_items())]
 
 
 def _served(ident: str, store: KnowledgeStore, svc: Any, audit: Any, egress: Any) -> tuple[KnowledgeSource, LayerSettings]:

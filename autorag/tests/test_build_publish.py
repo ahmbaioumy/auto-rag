@@ -85,6 +85,11 @@ def build(sources, *, svc, data):
     return SimpleNamespace(outcome=made.outcome, calls=adapter.seen, packages=packages, facts=facts)
 
 
+def carried(data):
+    """A copy of the run directory: the second Build knows the first one's answers and leaves what is published alone."""
+    return Path(shutil.copytree(data, data.parent / "again_with_answers"))
+
+
 def work_of(journal_file, adapter, stopped=lambda: False):
     return Work(run_id="layer-test", journal=BuildJournal(journal_file),
                 model=build_layer.AppBuildModel(adapter, CancelToken()), instructions=Instructions(), settings=settings(),
@@ -263,7 +268,7 @@ def test_a_unit_changed_in_an_old_month_is_asked_again_and_the_layer_goes_on(bui
         db.commit()
     sources = [layer_publish.reading(name, lambda path=path: path, built["svc"], None, None)
                for name, path in changed.items()]
-    again = build(sources, svc=built["svc"], data=built["data"].parent / "again")
+    again = build(sources, svc=built["svc"], data=carried(built["data"]))
     old = {(q.id, q.proposal_hash) for q in built["made"].outcome.questions}
     asked = [q for q in again.outcome.questions if (q.id, q.proposal_hash) not in old]
     assert asked and {q.kind for q in asked} <= {"unit", "mapping"}, [  # mapping: the clear list without it
