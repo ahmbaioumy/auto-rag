@@ -1,4 +1,4 @@
-﻿"""Strict RULES format 1.1 records for located business logic."""
+"""Strict RULES format 1.1 records for located business logic."""
 from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
@@ -156,7 +156,7 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
     report_version = manifest.get("report_version", report_revision)
     if not isinstance(report_version, str) or not report_version:
         raise RuleContractError("manifest_report_version_invalid")
-    from autorag.engine.rule_vba import _PROC, _source_lines, extract_vba, parse_vba_text
+    from autorag.engine.rule_vba import extract_vba, parse_vba_text, procedure_names
     file_items = tuple(files.items())
     prepared_sources = {}
     project_procedure_names = set()
@@ -169,8 +169,7 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
         except UnicodeDecodeError:
             continue
         prepared_sources[source_name] = source
-        project_procedure_names.update(match.group(2) for line in _source_lines(source)[0]
-                                       if (match := _PROC.match(line.text)))
+        project_procedure_names.update(procedure_names(source))
     units: list[RuleUnit] = []
     edges: list[RuleDependency] = []
     parameters: list[RuleParameter] = []
@@ -189,39 +188,50 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
             units.append(make_unit(id=unit_id, kind=kind, module=module_unit.module, name=module_unit.name,
                                    locator=module_unit.locator, evidence=module_unit.text,
                                    state=module_unit.state, limitations=module_unit.limitations))
+        # a workbook holds many modules: the module belongs to every identity and place
+        def origin(module):
+            return str(source_name) if module == str(source_name) else f"{source_name}/{module}"
+
         procedure_ids = {}
         for procedure in result.procedures:
-            unit_id = f"{source_name}:{procedure.name}:{procedure.start_line}"
-            procedure_ids[procedure.name.casefold()] = unit_id
+            place = origin(procedure.module)
+            unit_id = f"{place}:{procedure.name}:{procedure.start_line}"
+            procedure_ids[(procedure.module, procedure.name.casefold())] = unit_id
             units.append(make_unit(id=unit_id, kind="procedure", module=procedure.module, name=procedure.name,
-                                   locator=f"{source_name}:{procedure.start_line}-{procedure.end_line}",
+                                   locator=f"{place}:{procedure.start_line}-{procedure.end_line}",
                                    evidence=procedure.text, state="unresolved",
                                    limitations=("procedure_control_flow_not_fully_interpreted",),
                                    metadata=(("parameters", json.dumps(procedure.typed_parameters, ensure_ascii=False)),)))
             if procedure.name.casefold() in {name.casefold() for name in declared_names}:
                 entry_ids.append(unit_id)
-            parameters.extend(RuleParameter(name=f"{procedure.name}.{name}", kind=kind, required=required,
-                                            default=default, locator=f"{source_name}:{procedure.start_line}")
-                              for name, kind, required, default in procedure.typed_parameters)
+            for name, kind, required, default in procedure.typed_parameters:
+                full = f"{place}:{procedure.name}.{name}"
+                if any(item.name == full for item in parameters):
+                    full = f"{full}@{procedure.start_line}"
+                parameters.append(RuleParameter(name=full, kind=kind, required=required, default=default,
+                                                locator=f"{place}:{procedure.start_line}"))
         for call in result.calls:
-            owner = next((procedure for procedure in result.procedures if procedure.name == call.caller), None)
-            if owner:
-                source_id = f"{source_name}:{owner.name}:{owner.start_line}"
-                pending_calls.append((source_id, call.name.casefold(), f"{source_name}:{call.locator.rsplit(':', 1)[-1]}", call.state, call.kind))
+            module = call.locator.rsplit(":", 1)[0]
+            source_id = procedure_ids.get((module, call.caller.casefold()))
+            if source_id:
+                pending_calls.append((source_id, call.name.casefold(),
+                                      f"{origin(module)}:{call.locator.rsplit(':', 1)[-1]}", call.state, call.kind))
         for query_index, query in enumerate(result.queries):
-            query_id = f"{source_name}:{query.procedure}:query:{query_index}:{query.locator}"
+            module, _, lines = query.locator.rpartition(":")
+            locator = f"{origin(module)}:{lines}"
+            query_id = f"{origin(module)}:{query.procedure}:query:{query_index}:{lines}"
             holes = tuple(RuleHole(hole.name, hole.kind, hole.locator) for hole in query.holes)
             alternatives = tuple(RuleAlternative(item.text, item.condition,
                                 tuple(RuleHole(hole.name, hole.kind, hole.locator) for hole in item.holes))
                                 for item in query.alternatives)
-            units.append(make_unit(id=query_id, kind="query", module=str(source_name), name=query.procedure,
-                                   locator=query.locator, evidence=query.text, state=query.state,
+            units.append(make_unit(id=query_id, kind="query", module=module, name=query.procedure,
+                                   locator=locator, evidence=query.text, state=query.state,
                                    limitations=(query.reason,) if query.reason else (), holes=holes,
                                    alternatives=alternatives,
                                    metadata=(("sink_kind", query.sink_kind), ("condition", query.condition or ""))))
-            procedure_id = procedure_ids.get(query.procedure.casefold())
+            procedure_id = procedure_ids.get((module, query.procedure.casefold()))
             if procedure_id:
-                edges.append(RuleDependency(query_id, procedure_id, "contained_in", "resolved", query.locator))
+                edges.append(RuleDependency(query_id, procedure_id, "contained_in", "resolved", locator))
 
     def add_excel_result(source_name, raw):
         nonlocal redaction_count
@@ -233,7 +243,7 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
             unit_id = f"{source_name}:unreadable"
             units.append(make_unit(id=unit_id, kind="module", module=str(source_name), name="unreadable",
                                    locator=f"{source_name}:workbook", evidence="", state="unresolved",
-                                   limitations=("workbook_unreadable",)))
+                                   limitations=("unreadable", "workbook_unreadable")))
             return
         redaction_count += result.removed_secret_count
         redaction_positions.extend((f"{source_name}:{part}", start, end)
@@ -243,7 +253,8 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
                                      "unsupported": result.unsupported}, ensure_ascii=False, sort_keys=True)
         units.append(make_unit(id=f"{source_name}:workbook_inventory", kind="module", module=str(source_name),
                                name="workbook_inventory", locator=f"{source_name}:workbook", evidence=inventory_text,
-                               state="resolved", limitations=result.unsupported,
+                               state="unresolved" if result.unsupported or result.pivots or result.power_query_parts else "resolved",
+                               limitations=result.unsupported,
                                metadata=(("removed_secret_count", str(result.removed_secret_count)),)))
         for formula in result.units:
             unit_id = f"{source_name}:{formula.sheet}:{formula.range}"
@@ -255,6 +266,7 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
                                              ("dependencies", json.dumps(formula.dependencies, ensure_ascii=False)),
                                              ("stored_result_state", formula.stored_result_state),
                                              ("stored_result_note", formula.result_note),
+                                             ("reasons", json.dumps(formula.reasons, ensure_ascii=False)),
                                              ("stored_results", json.dumps(formula.stored_results, ensure_ascii=False, default=str)))))
             for dependency in formula.dependencies:
                 edges.append(RuleDependency(unit_id, f"{source_name}:{formula.sheet}!{dependency}", "formula_reference",
@@ -310,7 +322,8 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
                                    limitations=("source_type_unsupported",)))
     by_name: dict[str, list[str]] = {}
     for unit in units:
-        by_name.setdefault(unit.name.casefold(), []).append(unit.id)
+        if unit.kind == "procedure":
+            by_name.setdefault(unit.name.casefold(), []).append(unit.id)
     for source_id, called, locator, call_state, call_kind in pending_calls:
         target_ids = by_name.get(called, [])
         if call_state != "resolved":

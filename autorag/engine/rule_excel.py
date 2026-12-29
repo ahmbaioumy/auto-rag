@@ -1,13 +1,32 @@
-"""Inventory formulas and dependencies without recalculating Excel workbooks."""
+"""Inventory formulas and dependencies without recalculating Excel workbooks.
+
+A formula is "resolved" only when every function is a known, repeatable Excel function and every
+reference points to something that is in this workbook. Anything else is named, never guessed."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from io import BytesIO
+from pathlib import Path
 import re
 import zipfile
 
 from autorag.engine.rule_redact import redact_text
+
+# functions whose result follows from the cells alone
+_KNOWN_FUNCTIONS = frozenset("""
+ABS ACOS AGGREGATE AND ASIN ATAN AVERAGE AVERAGEA AVERAGEIF AVERAGEIFS CEILING CEILING.MATH CHOOSE CLEAN CODE
+CHAR COLUMN COLUMNS COMBIN CONCAT CONCATENATE COS COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS DATE DATEDIF DATEVALUE
+DAY DAYS DAYS360 EDATE EOMONTH EVEN EXACT EXP FIND FIXED FLOOR FLOOR.MATH FILTER HLOOKUP HOUR IF IFERROR IFNA IFS
+INDEX INT ISBLANK ISERR ISERROR ISEVEN ISLOGICAL ISNA ISNONTEXT ISNUMBER ISODD ISTEXT ISOWEEKNUM LARGE LEFT LEN LET
+LN LOG LOG10 LOOKUP LOWER MATCH MAX MAXA MAXIFS MEDIAN MID MIN MINA MINIFS MINUTE MOD MODE MODE.SNGL MONTH MROUND
+N NA NETWORKDAYS NETWORKDAYS.INTL NOT NUMBERVALUE ODD OR PERCENTILE PERCENTILE.INC PERCENTRANK PI POWER PRODUCT
+PROPER QUOTIENT RANK RANK.AVG RANK.EQ REPLACE REPT RIGHT ROUND ROUNDDOWN ROUNDUP ROW ROWS SEARCH SECOND SIGN SIN
+SMALL SORT SORTBY SQRT STDEV STDEV.P STDEV.S SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH T TAN TEXT
+TEXTAFTER TEXTBEFORE TEXTJOIN TIME TIMEVALUE TRANSPOSE TRIM TRUE FALSE TRUNC UNIQUE UPPER VALUE VAR VAR.P VAR.S
+VLOOKUP WEEKDAY WEEKNUM WORKDAY WORKDAY.INTL XLOOKUP XMATCH XOR YEAR YEARFRAC
+""".split())
+_CELL = re.compile(r"(?i)^\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?$|^\$?[A-Z]{1,3}:\$?[A-Z]{1,3}$|^\$?\d+:\$?\d+$")
+_STRUCTURED = re.compile(r"^([^\W\d][\w.]*)?\[")
 
 
 @dataclass(frozen=True)
@@ -22,6 +41,7 @@ class FormulaUnit:
     note: str | None = None
     stored_result_state: str = "missing"
     result_note: str = "excel_saved_result_may_be_stale"
+    reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -36,205 +56,218 @@ class ExcelResult:
     redacted_positions: tuple[tuple[str, int, int], ...] = ()
 
 
-def _relative_formula(formula: str, origin: str, anchor: str) -> str:
-    from openpyxl.formula import Tokenizer
-    from openpyxl.formula.translate import Translator
-    from openpyxl.utils.cell import column_index_from_string
+@dataclass(frozen=True)
+class _Book:
+    sheets: frozenset[str]
+    names: frozenset[str]
+    tables: dict[str, frozenset[str]]
 
+
+def _tokens(formula: str):
+    from openpyxl.formula import Tokenizer
+    return Tokenizer(formula).items
+
+
+def _relative_formula(formula: str, row: int, column: int) -> str:
+    """The formula with cell places written as distance to its own cell; constants and names stay."""
     try:
-        tokens = Tokenizer(formula).items
-        Translator(formula, origin=origin).translate_formula(anchor)
+        items = _tokens(formula)
     except Exception:
         return formula
-    source_row, source_column = _coordinate(origin)
     normalized = []
-    for token in tokens:
+    for token in items:
         value = token.value
         if token.type == "OPERAND" and token.subtype == "RANGE":
-            value = _normalize_reference(value, source_row, source_column, column_index_from_string)
+            prefix, mark, address = value.rpartition("!")
+            if _CELL.match(address):
+                value = prefix + mark + _relative_address(address, row, column)
         normalized.append(f"{token.type}:{token.subtype}:{value}")
     return "|".join(normalized)
 
 
-def _normalize_reference(value: str, source_row: int, source_column: int, column_index_from_string) -> str:
-    def replace_cell(match):
-        column_fixed, column, row_fixed, row = match.groups()
-        column_value = column_index_from_string(column.upper())
-        row_value = int(row)
-        column_part = f"${column.upper()}" if column_fixed else f"C[{column_value - source_column}]"
-        row_part = f"${row_value}" if row_fixed else f"R[{row_value - source_row}]"
-        return f"{column_part}:{row_part}"
+def _relative_address(address: str, row: int, column: int) -> str:
+    from openpyxl.utils.cell import column_index_from_string
 
-    normalized = re.sub(r"(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_])",
-                        replace_cell, value, flags=re.I)
+    def place(match):
+        fixed_column, letters, fixed_row, number = match.groups()
+        parts = ""
+        if letters:
+            parts += f"${letters.upper()}" if fixed_column else f"C[{column_index_from_string(letters.upper()) - column}]"
+        if number:
+            parts += f"${number}" if fixed_row else f"R[{int(number) - row}]"
+        return parts
 
-    def replace_column_range(match):
-        left_fixed, left, right_fixed, right = match.groups()
-        left_value = f"${left.upper()}" if left_fixed else f"C[{column_index_from_string(left.upper()) - source_column}]"
-        right_value = f"${right.upper()}" if right_fixed else f"C[{column_index_from_string(right.upper()) - source_column}]"
-        return f"{left_value}:{right_value}"
-
-    return re.sub(r"(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})(?![A-Za-z0-9_])",
-                  replace_column_range, normalized, flags=re.I)
-
-
-def _coordinate(value: str) -> tuple[int, int]:
-    from openpyxl.utils.cell import coordinate_to_tuple
-    return coordinate_to_tuple(value)
+    return ":".join(re.sub(r"^(\$?)([A-Za-z]{0,3})(\$?)(\d*)$", place, part) for part in address.split(":"))
 
 
 def _dependencies(formula: str) -> tuple[str, ...]:
-    from openpyxl.formula import Tokenizer
-    found = set()
     try:
-        tokens = Tokenizer(formula).items
-        found.update(token.value for token in tokens if token.type == "OPERAND" and token.subtype == "RANGE")
+        items = _tokens(formula)
     except Exception:
-        pass
-    clean = []
-    quoted = False
-    index = 0
-    while index < len(formula):
-        char = formula[index]
-        if char == '"':
-            if quoted and index + 1 < len(formula) and formula[index + 1] == '"':
-                index += 2
-                continue
-            quoted = not quoted
-            clean.append(" ")
-        else:
-            clean.append(" " if quoted else char)
-        index += 1
-    text = "".join(clean)
-    patterns = (
-        r"\[[^\]]+\][A-Za-z_][A-Za-z0-9_. ]*!\$?[A-Z]{1,3}\$?(?:\d+)?(?::\$?[A-Z]{1,3}\$?(?:\d+)?)?",
-        r"(?:'[^']+'|[A-Za-z_][A-Za-z0-9_. ]+)!\$?[A-Z]{1,3}\$?(?:\d+)?(?::\$?[A-Z]{1,3}\$?(?:\d+)?)?",
-        r"(?<![A-Za-z0-9_])\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?(?![A-Za-z0-9_])",
-        r"(?<![A-Za-z0-9_])\$?[A-Z]{1,3}:\$?[A-Z]{1,3}(?![A-Za-z0-9_])",
-        r"\b[A-Za-z_][A-Za-z0-9_.]*\[[^\]]+\]",
-    )
-    for pattern in patterns:
-        found.update(match.group(0) for match in re.finditer(pattern, text))
-    for match in re.finditer(r"\b[A-Za-z_][A-Za-z0-9_.]*\b", text):
-        name = match.group(0)
-        after = text[match.end():].lstrip()
-        before = text[:match.start()].rstrip()
-        if not before.endswith("[") and not after.startswith(("(", "[", "!")) and not re.fullmatch(r"(?i)(?:TRUE|FALSE|SUM|COUNT|IF|AND|OR|NOT|MIN|MAX|ROUND)", name):
-            if not any(re.fullmatch(pattern, name) for pattern in patterns[:4]):
-                found.add(name)
-    return tuple(sorted(found))
+        return ()
+    return tuple(sorted({token.value for token in items if token.type == "OPERAND" and token.subtype == "RANGE"}))
 
 
-def _rectangles(cells: dict[tuple[int, int], tuple[str, str, object, bool]]) -> list[tuple[list[tuple[int, int]], str]]:
-    signatures = {coordinate: value[0] for coordinate, value in cells.items()}
-    unvisited = set(cells)
-    groups: list[tuple[list[tuple[int, int]], str]] = []
-    while unvisited:
-        row, column = min(unvisited)
+def _reference_problem(value: str, book: _Book) -> str | None:
+    if "#REF" in value.upper():
+        return "broken_reference"
+    prefix, mark, address = value.rpartition("!")
+    if mark:
+        sheet = prefix.strip("'").replace("''", "'")
+        if "[" in sheet:
+            return "other_workbook"
+        if any(part.casefold() not in book.sheets for part in sheet.split(":")):
+            return "sheet_not_found"
+    if _CELL.match(address):
+        return None
+    structured = _STRUCTURED.match(address)
+    if structured:
+        table = (structured.group(1) or "").casefold()
+        if table not in book.tables:
+            return "table_not_found"
+        columns = [item.strip("@' ") for item in re.findall(r"\[([^\[\]]*)\]", address)]
+        unknown = [item for item in columns if item and not item.startswith("#") and item.casefold() not in book.tables[table]]
+        return "table_column_not_found" if unknown else None
+    parts = address.split(":")
+    if all(part.casefold() in book.names or _CELL.match(part) for part in parts):
+        return None
+    return "name_not_found"
+
+
+def _problems(formula: str, book: _Book) -> tuple[str, ...]:
+    try:
+        items = _tokens(formula)
+    except Exception:
+        return ("formula_not_readable",)
+    found = []
+    for token in items:
+        if token.type == "FUNC" and token.subtype == "OPEN":
+            name = token.value[:-1].upper().lstrip("@")
+            name = name.removeprefix("_XLFN.").removeprefix("_XLWS.")
+            if name not in _KNOWN_FUNCTIONS and name:
+                found.append(f"function_not_followed:{name}")
+        elif token.type == "OPERAND" and token.subtype == "ERROR":
+            found.append("error_value_in_formula")
+        elif token.type == "OPERAND" and token.subtype == "RANGE":
+            problem = _reference_problem(token.value, book)
+            if problem:
+                found.append(problem)
+    return tuple(dict.fromkeys(found))
+
+
+def _rectangles(signatures: dict[tuple[int, int], str]) -> list[list[tuple[int, int]]]:
+    """Neighbouring cells with the same relative formula, joined to whole areas."""
+    unvisited = set(signatures)
+    groups = []
+    for row, column in sorted(signatures):
+        if (row, column) not in unvisited:
+            continue
         signature = signatures[(row, column)]
+
+        def same(place):
+            return place in unvisited and signatures[place] == signature
+
         last_column = column
-        while (row, last_column + 1) in unvisited and signatures.get((row, last_column + 1)) == signature:
+        while same((row, last_column + 1)):
             last_column += 1
         last_row = row
-        while all((last_row + 1, candidate_column) in unvisited and signatures.get((last_row + 1, candidate_column)) == signature
-                  for candidate_column in range(column, last_column + 1)):
+        while all(same((last_row + 1, candidate)) for candidate in range(column, last_column + 1)):
             last_row += 1
-        members = [(candidate_row, candidate_column) for candidate_row in range(row, last_row + 1)
-                   for candidate_column in range(column, last_column + 1)]
-        for member in members:
-            unvisited.remove(member)
-        groups.append((members, signature))
+        members = [(r, c) for r in range(row, last_row + 1) for c in range(column, last_column + 1)]
+        unvisited.difference_update(members)
+        groups.append(members)
     return groups
 
 
 def inspect_workbook(data: bytes | str | Path, source_name: str) -> ExcelResult:
     from openpyxl import load_workbook
-    if isinstance(data, (str, Path)):
-        content = Path(data).read_bytes()
-    else:
-        content = data
-    cleaned = BytesIO()
-    redacted_positions = []
-    removed_secret_count = 0
-    with zipfile.ZipFile(BytesIO(content)) as incoming, zipfile.ZipFile(cleaned, "w", zipfile.ZIP_DEFLATED) as outgoing:
-        for member in incoming.infolist():
-            raw = incoming.read(member.filename)
-            if member.filename.casefold().endswith((".xml", ".rels")):
-                decoded = raw.decode("utf-8")
-                scrubbed = redact_text(decoded)
-                raw = scrubbed.text.encode("utf-8")
-                removed_secret_count += scrubbed.removed_count
-                redacted_positions.extend((member.filename, start, end) for start, end in scrubbed.positions)
-            outgoing.writestr(member, raw)
-    content = cleaned.getvalue()
+    content = Path(data).read_bytes() if isinstance(data, (str, Path)) else data
     formulas = load_workbook(BytesIO(content), data_only=False, read_only=False, keep_links=False)
     values = load_workbook(BytesIO(content), data_only=True, read_only=False, keep_links=False)
+    removed = 0
+    positions: list[tuple[str, int, int]] = []
+
+    def clean(text: str, place: str) -> str:
+        """Secrets leave every text before it goes anywhere."""
+        nonlocal removed
+        result = redact_text(text)
+        removed += result.removed_count
+        positions.extend((place, start, end) for start, end in result.positions)
+        return result.text
+
+    names = [(name.name, clean(str(name.attr_text or ""), name.name)) for name in formulas.defined_names.values()]
+    local_names = {name.casefold() for name, _ in names}
+    tables: dict[str, frozenset[str]] = {}
+    for sheet_name in formulas.sheetnames:
+        sheet = formulas[sheet_name]
+        for name in sheet.defined_names.values():
+            names.append((f"{sheet_name}!{name.name}", clean(str(name.attr_text or ""), name.name)))
+            local_names.add(name.name.casefold())
+        for table in sheet.tables.values():
+            tables[table.displayName.casefold()] = frozenset(column.name.casefold() for column in table.tableColumns)
+    book = _Book(frozenset(name.casefold() for name in formulas.sheetnames), frozenset(local_names), tables)
+
     grouped: list[FormulaUnit] = []
     unsupported: list[str] = []
     for sheet_name in formulas.sheetnames:
         sheet = formulas[sheet_name]
         value_sheet = values[sheet_name]
-        formula_cells: dict[tuple[int, int], tuple[str, str, object, bool]] = {}
+        found: dict[tuple[int, int], tuple[str, object, str]] = {}
+        signatures: dict[tuple[int, int], str] = {}
         for row in sheet.iter_rows():
             for cell in row:
-                if not isinstance(cell.value, str) or not cell.value.startswith("="):
+                value, special = cell.value, ""
+                if type(value).__name__ == "ArrayFormula":
+                    value, special = value.text, "array_formula"
+                elif type(value).__name__ == "DataTableFormula":
+                    unsupported.append(f"{sheet_name}!{cell.coordinate}:data_table_not_read")
                     continue
-                safe_formula = redact_text(cell.value).text
-                anchor = "A1"
-                try:
-                    from openpyxl.formula import Tokenizer
-                    Tokenizer(safe_formula)
-                    tokenizer_supported = True
-                except Exception:
-                    tokenizer_supported = False
-                signature = _relative_formula(safe_formula, cell.coordinate, anchor)
+                if cell.data_type not in ("f",) and not special:
+                    continue
+                if not isinstance(value, str) or not value.startswith("="):
+                    unsupported.append(f"{sheet_name}!{cell.coordinate}:formula_not_readable")
+                    continue
+                safe = clean(value, f"{sheet_name}!{cell.coordinate}")
                 cached = value_sheet[cell.coordinate].value
                 if isinstance(cached, str):
-                    cached = redact_text(cached).text
-                formula_cells[(cell.row, cell.column)] = (signature, safe_formula, cached, tokenizer_supported)
-        groups = _rectangles(formula_cells)
-        for members, signature in groups:
+                    cached = clean(cached, f"{sheet_name}!{cell.coordinate}")
+                place = (cell.row, cell.column)
+                found[place] = (safe, cached, special)
+                signatures[place] = special + _relative_formula(safe, cell.row, cell.column)
+        for members in _rectangles(signatures):
             first_row, first_column = members[0]
-            last_row = max(row for row, _ in members)
-            last_column = max(column for _, column in members)
-            first_cell = sheet.cell(first_row, first_column)
-            cell_range = first_cell.coordinate if len(members) == 1 else f"{first_cell.coordinate}:{sheet.cell(last_row, last_column).coordinate}"
-            nearby = any((first_row + delta_row, first_column + delta_column) in formula_cells
-                         and formula_cells[(first_row + delta_row, first_column + delta_column)][0] != signature
-                         for delta_row, delta_column in ((-1, 0), (1, 0), (0, -1), (0, 1)))
-            formula = formula_cells[(first_row, first_column)][1]
-            try:
-                dependencies = _dependencies(formula)
-                all_tokenized = all(formula_cells[coordinate][3] for coordinate in members)
-                state = "unresolved" if not all_tokenized else "unsupported" if re.search(r"(?i)\b(?:INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN)\s*\(", formula) else "resolved"
-            except Exception:
-                dependencies = ()
-                state = "unresolved"
-            if state != "resolved":
-                unsupported.append(f"{sheet_name}!{cell_range}:formula_not_fully_supported")
-            results = tuple((sheet.cell(row, column).coordinate, formula_cells[(row, column)][2]) for row, column in members)
-            has_cached = any(value is not None for _, value in results)
-            grouped.append(FormulaUnit(sheet_name, cell_range, formula, len(members), dependencies, state, results,
-                                       "differs_from_cells_around_it" if nearby and len(members) == 1 else None,
-                                       "present" if has_cached else "missing", "excel_saved_result_may_be_stale"))
-    names = [(name.name, str(name.attr_text or "")) for name in formulas.defined_names.values()]
-    for sheet_name in formulas.sheetnames:
-        names.extend((f"{sheet_name}!{name.name}", str(name.attr_text or ""))
-                     for name in formulas[sheet_name].defined_names.values())
-    names = tuple(sorted(names))
+            last_row, last_column = members[-1]
+            first = sheet.cell(first_row, first_column).coordinate
+            cell_range = first if len(members) == 1 else f"{first}:{sheet.cell(last_row, last_column).coordinate}"
+            signature = signatures[members[0]]
+            differs = len(members) == 1 and any(
+                signatures.get((first_row + dr, first_column + dc), signature) != signature
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)))
+            formula, _, special = found[members[0]]
+            reasons = tuple(dict.fromkeys(reason for member in members for reason in _problems(found[member][0], book)))
+            if "█" in formula:
+                reasons += ("secret_removed",)
+            if special:
+                reasons += (special,)
+            state = "resolved"
+            if reasons:
+                volatile = any(reason.startswith("function_not_followed") for reason in reasons)
+                state = "unsupported" if volatile else "unresolved"
+                unsupported.append(f"{sheet_name}!{cell_range}:{','.join(reasons)}")
+            results = tuple((sheet.cell(row, column).coordinate, found[(row, column)][1]) for row, column in members)
+            missing = sum(value is None for _, value in results)
+            stored = "missing" if missing == len(results) else "partly_missing" if missing else "present"
+            grouped.append(FormulaUnit(sheet_name, cell_range, formula, len(members), _dependencies(formula), state, results,
+                                       "differs_from_cells_around_it" if differs else None, stored,
+                                       "excel_saved_result_may_be_stale", reasons))
     hidden = tuple(name for name in formulas.sheetnames if formulas[name].sheet_state != "visible")
     pivots = tuple(sorted((sheet_name, str(pivot.name or pivot.cacheId or "pivot"))
                           for sheet_name in formulas.sheetnames for pivot in formulas[sheet_name]._pivots))
-    power_query_parts: tuple[str, ...] = ()
-    try:
-        with zipfile.ZipFile(BytesIO(content)) as archive:
-            power_query_parts = tuple(sorted(name for name in archive.namelist()
-                                             if name.casefold().endswith("/datamashup")
-                                             or name.casefold().startswith("customxml/item")
-                                             or "querytable" in name.casefold()))
-    except zipfile.BadZipFile:
-        unsupported.append("workbook_container_unreadable")
+    with zipfile.ZipFile(BytesIO(content)) as archive:
+        power_query = tuple(sorted(name for name in archive.namelist()
+                                   if "datamashup" in name.casefold() or name.casefold().startswith("customxml/item")
+                                   or "querytable" in name.casefold() or name.casefold() == "xl/connections.xml"))
     values.close()
     formulas.close()
-    return ExcelResult(tuple(grouped), hidden, names, pivots, power_query_parts, tuple(unsupported),
-                       removed_secret_count, tuple(redacted_positions))
+    return ExcelResult(tuple(grouped), hidden, tuple(sorted(names)), pivots, power_query, tuple(unsupported),
+                       removed, tuple(positions))
