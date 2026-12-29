@@ -48,7 +48,7 @@ from autorag.engine import meanings
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
-from autorag.engine import dialog_way, plan_way
+from autorag.engine import confirm_way, dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
@@ -791,6 +791,7 @@ class AnswerEngine:
         root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
         self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
         self._dialog_way = dialog_way.DialogWay(self, self._plan_way)  # dialog31: switch, default off
+        self._confirm_way = confirm_way.ConfirmWay(self, self._plan_way)  # core3: switch, default off
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -1023,6 +1024,7 @@ class AnswerEngine:
                 return friendly
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
+        reader = planner  # the way with confirmation reads cards, not the list: it does not wait for the list to be read
         getting_ready = planner is not None and not self._plan_way.ready(principal_id, planner)
         if getting_ready:  # a question never waits for the model to read: this one goes the way with the AI off
             planner = ai = None
@@ -1031,6 +1033,10 @@ class AnswerEngine:
             return self._dialog_answer(question, principal_id, conversation_id, ai, thinking, learn)
         self._tls.planner = planner
         self._tls.thinking = thinking
+        if self._confirm_way.on():
+            shown = self._confirm_answer(question, principal_id, conversation_id, reader)
+            if shown is not None:
+                return shown
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
         confirmed = self._plan_way.clicked(question, principal_id, conversation_id, learn=learn)  # run-ask-plan: a pressed reading
         if confirmed is None:
@@ -1130,6 +1136,22 @@ class AnswerEngine:
             self._tls.catalogue = None
             self._tls.planner = None
             self._tls.thinking = None
+
+    def _confirm_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any) -> Answer | None:
+        """core3: the chat on top of the layer, with confirmation. None: the way below answers."""
+        try:
+            try:
+                out = self._confirm_way.clicked(question, principal_id, conversation_id)
+                if out is None and ai is not None:
+                    out = self._confirm_way.answer(question, principal_id, conversation_id, ai)
+            except Exception as error:
+                self._record_failure(principal_id, error, _Call())
+                if isinstance(error, EgressBlockedError) or not self._database_gone():
+                    raise
+                return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
+            return out
+        finally:
+            self._tls.catalogue = None
 
     def _ai_exits(self, question: str, led: Any) -> Answer:
         """ai-wire W2: the loop's answer through the exits of `_once` (latest guard, wording, hidden names now), its own question
@@ -1271,6 +1293,7 @@ class AnswerEngine:
     def forget_conversation(self, principal_id: str, conversation_id: str) -> None:
         """Nothing said before in this conversation is continued (it used information closed since)."""
         self._plan_way.forget_conversation(principal_id, conversation_id)
+        self._confirm_way.forget(principal_id, conversation_id)
 
     def calculate(self, plan: Mapping[str, Any], principal_id: str,
                   whole: Sequence[tuple[str, str, str, str]] = ()) -> Calculation:
