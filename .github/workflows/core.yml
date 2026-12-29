@@ -22,6 +22,7 @@ env:
     autorag/tests/test_copy_writer.py
     autorag/tests/test_copy_privacy_by_name.py
     autorag/tests/test_sql_notation.py
+    autorag/tests/test_condition_check.py
     autorag/tests/test_notation_check.py
     autorag/tests/test_question_plan.py
   # the tests of the protection of personal columns and of discovery: they stay green
@@ -203,8 +204,9 @@ jobs:
     if: ${{ startsWith(github.ref_name, 'ci/core-chat-') }}
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -231,7 +233,7 @@ jobs:
           pids=()
           for k in 0 1 2 3; do
             shard=$(( ${{ matrix.part }} * 4 + k ))
-            NOTATION_SHARD=$shard NOTATION_SHARDS=28 NOTATION_DATABASES=1 NOTATION_QUERIES=190 NOTATION_OUT=out/proof-$shard.json \
+            NOTATION_SHARD=$shard NOTATION_SHARDS=72 NOTATION_DATABASES=1 NOTATION_QUERIES=150 NOTATION_OUT=out/proof-$shard.json \
               python -m pytest -q -s -p no:cacheprovider autorag/tests/test_notation_proof.py > out/proof-$shard.log 2>&1 &
             pids+=($!)
           done
