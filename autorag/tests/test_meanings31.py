@@ -114,6 +114,67 @@ class TheYes(_Case):
         self.assertEqual(self.way.saved("ann"), [])
 
 
+class SetupChecksDoNotLearn(_Case):
+    def test_setup_connection_and_chosen_reading_leave_real_meanings_pending_and_server_history_unchanged(self) -> None:
+        from decimal import Decimal
+        import html
+        import re
+        from types import SimpleNamespace
+        from fastapi.testclient import TestClient
+        from autorag.engine.flow_checks import FlowChecks
+        from autorag.engine.publish_state import PublishState
+        from autorag.tests.test_web_ui import Auth, Config, Sessions
+        from autorag.ui.server import create_app
+
+        class LiveAnswers:
+            def ask(_self, principal_id: str, conversation_id: str, question: str, *, learn: bool = True) -> Any:
+                return self.engine.answer(question, "ann", conversation_id=conversation_id, learn=learn)
+
+        class Readiness:
+            def engine_setting(_self, _section: str, key: str) -> int:
+                return {"benchmark_question_count": 3}[key]
+
+            @staticmethod
+            def get_message(key: str, **values: Any) -> str:
+                text = {"UI-FLOW-TABLE-QUESTION": "How many rows are in {table}?",
+                        "UI-FLOW-READER-AI": "AI read", "UI-FLOW-READER-APP": "App read"}.get(key, key)
+                return text.format(**values)
+
+        knowledge = SimpleNamespace(columns=lambda _principal: {
+            "tables": [("invoices", [])], "table_sizes": [("invoices", 20)]})
+        model = SimpleNamespace(snapshot=lambda: {"selected": {"source": "local", "model_file": "ready.gguf"}},
+                                test_choice=lambda **_values: True)
+        before = self.store.own("ann")
+        state = PublishState(self.world.root / "setup-publish.json")
+        api = LiveAnswers()
+        checks = FlowChecks(Readiness(), api, lambda: knowledge, state, model)
+        auth, sessions = Auth(), Sessions()
+        auth.admin = True
+        app = create_app(Config(), auth, sessions, api, publish_state=state)
+        app.state.bound_port = 8000
+        app.state.flow_checks = checks
+        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        headers = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
+        client.get("/login", headers=headers)
+        client.post("/login", data={"username": "alice", "password": "correct password",
+                                    "csrf_token": client.cookies["csrf"]}, headers=headers)
+        connection = client.post("/admin/setup/check", data={"csrf_token": client.cookies["csrf"]}, headers=headers)
+        self.assertEqual(connection.status_code, 200, connection.text)
+        self.assertEqual(self.store.own("ann"), before)
+        self.assertNotIn(("ann", ""), self.way._pending)  # noqa: SLF001
+        offered = client.post("/admin/setup/own-number", data={"csrf_token": client.cookies["csrf"],
+            "question": QUESTION, "known_number": "20", "unit": "invoices"}, headers=headers)
+        self.assertIn("Which one do you mean?", offered.text)
+        selected = html.unescape(re.search(r'name="reading_question" value="([^"]+)"', offered.text).group(1))
+        result = client.post("/admin/setup/own-number", data={"csrf_token": client.cookies["csrf"],
+            "question": QUESTION, "known_number": "20", "unit": "invoices", "reading_question": selected}, headers=headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.store.own("ann"), before)
+        self.assertNotIn(("ann", ""), self.way._pending)  # noqa: SLF001
+        self.assertFalse(any(not conversation for _principal, conversation in self.way._pending))  # noqa: SLF001
+        self.assertEqual(app.state.history.for_principal("alice"), [])
+
+
 class TheLeadingAi(_Case):
     """join11: a meaning confirmed in the AI-led chat is saved and used the next time (the model here never answers)."""
 

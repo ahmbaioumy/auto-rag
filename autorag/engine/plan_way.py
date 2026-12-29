@@ -1951,7 +1951,7 @@ class PlanWay:
         pending = self._pending.get((principal_id, conversation_id))
         return pending is not None and question.strip() in pending.shown
 
-    def clicked(self, question: str, principal_id: str, conversation_id: str) -> Any:
+    def clicked(self, question: str, principal_id: str, conversation_id: str, *, learn: bool = True) -> Any:
         """The answer of a pressed button, or None when the text is no button of this conversation."""
         from autorag.engine.answer_engine import Answer, _Call
 
@@ -1991,7 +1991,7 @@ class PlanWay:
         out = self._confirm(form, principal_id, conversation_id)
         if out.message_id:
             return out
-        if not pending.follow:
+        if learn and not pending.follow:
             self._learn(pending.question, form, pending.learnt.get(word, {}), principal_id)
         catalogue = e.catalogue_now()
         e._tls.catalogue = None  # noqa: SLF001

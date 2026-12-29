@@ -53,7 +53,7 @@ def test_three_layer_questions_require_ai_and_calculator_checked_answers(tmp_pat
     assert all(call.args[2].startswith("What is ") for call in answers.ask.call_args_list)
     assert state.step_passed("step_4a")
     assert result["ai_tested"] and result["questions"][0]["reader"] == "The AI read this question."
-    assert result["questions"][0]["checked_figures"] == ({"value": "12", "unit": "items"},)
+    assert result["questions"][0]["checked_figures"] == ({"name": "measure 0", "value": "12", "unit": "items"},)
 
 
 def test_benchmark_refusal_does_not_claim_that_free_questions_were_understood(tmp_path) -> None:
@@ -105,6 +105,56 @@ def test_own_number_stays_local_and_compares_at_the_answer_display_precision(tmp
     assert Decimal("12.504") not in answers.ask.call_args.args
     assert Decimal("12.504") not in answers.ask.call_args.kwargs.values()
     assert "12.504" not in str(answers.ask.call_args)
+
+
+def test_own_number_can_choose_an_app_offered_reading_without_learning(tmp_path) -> None:
+    offered = SimpleNamespace(message_id="MSG-ASK-BACK", choices=(
+        SimpleNamespace(value="Use the current month"), SimpleNamespace(value="Use the previous month")),
+        checked_figures=(), source_lines=())
+    final = SimpleNamespace(message_id=None, ai_steps=0, checked_figures=(_figure("12.50"),),
+                            source_lines=(SimpleNamespace(measure="confirmed measure", filters="all",
+                                                          period="current month", read_at="read version"),),
+                            handoff=SimpleNamespace(pin=SimpleNamespace(generation=1)))
+    checks, answers, _state = _checks(tmp_path, final)
+    answers.ask.side_effect = [offered, final]
+    first = checks.own_number("admin", "How many?", Decimal("12.5"), "")
+    assert first["status"] == "choose_reading"
+    assert first["choices"] == ("Use the current month", "Use the previous month")
+    result = checks.own_number("admin", "How many?", Decimal("12.5"), "", reading_question="Use the current month")
+    assert result["status"] == "same" and result["unit"] == result["calculated_unit"] == "items"
+    assert all(call.args[1] == "" for call in answers.ask.call_args_list)
+    assert all(call.kwargs["learn"] is False for call in answers.ask.call_args_list)
+    assert answers.ask.call_args_list[-1].args[2] == "Use the current month"
+
+
+def test_three_questions_do_not_create_conversation_or_learn_from_offered_readings(tmp_path) -> None:
+    direct = SimpleNamespace(message_id="MSG-ASK-BACK", ai_steps=0,
+                             choices=(SimpleNamespace(value="Read the current month"),), checked_figures=(), source_lines=())
+    final = SimpleNamespace(message_id=None, ai_steps=0, checked_figures=(_figure("12"),),
+                            source_lines=(SimpleNamespace(read_at="read version"),),
+                            handoff=SimpleNamespace(pin=SimpleNamespace(generation=1)))
+    checks, answers, _state = _checks(tmp_path, final, tables=_three_confirmed())
+    answers.ask.side_effect = [direct, final, final, final, final, final]
+    result = checks.benchmark("admin")
+    assert result["ok"]
+    assert all(call.args[1] == "" for call in answers.ask.call_args_list)
+    assert all(call.kwargs["learn"] is False for call in answers.ask.call_args_list)
+    assert result["questions"][0]["reading_question"] == "Read the current month"
+
+
+def test_own_number_refuses_blank_unreadable_and_multiple_figures_with_next_action(tmp_path) -> None:
+    checks, answers, _state = _checks(tmp_path, object())
+    blank = checks.own_number("admin", "How many?", "", "")
+    unreadable = checks.own_number("admin", "How many?", "not a number", "")
+    assert blank["message_id"] == unreadable["message_id"] == "UI-FLOW-NUMBER-ENTER"
+    answers.ask.assert_not_called()
+    many = SimpleNamespace(message_id=None, checked_figures=(_figure("2"), _figure("3")),
+                           source_lines=(SimpleNamespace(read_at="read"),),
+                           handoff=SimpleNamespace(pin=SimpleNamespace(generation=1)))
+    checks, answers, _state = _checks(tmp_path, many)
+    result = checks.own_number("admin", "How many?", "5", "items")
+    assert result["message_id"] == "UI-FLOW-NUMBER-ONE-FIGURE"
+    assert answers.ask.call_args.kwargs["learn"] is False
 
 
 def test_direct_answer_is_valid_and_rare_number_is_not_written(tmp_path) -> None:

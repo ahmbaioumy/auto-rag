@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from secrets import token_urlsafe
 from typing import Any
 
 
@@ -67,14 +66,13 @@ class FlowChecks:
             return {"ok": False, "message_id": "UI-FLOW-NO-OPEN-TABLES"}
         readings = []
         for question, _label in questions:
-            conversation = token_urlsafe()
-            answer = self.answers.ask(principal, conversation, question)
+            answer = self.answers.ask(principal, "", question, learn=False)
             reader = self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None) else self._say("UI-FLOW-READER-APP")
             followed = False
             reading_question = question
             if getattr(answer, "choices", ()):
                 reading_question = str(answer.choices[0].value)
-                answer = self.answers.ask(principal, conversation, reading_question)
+                answer = self.answers.ask(principal, "", reading_question, learn=False)
                 followed = True
             if getattr(answer, "message_id", None):
                 self.publish_state.record_step("step_4a", False, str(answer.message_id))
@@ -96,23 +94,33 @@ class FlowChecks:
                              "reader": reader,
                              "reading_reader": self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None)
                              else self._say("UI-FLOW-READER-APP"),
-                             "checked_figures": tuple({"value": figure.displayed, "unit": figure.unit}
+                             "checked_figures": tuple({"name": _label, "value": figure.displayed, "unit": figure.unit}
                                                       for figure in answer.checked_figures)})
         self.publish_state.record_step("step_4a", True)
         return {"ok": True, "message_id": "UI-FLOW-CONNECTION-WORKS", "ai_tested": True, "questions": readings}
 
-    def own_number(self, principal: str, question: str, expected: Decimal | str | None, unit: str) -> dict[str, Any]:
+    def own_number(self, principal: str, question: str, expected: Decimal | str | None, unit: str,
+                   reading_question: str = "") -> dict[str, Any]:
         if expected is None or not str(expected).strip():
-            if self.publish_state.step_passed("step_4a"):
-                return {"status": "connected_not_checked", "message_id": "UI-FLOW-OWN-NUMBER-NOT-CHECKED"}
-            return {"status": "not_connected", "message_id": "UI-PUBLISH-NEEDS-STEP_4A"}
+            return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ENTER"}
         if str(expected).strip() in str(question):
             return {"status": "not_checked", "message_id": "UI-FLOW-OWN-NUMBER-QUESTION-ONLY"}
-        answer = self.answers.ask(principal, token_urlsafe(), question)
+        try:
+            known_number = Decimal(str(expected).strip())
+            if not known_number.is_finite():
+                return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ENTER"}
+        except (InvalidOperation, ValueError):
+            return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ENTER"}
+        answer = self.answers.ask(principal, "", reading_question or question, learn=False)
+        if getattr(answer, "choices", ()) and not reading_question:
+            return {"status": "choose_reading", "message_id": "UI-FLOW-CHOOSE-READING",
+                    "choices": tuple(str(choice.value) for choice in answer.choices)}
         if getattr(answer, "message_id", None):
             return {"status": "not_checked", "message_id": str(answer.message_id)}
         figures = tuple(getattr(answer, "checked_figures", ()) or ())
         source_lines = tuple(getattr(answer, "source_lines", ()) or ())
+        if len(figures) > 1:
+            return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ONE-FIGURE"}
         if len(figures) != 1 or not source_lines or any(not line.read_at for line in source_lines):
             return {"status": "not_checked", "message_id": "UI-FLOW-CALC-NOT-CHECKED"}
         data_version = self._data_version(answer)
@@ -130,10 +138,12 @@ class FlowChecks:
         reading = tuple({"measure": str(line.measure), "filters": str(line.filters), "period": str(line.period),
                          "data_version": data_version, "read_at": str(line.read_at)}
                         for line in getattr(answer, "source_lines", ()))
-        same = difference == 0 and str(unit).strip().casefold() == str(figure.unit).strip().casefold()
+        supplied_unit = str(unit).strip()
+        same = difference == 0 and (not supplied_unit or supplied_unit.casefold() == str(figure.unit).strip().casefold())
         return {"status": "same" if same else "different",
                 "message_id": "UI-FLOW-NUMBER-SAME" if same else "UI-FLOW-NUMBER-DIFFERENT",
                 "expected": format(rounded_expected, f".{places}f"), "calculated": format(calculated, f".{places}f"),
-                "difference": format(difference, f".{places}f"), "unit": str(unit), "calculated_unit": str(figure.unit),
+                "difference": format(difference, f".{places}f"), "unit": supplied_unit or str(figure.unit),
+                "calculated_unit": str(figure.unit),
                 "reading": reading, "reader": self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None)
                 else self._say("UI-FLOW-READER-APP")}

@@ -13,10 +13,25 @@ def test_new_publish_state_is_closed_and_reopens_only_the_named_step(tmp_path: P
     assert state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
                           "update_succeeded": True, "user_with_rights": True})
     assert state.is_open()
+    assert state.snapshot()["published_at"]
     state.reopen("UI-PUBLISH-STEP-4")
     assert state.is_open()
     assert state.snapshot()["reopen_step"] == "UI-PUBLISH-STEP-4"
     assert not state.step_passed("step_4a")
+
+
+def test_each_publish_prerequisite_has_its_own_missing_reason(tmp_path: Path) -> None:
+    reasons = {"ai_tested": "UI-PUBLISH-NEEDS-AI_TESTED",
+               "data_built_read": "UI-PUBLISH-NEEDS-DATA_BUILT_READ",
+               "step_4a": "UI-PUBLISH-NEEDS-STEP_4A",
+               "update_succeeded": "UI-PUBLISH-NEEDS-UPDATE_SUCCEEDED",
+               "user_with_rights": "UI-PUBLISH-NEEDS-USER_WITH_RIGHTS"}
+    for missing, expected_reason in reasons.items():
+        state = PublishState(tmp_path / (missing + ".json"))
+        facts = {key: True for key in reasons}
+        facts[missing] = False
+        assert not state.publish(facts)
+        assert state.snapshot()["reason"] == expected_reason
 
 
 def test_publish_state_survives_restart_and_corrupt_state_fails_closed(tmp_path: Path) -> None:

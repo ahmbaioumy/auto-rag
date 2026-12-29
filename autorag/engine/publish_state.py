@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from datetime import datetime, timezone
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ class PublishState:
     def __init__(self, path: Path, *, initial_open: bool = False) -> None:
         self.path = Path(path)
         self._lock = threading.RLock()
-        self._state: dict[str, Any] = {"published": bool(initial_open), "reopen_step": "", "reason": "", "checks": {}}
+        self._state: dict[str, Any] = {"published": bool(initial_open), "published_at": "", "reopen_step": "", "reason": "", "checks": {}}
         with self._lock:
             if self.path.exists():
                 self._read()
@@ -33,7 +34,8 @@ class PublishState:
             if not isinstance(value, dict) or not isinstance(value.get("published"), bool) \
                     or not isinstance(value.get("reopen_step", ""), str):
                 raise ValueError("publish_state_invalid")
-            self._state = {"published": value["published"], "reopen_step": value.get("reopen_step", ""),
+            self._state = {"published": value["published"], "published_at": value.get("published_at", ""),
+                           "reopen_step": value.get("reopen_step", ""),
                            "reason": value.get("reason", ""),
                            "checks": value.get("checks", {}) if isinstance(value.get("checks", {}), dict) else {}}
         except (OSError, ValueError, TypeError):
@@ -62,7 +64,8 @@ class PublishState:
                 self._state["reason"] = _REASONS[missing]
                 self._state["reopen_step"] = _REASONS[missing]
             else:
-                self._state.update(published=True, reopen_step="", reason="")
+                self._state.update(published=True, published_at=datetime.now(timezone.utc).isoformat(),
+                                   reopen_step="", reason="")
             try:
                 self._write()
             except Exception:

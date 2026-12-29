@@ -99,7 +99,7 @@ class DialogWay:
         return [prompt + "\n" + fitted[0]]
 
     def answer(self, question: str, principal_id: str, conversation_id: str, planner: Any,
-               code: Callable[[], Any]) -> tuple[Any, str]:
+               code: Callable[[], Any], *, learn: bool = True) -> tuple[Any, str]:
         """(the reply, who made it: "click" a confirmed card, "code" today's own reply, "ai" this way). `code`: today's reply
         to this sentence with the AI off."""
         began = time.monotonic()
@@ -107,7 +107,7 @@ class DialogWay:
         key = (principal_id, conversation_id)
         none = question.strip() == get_message("PLAN-SAY-NONE")
         if not (none and key in self._open):
-            confirmed = way.clicked(question, principal_id, conversation_id)
+            confirmed = way.clicked(question, principal_id, conversation_id, learn=learn)
             if confirmed is not None:
                 self._open.pop(key, None)
                 return confirmed, "click"

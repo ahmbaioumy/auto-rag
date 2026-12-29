@@ -991,7 +991,8 @@ class AnswerEngine:
 
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
                filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False,
-               conversation_id: str = "", ai: Any = None, without_ai: bool = False, thinking: str | None = None) -> Answer:
+               conversation_id: str = "", ai: Any = None, without_ai: bool = False, thinking: str | None = None,
+               learn: bool = True) -> Answer:
         """`default_period`: the period was chosen by the app, not asked for; the answer says so. `conversation_id`: where the
         questions back of this user are remembered (OWN-28). `ai` (ai-wire): the app's `ai_path.AiRunner`; when it has a ready
         model and the switch is On the AI loop answers on THIS engine, else (and when the loop gives no safe answer) the
@@ -1012,11 +1013,11 @@ class AnswerEngine:
             planner = ai = None
         if planner is not None and self._dialog_way.on():  # dialog31: the AI leads; this way is its own
             self._tls.planner, self._tls.thinking = ai, thinking
-            return self._dialog_answer(question, principal_id, conversation_id, ai, thinking)
+            return self._dialog_answer(question, principal_id, conversation_id, ai, thinking, learn)
         self._tls.planner = planner
         self._tls.thinking = thinking
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
-        confirmed = self._plan_way.clicked(question, principal_id, conversation_id)  # run-ask-plan: a pressed reading
+        confirmed = self._plan_way.clicked(question, principal_id, conversation_id, learn=learn)  # run-ask-plan: a pressed reading
         if confirmed is None:
             confirmed = self._plan_way.follow(question, principal_id, conversation_id, last)
         self._tls.stale_meaning = ""
@@ -1084,15 +1085,15 @@ class AnswerEngine:
             self._tls.thinking = None
 
     def _dialog_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
-                       thinking: str | None) -> Answer:
+                       thinking: str | None, learn: bool = True) -> Answer:
         """dialog31: the dialogue way. Today's own reply stands where it needs no model (it records itself); a pressed button
         is calculated by the same path as ever."""
         def code() -> Answer:
-            return self.answer(question, principal_id, conversation_id=conversation_id, without_ai=True)
+            return self.answer(question, principal_id, conversation_id=conversation_id, without_ai=True, learn=learn)
 
         try:
             try:
-                out, made = self._dialog_way.answer(question, principal_id, conversation_id, ai, code)
+                out, made = self._dialog_way.answer(question, principal_id, conversation_id, ai, code, learn=learn)
             except Exception as error:
                 self._record_failure(principal_id, error, _Call())
                 if isinstance(error, EgressBlockedError) or not self._database_gone():

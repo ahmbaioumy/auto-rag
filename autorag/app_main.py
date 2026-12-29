@@ -361,7 +361,7 @@ class Answers:
         return settings.may_choose, runner.preselected_level(), settings.policy.max_level
 
     def ask(self, principal_id: str, conversation_id: str, question: str, *, without_ai: bool = False,
-            thinking: str | None = None, search_documents: bool = False) -> ae.Answer:
+            thinking: str | None = None, search_documents: bool = False, learn: bool = True) -> ae.Answer:
         self.end_wording(principal_id)
         with self._lock:
             engine, entrypoint, refusal, ai = self._engine, self._entry, self._refusal, self._ai
@@ -371,7 +371,7 @@ class Answers:
         try:
             return self._ask_locked(principal_id, conversation_id, question, engine, entrypoint, refusal,
                                     ai=ai, without_ai=without_ai, thinking=thinking,
-                                    search_documents=search_documents)
+                                    search_documents=search_documents, learn=learn)
         finally:
             if engine is not None:
                 connector = None
@@ -387,7 +387,7 @@ class Answers:
 
     def _ask_locked(self, principal_id: str, conversation_id: str, question: str, engine: Any,
                     entrypoint: Any, refusal: str | None, *, ai: Any = None, without_ai: bool = False,
-                    thinking: str | None = None, search_documents: bool = False) -> ae.Answer:
+                    thinking: str | None = None, search_documents: bool = False, learn: bool = True) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
         try:
@@ -409,6 +409,8 @@ class Answers:
             # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
             takes = inspect.signature(engine.answer).parameters
             more: dict[str, Any] = {"conversation_id": conversation_id} if "conversation_id" in takes else {}
+            if "learn" in takes:
+                more["learn"] = learn
             if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
                 more.update(ai=ai, without_ai=without_ai, thinking=thinking)
             out = engine.answer(question, principal_id, **more)

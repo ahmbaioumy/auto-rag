@@ -378,8 +378,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     def setup_home() -> str:
         steps = (("UI-SETUP-MODEL", "/admin/model"), ("UI-SETUP-DATA", "/admin/sources"),
-                 ("UI-SETUP-BUILD", "/admin/data"), ("w2.screen.step_check", None),
-                 ("UI-SETUP-UPDATE", "/admin/update"), ("w2.screen.step_publish", "/admin/users"))
+                 ("UI-SETUP-BUILD", "/admin/data"), ("w2.screen.step_check", "/admin/setup/check"),
+                 ("UI-SETUP-UPDATE", "/admin/update"), ("w2.screen.step_publish", "/admin/setup/publish"))
         labels = {"open": "w2.screen.state.open", "locked": "w2.screen.state.locked",
                   "working": "w2.screen.state.working", "done": "w2.screen.state.done",
                   "problem": "w2.screen.state.problem"}
@@ -662,3 +662,5 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     from autorag.ui import update_pages
     update_pages.register(app, ctx)
+    from autorag.ui import setup_pages
+    setup_pages.register(app, ctx)
