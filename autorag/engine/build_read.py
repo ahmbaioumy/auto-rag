@@ -227,7 +227,7 @@ def read_text(work: Work, package: Envelope) -> tuple[list[Claim], list[Statemen
                             period = statement.effective_period.value
                             found.append(Statement(claim_id, part.subjects["D1"], statement.kind, value,
                                                    period if isinstance(period, str) else None, state,
-                                                   "\n".join(record.value for record, _quote in cited)))
+                                                   "\n".join(record.text for record, _quote in cited)))
             return found_claims, found
 
         def make(open_handles, part=part):

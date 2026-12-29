@@ -4,6 +4,7 @@ Thin glue: the readers and the package adapters do the reading. The rows of the 
 typed by the reader and written as text, so that the app counts over them the same way as over a database."""
 from __future__ import annotations
 
+import re
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -15,6 +16,9 @@ from autorag.engine.build_facts import SqlFacts
 from autorag.engine.file_package_adapter import FilePackageContext, ingest_file
 from autorag.engine.source_registry import SourceRegistry
 from autorag.engine.source_rows import ReadError
+
+
+_SENTENCE = re.compile(r"[^\W\d_]{2,}[\"')\]]*[.!?](?=\s|$)")
 
 
 class Ids:
@@ -79,7 +83,10 @@ def gather(context: FilePackageContext, registry: SourceRegistry, store: str | P
 
     def take(path: Path, name: str) -> None:
         result = ingest_file(path, registry=ids, context=context)
-        packages.extend(result.packages)
+        tables = any(p.payload_kind == "TABLE" for p in result.packages)
+        # a document that is nothing but its table has no sentence: the table is read as a table, not a second time
+        packages.extend(p for p in result.packages if not (tables and p.payload_kind == "TEXT" and not any(
+            _SENTENCE.search(span.text) for span in p.payload.spans)))
         if not result.packages:
             problems.extend((name, reason) for reason in (result.limitations or ("nothing_read",)))
 
